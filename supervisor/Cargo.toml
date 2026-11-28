@@ -1,0 +1,15 @@
+[package]
+name = "victi-shell"
+version = "0.1.0"
+edition = "2024"
+description = "The VictiDE shell supervisor: runs one scaena process per scene group and keeps them themed"
+license = "GPL-3.0-only"
+publish = false
+
+[dependencies]
+victi-config = { path = "../../victi-config" }
+libc = "0.2"
+signal-hook = "0.3"
+
+[dev-dependencies]
+tempfile = "3"

@@ -17,11 +17,15 @@ victi-shell/
     frame/  overview/  switcher/
   lib/                 shared pieces
     tokens.scn         radii, spacing, type sizes, motion parameters
-    materials.scn      named materials: bar glass, card glass, frame glass
+    theme.scn          a part every scene includes: the theme facts and the colours made from them
+    materials.scn      named materials: bar glass, frame glass (card glass later)
     controls/          button, switch, slider, list row, text field
   logic/               shared Luau modules
   supervisor/          the `victi-shell` binary (Rust)
-    src/main.rs
+    src/main.rs        arguments, wiring, the settings watcher
+    src/group.rs       one scaena process per group: restart, push the theme, stop
+    src/policy.rs      the restart back-off
+    src/facts.rs       victi.toml values as `scaena --say` lines
   tests/
     check.sh           every scene passes `scaena --check`
     shots/             reference pictures of each scene, headless
@@ -43,8 +47,24 @@ The scenes in `wm/` are not started here: `metator` loads them.
 ## Shared pieces
 
 - `lib/tokens.scn` is the single place for sizes and motion. Scenes do not hard-code them.
-- `lib/materials.scn` names the materials. A scene asks for "bar glass", and the parameters sent to `limen` come from here. High contrast replaces every material with an opaque fill, in this one file.
-- Theme values (accent colour, light or dark, font, font size) come from `victi-config` and reach scenes as facts set by the supervisor, so a change applies without a restart.
+- `lib/materials.scn` names the materials. A scene asks for "bar glass", and the parameters sent to `limen` come from here. High contrast replaces every material with an opaque fill, in this one file. Today the components draw scaena's own glass; on `limen` the compositor draws the material, and the mapping from each name to compositor parameters is added in scaena later.
+- `lib/theme.scn` declares the theme facts and the colours and text sizes derived from them. Scenes pull it in with `include`, so every scene has the same facts under the same names.
+- Theme values (accent colour, light or dark, font, font size, reduced motion, high contrast) come from `victi-config` and reach scenes as facts set by the supervisor, so a change applies without a restart. The mechanism is `scaena --say NAME fact ...` on the scene's control socket (see below).
+
+### How the theme reaches a scene
+
+Each scaena process is started with `--answer-as victi-<group>`, which names its control socket (`$XDG_RUNTIME_DIR/scaena/victi-<group>.sock`). The supervisor watches `victi.toml` with `victi-config` and, when the child is up and whenever the values change, runs one `scaena --say victi-<group> LINE...`, whose lines are:
+
+| Line | Scene declaration |
+|---|---|
+| `fact scheme dark` or `light` | `fact scheme: dark \| light` |
+| `fact accent_r 0.3569` (and `_g`, `_b`) | numbers 0 to 1, read with `rgb(accent_r, accent_g, accent_b)` |
+| `fact font_size 11` | a number, in points |
+| `fact reduced_motion true` | a bool |
+| `fact high_contrast false` | a bool |
+| `text font Inter` | a live text, used as `family: font` |
+
+Facts hold numbers, bools and enums only, never text or colours, which is why the accent travels as three channels and the font as a live text. A scene that is not up yet refuses the connection, so the supervisor retries every 250 ms until it is.
 
 ## Rules every scene follows
 
@@ -65,7 +85,14 @@ The lock scene declares `kind: lock`, asks PAM through the runtime's `auth.check
 
 ## First milestone
 
-`lib/tokens.scn`, one material, a bar with a clock, one frame scene, and the supervisor starting the bar.
+Done: `lib/tokens.scn`, `lib/theme.scn`, two materials, a bar with a clock, one frame scene (`wm/frame/frame.scn`, not wired to metator yet), `tests/check.sh`, and the supervisor starting the bar and pushing the theme. Everything was checked with `scaena --check` and unit tests only; nothing has been drawn yet.
+
+Where the scene language fell short, and how this repository works around it:
+
+- `surface` slots (`size`, `reserve`) take literal numbers, not names. The bar's height is written in `bar/bar.scn` and in `lib/tokens.scn`; `tests/check.sh` fails if they differ.
+- There is no keyboard navigation in scaena, so nothing yet gives a bar element keyboard focus. The clock shows its focus ring on hover, from a `focused` fact that keyboard navigation will set.
+- `role:` and `label:` exist on a zone, but only tell an agent (`--say describe`) what it is. The compositor and screen readers do not see them yet. Actionable elements carry both anyway.
+- A restart gives a new scene process, so nothing is carried over; the supervisor pushes the theme again after each start.
 
 ## Open
 
