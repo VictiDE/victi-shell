@@ -1,0 +1,61 @@
+// materials: named materials, as reusable pieces.
+//
+// A material is a component that draws one named surface treatment: "bar
+// glass", "frame glass". A scene asks for the name and never writes glass
+// properties itself, so the look of every glass lives in this one file.
+//
+// On `limen` the compositor draws the material: the surface declares a region
+// and a material for it (`limen_materials_v1`) and the compositor paints blur,
+// refraction and tint under it in the same frame. The glass properties below
+// are what scaena draws today, as the fallback and as the description of the
+// look. The mapping from each material here to the compositor's parameters is
+// added in scaena later; when it is, this file stays the one place where a
+// material is named and its numbers are chosen.
+//
+// High contrast replaces every material with an opaque fill. It is selected by
+// the `high_contrast` fact (see lib/theme.scn), here and nowhere else.
+//
+// A scene that uses these includes lib/theme.scn, which declares the facts
+// read below (`scheme`, `high_contrast`).
+
+language 0.9
+library Materials {
+    // Base colours of the glass tint, and the opaque fills that replace them.
+    let glass_dark_tint  = #14171b
+    let glass_light_tint = #f1f3f6
+    let solid_dark       = #0d0f12
+    let solid_light      = #ffffff
+
+    let glass_tint = if(scheme == light, glass_light_tint, glass_dark_tint)
+    let glass_solid = if(scheme == light, solid_light, solid_dark)
+
+    // The glass of the top bar: a calm, fairly clear strip.
+    component BarGlass(w: number, h: number, radius: number = 0) {
+        size: w, h
+        body {
+            color: mix(glass_tint, glass_solid, high_contrast)
+            glass: 100% - 100% * high_contrast
+            frost: 100%
+            tint: 40%
+            refraction: 40%
+            dispersion: 0%
+            highlight: 60%
+            box { from: 0, 0; size: w, h; corner: radius }
+        }
+    }
+
+    // The glass of a window frame: a bit more tint, so a title reads on any window.
+    component FrameGlass(w: number, h: number, radius: number = 0) {
+        size: w, h
+        body {
+            color: mix(glass_tint, glass_solid, high_contrast)
+            glass: 100% - 100% * high_contrast
+            frost: 100%
+            tint: 55%
+            refraction: 30%
+            dispersion: 0%
+            highlight: 50%
+            box { from: 0, 0; size: w, h; corner: radius }
+        }
+    }
+}

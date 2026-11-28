@@ -1,0 +1,62 @@
+// tokens: the single place for sizes and motion in the VictiDE shell.
+//
+// Scenes import this library and hard-code none of these values: a radius, a
+// gap, a type size or a spring is always named here. Colours are not here:
+// they follow the scheme and accent facts and live in lib/theme.scn.
+//
+// The visual design language is not decided yet, so the set is small and
+// neutral on purpose: rounded rectangles (no capsules, no fully round ends)
+// and critically damped motion with no bounce. Every value can change in this
+// one file.
+//
+//     import "../lib/tokens.scn"
+//
+// All lengths are logical pixels.
+
+language 0.9
+library Tokens {
+
+    // ── radii ────────────────────────────────────────────────────
+    // Rounded rectangles. The largest radius stays well under half of the
+    // smallest thing that uses it, so nothing ever becomes a capsule.
+    let radius_none = 0
+    let radius_sm   = 4     // small controls, focus rings of small things
+    let radius_md   = 8     // buttons, list rows, title strips
+    let radius_lg   = 12    // window frames, cards, panels
+
+    // ── spacing, on a 4 px grid ──────────────────────────────────
+    let space_1 = 4
+    let space_2 = 8
+    let space_3 = 12
+    let space_4 = 16
+    let space_6 = 24
+
+    // ── type ─────────────────────────────────────────────────────
+    // The base size is the user's font size (a fact, in points). These are the
+    // factors on it, and the scale from points to pixels.
+    let pt           = 1.3333   // one point in logical pixels, at 96 dpi
+    let type_small   = 0.875
+    let type_body    = 1
+    let type_title   = 1.125
+    let weight_regular = 400
+    let weight_medium  = 500
+    let weight_strong  = 600
+
+    // ── opacities for secondary things ───────────────────────────
+    let opacity_muted    = 60%
+    let opacity_disabled = 38%
+
+    // ── component sizes ──────────────────────────────────────────
+    let bar_height        = 40   // also written out in bar/bar.scn's surface, which takes no names
+    let frame_border      = 1.5   // width of the line round a window frame
+    let frame_title_height = 24   // the thin strip with the title
+    let focus_ring_width  = 2
+    let focus_ring_gap    = 1     // space between a thing and its focus ring
+
+    // ── motion ───────────────────────────────────────────────────
+    // Springs with damping = 2 * sqrt(stiffness): critically damped, they
+    // arrive without overshooting. Nothing here bounces.
+    spring motion_fast = 400, 40       // hover, press, focus
+    spring motion_base = 150, 24.5     // state changes, things moving a short way
+    spring motion_slow = 64, 16        // large things, panels
+}

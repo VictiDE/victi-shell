@@ -1,0 +1,43 @@
+// theme: the facts every shell scene reads, and the colours made from them.
+//
+// This is a part, not a library: a scene pulls it in with
+//
+//     include "../lib/theme.scn"
+//
+// and its facts become the scene's own. That is how a scene shares them with
+// lib/materials.scn. The supervisor (`victi-shell`) pushes the values from
+// victi.toml into every running scene with `scaena --say SCENE fact NAME VALUE`
+// and `scaena --say SCENE text font NAME`, so a change applies without a restart.
+//
+//   scheme          dark | light
+//   accent_r/g/b    the accent colour, each channel from 0 to 1
+//   font_size       the base font size in points
+//   reduced_motion  with it set, nothing animates
+//   high_contrast   opaque materials and stronger text
+//   text font       the font family ("" is the system's sans)
+//
+// A scene that includes this part also imports lib/tokens.scn first.
+
+part Theme {
+    fact scheme: dark | light = dark
+    fact accent_r = 0.357
+    fact accent_g = 0.553
+    fact accent_b = 0.937
+    fact font_size = 11
+    fact reduced_motion = false
+    fact high_contrast = false
+    text font = "Inter"
+
+    // Nothing may animate while this holds: either the shell's own setting, or
+    // what the desktop says (`motion.reduced`, which scaena also honours on its own
+    // by settling every spring at once).
+    let still = reduced_motion or motion.reduced
+
+    let accent = rgb(accent_r, accent_g, accent_b)
+    // Text colour. High contrast goes to pure black or white.
+    let ink = mix(if(scheme == light, #1b1e22, #eef0f3), if(scheme == light, #000000, #ffffff), high_contrast)
+    // Sizes of text in pixels, from the user's size.
+    let size_small = font_size * pt * type_small
+    let size_body  = font_size * pt * type_body
+    let size_title = font_size * pt * type_title
+}
