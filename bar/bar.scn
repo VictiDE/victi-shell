@@ -1,0 +1,88 @@
+// The top bar: a layer surface anchored to the top edge, across the whole
+// screen, with a reserved zone so windows stay out from under it. A glass
+// background from lib/materials.scn, and a clock in the centre.
+//
+// Milestone 1: the clock is all there is. Workspaces, status and the tray come
+// later, each on its own side of the clock.
+//
+// Everything that varies comes from outside as facts (see lib/theme.scn): the
+// scheme and accent, the font and its size, reduced motion, high contrast. The
+// logic in bar.luau only writes the time.
+
+language 0.9
+import "../lib/tokens.scn"
+import "../lib/materials.scn"
+
+scene Bar {
+    // A panel on the top layer, as wide as the monitor, with room reserved for it.
+    // The surface slots take plain numbers, not names, so the height is written
+    // out here: it must equal `bar_height` in lib/tokens.scn, and tests/check.sh
+    // fails if it does not.
+    surface {
+        size: full, 40
+        anchor: top
+        level: top
+        reserve: 40
+    }
+
+    include "../lib/theme.scn"
+
+    // ── what the logic reports ───────────────────────────────────
+    text clock_text = "--:--"       // "14:05"; bar.luau keeps it current
+    event clock_pressed             // reserved: a calendar will open from here
+
+    // ── the background ───────────────────────────────────────────
+    BarGlass(screen.width, bar_height)
+
+    // ── the clock ────────────────────────────────────────────────
+    // The clock is the bar's one actionable element (a calendar opens from it
+    // later), so it has a visible focus state: a ring in the accent colour, shown
+    // while the pointer is over it or it has the keyboard focus.
+    //
+    // `focused` is set by hover today. scaena has no keyboard navigation yet, so
+    // nothing sets it from the keyboard; when it does, it is set from the same place.
+    fact focused = false
+    prop ring = 0 ~motion_fast
+    follow ring = if(focused, 1, 0)
+    // With reduced motion the state is applied at once, not through the spring.
+    let ring_now = if(still, if(focused, 1, 0), ring)
+
+    let cx = screen.width / 2
+    let cy = bar_height / 2
+
+    row clock_pill {
+        at: cx, cy
+        anchor: center
+        padding: space_2
+        align: center
+        text clock_text { size: size_body; weight: weight_medium; color: ink; family: font }
+    }
+
+    // Hover and focus background, then the ring around the pill.
+    box { at: cx, cy; size: clock_pill.width, clock_pill.height; corner: radius_md; color: ink; opacity: 10% * ring_now }
+    box {
+        at: cx, cy
+        size: clock_pill.width + 2 * focus_ring_gap, clock_pill.height + 2 * focus_ring_gap
+        corner: radius_md + focus_ring_gap
+        stroke: focus_ring_width
+        color: accent
+        opacity: ring_now
+    }
+
+    // The zone carries the role and the label an agent or a screen reader will
+    // read. TODO(roles): scaena's `role:` and `label:` on a zone are what exist
+    // today; they describe the element to an agent through `--say describe`, not
+    // yet to the compositor or to assistive technology. Every actionable element
+    // of the shell gets both here, next to its zone.
+    zone box clock_hit {
+        at: cx, cy
+        size: clock_pill.width, clock_pill.height
+        corner: radius_md
+        cursor: pointer
+        role: button
+        label: "Clock"
+    }
+    on enter clock_hit { focused = true }
+    on leave clock_hit { focused = false }
+    on press clock_hit { emit clock_pressed }
+}
