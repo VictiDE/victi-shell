@@ -1,0 +1,68 @@
+// The scene for one window frame, as metator will show it: a rounded border
+// round the window, with a thin title strip at the top. The window itself is
+// drawn by the compositor in the middle; this scene draws nothing there.
+//
+// Not wired to anything yet. The frame is described by facts, so metator (or a
+// test) can set them with `scaena --say`:
+//
+//   frame.title     text    the window's title
+//   frame.focused   bool    whether the window has the keyboard focus
+//   frame.width     number  outer width in pixels
+//   frame.height    number  outer height in pixels
+//
+// Plus the shell's theme facts (lib/theme.scn). Focus is shown by the accent
+// colour on the border and by the title's strength; with reduced motion it
+// changes at once.
+
+language 0.9
+import "../../lib/tokens.scn"
+import "../../lib/materials.scn"
+
+scene Frame {
+    // The size here is a default for `--check` and for trying the scene alone;
+    // the real size follows the window.
+    surface { size: 640, 480; anchor: center }
+
+    include "../../lib/theme.scn"
+
+    text frame.title = "Untitled"
+    fact frame.focused = false
+    fact frame.width = 640
+    fact frame.height = 480
+
+    let w = frame.width
+    let h = frame.height
+    let strip = frame_title_height
+
+    // Focus moves through a spring, or at once when motion is reduced.
+    prop lit = 0 ~motion_base
+    follow lit = if(frame.focused, 1, 0)
+    let lit_now = if(still, if(frame.focused, 1, 0), lit)
+
+    // The title strip: frame glass along the top edge.
+    FrameGlass(w, strip, radius_md)
+
+    // The border: a thin rounded outline. Accent when focused, ink at low
+    // strength when not.
+    box {
+        from: 0, 0
+        size: w, h
+        corner: radius_lg
+        stroke: frame_border
+        color: mix(ink, accent, lit_now)
+        opacity: mix(30%, 100%, lit_now)
+    }
+
+    // The title, left aligned in the strip, one line, quieter when unfocused.
+    text frame.title {
+        at: space_3, strip / 2
+        anchor: left center
+        width: w - 2 * space_3
+        lines: 1
+        size: size_small
+        weight: weight_medium
+        color: ink
+        family: font
+        opacity: mix(opacity_muted, 100%, lit_now)
+    }
+}
