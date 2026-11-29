@@ -1,12 +1,14 @@
-// The session menu: lock, log out, suspend, hibernate, restart, power off.
+// The session menu: lock, log out, suspend, hibernate, restart, power off,
+// and Settings at the left end of the row.
 //
-// It covers the focused output on the overlay level (over the bar too) with
+// It covers the primary output on the overlay level (over the bar too) with
 // a frosted backdrop and a row of tiles, and takes the keyboard while open:
 // Left and Right (or Tab) choose, Enter or Space acts, Escape goes back and
-// then closes. It opens from the bar's power button, from
-// `victi-shell msg session` (bind it to a key), and on
-// `victi-shell msg session reboot` (and the other actions) with that action
-// chosen and asking.
+// then closes. It opens from a bar's power button (on that bar's output:
+// `toggle_here` with `out.here`), from `victi-shell msg session` (bind it to
+// a key), and on `victi-shell msg session reboot` (and the other actions)
+// with that action chosen and asking. Settings starts `victi-settings`
+// ("SEQ settings") and the menu closes; if it cannot, the card says why.
 //
 // Lock and suspend act at once. Log out, restart and power off ask first: a
 // card with a countdown (ten seconds, then it acts; Enter acts now, Escape
@@ -22,7 +24,7 @@
 // not be asked), and per action asked about, `session.blockers` (JSON) and
 // `checked`; after acting, `done` or `failed` with `session.error`. What it
 // asks goes into `text session.req` ("SEQ refresh", "SEQ check ACTION",
-// "SEQ do ACTION [force]"), which the supervisor follows.
+// "SEQ do ACTION [force]", "SEQ settings"), which the supervisor follows.
 
 language 0.9
 import "../lib/tokens.scn"
@@ -49,7 +51,8 @@ scene SessionMenu {
 
     service clock { time: text = ""; date: text = "" }
 
-    text out.focused = ""
+    text out.primary = ""           // the supervisor's: the primary output
+    text out.here = ""              // the output whose power button opened it
     text session.where = ""
 
     // ── from the supervisor ──────────────────────────────────────
@@ -68,6 +71,7 @@ scene SessionMenu {
 
     // ── orders ───────────────────────────────────────────────────
     event toggle ->
+    event toggle_here ->        // a bar's power button, with `out.here`
     event open ->
     event close ->
     event ask ->                // (action): open on it, asking
@@ -94,35 +98,44 @@ scene SessionMenu {
     event confirm_now ->        // the card's main button
     event back ->               // the card's quiet button, or Escape
 
-    // Each action: 0 lock, 1 log out, 2 suspend, 3 hibernate, 4 restart, 5 power off.
-    let enabled[6]
+    // Each action: 0 lock, 1 log out, 2 suspend, 3 hibernate, 4 restart, 5 power
+    // off; and 6 Settings, which goes first, set apart from the others.
+    let enabled[7]
     enabled[0] = 1
     enabled[1] = can.logout
     enabled[2] = can.suspend
     enabled[3] = can.hibernate
     enabled[4] = can.reboot
     enabled[5] = can.poweroff
-    let present[6]
+    enabled[6] = 1
+    let present[7]
     present[0] = 1
     present[1] = 1
     present[2] = 1
     present[3] = can.hibernate
     present[4] = 1
     present[5] = 1
+    present[6] = 1
 
     // ── measures ─────────────────────────────────────────────────
     let W = screen.width
     let H = screen.height
-    let tw = round(112 * ui)
     let th = round(120 * ui)
     let tgap = round(space_4 * ui)
-    let shown_n = present[0] + present[1] + present[2] + present[3] + present[4] + present[5]
-    let row_w = shown_n * tw + (shown_n - 1) * tgap
+    // Settings stands apart from the actions by one more gap.
+    let apart = tgap
+    let shown_n = present[0] + present[1] + present[2] + present[3] + present[4] + present[5] + present[6]
+    // As wide as the font asks, narrower where the monitor is too narrow for
+    // the row (a large font on a small monitor).
+    let tw = round(min(112 * ui, (W - 2 * space_6 - (shown_n - 1) * tgap - apart) / shown_n))
+    let row_w = shown_n * tw + (shown_n - 1) * tgap + apart
     let row_x = (W - row_w) / 2
     let row_y = H / 2 - th / 2
-    // Where each tile goes: the ones not shown take no room.
-    let tx[6]
-    let run = 0
+    // Where each tile goes: Settings first, then the actions; the ones not
+    // shown take no room.
+    let tx[7]
+    tx[6] = row_x
+    let run = tw + tgap + apart
     repeat k in 0..6 {
         tx[k] = row_x + run
         run += present[k] * (tw + tgap)
@@ -155,7 +168,10 @@ scene SessionMenu {
     group {
         opacity: seen * (1 - card)
         move: 0, (1 - seen) * 12
-        repeat k in 0..6 {
+        // The line between Settings and the actions.
+        box { from: row_x + tw + tgap + apart / 2 - border_w / 2, row_y + th * 0.2; size: border_w, th * 0.6; color: edge
+              opacity: if(contrast_on, 100%, line_alpha * 2) }
+        repeat k in 0..7 {
             group {
                 show: present[k] > 0.5
                 move: tx[k], row_y
@@ -180,14 +196,15 @@ scene SessionMenu {
                         group { show: k == 3; IconHibernate(round(32 * ui), tone) }
                         group { show: k == 4; IconRestart(round(32 * ui), tone) }
                         group { show: k == 5; IconPower(round(32 * ui), tone) }
+                        group { show: k == 6; IconGear(round(32 * ui), tone) }
                     }
-                    text pick(k, "Lock", "Log out", "Suspend", "Hibernate", "Restart", "Power off") {
+                    text pick(k, "Lock", "Log out", "Suspend", "Hibernate", "Restart", "Power off", "Settings") {
                         at: tw / 2, th - round(30 * ui); anchor: center; size: size_small; weight: weight_medium
                         color: fg; family: font }
                 }
                 FocusRing(tw, th, radius_lg, if(kb_used and on and stage == menu, 1, 0))
                 zone box tile { from: 0, 0; size: tw, th; corner: radius_lg; cursor: if(enabled[k] > 0.5, pointer, not_allowed)
-                                role: button; label: pick(k, "Lock", "Log out", "Suspend", "Hibernate", "Restart", "Power off")
+                                role: button; label: pick(k, "Lock", "Log out", "Suspend", "Hibernate", "Restart", "Power off", "Settings")
                                 selected: on; active: enabled[k] > 0.5 and stage == menu }
                 on enter tile while enabled[k] > 0.5 and stage == menu { sel = k; kb_used = false }
                 on press tile { emit pick(k) }
@@ -241,6 +258,7 @@ scene SessionMenu {
                     group { show: chosen == 3; IconHibernate(round(24 * ui), tone) }
                     group { show: chosen == 4; IconRestart(round(24 * ui), tone) }
                     group { show: chosen == 5; IconPower(round(24 * ui), tone) }
+                    group { show: chosen == 6; IconGear(round(24 * ui), tone) }
                 }
             }
             let bx = round(space_6 * ui) + round(48 * ui) + space_4

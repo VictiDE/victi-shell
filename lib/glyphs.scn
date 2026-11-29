@@ -133,6 +133,19 @@ library Glyphs {
         line { from: 8 * k, 1.6 * k; to: 8 * k, 8 * k; width: 1.6 * k; color: tone }
     }
 
+    // Settings: a cog, eight teeth round a ring.
+    component IconGear(s: number, tone: color) {
+        size: s, s
+        let k = s / 16
+        arc { at: 8 * k, 8 * k; radius: 4.2 * k; span: 360deg; width: 2.2 * k; color: tone }
+        repeat r in 0..8 {
+            let a = r * 45 + 22.5
+            line { from: 8 * k + cos(a) * 4.8 * k, 8 * k + sin(a) * 4.8 * k
+                   to: 8 * k + cos(a) * 7.2 * k, 8 * k + sin(a) * 7.2 * k
+                   width: 2.4 * k; color: tone }
+        }
+    }
+
     // A rectangle dragged out: four corners.
     component IconRegion(s: number, tone: color) {
         size: s, s

@@ -1,12 +1,18 @@
 -- The session menu's logic: which tile the keys reach, the asking, the
 -- countdown, and the requests to the supervisor ("SEQ refresh",
--- "SEQ check ACTION", "SEQ do ACTION [force]" in `session.req`).
+-- "SEQ check ACTION", "SEQ do ACTION [force]", "SEQ settings" in
+-- `session.req`).
 --
 -- Actions by number, as the scene and the supervisor count them:
--- 0 lock, 1 log out, 2 suspend, 3 hibernate, 4 restart, 5 power off.
+-- 0 lock, 1 log out, 2 suspend, 3 hibernate, 4 restart, 5 power off; and
+-- 6 Settings, which is not an action of the session's (it starts
+-- victi-settings) and comes first in the row.
 
 local WORDS = { [0] = "lock", "logout", "suspend", "hibernate", "reboot", "poweroff" }
-local NAMES = { [0] = "Lock", "Log out", "Suspend", "Hibernate", "Restart", "Power off" }
+local NAMES = { [0] = "Lock", "Log out", "Suspend", "Hibernate", "Restart", "Power off", "Settings" }
+local SETTINGS = 6
+-- The tiles from left to right, as the keys go along them.
+local ORDER = { SETTINGS, 0, 1, 2, 3, 4, 5 }
 local COUNTDOWN = 10 -- seconds before a destructive action goes ahead
 
 local seq = 0
@@ -20,7 +26,7 @@ local function request(...)
 end
 
 local function enabled(k)
-    if k == 0 then
+    if k == 0 or k == SETTINGS then
         return true
     elseif k == 1 then
         return fact["can.logout"]
@@ -41,7 +47,7 @@ end
 
 -- Suspend and hibernate, restart and power off may be blocked by an inhibitor.
 local function inhibitable(k)
-    return k >= 2
+    return k >= 2 and k <= 5
 end
 
 local ticker = nil
@@ -66,9 +72,11 @@ local function close()
     fact.stage = "menu"
 end
 
-local function open_menu()
+-- Opens on `where` (a bar's output), else on the primary output; while
+-- shown, it stays where it is.
+local function open_menu(where)
     if not fact.shown then
-        text["session.where"] = text["out.focused"]
+        text["session.where"] = (where ~= nil and where ~= "") and where or text["out.primary"]
     end
     to_menu()
     fact.sel = 0
@@ -139,7 +147,12 @@ local function pick(k)
     end
     fact.sel = k
     forced = false
-    if inhibitable(k) then
+    if k == SETTINGS then
+        -- The supervisor starts it and says `done` (the menu closes) or
+        -- `failed` (the card says why).
+        fact.chosen = k
+        request("settings")
+    elseif inhibitable(k) then
         fact.chosen = k
         fact.stage = "checking"
         text["card.title"] = NAMES[k]
@@ -212,11 +225,16 @@ end)
 on("move", function(d)
     fact.kb_used = true
     if fact.stage == "menu" then
-        local k = fact.sel
-        for _ = 1, 6 do
-            k = (k + d) % 6
-            if enabled(k) then
-                fact.sel = k
+        local at = 1
+        for i, k in ipairs(ORDER) do
+            if k == fact.sel then
+                at = i
+            end
+        end
+        for _ = 1, #ORDER do
+            at = (at - 1 + d) % #ORDER + 1
+            if enabled(ORDER[at]) then
+                fact.sel = ORDER[at]
                 return
             end
         end
@@ -233,7 +251,17 @@ on("toggle", function()
         open_menu()
     end
 end)
-on("open", open_menu)
+-- A bar's power button: on that bar's output.
+on("toggle_here", function()
+    if fact.shown then
+        close()
+    else
+        open_menu(text["out.here"])
+    end
+end)
+on("open", function()
+    open_menu()
+end)
 on("close", close)
 
 -- `victi-shell msg session reboot`: open on that action and ask.
