@@ -47,7 +47,7 @@ use xkbcommon::xkb;
 use crate::{
     auth::Checker,
     clock,
-    scene::{LockScene, SLOTS},
+    scene::{FALLBACK_CARD, LockScene, SLOTS},
     state::{Action, Key, Lock, Phase},
 };
 
@@ -238,6 +238,9 @@ impl Client {
                 eprintln!("victi-lock: the compositor has no limen_materials_v1: scaena draws the card's glass");
             }
         }
+        let scene_card = scene
+            .as_ref()
+            .map_or((f64::from(FALLBACK_CARD.0), f64::from(FALLBACK_CARD.1)), LockScene::card_size);
         let lock = self.globals.manager.lock(&self.qh, ());
         println!("locking");
         let mut screen = Screen {
@@ -249,6 +252,7 @@ impl Client {
             held: None,
             next_clock: Instant::now(),
             font_size: settings.appearance.font_size,
+            card_base: scene_card,
         };
         let result = self.run(&mut screen, checker);
         screen.teardown();
@@ -503,15 +507,18 @@ struct Screen {
     next_clock: Instant,
     /// The user's font size: the card grows with it.
     font_size: f64,
+    /// The card's size at the default font size (the scene's `card_w`, `card_h`).
+    card_base: (f64, f64),
 }
 
 /// Where the card goes on a monitor of `size`, for the font size: centred
-/// across, a little below the middle (the clock is above it).
-pub fn card_rect(size: (u32, u32), font_size: f64) -> (i32, i32, u32, u32) {
+/// across, a little below the middle (the clock is above it). `base` is its
+/// size at 11 pt, which the scene says (`card_w`, `card_h` in lock.scn).
+pub fn card_rect(size: (u32, u32), font_size: f64, base: (f64, f64)) -> (i32, i32, u32, u32) {
     let f = (font_size / 11.0).clamp(0.75, 3.0);
     let (w, h) = (size.0 as f64, size.1 as f64);
-    let cw = (360.0 * f).min(w - 32.0).max(1.0).round();
-    let ch = (232.0 * f).min(h - 32.0).max(1.0).round();
+    let cw = (base.0 * f).min(w - 32.0).max(1.0).round();
+    let ch = (base.1 * f).min(h - 32.0).max(1.0).round();
     let x = ((w - cw) / 2.0).round();
     let y = (h * 0.56 - ch / 2.0).clamp(0.0, (h - ch).max(0.0)).round();
     (x as i32, y as i32, cw as u32, ch as u32)
@@ -575,7 +582,7 @@ impl Screen {
         g: &Globals,
         qh: &QueueHandle<Wl>,
     ) {
-        let font_size = self.font_size;
+        let (font_size, card_base) = (self.font_size, self.card_base);
         let Some(s) = self.surfaces.iter_mut().find(|s| s.output == output) else {
             return;
         };
@@ -592,7 +599,7 @@ impl Screen {
             }
             return;
         }
-        s.card_rect = card_rect(size, font_size);
+        s.card_rect = card_rect(size, font_size, card_base);
         let (cx, cy, cw, ch) = s.card_rect;
         let first = s.size.is_none();
         s.size = Some(size);
@@ -895,15 +902,18 @@ wayland_client::delegate_noop!(Wl: ExtIdleNotifierV1);
 mod tests {
     use super::card_rect;
 
+    /// What lock.scn says (see scene.rs's test).
+    const BASE: (f64, f64) = (360.0, 232.0);
+
     #[test]
     fn the_card_is_centred_and_fits() {
-        let (x, y, w, h) = card_rect((1280, 720), 11.0);
+        let (x, y, w, h) = card_rect((1280, 720), 11.0, BASE);
         assert_eq!((w, h), (360, 232));
         assert_eq!(x, (1280 - 360) / 2);
         assert!(y > 720 / 3 && y as u32 + h < 720);
         // A bigger font, a bigger card; a tiny monitor, a card that fits.
-        assert_eq!(card_rect((1920, 1080), 22.0).2, 720);
-        let (x, y, w, h) = card_rect((300, 200), 22.0);
+        assert_eq!(card_rect((1920, 1080), 22.0, BASE).2, 720);
+        let (x, y, w, h) = card_rect((300, 200), 22.0, BASE);
         assert!(x >= 0 && y >= 0 && w <= 300 && h <= 200);
     }
 }

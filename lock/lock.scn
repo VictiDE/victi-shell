@@ -19,7 +19,9 @@
 //
 //   ow.K oh.K      monitor K's size (0: no monitor K), K = 0..3
 //   cx.K cy.K      where the card's top left corner is on monitor K
-//   cw ch          the card's size
+//   cw ch          the card's size (victi-lock works it out from card_w and
+//                  card_h below, which it reads from this scene, and the
+//                  font size)
 //   phase          entry | checking | failed | waiting | unlocked
 //   dots           how many characters the field holds
 //   caps           Caps Lock is on
@@ -47,8 +49,15 @@ scene Lock {
         fact cx.$k = 0
         fact cy.$k = 0
     }
-    fact cw = 360
-    fact ch = 220
+    // The card's size at the default font size. victi-lock reads these two
+    // (`Scene::let_value`) to size and place the card's surface, so they are
+    // written here and nowhere else; what is drawn follows `cw` and `ch`,
+    // which it sets to the size it worked out (the font size, the monitor)
+    // before any monitor is shown.
+    let card_w = 360
+    let card_h = 232
+    fact cw = 0
+    fact ch = 0
     fact phase: entry | checking | failed | waiting | unlocked = entry
     fact dots = 0
     fact caps = false
