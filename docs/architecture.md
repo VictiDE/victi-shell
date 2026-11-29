@@ -19,6 +19,8 @@ victi-shell/
   notifications/       the notification server's popups and the notification centre
   launcher/            the application launcher
   lock/                the screen lock: the `victi-lock` binary (Rust) and its scene, lock.scn (see lock/README.md)
+  greeter/             the login screen: `victi-greeter` and `victi-greeter-session` (Rust), greeter.scn
+                       and its backdrop shader, greetd's configuration (see greeter/README.md)
   wm/                  scenes metator shows (it runs them itself, embedded)
     frame/  menu/  switcher/  overview/  hint/
   lib/                 shared pieces
@@ -29,6 +31,7 @@ victi-shell/
     glass.scn          the shell's floating materials: strip (the bar), popup, note, panel
     controls.scn       plate, focus ring, button, icon button, switch, menu row, badge, separator
     icons.scn          status and control glyphs drawn with shapes
+    system-icons.scn   the login screen's glyphs: power, restart, suspend, desktop, keyboard, accessibility, person
   supervisor/          the `victi-shell` binary (Rust)
     src/main.rs        arguments, wiring, the settings watchers, the main loop
     src/shell.rs       the running shell: feeds, routes, the groups matched to the plan
@@ -190,6 +193,16 @@ The scene follows the shared rules: keyboard only (type, Enter, Backspace, Escap
 
 Its tests run against a headless `limen`, never against a live session, because a lock that dies leaves the session locked on purpose: `lock/tests/e2e.rs` locks a session, types through limen's debug socket and checks the screen; limen's own `tests/lock` checks the compositor's side frame by frame.
 
+## The login screen
+
+The login screen is a greeter for greetd (`greeter/`, see `greeter/README.md`), the later step the design names after a session file for an existing display manager. greetd (root) does all of PAM and starts sessions; its greeter, `victi-greeter-session`, runs as the `greeter` user in a logind session of class `greeter`: it starts limen on DRM with nothing else (no metator, no shell, `limen.toml` from `/etc/victi` or the keyboard layouts of systemd-localed), then `victi-greeter` as limen's only client, and ends limen when the greeter is done.
+
+victi-greeter is built like the lock: a Rust program that owns the keyboard (xkbcommon) and every answer typed, and draws `greeter/greeter.scn` with `pleamar::embed`. limen has no single-client mode, so the greeter makes, on every monitor, a full-screen layer surface on the overlay layer (anchored to every edge, exclusive zone -1, keyboard `exclusive`: limen gives such a surface the keyboard with or without a window manager), with two subsurfaces: the card (glass over the backdrop, as the lock's) and above it the chrome, as big as the monitor (clock, the bar, its menus, which so open over the card when they meet it). The scene's plane holds monitor k's backdrop at (k·32768, 0), its chrome at +8192 and its card at +16384; only the monitor with the form (the first, or the pointer's) draws card and chrome. The backdrop is a scene shader (`greeter/backdrop.wgsl`): a quiet gradient with soft lights of the accent, still (it does not read the time), black or white in high contrast.
+
+The conversation with greetd (greetd-ipc(7), length-prefixed JSON on `$GREETD_SOCK`) runs on a thread of its own; every message PAM sends is handled (secret and open questions, info and error messages acknowledged at once), a failed conversation is cancelled before the next, and a wrong answer backs off as the lock's does. The answer is written to greetd's socket straight from the locked buffer, in small wiped pieces; the scene only ever gets a count of dots for it. When greetd accepts `start_session` (the entry's `Exec`, quoted for greetd's `sh -c`, with `XDG_SESSION_TYPE`, `XDG_CURRENT_DESKTOP`, `XDG_SESSION_DESKTOP`, `DESKTOP_SESSION`), the greeter keeps its last frame and the wrapper stops limen first, so the login screen stays until the monitors are let go of.
+
+The theme comes from the system's `victi.toml` through the supervisor's `facts.rs` (compiled in), with the greeter's accessibility menu (high contrast, large text, reduced motion, light) over it, remembered in `/var/lib/victi-greeter`. Its tests run against a headless limen and a fake greetd that speaks with greetd's own codec (`greeter/tests/e2e.rs`), never against greetd or a display manager.
+
 ## The bar, notifications and launcher
 
 - **Bar.** A glass strip on the configured edge (`anchor:` follows the `bar_edge` fact, so top and bottom switch live), height as above, a hairline on the side that faces the windows. Each module is a part in `bar/modules/` drawn at an x the bar works out from every module's measured width, side and order (`side[]`, `rank[]`, `wid[]`, folds in bar.scn); a module whose data source is missing has `has[m]` false and takes no room. The title gets the room left beside the centre and ends in an ellipsis. Popups (calendar, tray menu, tooltip) open below a top bar and above a bottom one. Keyboard: `victi-shell msg bar focus` gives the bar the keyboard (`keyboard: exclusive while kb`) on **one monitor only**: the supervisor sends `kb_enter` to the bar process of the output that has the focus in metator, and, if that output has no bar (a `[bar] outputs` list that leaves it out) or metator names none, to the first bar by name (`plan::keyboard_bar`), never to all of them; each bar process has its own `kb`, so no other monitor's bar asks the compositor for the keyboard or draws a ring; every pressable thing is a stop, ordered by its x; Left/Right/Tab move a ring, Enter/Space press, Down opens a tray item's menu, Up/Down page the calendar, Escape closes what is open and then gives the keyboard back. How to add a module: docs/bar-modules.md.
@@ -204,6 +217,7 @@ Its tests run against a headless `limen`, never against a live session, because 
 - `tests/e2e/run.py OUTDIR [--gallery]`: limen headless, metator and victi-shell on a private runtime directory, a private `dbus-daemon`, and a private pipewire + wireplumber (every hardware monitor off) + pipewire-pulse with a null sink; driven through limen's debug socket. It checks: only the bar has a surface at rest; a click on a workspace cell switches the workspace in metator, and back; the mode switches; the clock opens and closes the calendar; the volume shows the sink's 62 % and a click mutes and unmutes it (pactl); a tray item of the test's own is activated by a click and its dbusmenu row reaches it; a notification's action button reaches `notify-send`; do not disturb keeps a popup back and the bell counts it; the launcher opens with the keyboard, filters as typed, and Enter starts a desktop entry's window; the bar takes and gives back the keyboard; a killed bar comes back with the state. `--gallery` adds pictures of the bar with the calendar and popups, the launcher and the centre in dark, light, high contrast and 16 pt. It fails if any process of the session is left. Software Vulkan by default, `VICTI_E2E_GPU=hardware` for the card.
 - The window manager's scenes are drawn by metator under headless limen in metator's end-to-end test (`tests/e2e/frames.rs`).
 - Lock scenarios: the compositor's side in `limen/tests/lock`, the program's in `lock/tests/e2e.rs` (including keys typed the moment the lock is confirmed).
+- `cd greeter && cargo test`: greetd's protocol against greetd's own crate and recorded bytes, the greeter's state machine through every shape of PAM conversation, session entries, accounts, the remembered state, the wrapper. `VICTI_LIMEN=… cargo test --test e2e`: the login screen under headless limen and a fake greetd (a wrong and a right password, a conversation of several messages, another user, the session menu with an X session, the accessibility menu, power against a fake logind, two monitors, the whole wrapper), with pictures in each scheme.
 
 ## Where the scene language and the parts fall short
 
