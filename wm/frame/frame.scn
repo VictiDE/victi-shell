@@ -234,14 +234,14 @@ scene Frame {
     zone box edge_b { from: 0, h - band_b; size: w, band_b; cursor: ns_resize; active: shown; label: "Resize bottom" }
 
     // Each corner is an L: the corner's stretch of both edges.
-    zone box tl_h { from: 0, 0; size: c, band_t; cursor: nwse_resize; active: shown }
-    zone box tl_v { from: 0, 0; size: side_l, c; cursor: nwse_resize; active: shown }
-    zone box tr_h { from: w - c, 0; size: c, band_t; cursor: nesw_resize; active: shown }
-    zone box tr_v { from: w - side_r, 0; size: side_r, c; cursor: nesw_resize; active: shown }
-    zone box bl_h { from: 0, h - band_b; size: c, band_b; cursor: nesw_resize; active: shown }
-    zone box bl_v { from: 0, h - c; size: side_l, c; cursor: nesw_resize; active: shown }
-    zone box br_h { from: w - c, h - band_b; size: c, band_b; cursor: nwse_resize; active: shown }
-    zone box br_v { from: w - side_r, h - c; size: side_r, c; cursor: nwse_resize; active: shown }
+    zone box tl_h { from: 0, 0; size: c, band_t; cursor: nwse_resize; active: shown; label: "Resize top left" }
+    zone box tl_v { from: 0, 0; size: side_l, c; cursor: nwse_resize; active: shown; label: "Resize top left" }
+    zone box tr_h { from: w - c, 0; size: c, band_t; cursor: nesw_resize; active: shown; label: "Resize top right" }
+    zone box tr_v { from: w - side_r, 0; size: side_r, c; cursor: nesw_resize; active: shown; label: "Resize top right" }
+    zone box bl_h { from: 0, h - band_b; size: c, band_b; cursor: nesw_resize; active: shown; label: "Resize bottom left" }
+    zone box bl_v { from: 0, h - c; size: side_l, c; cursor: nesw_resize; active: shown; label: "Resize bottom left" }
+    zone box br_h { from: w - c, h - band_b; size: c, band_b; cursor: nwse_resize; active: shown; label: "Resize bottom right" }
+    zone box br_v { from: w - side_r, h - c; size: side_r, c; cursor: nwse_resize; active: shown; label: "Resize bottom right" }
 
     on press edge_l { emit wm_resize(4) }
     on press edge_r { emit wm_resize(8) }
