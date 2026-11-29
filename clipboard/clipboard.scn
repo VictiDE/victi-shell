@@ -1,0 +1,216 @@
+// The clipboard history: what was copied lately, newest first, text and
+// pictures, to put back on the clipboard.
+//
+// `victi-shell msg clipboard` opens it on the focused output (bind it to a
+// key); it takes the keyboard while open. Typing filters (Backspace takes a
+// letter back), Up and Down choose, Enter puts the chosen one on the
+// clipboard (then paste it as usual) and closes, Delete removes it,
+// Shift+Delete clears everything, Escape closes. The pointer works too: a
+// row under it is chosen, a press takes it, its cross removes it.
+//
+// The history is the supervisor's (supervisor/src/clipboard.rs): kept in
+// memory only, bounded, never what a password manager marks as secret,
+// cleared when the session locks. It tells this scene the list as JSON
+// (`clip.list`) and follows `clip.req` ("SEQ pick ID", "SEQ remove ID",
+// "SEQ clear").
+
+language 0.9
+import "../lib/tokens.scn"
+import "../lib/materials.scn"
+import "../lib/glass.scn"
+import "../lib/controls.scn"
+import "../lib/icons.scn"
+import "../lib/glyphs.scn"
+import "../lib/overlay.scn"
+
+scene Clipboard {
+    surface {
+        size: 800, 700
+        anchor: top
+        margin: 96, 0, 0, 0
+        level: overlay
+        keyboard: exclusive while shown
+        screens: clip.where
+        open: shown or seen_t > 0.01
+    }
+
+    include "../lib/theme.scn"
+
+    text out.focused = ""
+    text clip.where = ""
+
+    // ── from the supervisor ──────────────────────────────────────
+    fact clip.count = 0
+    text clip.list = "[]"
+
+    // ── orders ───────────────────────────────────────────────────
+    event toggle ->
+    event open ->
+    event close ->
+
+    // ── the logic's ──────────────────────────────────────────────
+    fact shown = false
+    text query = ""
+    fact searching = false
+    fact matched = 0
+    fact sel = 0
+    model clips max 40 { id: number; picture: bool; line: text; detail: text; when: text; thumb: image 240, 120 }
+    text clip.req = ""
+    event choose ->             // (row)
+    event remove ->             // (row)
+    event clear_all ->
+
+    // ── measures ─────────────────────────────────────────────────
+    let surf_w = 800
+    let surf_h = 700
+    let m = space_6
+    let pw = round(min(600 * max(ui, 1), surf_w - 2 * m))
+    let px = (surf_w - pw) / 2
+    let field_h = round(56 * ui)
+    let row_h = round(60 * ui)
+    let foot_h = round(44 * ui)
+    let pad = space_2
+    let rows_fit = floor((surf_h - 2 * m - field_h - foot_h - 2 * pad) / (row_h + space_half))
+    let rows = min(clips.count, rows_fit)
+    let empty = clips.count == 0
+    let list_h = if(empty, round(132 * ui), rows * (row_h + space_half) - space_half)
+    let ph = field_h + pad + list_h + pad + foot_h
+    let tw = round(96 * ui)
+    let th = round(48 * ui)
+
+    // ── opening ──────────────────────────────────────────────────
+    prop seen_t = 0 ~motion_fast
+    follow seen_t = if(shown, 1, 0)
+    let seen = if(still, if(shown, 1, 0), seen_t)
+    prop ph_s = 240 ~motion_base
+    follow ph_s = ph
+    let ph_now = if(still, ph, ph_s)
+
+    group {
+        opacity: seen
+        pivot: surf_w / 2, m
+        scale: 0.98 + 0.02 * seen
+        move: 0, (1 - seen) * -8
+
+        group {
+            move: px, m
+            PanelGlass(pw, ph_now, radius_xl)
+        }
+
+        // ── the filter ───────────────────────────────────────────
+        group {
+            move: px + space_5, m + (field_h - icon_md * ui) / 2
+            IconClipboard(icon_md * ui, fg_2)
+        }
+        let qx = px + space_5 + icon_md * ui + space_3
+        text query { at: qx, m + field_h / 2; anchor: left center; size: size_title; color: fg; family: font; measure: q_text
+                     show: searching }
+        text "Type to filter the clipboard" { at: qx, m + field_h / 2; anchor: left center; size: size_title; color: fg_3; family: font
+                                              show: not searching }
+        // The caret, where typing goes.
+        box { from: qx + if(searching, q_text.width + 1, 0), m + field_h / 2 - round(10 * ui); size: 1.5, round(20 * ui)
+              color: if(contrast_on, fg, accent); opacity: if(shown, 1, 0) }
+        measure q_text
+        text "{matched} of {clip.count}" { at: px + pw - space_5, m + field_h / 2; anchor: right center; size: size_caption; color: fg_3
+                                            family: font; show: searching }
+        text "{clip.count} kept" { at: px + pw - space_5, m + field_h / 2; anchor: right center; size: size_caption; color: fg_3
+                                   family: font; show: not searching and not empty }
+        zone box filter { from: px, m; size: pw, field_h; role: region; label: "Filter the clipboard history: {query}" }
+        box { from: px, m + field_h; size: pw, border_w; color: edge; opacity: edge_alpha }
+
+        // ── the entries ──────────────────────────────────────────
+        column list {
+            at: px + pad, m + field_h + pad
+            gap: space_half
+            for c in clips {
+                group {
+                    size: pw - 2 * pad, row_h
+                    show: c.index < rows_fit
+                    let on = sel == c.index
+                    prop lit = 0 ~motion_fast
+                    follow lit = if(on, 1, 0)
+                    let l = if(still, if(on, 1, 0), lit)
+                    Plate(pw - 2 * pad, row_h, row_hit.hover * (1 - l), row_hit.pressed, l)
+                    box { from: 3, row_h * 0.28; size: 3, row_h * 0.44; corner: 1; color: if(contrast_on, on_accent, accent); opacity: l }
+                    // What it is: a picture's preview, or a plate with lines for text.
+                    group {
+                        move: space_4, (row_h - th) / 2
+                        box { from: 0, 0; size: tw, th; corner: radius_md; color: fg; opacity: if(contrast_on, 0%, 7%) }
+                        box { from: 0, 0; size: tw, th; corner: radius_md; stroke: 1; color: fg; opacity: if(contrast_on, 100%, 0%) }
+                        group { show: not c.picture; move: (tw - round(20 * ui)) / 2, (th - round(20 * ui)) / 2
+                                IconText(round(20 * ui), fg_3) }
+                        group {
+                            show: c.picture
+                            clip box { from: 0, 0; size: tw, th; corner: radius_md }
+                            image c.thumb { at: 0, 0; size: tw, th; fit: contain }
+                        }
+                    }
+                    let cx = space_4 + tw + space_3
+                    let cwid = pw - 2 * pad - cx - space_4 - round(40 * ui)
+                    column {
+                        at: cx, row_h / 2
+                        anchor: left middle
+                        gap: 2
+                        text c.line { size: size_small; weight: weight_medium; color: if(contrast_on and on, on_accent, fg); family: font
+                                      width: cwid; lines: 1 }
+                        text "{c.detail} · {c.when}" { size: size_caption; color: if(contrast_on and on, on_accent, fg_3); family: font
+                                                       width: cwid; lines: 1 }
+                    }
+                    zone box row_hit { from: 0, 0; size: pw - 2 * pad, row_h; corner: radius_md; cursor: pointer; role: item
+                                       label: c.line; selected: on }
+                    on enter row_hit { sel = c.index }
+                    on press row_hit { emit choose(c.index) }
+                    // Its cross, to remove it (on hover, or chosen).
+                    group {
+                        move: pw - 2 * pad - space_2 - round(28 * ui), (row_h - round(28 * ui)) / 2
+                        opacity: max(row_hit.hover, l)
+                        Plate(round(28 * ui), round(28 * ui), del_hit.hover, del_hit.pressed)
+                        group { move: round(6 * ui), round(6 * ui); IconClose(round(16 * ui), if(contrast_on and on, on_accent, fg_2)) }
+                        zone box del_hit { from: 0, 0; size: round(28 * ui), round(28 * ui); corner: radius_md; cursor: pointer
+                                           role: button; label: "Remove {c.line}" }
+                        on press del_hit { emit remove(c.index) }
+                    }
+                }
+            }
+        }
+        // Nothing kept, or nothing that matches.
+        group {
+            show: empty
+            move: px, m + field_h + pad
+            group { move: (pw - round(32 * ui)) / 2, round(22 * ui); IconClipboard(round(32 * ui), fg_3) }
+            text if(searching, "Nothing kept matches", "Nothing copied yet") {
+                at: pw / 2, round(76 * ui); anchor: center; size: size_body; weight: weight_medium; color: fg_2; family: font }
+            text "Text and pictures you copy are kept here until the session locks. Passwords never are." {
+                at: pw / 2, round(102 * ui); anchor: center; size: size_small; color: fg_3; family: font; width: pw - 2 * space_6
+                align: center; lines: 2 }
+        }
+
+        // ── the foot ─────────────────────────────────────────────
+        box { from: px, m + ph_now - foot_h; size: pw, border_w; color: edge; opacity: edge_alpha }
+        row {
+            at: px + space_5, m + ph_now - foot_h / 2
+            anchor: left middle
+            gap: space_4
+            align: center
+            KeyHint("↑↓", "choose")
+            KeyHint("↵", "copy")
+            KeyHint("del", "remove")
+            KeyHint("esc", "close")
+        }
+        group {
+            show: clip.count > 0
+            move: px + pw - space_3 - clear_btn.width, m + ph_now - foot_h / 2 - clear_btn.height / 2
+            row clear_btn { at: 0, 0; Button("Clear all", clear_all) }
+        }
+    }
+
+    // ── keys (typing is the logic's) ─────────────────────────────
+    on key Down while shown { sel = min(sel + 1, max(rows - 1, 0)) }
+    on key Up while shown { sel = max(sel - 1, 0) }
+    on key Tab while shown { sel = if(sel + 1 >= rows, 0, sel + 1) }
+    on key Shift+Tab while shown { sel = if(sel <= 0, max(rows - 1, 0), sel - 1) }
+    on key Return while shown and rows > 0 { emit choose(sel) }
+    on key Delete while shown and rows > 0 { emit remove(sel) }
+    on key Shift+Delete while shown { emit clear_all }
+    on key Escape while shown { shown = false }
+}
