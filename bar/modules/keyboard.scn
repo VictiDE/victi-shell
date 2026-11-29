@@ -1,0 +1,38 @@
+// The keyboard layout: the active one's short label (EN, RU), always on the
+// right before the bell while the keymap has more than one layout; a press
+// (or Enter on its stop) switches to the next one. Its tooltip is the
+// layout's whole name.
+//
+// Data: metator's `keyboard`, through the supervisor (`kbd.many`: more than
+// one layout; `kbd.label`: EN; `kbd.name`: English (US)); the press goes
+// back as a request ("wm switch-layout next"), which metator carries out for
+// every client. No room with one layout, or without metator.
+
+part Keyboard {
+    fact kbd.many = false
+    text kbd.label = ""
+    text kbd.name = ""
+    event kbd_press ->
+
+    row m_keyboard {
+        at: mx[10], cy
+        anchor: left middle
+        show: vis[10]
+        align: center
+        space bar_item_pad
+        text kbd.label { size: size_small; weight: weight_strong; color: fg; family: font }
+        space bar_item_pad
+    }
+
+    group {
+        move: mx[10], item_y
+        show: vis[10]
+        Plate(m_keyboard.width, item_h, kbd_hit.hover, kbd_hit.pressed)
+        FocusRing(m_keyboard.width, item_h, radius_md, if(ring_at == 24, 1, 0))
+        zone box kbd_hit { from: 0, 0; size: m_keyboard.width, item_h; corner: radius_md; cursor: pointer; role: button
+                           label: "Keyboard layout: {kbd.name}" }
+    }
+    on press kbd_hit { emit kbd_press }
+    on hover kbd_hit for 500ms { tip_text = kbd.name; tip_x = mx[10] + m_keyboard.width / 2; tip_open = true }
+    on leave kbd_hit { tip_open = false }
+}

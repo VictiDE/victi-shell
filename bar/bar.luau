@@ -4,7 +4,7 @@
 --
 -- What the bar asks of the rest of the shell goes into the live text
 -- `shell.req` as one line, "SEQ TARGET WORDS…": the supervisor follows that
--- text and carries it out (see supervisor/src/requests.rs). SEQ makes two
+-- text and carries it out (see `Shell::bar_request` in supervisor/src/shell.rs). SEQ makes two
 -- equal requests in a row two changes.
 
 local seq = 0
@@ -32,6 +32,11 @@ on("session_press", function()
     request("session", "menu")
 end)
 
+-- The keyboard layout: the next one, for every client (metator switches it).
+on("kbd_press", function()
+    request("wm", "switch-layout", "next")
+end)
+
 -- Enter (or Space) on a stop. The clock's (11) and the network's (20) are
 -- the scene's own rules.
 on("activate", function(stop)
@@ -50,5 +55,7 @@ on("activate", function(stop)
         request("notifications", "centre")
     elseif stop == 23 then
         request("session", "menu")
+    elseif stop == 24 then
+        request("wm", "switch-layout", "next")
     end
 end)
