@@ -121,6 +121,8 @@ pub enum Wallpaper {
     },
     Span(bool),
     Show,
+    /// Back to what `[wallpaper]` of shell.toml says.
+    Reset,
 }
 
 /// A parsed order.
@@ -186,6 +188,7 @@ pub fn parse(words: &[&str]) -> Result<Order, String> {
         ["wallpaper", "default", rest @ ..] if rest.len() <= 1 => Ok(Order::Wallpaper(Wallpaper::Default {
             output: rest.first().map(|s| (*s).to_owned()),
         })),
+        ["wallpaper", "reset"] => Ok(Order::Wallpaper(Wallpaper::Reset)),
         ["wallpaper", "span", v @ ("on" | "off")] => Ok(Order::Wallpaper(Wallpaper::Span(*v == "on"))),
         ["osd", "volume", "up"] => say(Target::Osd, "emit vol_up"),
         ["osd", "volume", "down"] => say(Target::Osd, "emit vol_down"),
@@ -449,6 +452,8 @@ mod tests {
             parse(&["wallpaper", "span", "on"]),
             Ok(Order::Wallpaper(Wallpaper::Span(true)))
         );
+        assert_eq!(parse(&["wallpaper", "reset"]), Ok(Order::Wallpaper(Wallpaper::Reset)));
+        assert!(parse(&["wallpaper", "reset", "DP-1"]).is_err());
         assert_eq!(parse(&["osd", "volume", "up"]), say(Target::Osd, "emit vol_up"));
         assert_eq!(
             parse(&["osd", "layout", "English", "(US)"]),
