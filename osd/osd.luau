@@ -91,7 +91,15 @@ local function volume_by(d)
     if not ok then
         log("volume:", e)
     end
-    show_volume(target, audio.muted and d <= 0)
+    local muted = audio.muted and d <= 0
+    show_volume(target, muted)
+    -- What was asked for is what the next key starts from, before the
+    -- service has reported it (a key pressed right after mute unmutes; two
+    -- quick presses make two steps); its report then is not a change.
+    if ok then
+        audio.volume = target
+        audio.muted = muted
+    end
 end
 
 on("vol_up", function()
@@ -104,8 +112,11 @@ on("vol_mute", function()
     if audio == nil then
         return
     end
-    pcall(sys.call, "audio.mute")
+    local ok = pcall(sys.call, "audio.mute")
     show_volume(audio.volume, not audio.muted)
+    if ok then
+        audio.muted = not audio.muted
+    end
 end)
 on("mic_mute", function()
     if audio == nil or audio.input == nil then
