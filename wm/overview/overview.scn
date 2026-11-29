@@ -1,0 +1,187 @@
+// The overview: metator moves and scales the live windows of the shown
+// workspace into a grid (the compositor animates them there and back) and
+// shows this scene twice around them, on two shell surfaces as big as the
+// output:
+//
+//   ov.layer backdrop   below every window: the desktop frosted and darkened
+//   ov.layer overlay    above them: labels, the selection, the workspace strip
+//
+// metator lays everything out (src/chrome/overview.rs) and takes the pointer
+// and the keys on the overlay itself (arrows, Return, Escape, 1 to 9, a click
+// on a window or a workspace); this scene draws what the facts say, in the
+// output's coordinates:
+//
+//   ov.w, ov.h                             the output's size
+//   ov.count, ov.sel, ov.hover             windows, the selected and hovered one
+//   ov.N.x/y/w/h                           window N's box on screen (frame included)
+//   ov.N.lx/ly/lw, ov.N.title, ov.N.app    its label
+//   ws.count, ws.active                    the workspaces of the output
+//   ws.K.x/y/w/h, ws.K.windows             each one's place in the strip
+//
+// With reduced motion nothing slides or fades: the windows go straight to
+// the grid (metator turns their motion off for it) and this appears at once.
+
+language 0.9
+import "../../lib/tokens.scn"
+import "../../lib/materials.scn"
+
+scene Overview {
+    surface { size: 1280, 720 }
+
+    include "../../lib/theme.scn"
+
+    fact ov.layer: backdrop | overlay = overlay
+    fact ov.count = 0
+    fact ov.sel = 0
+    fact ov.hover = -1
+    fact ov.open = true
+    fact ov.w = 1280
+    fact ov.h = 720
+    repeat i in 0..24 {
+        fact ov.$i.x = 0
+        fact ov.$i.y = 0
+        fact ov.$i.w = 0
+        fact ov.$i.h = 0
+        fact ov.$i.lx = 0
+        fact ov.$i.ly = 0
+        fact ov.$i.lw = 0
+        text ov.$i.title = ""
+        text ov.$i.app = ""
+    }
+    fact ws.count = 1
+    fact ws.active = 0
+    repeat k in 0..10 {
+        fact ws.$k.x = 0
+        fact ws.$k.y = 0
+        fact ws.$k.w = 0
+        fact ws.$k.h = 0
+        fact ws.$k.windows = 0
+    }
+
+    let back = ov.layer == backdrop
+    // The overlay is drawn over the veil, which is dark in either scheme.
+    let on_veil = #ffffff
+
+    // In, quickly; at once with reduced motion.
+    prop shown = 0 ~motion_base
+    follow shown = if(ov.open, 1, 0)
+    let shown_now = if(still, if(ov.open, 1, 0), shown)
+
+    // ── the backdrop ────────────────────────────────────────────
+    group {
+        show: back
+        opacity: shown_now
+        VeilGlass(ov.w, ov.h)
+    }
+
+    // ── the overlay ─────────────────────────────────────────────
+    // The labels come in a moment after the windows have started to move.
+    prop labels = 0 ~motion_base
+    follow labels = if(ov.open, 1, 0)
+    let labels_now = if(still, if(ov.open, 1, 0), labels)
+
+    // The selection ring glides from window to window.
+    prop rx = 0 ~motion_fast
+    prop ry = 0 ~motion_fast
+    prop rw = 0 ~motion_fast
+    prop rh = 0 ~motion_fast
+    follow rx = ov[ov.sel].x
+    follow ry = ov[ov.sel].y
+    follow rw = ov[ov.sel].w
+    follow rh = ov[ov.sel].h
+    let ring_x = if(still, ov[ov.sel].x, rx)
+    let ring_y = if(still, ov[ov.sel].y, ry)
+    let ring_w = if(still, ov[ov.sel].w, rw)
+    let ring_h = if(still, ov[ov.sel].h, rh)
+    let gap = 4
+
+    group {
+        show: not back
+        opacity: labels_now
+
+        // The selected window: an accent ring just outside its frame.
+        box {
+            from: ring_x - gap, ring_y - gap
+            size: ring_w + 2 * gap, ring_h + 2 * gap
+            corner: radius_lg + gap
+            stroke: focus_ring_width + 1
+            color: accent
+            opacity: if(ov.count > 0, 100%, 0)
+        }
+
+        repeat i in 0..24 {
+            let on = i < ov.count
+            let hot = ov.hover == i
+            let sel = ov.sel == i
+            // Hovered, not selected: a faint ring.
+            box {
+                from: ov[i].x - gap, ov[i].y - gap
+                size: ov[i].w + 2 * gap, ov[i].h + 2 * gap
+                corner: radius_lg + gap
+                stroke: focus_ring_width
+                color: on_veil
+                opacity: if(on and hot and not sel, 45%, 0)
+            }
+            // The label under the window: light text with a soft shadow, on
+            // the frosted, darkened desktop.
+            text ov.$i.title {
+                at: ov[i].lx + ov[i].lw / 2, ov[i].ly + size_small
+                anchor: center
+                width: ov[i].lw - 2 * space_2
+                lines: 1
+                align: center
+                size: size_small
+                weight: if(sel, weight_strong, weight_medium)
+                color: on_veil
+                shadow: 0, 1, 3, 70%
+                family: font
+                opacity: if(on, if(sel, 100%, 80%), 0)
+            }
+            zone box win.$i {
+                from: ov[i].x, ov[i].y
+                size: ov[i].w, ov[i].h
+                active: on
+                role: item
+                label: ov.$i.title
+                selected: sel
+            }
+        }
+
+        // The workspace strip: one pill per workspace, the shown one lit, a
+        // dot per window (up to five).
+        repeat k in 0..10 {
+            let on = k < ws.count
+            let act = ws.active == k
+            group {
+                show: on
+                box { from: ws[k].x, ws[k].y; size: ws[k].w, ws[k].h; corner: radius_md; color: if(act, accent, on_veil); opacity: if(act, 85%, 12%) }
+                box { from: ws[k].x, ws[k].y; size: ws[k].w, ws[k].h; corner: radius_md; stroke: 1 + high_contrast; color: if(act, accent, on_veil); opacity: if(act, 100%, mix(28%, 100%, high_contrast)) }
+                text "{k + 1}" {
+                    at: ws[k].x + ws[k].w / 2, ws[k].y + ws[k].h / 2 - 3
+                    anchor: center
+                    size: size_small
+                    weight: weight_strong
+                    color: on_veil
+                    family: font
+                }
+                repeat d in 0..5 {
+                    let n = min(ws[k].windows, 5)
+                    ellipse {
+                        at: ws[k].x + ws[k].w / 2 + (d - (n - 1) / 2) * 6, ws[k].y + ws[k].h - 6
+                        radius: 1.5
+                        color: on_veil
+                        opacity: if(d < n, 80%, 0)
+                    }
+                }
+                zone box desk.$k {
+                    from: ws[k].x, ws[k].y
+                    size: ws[k].w, ws[k].h
+                    active: on
+                    role: tab
+                    label: "Workspace {k + 1}"
+                    selected: act
+                }
+            }
+        }
+    }
+}

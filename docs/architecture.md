@@ -13,12 +13,13 @@ victi-shell/
   notifications/       popups and the notification centre
   osd/                 volume, brightness, layout indicators
   lock/                the screen lock: the `victi-lock` binary (Rust) and its scene, lock.scn (see lock/README.md)
-  wm/                  scenes metator shows
-    frame/  overview/  switcher/
+  wm/                  scenes metator shows (it runs them itself, embedded)
+    frame/  menu/  switcher/  overview/  hint/
   lib/                 shared pieces
     tokens.scn         radii, spacing, type sizes, motion parameters
     theme.scn          a part every scene includes: the theme facts and the colours made from them
-    materials.scn      named materials: bar glass, card glass, frame glass
+    materials.scn      named materials: bar glass, card glass, frame glass,
+                       float glass (menus, the switcher), veil glass (the overview)
     controls/          button, switch, slider, list row, text field
   logic/               shared Luau modules
   supervisor/          the `victi-shell` binary (Rust)
@@ -66,6 +67,20 @@ Each scaena process is started with `--answer-as victi-<group>`, which names its
 
 Facts hold numbers, bools and enums only, never text or colours, which is why the accent travels as three channels and the font as a live text. A scene that is not up yet refuses the connection, so the supervisor retries every 250 ms until it is.
 
+## The window manager's scenes
+
+`metator` links scaena as a library and shows these scenes on its own surfaces (metator's `docs/architecture.md`, "Drawing"). They follow one division of work: metator decides every length and every state and sets them as facts; the scene draws them and, for the frame, catches the pointer.
+
+| Scene | On | What it draws | What it says back |
+|---|---|---|---|
+| `wm/frame/frame.scn` | each framed window's decoration, below it | the glass frame round the window: a title bar with the title and minimize, maximize and close buttons (`full`), a thin focus border (`border`, tiled windows), or nothing (`none`, maximized and fullscreen) | `wm_close`, `wm_maximize` (the button, or a second press on the title bar within 400 ms), `wm_minimize`, `wm_move` (a press on the title bar), `wm_resize(edges)` (a press on an edge or corner), `wm_menu` (a right click on the title bar) |
+| `wm/menu/menu.scn` | a shell surface the size of the menu | the window menu: rows, the selected one ringed in the accent, Close in red after a line | nothing: metator hit-tests it and reads its keys |
+| `wm/switcher/switcher.scn` | a shell surface the size of the card | the windows of the workspace, two lines each (title, app id), the selection gliding between rows | nothing |
+| `wm/overview/overview.scn` | two output-sized shell surfaces: `ov.layer backdrop` below every window, `overlay` above them | the frosted, darkened desktop; labels under the scaled live windows, the selection ring, the workspace strip | nothing |
+| `wm/hint/hint.scn` | an output-sized shell surface below a dragged tiled window | a glass bar where the window will land, sprung there | nothing |
+
+The frame's zones are metator's hit zones (`src/chrome/geometry.rs`, `hit`) written out: the edges reach 8 px past the visible frame (`frame.reach`), corners are an L of both edges, the top 3 px of the title bar resize, buttons win over the title bar. Its look: the glass of the whole outer box (a translucent window has glass behind it too) with a soft shadow inside the reach, rounded 12 px outside and concentric with the window's clip (10 px), an accent outline on the focused window and a faint one on the others, the title centred between the buttons, quieter on an unfocused window; buttons show a background on hover and act on release over them, close turning red. High contrast makes the glass opaque, the outline and the text full strength; reduced motion turns every spring into a cut; the title bar grows with the font size (metator computes its height).
+
 ## Rules every scene follows
 
 - Every action is reachable from the keyboard, and the focused element is visible.
@@ -89,7 +104,7 @@ Its tests run against a headless `limen`, never against a live session, because 
 
 ## First milestone
 
-Done: `lib/tokens.scn`, `lib/theme.scn`, two materials, a bar with a clock, one frame scene (`wm/frame/frame.scn`, not wired to metator yet), `tests/check.sh`, and the supervisor starting the bar and pushing the theme. The bar has been drawn under `limen` headless by `victi-session`'s scenario (`tests/scenarios`), which checks its strip, the reserved 40 px and the clock's place in the picture; the frame scene has not been drawn yet.
+Done: `lib/tokens.scn`, `lib/theme.scn`, the materials, a bar with a clock, the window manager's scenes (frame, window menu, switcher, overview, drop hint), `tests/check.sh`, and the supervisor starting the bar and pushing the theme. The bar has been drawn under `limen` headless by `victi-session`'s scenario (`tests/scenarios`), which checks its strip, the reserved 40 px and the clock's place in the picture. The window manager's scenes are drawn by metator under headless `limen` in metator's end-to-end test (`tests/e2e/frames.rs`), on software Vulkan and on a GPU: frames tiled and stacked, a resize in step, a drag, a double click, the menu, Alt+Tab, the overview.
 
 Where the scene language fell short, and how this repository works around it:
 
