@@ -15,7 +15,13 @@
 
 use std::{
     io::{BufRead, BufReader, Write},
-    os::unix::net::UnixStream,
+    os::{
+        fd::{AsRawFd, RawFd},
+        unix::{
+            net::{UnixListener, UnixStream},
+            process::CommandExt,
+        },
+    },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex},
@@ -116,13 +122,70 @@ struct Session {
     socket: PathBuf,
     debug: PathBuf,
     name: String,
+    /// The launcher's end of limen's launcher channel, for sessions that
+    /// have one ([`Session::start_with_channel`]).
+    channel: Option<UnixStream>,
     // Clients before the compositor.
     _window: Proc,
     _limen: Proc,
 }
 
+/// Lets a child keep `fd` across exec (in `pre_exec`).
+fn inherit(command: &mut Command, fd: RawFd) {
+    // SAFETY: only fcntl, which is async-signal-safe, between fork and exec.
+    unsafe {
+        command.pre_exec(move || {
+            let flags = libc::fcntl(fd, libc::F_GETFD);
+            if flags < 0 || libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
+/// One message of limen's launcher channel: the role byte with one
+/// descriptor (limen's `protocol::launcher::send_client`).
+fn send_client(channel: &UnixStream, role: u8, fd: RawFd) {
+    let byte = [role];
+    let mut iov = libc::iovec {
+        iov_base: byte.as_ptr() as *mut libc::c_void,
+        iov_len: 1,
+    };
+    let mut control = [0u64; 4];
+    // SAFETY: an all-zero msghdr is valid; the buffers outlive the call.
+    let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+    msg.msg_iov = &mut iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = control.as_mut_ptr().cast();
+    // SAFETY: pure computations and writes into our control buffer.
+    unsafe {
+        msg.msg_controllen = libc::CMSG_SPACE(4) as _;
+        let cmsg = libc::CMSG_FIRSTHDR(&msg);
+        (*cmsg).cmsg_level = libc::SOL_SOCKET;
+        (*cmsg).cmsg_type = libc::SCM_RIGHTS;
+        (*cmsg).cmsg_len = libc::CMSG_LEN(4) as _;
+        std::ptr::write_unaligned(libc::CMSG_DATA(cmsg).cast::<RawFd>(), fd);
+        assert_eq!(
+            libc::sendmsg(channel.as_raw_fd(), &msg, 0),
+            1,
+            "sending over the channel"
+        );
+    }
+}
+
 impl Session {
     fn start(name: &str) -> Option<Self> {
+        Self::start_opts(name, false)
+    }
+
+    /// A session whose limen has a launcher channel (`--launcher-fd`): only
+    /// lock programs handed in over it may lock ([`Session::lock_handed`]).
+    fn start_with_channel(name: &str) -> Option<Self> {
+        Self::start_opts(name, true)
+    }
+
+    fn start_opts(name: &str, with_channel: bool) -> Option<Self> {
         let Some((limen_bin, stub)) = programs() else {
             eprintln!("skipped: set VICTI_LIMEN and VICTI_STUB_CLIENT to limen's binaries");
             return None;
@@ -145,7 +208,16 @@ impl Session {
             .env("XDG_RUNTIME_DIR", &dir)
             .env_remove("WAYLAND_DISPLAY")
             .env_remove("DBUS_SESSION_BUS_ADDRESS");
+        let channel = with_channel.then(|| {
+            let (ours, limens) = UnixStream::pair().unwrap();
+            let fd = limens.as_raw_fd();
+            limen.arg("--launcher-fd").arg(fd.to_string());
+            inherit(&mut limen, fd);
+            (ours, limens)
+        });
         let limen = Proc::spawn(limen);
+        // limen has its end now.
+        let channel = channel.map(|(ours, _limens)| ours);
         let deadline = Instant::now() + TIMEOUT;
         while !limen.lines().iter().any(|l| l.starts_with("WAYLAND_DISPLAY=")) {
             assert!(Instant::now() < deadline, "limen did not start");
@@ -161,6 +233,7 @@ impl Session {
             socket,
             debug,
             name: name.to_owned(),
+            channel,
             _window: Proc::spawn(window),
             _limen: limen,
         };
@@ -236,6 +309,13 @@ impl Session {
     }
 
     fn lock(&self, extra_env: &[(&str, &str)], args: &[&str]) -> Proc {
+        Proc::spawn(self.lock_command(extra_env, args))
+    }
+
+    /// victi-lock with the session's display, and never the machine's
+    /// system bus (logind's LockedHint and signals): a bus that is not
+    /// there unless the test names one.
+    fn lock_command(&self, extra_env: &[(&str, &str)], args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_victi-lock"));
         command
             .arg("--scene")
@@ -245,11 +325,35 @@ impl Session {
             .args(args)
             .env("XDG_RUNTIME_DIR", &self.dir)
             .env("WAYLAND_DISPLAY", &self.socket)
-            .env_remove("VICTI_LOCK_TEST_PASSWORD");
+            .env(
+                "DBUS_SYSTEM_BUS_ADDRESS",
+                format!("unix:path={}/no-system-bus", self.dir.display()),
+            )
+            .env_remove("VICTI_LOCK_TEST_PASSWORD")
+            .env_remove("VICTI_SESSION_SOCKET")
+            .env_remove("WAYLAND_SOCKET")
+            .env_remove("XDG_SESSION_ID");
         for (k, v) in extra_env {
             command.env(k, v);
         }
-        Proc::spawn(command)
+        command
+    }
+
+    /// victi-lock as the session launcher starts it under the channel: a new
+    /// connection, its other end handed to limen as the lock program's
+    /// (role `l`), given as `WAYLAND_SOCKET`.
+    fn lock_handed(&self, extra_env: &[(&str, &str)], args: &[&str]) -> Proc {
+        let channel = self.channel.as_ref().expect("a session with a launcher channel");
+        let (limens, theirs) = UnixStream::pair().unwrap();
+        send_client(channel, b'l', limens.as_raw_fd());
+        drop(limens);
+        let fd = theirs.as_raw_fd();
+        let mut command = self.lock_command(extra_env, args);
+        command.env("WAYLAND_SOCKET", fd.to_string());
+        inherit(&mut command, fd);
+        let proc = Proc::spawn(command);
+        drop(theirs);
+        proc
     }
 }
 
@@ -602,6 +706,256 @@ fn a_running_daemon_is_asked_to_lock() {
     wait_line(&daemon, "unlocked");
 }
 
+/// A private bus standing in for the system bus, with `fake_logind.py` on it.
+struct FakeLogind {
+    _bus: Proc,
+    proc: Proc,
+    address: String,
+}
+
+impl FakeLogind {
+    fn start(session: &Session) -> Self {
+        let address = format!("unix:path={}/system-bus", session.dir.display());
+        let mut bus = Command::new("dbus-daemon");
+        bus.args(["--session", "--nofork", "--nopidfile", &format!("--address={address}")])
+            .env("XDG_RUNTIME_DIR", &session.dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let bus = Proc::start(bus);
+        wait_for("the private bus", || session.dir.join("system-bus").exists());
+        let mut logind = Command::new("python3");
+        logind
+            .args([
+                "-I",
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("tests/fake_logind.py")
+                    .to_str()
+                    .unwrap(),
+                &address,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let logind = Proc::start(logind);
+        wait_line(&logind, "ready");
+        Self {
+            _bus: bus,
+            proc: logind,
+            address,
+        }
+    }
+
+    fn order(&mut self, word: &str) {
+        let stdin = self.proc.child.stdin.as_mut().unwrap();
+        writeln!(stdin, "{word}").unwrap();
+        stdin.flush().unwrap();
+    }
+}
+
+/// logind's side of the lock: the hint is set once the compositor confirmed
+/// the lock and cleared after the unlock; `loginctl lock-session` (the
+/// session's `Lock`) makes the daemon lock; `loginctl unlock-session`
+/// (`Unlock`) is ignored: only the password unlocks.
+#[test]
+fn logind_hears_the_lock_and_cannot_unlock_it() {
+    if !dbus_tools() {
+        eprintln!("skipped: needs dbus-daemon and python3 with dbus and gi");
+        return;
+    }
+    let Some(session) = Session::start("logind") else {
+        return;
+    };
+    let mut logind = FakeLogind::start(&session);
+    let daemon = session.lock(
+        &[
+            ("VICTI_LOCK_TEST_PASSWORD", PASSWORD),
+            ("DBUS_SYSTEM_BUS_ADDRESS", &logind.address),
+            ("XDG_SESSION_ID", "c7"),
+        ],
+        &["--daemon", "--idle-after", "3600", "--no-lock-before-sleep"],
+    );
+    // The daemon found its session (by XDG_SESSION_ID) and listens.
+    wait_line(&logind.proc, "session c7");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!daemon.has("locking"));
+
+    logind.order("lock-session");
+    wait_line(&daemon, "locked");
+    wait_line(&logind.proc, "hint true");
+    assert!(daemon.errors_have("logind asked to lock"));
+    session.wait("the lock surface drawn", |s| {
+        s["lock"]["surfaces"][0]["size"][0] == SIZE.0
+    });
+    assert!(!logind.proc.has("hint false"));
+
+    // Unlock by D-Bus: ignored, and said so.
+    logind.order("unlock-session");
+    wait_for("the word about the ignored unlock", || {
+        daemon.errors_have("ignored, only the password unlocks")
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        session.state()["lock"]["locked"] == true,
+        "an Unlock signal unlocked the session"
+    );
+    assert!(!daemon.has("unlocked"));
+    assert!(!logind.proc.has("hint false"));
+
+    session.quiet();
+    session.type_text(PASSWORD);
+    session.key(KEY_ENTER);
+    wait_line(&daemon, "unlocked");
+    wait_line(&logind.proc, "hint false");
+    let lines = logind.proc.lines();
+    let at = |l: &str| lines.iter().position(|x| x == l).unwrap();
+    assert!(at("hint true") < at("hint false"), "{lines:?}");
+
+    // A one-shot lock without XDG_SESSION_ID (and no daemon to ask): its
+    // session by its pid, the hint set and cleared before it exits.
+    drop(daemon);
+    let mut once = session.lock(
+        &[
+            ("VICTI_LOCK_TEST_PASSWORD", PASSWORD),
+            ("DBUS_SYSTEM_BUS_ADDRESS", &logind.address),
+        ],
+        &["--lock-now"],
+    );
+    wait_line(&once, "locked");
+    wait_for("the second hint", || count(&logind.proc, "hint true") == 2);
+    session.wait("the lock surface drawn", |s| {
+        s["lock"]["surfaces"][0]["size"][0] == SIZE.0 && s["lock"]["client"] == true
+    });
+    session.quiet();
+    session.type_text(PASSWORD);
+    session.key(KEY_ENTER);
+    assert!(wait_exit(&mut once).success());
+    // Sent before it exited.
+    wait_for("the second clearing", || count(&logind.proc, "hint false") == 2);
+    assert!(logind.proc.has("session-by-pid"));
+    logind.order("quit");
+}
+
+/// Without a system bus the hint cannot be set: said once, and the lock
+/// works all the same.
+#[test]
+fn without_logind_the_lock_still_locks_and_says_so_once() {
+    let Some(session) = Session::start("nologind") else {
+        return;
+    };
+    let mut lock = session.lock(&[("VICTI_LOCK_TEST_PASSWORD", PASSWORD)], &["--lock-now"]);
+    wait_line(&lock, "locked");
+    session.wait("the lock surface drawn", |s| {
+        s["lock"]["surfaces"][0]["size"][0] == SIZE.0
+    });
+    session.quiet();
+    session.type_text(PASSWORD);
+    session.key(KEY_ENTER);
+    wait_line(&lock, "unlocked");
+    assert!(wait_exit(&mut lock).success());
+    let said = lock
+        .errors
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|l| l.contains("cannot set logind's LockedHint"))
+        .count();
+    assert_eq!(said, 1, "{:?}", lock.errors.lock().unwrap());
+}
+
+/// A stand-in for the session launcher's request socket: answers each
+/// `lock` with `answer`; counts the requests.
+fn fake_launcher(dir: &Path, answer: &'static str) -> (PathBuf, Arc<Mutex<usize>>) {
+    let path = dir.join("victi-session-test.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    let asked = Arc::new(Mutex::new(0));
+    let count = Arc::clone(&asked);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { return };
+            let mut line = String::new();
+            let _ = BufReader::new(&stream).read_line(&mut line);
+            if line.trim() == "lock" {
+                *count.lock().unwrap() += 1;
+            }
+            let _ = (&stream).write_all(format!("{answer}\n").as_bytes());
+        }
+    });
+    (path, asked)
+}
+
+/// A plain `victi-lock` with no daemon asks the session launcher, which
+/// locks with a program of its own: this one does not lock.
+#[test]
+fn with_no_daemon_a_plain_lock_asks_the_session_launcher() {
+    let Some(session) = Session::start("launcher") else {
+        return;
+    };
+    let (socket, asked) = fake_launcher(&session.dir, "locked");
+    let socket = socket.to_str().unwrap().to_owned();
+    let mut plain = session.lock(&[("VICTI_SESSION_SOCKET", &socket)], &[]);
+    assert!(wait_exit(&mut plain).success(), "{:?}", plain.errors.lock().unwrap());
+    assert!(plain.has("locked (by the session)"), "{:?}", plain.lines());
+    assert_eq!(*asked.lock().unwrap(), 1);
+    assert!(!plain.has("locking"), "it locked by itself");
+    assert!(session.state()["lock"]["locked"] == false);
+
+    // The launcher's own lock program (handed WAYLAND_SOCKET) asks nobody;
+    // here, without a channel, the variable names nothing it can use, so
+    // it fails to connect rather than ask.
+    let mut handed = session.lock(&[("VICTI_SESSION_SOCKET", &socket), ("WAYLAND_SOCKET", "99")], &[]);
+    assert!(!wait_exit(&mut handed).success());
+    assert_eq!(
+        *asked.lock().unwrap(),
+        1,
+        "the launcher's own lock program asked the launcher"
+    );
+}
+
+/// Under limen's launcher channel: a plain `victi-lock` that nobody helps
+/// cannot lock, and says why; one the session launcher refuses neither;
+/// the lock program handed in over the channel locks and unlocks.
+#[test]
+fn under_the_launcher_channel_only_the_handed_lock_program_locks() {
+    let Some(session) = Session::start_with_channel("channel") else {
+        return;
+    };
+    let mut plain = session.lock(&[("VICTI_LOCK_TEST_PASSWORD", PASSWORD)], &[]);
+    assert!(!wait_exit(&mut plain).success());
+    assert!(
+        plain.errors_have("only the session's own lock program"),
+        "{:?}",
+        plain.errors.lock().unwrap()
+    );
+    assert!(plain.errors_have("VICTI_SESSION_SOCKET is not set"));
+    assert!(session.state()["lock"]["locked"] == false);
+
+    let (socket, asked) = fake_launcher(&session.dir, "error: this session has no lock program");
+    let socket = socket.to_str().unwrap().to_owned();
+    let mut refused = session.lock(&[("VICTI_SESSION_SOCKET", &socket)], &[]);
+    assert!(!wait_exit(&mut refused).success());
+    assert_eq!(*asked.lock().unwrap(), 1);
+    assert!(
+        refused
+            .errors_have("the session launcher could not help: it answered 'error: this session has no lock program'"),
+        "{:?}",
+        refused.errors.lock().unwrap()
+    );
+    assert!(session.state()["lock"]["locked"] == false);
+
+    let mut trusted = session.lock_handed(&[("VICTI_LOCK_TEST_PASSWORD", PASSWORD)], &["--lock-now"]);
+    wait_line(&trusted, "locked");
+    session.wait("the lock surface drawn", |s| {
+        s["lock"]["locked"] == true && s["lock"]["surfaces"][0]["size"][0] == SIZE.0
+    });
+    session.quiet();
+    session.type_text(PASSWORD);
+    session.key(KEY_ENTER);
+    wait_line(&trusted, "unlocked");
+    assert!(wait_exit(&mut trusted).success());
+    session.wait("the session back", |s| s["lock"]["locked"] == false);
+}
+
 /// Whether the private system bus the sleep test needs can be made here.
 fn dbus_tools() -> bool {
     let ok = |c: &mut Command| {
@@ -626,30 +980,11 @@ fn the_screen_locks_before_sleep_and_the_inhibitor_goes_after() {
     let Some(session) = Session::start("sleep") else {
         return;
     };
-    let address = format!("unix:path={}/system-bus", session.dir.display());
-    let mut bus = Command::new("dbus-daemon");
-    bus.args(["--session", "--nofork", "--nopidfile", &format!("--address={address}")])
-        .env("XDG_RUNTIME_DIR", &session.dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let _bus = Proc::start(bus);
-    wait_for("the private bus", || session.dir.join("system-bus").exists());
-    let mut logind = Command::new("python3");
-    logind
-        .args([
-            "-I",
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/fake_logind.py")
-                .to_str()
-                .unwrap(),
-            &address,
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut logind = Proc::start(logind);
-    wait_line(&logind, "ready");
+    let FakeLogind {
+        _bus,
+        proc: mut logind,
+        address,
+    } = FakeLogind::start(&session);
 
     let daemon = session.lock(
         &[
