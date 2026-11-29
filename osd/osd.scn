@@ -1,4 +1,4 @@
-// The on-screen display: a small glass card near the bottom of the focused
+// The on-screen display: a small glass card near the bottom of the primary
 // output that says what just changed (the volume, the microphone, the
 // backlight, the keyboard's layout, Caps Lock, Num Lock) and fades away.
 //
@@ -8,8 +8,10 @@
 //   - `victi-shell msg osd …`, which the supervisor turns into the events
 //     below: the volume and backlight keys bound in metator.toml make the
 //     change here and show it, even when nothing moves (at 100 %);
-//   - the keyboard as metator says it (layout, Caps Lock, Num Lock), relayed
-//     by the supervisor as `osd.layout`/`osd.caps`/`osd.num` and `show_…`.
+//   - the keyboard's layout as metator says it, relayed by the supervisor as
+//     `osd.layout` and `show_layout` when another one is active. Caps Lock
+//     and Num Lock are not in metator's protocol: only `victi-shell msg osd
+//     caps|num on|off` shows them (`osd.caps`/`osd.num` and `show_…`).
 //
 // The backlight shows only where there is one (`brightness.present`). It
 // takes no keyboard and holds nothing to press; closed, scaena unmaps it.
@@ -29,7 +31,7 @@ scene Osd {
         margin: 0, 0, 40, 0
         level: overlay
         keyboard: none
-        // The output with the focus when it showed (set by the logic).
+        // The primary output when it showed (set by the logic).
         screens: osd.where
         open: shown or seen_t > 0.01
     }
@@ -38,7 +40,7 @@ scene Osd {
 
     include "../lib/theme.scn"
 
-    text out.focused = ""           // the supervisor's: the output with the focus
+    text out.primary = ""           // the supervisor's: the primary output
     text osd.where = ""
 
     // ── what it shows (set by osd.luau) ──────────────────────────

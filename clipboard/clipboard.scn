@@ -1,7 +1,7 @@
 // The clipboard history: what was copied lately, newest first, text and
 // pictures, to put back on the clipboard.
 //
-// `victi-shell msg clipboard` opens it on the focused output (bind it to a
+// `victi-shell msg clipboard` opens it on the primary output (bind it to a
 // key); it takes the keyboard while open. Typing filters (Backspace takes a
 // letter back), Up and Down choose, Enter puts the chosen one on the
 // clipboard (then paste it as usual) and closes, Delete removes it,
@@ -36,7 +36,7 @@ scene Clipboard {
 
     include "../lib/theme.scn"
 
-    text out.focused = ""
+    text out.primary = ""           // the supervisor's: the primary output
     text clip.where = ""
 
     // ── from the supervisor ──────────────────────────────────────

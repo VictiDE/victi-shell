@@ -22,8 +22,8 @@ local function show(kind, label, value, level, quiet)
     fact["osd.level"] = level or 0
     fact["osd.quiet"] = quiet and true or false
     if not fact.shown then
-        -- Where the focus is now; while shown, it stays where it is.
-        text["osd.where"] = text["out.focused"]
+        -- The primary output now; while shown, it stays where it is.
+        text["osd.where"] = text["out.primary"]
     end
     fact.shown = true
     if timer then

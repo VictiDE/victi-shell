@@ -110,9 +110,9 @@ function publish()
     end
     model.all = all
     fact["notif.count"] = waiting
-    -- The popups' surface goes to the focused monitor when there are any;
+    -- The popups' surface goes to the primary monitor when there are any;
     -- with none it is closed (and unmapped) where it was.
-    local want = text["out.focused"] or ""
+    local want = text["out.primary"] or ""
     if #pops > 0 and want ~= "" and text["notif.where"] ~= want then
         text["notif.where"] = want
     end
@@ -248,8 +248,8 @@ every(TICK, function()
     end
 end)
 
--- The focused monitor changed: popups shown follow it.
-on("text:out.focused", publish)
+-- The primary monitor changed: popups shown follow it.
+on("text:out.primary", publish)
 
 -- "now" becomes "1 min".
 every(30000, publish)
@@ -355,10 +355,13 @@ function centre_changed(open)
 end
 on("fact:centre_open", centre_changed)
 
-on("centre_toggle", function()
+local function centre_toggle()
     fact.centre_open = not fact.centre_open
     centre_changed(fact.centre_open)
-end)
+end
+on("centre_toggle", centre_toggle)
+-- From a bar's bell: the scene opens it on that bar's output.
+on("centre_toggle_here", centre_toggle)
 
 on("clear_all", function()
     pcall(sys.call, "notifications.clear")

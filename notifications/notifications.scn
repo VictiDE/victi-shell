@@ -14,8 +14,9 @@
 //
 // Do not disturb (`victi-shell msg notifications dnd`, or the centre's
 // switch): no popups except critical ones; everything still reaches the
-// centre. The centre (`victi-shell msg notifications centre`, or the bar's
-// bell) is a panel along the side of the corner, with every notification
+// centre. The centre (`victi-shell msg notifications centre`, on the primary
+// output, or a bar's bell, on that bar's output) is a panel along the side
+// of the corner, with every notification
 // kept, the switch and "Clear all"; it takes the keyboard while open (Up and
 // Down move, Enter acts, Delete dismisses, Escape closes).
 //
@@ -34,9 +35,10 @@ import "../lib/controls.scn"
 import "../lib/icons.scn"
 
 scene Notifications {
-    // Each surface goes to the focused output (told by the supervisor as
-    // `out.focused`) when it has something to show: `screens:` follows a text
-    // the logic sets then. Closed (`open:` false) scaena takes the layer
+    // Each surface goes to the primary output (told by the supervisor as
+    // `out.primary`) when it has something to show, the centre to a bar's
+    // output when its bell opened it (`out.here`): `screens:` follows a text
+    // set then. Closed (`open:` false) scaena takes the layer
     // surface off the screen, so nothing of it covers the windows.
     surface {
         size: 520, 720
@@ -66,7 +68,8 @@ scene Notifications {
     fact centre_side: left | right = right
     // Where the surfaces go (see above); the last output they showed on,
     // while they are closed.
-    text out.focused = ""
+    text out.primary = ""
+    text out.here = ""              // the output whose bell opened the centre
     text notif.where = ""
     text centre.where = ""
 
@@ -120,6 +123,7 @@ scene Notifications {
     event dnd_toggle ->
     event dnd_set ->
     event centre_toggle ->
+    event centre_toggle_here ->     // a bar's bell, with `out.here`
     event clear_all ->
 
     // ── measures ─────────────────────────────────────────────────
@@ -247,7 +251,10 @@ scene Notifications {
     prop centre_t = 0 ~motion_slow
     follow centre_t = if(centre_open, 1, 0)
     let centre_in = if(still, if(centre_open, 1, 0), centre_t)
-    on change centre_open while centre_open { centre.where = out.focused }
+    // Where the centre opens is chosen as it opens (`while` reads it as it
+    // was), never while it closes.
+    on centre_toggle while not centre_open { centre.where = out.primary }
+    on centre_toggle_here while not centre_open { centre.where = out.here }
     let panel_w = round(min(400 * max(ui, 1), 560))
 
     surface centre {
