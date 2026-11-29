@@ -5,9 +5,12 @@
 //! each have their own daemon; or `$VICTI_LOCK_SOCKET`). A plain `victi-lock` (or `--lock-now`) first
 //! tries it: one line, `lock`, and the daemon answers with one line once the
 //! compositor has confirmed the lock (`locked`), or `refused`. If nobody
-//! listens, the program locks the session itself, as it always did. So a key
-//! binding can run `victi-lock` whether or not the daemon is up, and never
-//! starts a second program that fights the daemon for the session lock.
+//! listens, the program asks the session launcher (`VICTI_SESSION_SOCKET`,
+//! the same one line): under limen's launcher channel only a lock program
+//! the launcher started may lock. With neither, it locks the session itself,
+//! as it always did. So a key binding can run `victi-lock` whether or not
+//! the daemon is up, and never starts a second program that fights the
+//! daemon for the session lock.
 
 // The supervisor's rule for the display, compiled in so there is one.
 #[path = "../../supervisor/src/display.rs"]
@@ -30,6 +33,16 @@ pub fn socket_path() -> Option<PathBuf> {
     }
     let dir = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty())?;
     Some(PathBuf::from(dir).join(format!("victi-lock-{}.sock", display::socket_display())))
+}
+
+/// Where the session launcher takes requests (`VICTI_SESSION_SOCKET`, set
+/// by `victi-session` for every part but its own lock programs): asked to
+/// `lock`, it starts a lock program it trusts and answers `locked` once
+/// that one says so.
+pub fn launcher_socket() -> Option<PathBuf> {
+    std::env::var_os("VICTI_SESSION_SOCKET")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
 }
 
 /// Where the shell's supervisor listens (`victi-shell msg`): the same rule

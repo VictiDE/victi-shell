@@ -29,8 +29,16 @@ use std::time::Duration;
 const HELP: &str = "victi-lock [options]
   Locks the session (ext-session-lock-v1) and unlocks it when the user's
   password is typed. Without --daemon it first asks a running daemon to lock
-  (so a key binding never starts a second program), and locks itself if
-  none answers.
+  (so a key binding never starts a second program), then the session
+  launcher ($VICTI_SESSION_SOCKET: under limen's launcher channel only a lock
+  program the launcher started may lock), and locks itself if neither
+  answers. A victi-lock handed its connection by the launcher
+  ($WAYLAND_SOCKET) asks nobody.
+
+  logind: after the lock is confirmed it sets the session's LockedHint, and
+  clears it after the unlock; the daemon locks on the session's Lock signal
+  (loginctl lock-session). The Unlock signal is ignored: only the password
+  unlocks.
 
   --lock-now            lock at once (the default without --daemon)
   --daemon              stay running; lock when the seat is idle, when a
@@ -229,6 +237,24 @@ fn resolve(cli: &Cli, config: &victi_config::LockConfig) -> Resolved {
 /// How long a plain `victi-lock` waits for a daemon to confirm the lock.
 const DAEMON_PATIENCE: Duration = Duration::from_secs(10);
 
+/// How long a plain `victi-lock` waits for the session launcher: it may
+/// stop a daemon that did not answer and start a lock program.
+const LAUNCHER_PATIENCE: Duration = Duration::from_secs(60);
+
+/// Whom a plain `victi-lock` asks before locking by itself: nobody if the
+/// launcher handed it its connection (`WAYLAND_SOCKET`: it is the lock
+/// program the launcher trusts, and the launcher may be waiting for it).
+fn asks_others(daemon: bool, wayland_socket: Option<&std::ffi::OsStr>) -> bool {
+    !daemon && wayland_socket.is_none_or(|s| s.is_empty())
+}
+
+/// What was tried before locking here, for the message if that fails.
+#[derive(Default)]
+struct Tried {
+    daemon: bool,
+    launcher: Option<String>,
+}
+
 /// A plain `victi-lock`: a daemon that is running locks the session itself
 /// (so there is never a second program fighting it for the lock). `Some`
 /// is the exit status; `None`: nobody answered, lock it here.
@@ -254,6 +280,53 @@ fn ask_the_daemon() -> Option<ExitCode> {
     }
 }
 
+/// The session launcher, when no daemon answered: it starts a lock program
+/// it trusts (with limen's launcher channel the only kind that may lock).
+/// `Some` is the exit status; `None`: lock it here. `tried` says what came of it.
+fn ask_the_launcher(tried: &mut Tried) -> Option<ExitCode> {
+    let path = control::launcher_socket()?;
+    match control::ask(&path, LAUNCHER_PATIENCE) {
+        control::Asked::NoDaemon => {
+            tried.launcher = Some(format!("nobody listens at {}", path.display()));
+            None
+        }
+        control::Asked::Answer(a) if a == "locked" => {
+            println!("locked (by the session)");
+            Some(ExitCode::SUCCESS)
+        }
+        control::Asked::Answer(a) => {
+            eprintln!("victi-lock: the session launcher answered '{a}'; locking here");
+            tried.launcher = Some(format!("it answered '{a}'"));
+            None
+        }
+        control::Asked::Failed(e) => {
+            eprintln!(
+                "victi-lock: the session launcher at {} did not answer ({e}); locking here",
+                path.display()
+            );
+            tried.launcher = Some(format!("it did not answer ({e})"));
+            None
+        }
+    }
+}
+
+/// Why a plain `victi-lock` could not lock: the compositor hides the lock
+/// manager from it, and whom it asked first.
+fn cannot_lock_message(error: &str, tried: &Tried) -> String {
+    let mut m = format!("victi-lock: cannot lock: {error}");
+    if error.contains("ext-session-lock") {
+        m.push_str(". The compositor lets only the session's own lock program lock (limen with the launcher channel)");
+        if tried.daemon {
+            m.push_str("; no lock daemon answered");
+        }
+        match &tried.launcher {
+            Some(how) => m.push_str(&format!("; the session launcher could not help: {how}")),
+            None => m.push_str("; no session launcher to ask (VICTI_SESSION_SOCKET is not set)"),
+        }
+    }
+    m
+}
+
 fn main() -> ExitCode {
     let cli = match parse_args(std::env::args().skip(1).collect()) {
         Ok(Parsed::Run(cli)) => cli,
@@ -270,10 +343,15 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    if !cli.daemon
-        && let Some(status) = ask_the_daemon()
-    {
-        return status;
+    let mut tried = Tried::default();
+    if asks_others(cli.daemon, std::env::var_os("WAYLAND_SOCKET").as_deref()) {
+        tried.daemon = true;
+        if let Some(status) = ask_the_daemon() {
+            return status;
+        }
+        if let Some(status) = ask_the_launcher(&mut tried) {
+            return status;
+        }
     }
     harden();
     clock::init_locale();
@@ -292,6 +370,10 @@ fn main() -> ExitCode {
     };
     let mut client = match app::Client::connect() {
         Ok(c) => c,
+        Err(e) if !cli.daemon => {
+            eprintln!("{}", cannot_lock_message(&e, &tried));
+            return ExitCode::FAILURE;
+        }
         Err(e) => {
             eprintln!("victi-lock: {e}");
             return ExitCode::FAILURE;
@@ -479,6 +561,38 @@ mod tests {
         let d = dir.path().to_str().unwrap();
         assert_eq!(pam_service("victi-lock", &[d]), "victi-lock");
         assert_eq!(pam_service("nothing-here", &[d]), "login");
+    }
+
+    #[test]
+    fn a_lock_handed_its_connection_asks_nobody() {
+        use std::ffi::OsStr;
+        assert!(asks_others(false, None));
+        assert!(asks_others(false, Some(OsStr::new(""))));
+        // The launcher's own lock program (daemon or take-over).
+        assert!(!asks_others(false, Some(OsStr::new("5"))));
+        assert!(!asks_others(true, None));
+    }
+
+    #[test]
+    fn a_refused_lock_says_whom_it_asked() {
+        let none = Tried::default();
+        let m = cannot_lock_message("the compositor has no ext-session-lock-v1", &none);
+        assert!(m.contains("only the session's own lock program"), "{m}");
+        assert!(m.contains("VICTI_SESSION_SOCKET is not set"), "{m}");
+        let both = Tried {
+            daemon: true,
+            launcher: Some("nobody listens at /x".into()),
+        };
+        let m = cannot_lock_message("the compositor has no ext-session-lock-v1", &both);
+        assert!(
+            m.contains("no lock daemon answered") && m.contains("nobody listens at /x"),
+            "{m}"
+        );
+        // Other errors are said as they are.
+        assert_eq!(
+            cannot_lock_message("no Wayland session: x", &both),
+            "victi-lock: cannot lock: no Wayland session: x"
+        );
     }
 
     #[test]
