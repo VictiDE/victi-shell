@@ -152,6 +152,11 @@ pub fn run_group(spec: &GroupSpec, timing: &Timing, stop: &Stop, say: &Arc<dyn S
                 BELL.ring();
                 let watched = watch_child(&mut child, spec, timing, stop, say);
                 pid.0.store(0, Ordering::SeqCst);
+                // Gone: its socket files go too (a scene that a signal
+                // ended leaves them); also those of the name it takes when
+                // another answers to its own (`NAME-PID`).
+                crate::say::remove_dead_socket(&spec.say_name);
+                crate::say::remove_dead_socket(&format!("{}-{}", spec.say_name, child.id()));
                 match watched {
                     Watched::Stopped => return Outcome::Stopped,
                     Watched::Exited(status) => eprintln!("victi-shell: {}: exited ({status})", spec.name),
@@ -352,6 +357,7 @@ fn run_hosted(spec: &GroupSpec, host: &str, timing: &Timing, stop: &Stop, say: &
         match watched {
             Watched::Stopped => {
                 let _ = host_order(host, &format!("remove {}", spec.say_name));
+                crate::say::remove_dead_socket(&spec.say_name);
                 pid.0.store(0, Ordering::SeqCst);
                 return Outcome::Stopped;
             }

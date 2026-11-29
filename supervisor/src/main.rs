@@ -217,6 +217,14 @@ fn run(cli: Cli) -> ExitCode {
         }
     };
 
+    // What supervisors that were killed left (their folders, by pid).
+    for gone in rundir::remove_stale("victi-shell") {
+        eprintln!(
+            "victi-shell: removed {}, left by a supervisor that is gone",
+            gone.display()
+        );
+    }
+
     let stop = Arc::new(Stop::default());
     let mut signals =
         match signal_hook::iterator::Signals::new([signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT]) {

@@ -36,6 +36,48 @@ pub fn socket_path(name: &str) -> io::Result<PathBuf> {
     Ok(dir.join(format!("{name}.sock")))
 }
 
+/// Removes what a scene that has stopped left of its control socket: the
+/// socket, the `.display` file beside it, and the link scaena keeps at the
+/// old name (`$XDG_RUNTIME_DIR/scaena/NAME.sock`) to it. A scene ended by a
+/// signal leaves them, one set per bar of an output that went. Nothing is
+/// removed while something answers on the socket (a scene of that name that
+/// runs now); the link only if it still points at this display's socket.
+pub fn remove_dead_socket(name: &str) {
+    let Ok(path) = socket_path(name) else {
+        return;
+    };
+    // The old name is `$XDG_RUNTIME_DIR/scaena/NAME.sock`: not with PLEAMAR_SOCKETS.
+    let named = std::env::var_os("PLEAMAR_SOCKETS").is_some_and(|d| !d.is_empty());
+    remove_dead_socket_at(&path, !named);
+}
+
+fn remove_dead_socket_at(path: &std::path::Path, old_name: bool) {
+    let answers = |p: &std::path::Path| UnixStream::connect(p).is_ok();
+    if answers(path) {
+        return;
+    }
+    let is_socket = {
+        use std::os::unix::fs::FileTypeExt;
+        std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket())
+    };
+    if is_socket {
+        let _ = std::fs::remove_file(path);
+    }
+    let _ = std::fs::remove_file(path.with_extension("display"));
+    let (true, Some(file), Some(display), Some(root)) = (
+        old_name,
+        path.file_name(),
+        path.parent().and_then(|p| p.file_name()),
+        path.parent().and_then(|p| p.parent()),
+    ) else {
+        return;
+    };
+    let old = root.join(file);
+    if std::fs::read_link(&old).is_ok_and(|to| to == std::path::Path::new(display).join(file)) && !answers(&old) {
+        let _ = std::fs::remove_file(&old);
+    }
+}
+
 /// Straight down the socket: one connection per batch, the lines in order.
 pub struct SocketSay;
 
@@ -165,6 +207,42 @@ mod tests {
         );
         assert_eq!(fact_value("fact notif.count 3", "notif.count"), Some("3"));
         assert_eq!(fact_value("fact notif.counter 3", "notif.count"), None);
+    }
+
+    #[test]
+    fn a_dead_scenes_socket_goes_and_a_live_ones_stays() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("wayland-9");
+        std::fs::create_dir(&dir).unwrap();
+        let socket = |name: &str| {
+            let path = dir.join(format!("{name}.sock"));
+            let listener = UnixListener::bind(&path).unwrap();
+            std::fs::write(path.with_extension("display"), "/run/wayland-9").unwrap();
+            let old = root.path().join(format!("{name}.sock"));
+            std::os::unix::fs::symlink(format!("wayland-9/{name}.sock"), &old).unwrap();
+            (path, old, listener)
+        };
+        // One whose scene is gone (its listener closed, the file left).
+        let (dead, dead_old, listener) = socket("victi-bar-OUT-2");
+        drop(listener);
+        remove_dead_socket_at(&dead, true);
+        assert!(dead.symlink_metadata().is_err());
+        assert!(!dead.with_extension("display").exists());
+        assert!(dead_old.symlink_metadata().is_err());
+        // One that answers: all of it stays.
+        let (live, live_old, _listener) = socket("victi-bar-OUT-1");
+        remove_dead_socket_at(&live, true);
+        assert!(live.exists() && live.with_extension("display").exists());
+        assert!(live_old.symlink_metadata().is_ok());
+        // A link at the old name to another display's socket stays.
+        let (gone, _, listener) = socket("victi-launcher");
+        drop(listener);
+        let other = root.path().join("victi-launcher.sock");
+        std::fs::remove_file(&other).unwrap();
+        std::os::unix::fs::symlink("wayland-1/victi-launcher.sock", &other).unwrap();
+        remove_dead_socket_at(&gone, true);
+        assert!(gone.symlink_metadata().is_err());
+        assert!(other.symlink_metadata().is_ok());
     }
 
     #[test]
