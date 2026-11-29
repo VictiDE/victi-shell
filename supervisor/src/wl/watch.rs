@@ -339,8 +339,10 @@ fn run(conn: Connection, listener: Arc<dyn Listener>, rx: Receiver<Command>, wak
                     revents: 0,
                 },
             ];
+            // No timeout: an order pokes the pipe, and the `Watch` going
+            // closes it (the order channel is then found disconnected).
             // SAFETY: two pollfds on this stack frame.
-            let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, 1000) };
+            let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
             if n > 0 && fds[0].revents != 0 {
                 match guard.read() {
                     Ok(_) => {}

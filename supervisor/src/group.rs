@@ -12,11 +12,11 @@
 
 use std::ffi::OsString;
 use std::process::{Child, Command};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::feed::{Feed, Inbox};
+use crate::feed::{BELL, Feed, Inbox};
 use crate::policy::{Backoff, Decision, Policy};
 use crate::say::Say;
 
@@ -68,6 +68,7 @@ impl Stop {
     pub fn trigger(&self) {
         *self.flag.lock().unwrap() = true;
         self.changed.notify_all();
+        BELL.ring();
     }
 
     pub fn is_set(&self) -> bool {
@@ -95,7 +96,8 @@ pub enum Outcome {
 #[derive(Debug, Clone, Copy)]
 pub struct Timing {
     pub policy: Policy,
-    /// How often the child is looked at.
+    /// How often the child is looked at when nothing says that it exited
+    /// (no pidfd: an old kernel).
     pub tick: Duration,
     /// How long to wait between attempts to push a feed.
     pub push_retry: Duration,
@@ -145,6 +147,9 @@ pub fn run_group(spec: &GroupSpec, timing: &Timing, stop: &Stop, say: &Arc<dyn S
             Ok(mut child) => {
                 eprintln!("victi-shell: {}: started (pid {})", spec.name, child.id());
                 pid.0.store(child.id(), Ordering::SeqCst);
+                // A host that came back: the scenes it lost look at once.
+                STARTS.fetch_add(1, Ordering::SeqCst);
+                BELL.ring();
                 let watched = watch_child(&mut child, spec, timing, stop, say);
                 pid.0.store(0, Ordering::SeqCst);
                 match watched {
@@ -189,15 +194,54 @@ enum Watched {
 /// Looks after a running child: pushes its feeds, says its inbox, follows
 /// it once it answers, notices when it exits, and ends it when asked to stop.
 fn watch_child(child: &mut Child, spec: &GroupSpec, timing: &Timing, stop: &Stop, say: &Arc<dyn Say>) -> Watched {
+    // Its exit rings the bell; without that, it is looked at every tick.
+    let told = ring_on_exit(child.id());
     let result = tend(spec, timing, stop, say, &mut || match child.try_wait() {
-        Ok(Some(status)) => Some(Watched::Exited(status.to_string())),
-        Ok(None) => None,
-        Err(e) => Some(Watched::Exited(format!("cannot be waited for: {e}"))),
+        Ok(Some(status)) => (Some(Watched::Exited(status.to_string())), None),
+        Ok(None) => (None, (!told).then(|| Instant::now() + timing.tick)),
+        Err(e) => (Some(Watched::Exited(format!("cannot be waited for: {e}"))), None),
     });
     if matches!(result, Watched::Stopped) {
         terminate(child, timing.grace);
     }
     result
+}
+
+/// How many processes the groups have started: a hosted scene looks at its
+/// host again when this moves (the host may have started anew, without it).
+static STARTS: AtomicU64 = AtomicU64::new(0);
+
+/// How often a hosted scene asks its host whether it still has it, when
+/// nothing else says to: a host that started again is noticed at once
+/// (`STARTS`); this is for a scene the host gave up on.
+const HOST_LOOK: Duration = Duration::from_secs(10);
+
+/// Rings the bell when the process `pid` (a child not yet waited for)
+/// exits, from a thread that sleeps on its pidfd until then. False if
+/// that cannot be (no pidfd_open: Linux before 5.3).
+fn ring_on_exit(pid: u32) -> bool {
+    // SAFETY: pidfd_open takes a pid and flags and returns a new descriptor.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };
+    if fd < 0 {
+        return false;
+    }
+    // SAFETY: a fresh descriptor, owned from here.
+    let fd = unsafe { <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(fd as i32) };
+    std::thread::Builder::new()
+        .name("exit-bell".into())
+        .spawn(move || {
+            use std::os::fd::AsRawFd;
+            let mut p = libc::pollfd {
+                fd: fd.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // Readable once the process has exited.
+            // SAFETY: one pollfd.
+            while unsafe { libc::poll(&mut p, 1, -1) } < 0 {}
+            BELL.ring();
+        })
+        .is_ok()
 }
 
 /// One order to a host (its say name, or a socket's path), one answer
@@ -282,19 +326,26 @@ fn run_hosted(spec: &GroupSpec, host: &str, timing: &Timing, stop: &Stop, say: &
         {
             pid.0.store(p.parse().unwrap_or(0), Ordering::SeqCst);
         }
-        let mut last_look = Instant::now();
+        let mut next_look = Instant::now() + HOST_LOOK;
+        let mut starts = STARTS.load(Ordering::SeqCst);
         let watched = tend(spec, timing, stop, say, &mut || {
-            if last_look.elapsed() < Duration::from_secs(1) {
-                return None;
+            let now = Instant::now();
+            let started = STARTS.load(Ordering::SeqCst);
+            if now < next_look && started == starts {
+                return (None, Some(next_look));
             }
-            last_look = Instant::now();
-            // A host that does not answer is starting again: wait for it.
-            let list = host_order(host, "list").ok()?;
+            starts = started;
+            // A host that does not answer is starting again: asked again soon.
+            let Ok(list) = host_order(host, "list") else {
+                next_look = now + timing.push_retry;
+                return (None, Some(next_look));
+            };
+            next_look = now + HOST_LOOK;
             match list_line(&list, &spec.say_name) {
-                None => Some(Watched::Lost),
+                None => (Some(Watched::Lost), None),
                 Some(l) => {
                     *pid.1.lock().unwrap() = l.to_owned();
-                    l.starts_with("given-up").then_some(Watched::GaveUp)
+                    (l.starts_with("given-up").then_some(Watched::GaveUp), Some(next_look))
                 }
             }
         });
@@ -316,26 +367,29 @@ fn run_hosted(spec: &GroupSpec, host: &str, timing: &Timing, stop: &Stop, say: &
     }
 }
 
+/// What `tend`'s check says: whether the scene has gone (how), and when to
+/// ask again if nothing rings the bell before (`None`: only then).
+type Check<'a> = dyn FnMut() -> (Option<Watched>, Option<Instant>) + 'a;
+
 /// Pushes a scene's feeds, says its inbox, follows it once it answers, and
-/// asks `check` now and then whether it is still there; returns when it is
-/// not, or when the group is asked to stop.
-fn tend(
-    spec: &GroupSpec,
-    timing: &Timing,
-    stop: &Stop,
-    say: &Arc<dyn Say>,
-    check: &mut dyn FnMut() -> Option<Watched>,
-) -> Watched {
+/// asks `check` whether it is still there whenever the bell rings or the
+/// check's own time comes; returns when it is not, or when the group is
+/// asked to stop. Between those it sleeps.
+fn tend(spec: &GroupSpec, timing: &Timing, stop: &Stop, say: &Arc<dyn Say>, check: &mut Check) -> Watched {
     let started = Instant::now();
     let mut pushed: Vec<Option<u64>> = vec![None; spec.feeds.len()];
     let mut last_attempt: Option<Instant> = None;
     let mut told_about_failure = false;
     let mut answered = false;
-    // The follower's own thread lives as long as this child.
+    // The follower's own thread lives as long as this child; its connection
+    // is shut down to wake it when the child is done with.
     let alive = Arc::new(AtomicBool::new(true));
+    let following: Arc<Mutex<Option<std::os::unix::net::UnixStream>>> = Arc::default();
     let mut follower: Option<std::thread::JoinHandle<()>> = None;
+    let mut rung = BELL.heard();
     let result = loop {
-        if let Some(w) = check() {
+        let (gone, look_again) = check();
+        if let Some(w) = gone {
             break w;
         }
 
@@ -387,7 +441,7 @@ fn tend(
             && follower.is_none()
             && let Some(f) = &spec.follow
         {
-            let (scene, f, alive) = (spec.say_name.clone(), f.clone(), alive.clone());
+            let (scene, f, alive, following) = (spec.say_name.clone(), f.clone(), alive.clone(), following.clone());
             let name = spec.name.clone();
             follower = std::thread::Builder::new()
                 .name(format!("follow-{name}"))
@@ -398,7 +452,13 @@ fn tend(
                         if !alive.load(Ordering::SeqCst) {
                             return;
                         }
-                        let keep = || alive.load(Ordering::SeqCst);
+                        // Kept where `tend` shuts it down when it is done,
+                        // unless it is done already.
+                        let keep = |stream: &std::os::unix::net::UnixStream| {
+                            let mut slot = following.lock().unwrap();
+                            *slot = stream.try_clone().ok();
+                            alive.load(Ordering::SeqCst)
+                        };
                         match crate::say::follow(&scene, &f.prefixes, &keep, &*f.heard) {
                             Ok(()) => return,
                             Err(_) => std::thread::sleep(Duration::from_millis(250)),
@@ -409,11 +469,29 @@ fn tend(
                 .ok();
         }
 
-        if stop.wait(timing.tick) {
+        // Asleep until the bell rings (a feed, an order, the stop, the
+        // child's exit), a push to retry is due, or the check's own time.
+        let unsaid = spec
+            .feeds
+            .iter()
+            .zip(&pushed)
+            .any(|(f, p)| f.version() > 0 && *p != Some(f.version()))
+            || !spec.inbox.is_empty()
+            || !answered;
+        let retry = last_attempt.filter(|_| unsaid).map(|t| t + timing.push_retry);
+        let wake = [retry, look_again].into_iter().flatten().min();
+        if stop.is_set() {
+            break Watched::Stopped;
+        }
+        rung = BELL.wait(rung, wake);
+        if stop.is_set() {
             break Watched::Stopped;
         }
     };
     alive.store(false, Ordering::SeqCst);
+    if let Some(stream) = following.lock().unwrap().take() {
+        let _ = stream.shutdown(std::net::Shutdown::Both);
+    }
     if let Some(f) = follower {
         let _ = f.join();
     }
@@ -438,16 +516,23 @@ fn terminate(child: &mut Child, grace: Duration) {
 }
 
 /// Starts a group on its own thread.
+/// `ended` is called when the thread is about to end (to wake whoever looks
+/// at how groups ended).
 pub fn spawn_group(
     spec: GroupSpec,
     timing: Timing,
     stop: Arc<Stop>,
     say: Arc<dyn Say>,
     pid: Arc<Pid>,
+    ended: impl FnOnce() + Send + 'static,
 ) -> std::thread::JoinHandle<Outcome> {
     std::thread::Builder::new()
         .name(format!("group-{}", spec.name))
-        .spawn(move || run_group(&spec, &timing, &stop, &say, &pid))
+        .spawn(move || {
+            let outcome = run_group(&spec, &timing, &stop, &say, &pid);
+            ended();
+            outcome
+        })
         .expect("cannot start a thread")
 }
 
@@ -511,7 +596,7 @@ mod tests {
     }
 
     fn spawn(spec: GroupSpec, timing: Timing, stop: Arc<Stop>, say: Arc<dyn Say>) -> std::thread::JoinHandle<Outcome> {
-        spawn_group(spec, timing, stop, say, Arc::new(Pid::default()))
+        spawn_group(spec, timing, stop, say, Arc::new(Pid::default()), || {})
     }
 
     fn wait_until(what: &str, mut ok: impl FnMut() -> bool) {
@@ -555,6 +640,53 @@ mod tests {
         wait_until("four runs", || {
             std::fs::read_to_string(&log).map_or(0, |s| s.lines().count()) >= 4
         });
+        stop.trigger();
+        assert_eq!(handle.join().unwrap(), Outcome::Stopped);
+    }
+
+    /// Nothing to do, the group sleeps; a feed that changes and a child
+    /// that exits wake it at once (a tick of ten seconds would not).
+    #[test]
+    fn an_idle_group_sleeps_and_a_feed_or_an_exit_wakes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let feed = Arc::new(Feed::new(vec!["fact a 1".into()]));
+        let spec = sh(
+            "idle",
+            &format!("echo $$ > {}; exec sleep 30", pid_file.display()),
+            vec![feed.clone()],
+        );
+        let mut timing = fast();
+        timing.tick = Duration::from_secs(10);
+        let say = Arc::new(Recorder::default());
+        let stop = Arc::new(Stop::default());
+        let handle = spawn(spec, timing, stop.clone(), say.clone());
+        wait_until("the feed said", || !say.told.lock().unwrap().is_empty());
+        std::thread::sleep(Duration::from_millis(200));
+        let said = say.attempts.load(Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(
+            say.attempts.load(Ordering::SeqCst),
+            said,
+            "it said something with nothing to say"
+        );
+        feed.set(vec!["fact a 2".into()]);
+        let t = Instant::now();
+        wait_until("the change said", || {
+            say.told.lock().unwrap().iter().any(|(_, l)| l == &["fact a 2"])
+        });
+        assert!(t.elapsed() < Duration::from_secs(2));
+        let first: i32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+        let t = Instant::now();
+        // SAFETY: a signal to the group's own child.
+        unsafe { libc::kill(first, libc::SIGKILL) };
+        wait_until("a new child", || {
+            std::fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|s| s.trim().parse::<i32>().ok())
+                .is_some_and(|p| p != first)
+        });
+        assert!(t.elapsed() < Duration::from_secs(2), "the exit was seen late");
         stop.trigger();
         assert_eq!(handle.join().unwrap(), Outcome::Stopped);
     }
@@ -762,7 +894,14 @@ mod tests {
         spec.args = vec!["--scene".into(), "/my scenes/a.scn".into()];
         let stop = Arc::new(Stop::default());
         let pid = Arc::new(Pid::default());
-        let handle = spawn_group(spec, fast(), stop.clone(), Arc::new(Recorder::default()), pid.clone());
+        let handle = spawn_group(
+            spec,
+            fast(),
+            stop.clone(),
+            Arc::new(Recorder::default()),
+            pid.clone(),
+            || {},
+        );
         let adds = |o: &Arc<Mutex<Vec<String>>>| o.lock().unwrap().iter().filter(|l| l.starts_with("add ")).count();
         wait_until("the add", || adds(&orders) == 1);
         assert!(orders.lock().unwrap()[0].ends_with("--scene \"/my scenes/a.scn\""));

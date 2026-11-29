@@ -424,7 +424,8 @@ fn quote(w: &str) -> String {
 
 /// Keeps a connection to metator and calls `changed` with the state after
 /// every event, and with `None` whenever metator is not there. Returns when
-/// `keep_going` turns false.
+/// `keep_going` turns false, looked at whenever metator says something or
+/// goes (the supervisor's exit ends a thread that waits on it).
 pub fn run_client(keep_going: &dyn Fn() -> bool, wait: &dyn Fn(Duration) -> bool, changed: &dyn Fn(Option<&State>)) {
     let mut told_absent = false;
     while keep_going() {
@@ -442,7 +443,8 @@ pub fn run_client(keep_going: &dyn Fn() -> bool, wait: &dyn Fn(Duration) -> bool
         if stream.write_all(b"subscribe\n").is_err() {
             continue;
         }
-        let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+        // No read timeout: the thread sleeps until metator says something
+        // (or goes); the supervisor's exit ends it when it stops.
         let mut reader = BufReader::new(stream);
         let mut state = State::default();
         let mut line = String::new();
@@ -461,7 +463,7 @@ pub fn run_client(keep_going: &dyn Fn() -> bool, wait: &dyn Fn(Duration) -> bool
                     }
                     line.clear();
                 }
-                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 Err(_) => break,
             }
         }

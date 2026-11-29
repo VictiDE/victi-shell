@@ -1277,7 +1277,15 @@ impl Shell {
                 kind: p.kind.clone(),
                 host: p.host.clone(),
                 gave_up: false,
-                handle: Some(group::spawn_group(spec, self.timing, stop, self.say.clone(), pid)),
+                handle: Some(group::spawn_group(spec, self.timing, stop, self.say.clone(), pid, {
+                    // A group that gave up is noted by the next reconcile.
+                    let me = self.me.clone();
+                    move || {
+                        if let Some(shell) = me.upgrade() {
+                            shell.wake();
+                        }
+                    }
+                })),
             };
             groups.insert(p.key.clone(), running);
         }
@@ -1310,7 +1318,7 @@ impl Shell {
     /// the compositor put on one, says which (`screen.name`), and that one
     /// is where the notifications, the launcher and the other overlays go.
     pub fn learn_output_from_bar(&self) {
-        if self.wm.lock().unwrap().state.is_some() || self.primary_output.snapshot().0 > 0 {
+        if !self.learning_output() {
             return;
         }
         let bar = self
@@ -1329,6 +1337,12 @@ impl Shell {
                     .set(vec![format!("text out.primary {}", say::one_line(name))]);
             }
         }
+    }
+
+    /// Whether the output is still to be learnt from the bar (no window
+    /// manager has named one).
+    pub fn learning_output(&self) -> bool {
+        self.wm.lock().unwrap().state.is_none() && self.primary_output.snapshot().0 == 0
     }
 
     /// Whether any group is still running or may start again.

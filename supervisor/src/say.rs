@@ -86,19 +86,24 @@ pub fn one_line(s: &str) -> String {
 
 /// Follows the facts and texts whose names start with `prefixes`: calls
 /// `heard` with each line (`text NAME VALUE`, `fact NAME VALUE`) until the
-/// scene goes away or `keep_going` says to stop. Returns once the
-/// connection ends.
-pub fn follow(scene: &str, prefixes: &[String], keep_going: &dyn Fn() -> bool, heard: &dyn Fn(&str)) -> io::Result<()> {
+/// scene goes away. `connected` is given the connection first, to keep a
+/// handle that ends the follow (a shutdown wakes the read); false from it
+/// ends the follow at once. Returns once the connection ends. It sleeps in
+/// the read: nothing is looked at on a timer.
+pub fn follow(
+    scene: &str,
+    prefixes: &[String],
+    connected: &dyn Fn(&UnixStream) -> bool,
+    heard: &dyn Fn(&str),
+) -> io::Result<()> {
     let mut stream = UnixStream::connect(socket_path(scene)?)?;
+    if !connected(&stream) {
+        return Ok(());
+    }
     stream.write_all(format!("watch 0 {}\n", prefixes.join(" ")).as_bytes())?;
-    // A timeout only so that `keep_going` is looked at now and then.
-    stream.set_read_timeout(Some(Duration::from_millis(500)))?;
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
     loop {
-        if !keep_going() {
-            return Ok(());
-        }
         match reader.read_line(&mut line) {
             Ok(0) => return Ok(()),
             Ok(_) => {
@@ -108,7 +113,7 @@ pub fn follow(scene: &str, prefixes: &[String], keep_going: &dyn Fn() -> bool, h
                 }
                 line.clear();
             }
-            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => return Err(e),
         }
     }

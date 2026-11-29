@@ -302,7 +302,15 @@ fn run(cli: Cli) -> ExitCode {
             failed = true;
             break;
         }
-        if shell.sleep(Duration::from_millis(500)) {
+        // Woken by what changes the plan (settings, outputs, a group that
+        // ended); without a window manager the bar is asked for its output
+        // every half second until it says.
+        let next = if shell.learning_output() {
+            Duration::from_millis(500)
+        } else {
+            Duration::from_secs(60)
+        };
+        if shell.sleep(next) {
             break;
         }
     }
