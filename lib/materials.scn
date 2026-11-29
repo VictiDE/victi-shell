@@ -1,7 +1,7 @@
 // materials: named materials, as reusable pieces.
 //
 // A material is a component that draws one named surface treatment: "bar
-// glass", "frame glass". A scene asks for the name and never writes glass
+// glass", "card glass", "frame glass". A scene asks for the name and never writes glass
 // properties itself, so the look of every glass lives in this one file.
 //
 // On `limen` the compositor draws the material: the surface declares a region
@@ -40,6 +40,22 @@ library Materials {
             refraction: 40%
             dispersion: 0%
             highlight: 60%
+            box { from: 0, 0; size: w, h; corner: radius }
+        }
+    }
+
+    // The glass of a card that holds a few controls over a backdrop (the lock
+    // screen's): more tint than the bar, so text and a field read on it.
+    component CardGlass(w: number, h: number, radius: number = 0) {
+        size: w, h
+        body {
+            color: mix(glass_tint, glass_solid, high_contrast)
+            glass: 100% - 100% * high_contrast
+            frost: 100%
+            tint: 50%
+            refraction: 15%
+            dispersion: 0%
+            highlight: 0%
             box { from: 0, 0; size: w, h; corner: radius }
         }
     }
