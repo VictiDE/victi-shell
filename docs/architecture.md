@@ -2,7 +2,7 @@
 
 ## Role
 
-This repository is the look of VictiDE. It holds scenes and their logic, and one small supervisor binary. It has no rendering code and no window policy.
+This repository is the look of VictiDE. It holds scenes and their logic, one small supervisor binary, and the screen lock (`victi-lock`, a binary of its own). It has no rendering code and no window policy.
 
 ## Layout
 
@@ -12,13 +12,13 @@ victi-shell/
   launcher/
   notifications/       popups and the notification centre
   osd/                 volume, brightness, layout indicators
-  lock/                the lock screen (ext-session-lock)
+  lock/                the screen lock: the `victi-lock` binary (Rust) and its scene, lock.scn (see lock/README.md)
   wm/                  scenes metator shows
     frame/  overview/  switcher/
   lib/                 shared pieces
     tokens.scn         radii, spacing, type sizes, motion parameters
     theme.scn          a part every scene includes: the theme facts and the colours made from them
-    materials.scn      named materials: bar glass, frame glass (card glass later)
+    materials.scn      named materials: bar glass, card glass, frame glass
     controls/          button, switch, slider, list row, text field
   logic/               shared Luau modules
   supervisor/          the `victi-shell` binary (Rust)
@@ -42,7 +42,7 @@ The supervisor starts one `scaena` process per group and restarts a group that e
 | launcher | `launcher/` | started on demand, exits when closed |
 | lock | `lock/` | must not share a process with anything that can crash it |
 
-The scenes in `wm/` are not started here: `metator` loads them.
+The lock is its own program, `victi-lock`, not a scaena process the supervisor runs: it holds the session lock, reads the password and talks to PAM, and draws its scene through scaena's embedding. It is started on demand (a key binding, the session) or runs as `victi-lock --daemon` to lock when idle. The scenes in `wm/` are not started here: `metator` loads them.
 
 ## Shared pieces
 
@@ -75,13 +75,17 @@ Facts hold numbers, bools and enums only, never text or colours, which is why th
 
 ## The lock
 
-The lock scene declares `kind: lock`, asks PAM through the runtime's `auth.check`, and unlocks only on success. It holds no other logic. Its tests run in a nested or headless `limen`, never against a live session, because a lock that dies leaves the session locked on purpose.
+`victi-lock` (`lock/`, see `lock/README.md`) is a Rust program, not a scene with logic: it owns the `ext-session-lock-v1` lock, a lock surface and a glass card subsurface per monitor, the keyboard (xkbcommon), the password (one locked, wiped buffer) and PAM (on a thread of its own, through the C interface), and shows `lock/lock.scn` with `pleamar::embed`. The scene only draws what it is told as facts: the phase (`entry`, `checking`, `failed`, `waiting`), how many dots, the message, Caps Lock, the layout, the clock and the date, each monitor's size and where its card goes. Typing never reaches the scene, so no part of the password is in the scene's state, its logic or what `--say` can read.
+
+The scene follows the shared rules: keyboard only (type, Enter, Backspace, Escape), the field always has the focus and shows its ring, reduced motion changes the error ring at once, high contrast gives a black or white backdrop, an opaque card and full-strength text, and every size follows the font size (the card grows with it). The backdrop is the lock's own (limen shows nothing of the session while locked); the card's glass (`CardGlass`) is drawn by limen over it.
+
+Its tests run against a headless `limen`, never against a live session, because a lock that dies leaves the session locked on purpose: `lock/tests/e2e.rs` locks a session, types through limen's debug socket and checks the screen; limen's own `tests/lock` checks the compositor's side frame by frame.
 
 ## Tests
 
 - `scaena --check` on every scene.
 - A reference picture per scene, taken headless in `limen`.
-- Lock scenarios live in `limen/tests` and `victi-session/tests`.
+- Lock scenarios: the compositor's side in `limen/tests/lock`, the program's in `lock/tests/e2e.rs` (under the `limen` binary), the whole session's in `victi-session/tests` (later).
 
 ## First milestone
 
@@ -90,7 +94,8 @@ Done: `lib/tokens.scn`, `lib/theme.scn`, two materials, a bar with a clock, one 
 Where the scene language fell short, and how this repository works around it:
 
 - `surface` slots (`size`, `reserve`) take literal numbers, not names. The bar's height is written in `bar/bar.scn` and in `lib/tokens.scn`; `tests/check.sh` fails if they differ.
-- There is no keyboard navigation in scaena, so nothing yet gives a bar element keyboard focus. The clock shows its focus ring on hover, from a `focused` fact that keyboard navigation will set.
+- There is no keyboard navigation in scaena, so nothing yet gives a bar element keyboard focus. The lock does not need it: its one field always has the focus, and `victi-lock` reads the keys.
+- scaena's `highlight:` on glass is drawn in visible steps over a dark backdrop; the lock's card glass has none. The clock shows its focus ring on hover, from a `focused` fact that keyboard navigation will set.
 - `role:` and `label:` exist on a zone, but only tell an agent (`--say describe`) what it is. The compositor and screen readers do not see them yet. Actionable elements carry both anyway.
 - A restart gives a new scene process, so nothing is carried over; the supervisor pushes the theme again after each start.
 

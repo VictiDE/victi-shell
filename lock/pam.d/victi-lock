@@ -1,0 +1,5 @@
+#%PAM-1.0
+# victi-lock, the VictiDE screen lock: installed as /etc/pam.d/victi-lock.
+# Only the auth stack is used (pam_authenticate), as with other screen
+# lockers: the account and the session were set up at login.
+auth include login

@@ -1,0 +1,901 @@
+//! The Wayland side: the connection, the session lock, a lock surface (and
+//! a card subsurface) per monitor, the keyboard, idle notification, and the
+//! loop that ties them to the state machine, the authenticator and the
+//! scene.
+//!
+//! Wayland handlers only record what happened; the loop acts on it, so the
+//! order of things is in one place.
+
+use std::{
+    os::fd::{AsFd, AsRawFd, OwnedFd},
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+use wayland_client::{
+    Connection, Dispatch, EventQueue, QueueHandle, WEnum,
+    backend::WaylandError,
+    globals::{GlobalList, GlobalListContents, registry_queue_init},
+    protocol::{
+        wl_buffer::WlBuffer,
+        wl_callback::{self, WlCallback},
+        wl_compositor::WlCompositor,
+        wl_keyboard::{self, WlKeyboard},
+        wl_output::{self, WlOutput},
+        wl_registry::{self, WlRegistry},
+        wl_seat::WlSeat,
+        wl_shm::{self, WlShm},
+        wl_shm_pool::WlShmPool,
+        wl_subcompositor::WlSubcompositor,
+        wl_subsurface::WlSubsurface,
+        wl_surface::WlSurface,
+    },
+};
+use wayland_protocols::ext::{
+    idle_notify::v1::client::{
+        ext_idle_notification_v1::{self, ExtIdleNotificationV1},
+        ext_idle_notifier_v1::ExtIdleNotifierV1,
+    },
+    session_lock::v1::client::{
+        ext_session_lock_manager_v1::ExtSessionLockManagerV1,
+        ext_session_lock_surface_v1::{self, ExtSessionLockSurfaceV1},
+        ext_session_lock_v1::{self, ExtSessionLockV1},
+    },
+};
+use xkbcommon::xkb;
+
+use crate::{
+    auth::Checker,
+    clock,
+    scene::{LockScene, SLOTS},
+    state::{Action, Key, Lock, Phase},
+};
+
+/// What the program was asked to do.
+pub struct Settings {
+    pub scene: PathBuf,
+    pub appearance: victi_config::Appearance,
+    pub user: String,
+}
+
+/// How a lock ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Ended {
+    Unlocked,
+    /// The compositor refused the lock or ended it.
+    Refused,
+}
+
+// ── state the Wayland handlers write ─────────────────────────────────
+
+/// One monitor.
+struct Output {
+    /// Its registry name.
+    name: u32,
+    wl: WlOutput,
+    /// The current mode, in pixels.
+    mode: Option<(i32, i32)>,
+    scale: i32,
+    /// The first `done` came: its properties are known.
+    ready: bool,
+}
+
+/// What came in from the compositor since the loop last looked.
+#[derive(Default)]
+struct Inbox {
+    locked: bool,
+    finished: bool,
+    /// (registry name of the output, serial, width, height)
+    configures: Vec<(u32, u32, u32, u32)>,
+    removed: Vec<u32>,
+    /// (evdev code, pressed)
+    keys: Vec<(u32, bool)>,
+    keyboard_changed: bool,
+    idled: bool,
+    synced: bool,
+}
+
+pub struct Wl {
+    outputs: Vec<Output>,
+    inbox: Inbox,
+    xkb_context: xkb::Context,
+    keymap: Option<xkb::Keymap>,
+    xkb: Option<xkb::State>,
+    /// Keys per second and delay, from `repeat_info`.
+    repeat: (i32, i32),
+}
+
+/// The globals bound at start.
+pub struct Globals {
+    compositor: WlCompositor,
+    subcompositor: WlSubcompositor,
+    shm: WlShm,
+    manager: ExtSessionLockManagerV1,
+    seat: WlSeat,
+    idle: Option<ExtIdleNotifierV1>,
+    _keyboard: WlKeyboard,
+}
+
+pub struct Client {
+    pub connection: Connection,
+    queue: EventQueue<Wl>,
+    qh: QueueHandle<Wl>,
+    globals: Globals,
+    wl: Wl,
+}
+
+impl Client {
+    pub fn connect() -> Result<Self, String> {
+        let connection = Connection::connect_to_env().map_err(|e| format!("no Wayland session: {e}"))?;
+        let (list, mut queue) = registry_queue_init::<Wl>(&connection)
+            .map_err(|e| format!("reading the compositor's globals: {e}"))?;
+        let qh = queue.handle();
+        let mut wl = Wl {
+            outputs: Vec::new(),
+            inbox: Inbox::default(),
+            xkb_context: xkb::Context::new(xkb::CONTEXT_NO_FLAGS),
+            keymap: None,
+            xkb: None,
+            repeat: (25, 600),
+        };
+        let globals = bind(&list, &qh)?;
+        for g in list.contents().clone_list() {
+            if g.interface == "wl_output" {
+                wl.add_output(list.registry(), g.name, g.version, &qh);
+            }
+        }
+        queue
+            .roundtrip(&mut wl)
+            .map_err(|e| format!("talking to the compositor: {e}"))?;
+        Ok(Self {
+            connection,
+            queue,
+            qh,
+            globals,
+            wl,
+        })
+    }
+
+    pub fn has_idle_notifier(&self) -> bool {
+        self.globals.idle.is_some()
+    }
+
+    /// Sends everything and reads one batch of events, waiting at most
+    /// `timeout` (and for `extra`, a descriptor that wakes the loop).
+    fn pump(&mut self, timeout: Duration, extra: &[i32]) -> Result<(), String> {
+        self.queue
+            .dispatch_pending(&mut self.wl)
+            .map_err(|e| format!("the compositor: {e}"))?;
+        let _ = self.connection.flush();
+        if let Some(guard) = self.queue.prepare_read() {
+            let fd = guard.connection_fd().as_raw_fd();
+            let mut fds = vec![libc::pollfd { fd, events: libc::POLLIN, revents: 0 }];
+            for e in extra {
+                fds.push(libc::pollfd { fd: *e, events: libc::POLLIN, revents: 0 });
+            }
+            let ms = timeout.as_millis().min(i32::MAX as u128) as i32;
+            // SAFETY: an array of pollfds of the given length.
+            let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) };
+            if n > 0 && fds[0].revents != 0 {
+                match guard.read() {
+                    Ok(_) => {}
+                    Err(WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                    Err(e) => return Err(format!("the compositor: {e}")),
+                }
+            } else {
+                drop(guard);
+            }
+        }
+        self.queue
+            .dispatch_pending(&mut self.wl)
+            .map_err(|e| format!("the compositor: {e}"))?;
+        Ok(())
+    }
+
+    /// Everything sent so far has been handled by the compositor.
+    fn sync(&mut self) -> Result<(), String> {
+        self.wl.inbox.synced = false;
+        self.connection.display().sync(&self.qh, ());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !self.wl.inbox.synced {
+            if Instant::now() > deadline {
+                return Err("the compositor does not answer".into());
+            }
+            self.pump(Duration::from_millis(50), &[])?;
+        }
+        Ok(())
+    }
+
+    /// Daemon mode: waits until the seat has been idle for `after`.
+    pub fn wait_idle(&mut self, after: Duration) -> Result<(), String> {
+        let notifier = self.globals.idle.clone().ok_or("the compositor has no ext-idle-notify-v1")?;
+        let ms = after.as_millis().min(u32::MAX as u128) as u32;
+        let notification = notifier.get_idle_notification(ms, &self.globals.seat, &self.qh, ());
+        self.wl.inbox.idled = false;
+        while !self.wl.inbox.idled {
+            self.pump(Duration::from_secs(60), &[])?;
+            self.wl.inbox.keys.clear();
+        }
+        notification.destroy();
+        Ok(())
+    }
+
+    /// Locks the session and runs the lock screen until it is unlocked.
+    pub fn lock(&mut self, settings: &Settings, checker: &Checker) -> Result<Ended, String> {
+        self.wl.inbox = Inbox::default();
+        let mut scene = match LockScene::open(&self.connection, &settings.scene, &settings.appearance) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                // A lock that cannot draw its scene still locks and still
+                // takes the password, on plain surfaces.
+                eprintln!("victi-lock: the scene did not open ({e}); locking with plain surfaces");
+                None
+            }
+        };
+        if let Some(s) = &mut scene {
+            s.text("user_name", &settings.user);
+            if !s.draws_glass() {
+                eprintln!("victi-lock: the compositor has no limen_materials_v1: scaena draws the card's glass");
+            }
+        }
+        let lock = self.globals.manager.lock(&self.qh, ());
+        println!("locking");
+        let mut screen = Screen {
+            lock,
+            surfaces: Vec::new(),
+            scene,
+            state: Lock::new(),
+            confirmed: false,
+            held: None,
+            next_clock: Instant::now(),
+            font_size: settings.appearance.font_size,
+        };
+        let result = self.run(&mut screen, checker);
+        screen.teardown();
+        let _ = self.sync();
+        if let Some(scene) = screen.scene.take() {
+            scene.close();
+        }
+        result
+    }
+
+    fn run(&mut self, screen: &mut Screen, checker: &Checker) -> Result<Ended, String> {
+        loop {
+            // New monitors get a lock surface.
+            for output in self.wl.outputs.iter().filter(|o| o.ready) {
+                if !screen.surfaces.iter().any(|s| s.output == output.name) {
+                    screen.add_surface(output, &self.globals, &self.qh);
+                }
+            }
+            let inbox = std::mem::take(&mut self.wl.inbox);
+            if inbox.finished {
+                if screen.confirmed {
+                    eprintln!("victi-lock: the compositor ended the lock");
+                } else {
+                    eprintln!("victi-lock: the compositor refused the lock (is the session locked already?)");
+                }
+                return Ok(Ended::Refused);
+            }
+            if inbox.locked && !screen.confirmed {
+                screen.confirmed = true;
+                println!("locked");
+            }
+            for name in inbox.removed {
+                screen.remove_surface(name);
+                self.wl.outputs.retain(|o| {
+                    if o.name == name {
+                        o.wl.release();
+                    }
+                    o.name != name
+                });
+            }
+            for (name, serial, w, h) in inbox.configures {
+                let output = self.wl.outputs.iter().find(|o| o.name == name);
+                let scale = output.map_or(1, |o| o.scale.max(1));
+                screen.configured(name, serial, (w, h), scale, &self.globals, &self.qh);
+            }
+
+            let now = Instant::now();
+            let mut actions = Vec::new();
+            for (code, pressed) in inbox.keys {
+                if let Some(key) = self.wl.translate(code, pressed) {
+                    actions.push(screen.state.key(key.clone(), now));
+                    if pressed && matches!(key, Key::Text(_) | Key::Backspace) {
+                        let (rate, delay) = self.wl.repeat;
+                        screen.held = (rate > 0).then(|| Held {
+                            code,
+                            key,
+                            next: now + Duration::from_millis(delay.max(0) as u64),
+                            interval: Duration::from_millis(1000 / rate.max(1) as u64),
+                        });
+                    }
+                }
+                if !pressed && screen.held.as_ref().is_some_and(|h| h.code == code) {
+                    screen.held = None;
+                }
+                if pressed && screen.held.as_ref().is_some_and(|h| h.code != code) {
+                    screen.held = None;
+                }
+            }
+            if let Some(held) = &mut screen.held
+                && now >= held.next
+            {
+                held.next = now + held.interval;
+                let key = held.key.clone();
+                actions.push(screen.state.key(key, now));
+            }
+            while let Some(verdict) = checker.verdict() {
+                match &verdict {
+                    crate::state::Verdict::Right => {}
+                    crate::state::Verdict::Wrong => {}
+                    crate::state::Verdict::Error(e) => eprintln!("victi-lock: cannot check: {e}"),
+                }
+                actions.push(screen.state.verdict(verdict, now));
+                if screen.state.phase() != Phase::Unlocked {
+                    println!("failed {}", screen.state.shown(now).failures);
+                }
+            }
+            screen.state.tick(now);
+            for action in actions {
+                match action {
+                    Action::Nothing | Action::Redraw => {}
+                    Action::Check(secret) => {
+                        println!("checking");
+                        checker.check(secret);
+                    }
+                    Action::Unlock => {
+                        if !screen.confirmed {
+                            // Cannot happen (keys only come once locked),
+                            // but an unlock before `locked` is an error.
+                            continue;
+                        }
+                        screen.lock.unlock_and_destroy();
+                        let _ = self.sync();
+                        println!("unlocked");
+                        return Ok(Ended::Unlocked);
+                    }
+                }
+            }
+            if now >= screen.next_clock {
+                screen.next_clock = now + clock::until_next_minute();
+            }
+            screen.deferred_acks();
+            if let Some(scene) = &screen.scene {
+                scene.drain_events();
+            }
+            screen.show(&self.wl, now);
+
+            // Sleep until the next thing to do.
+            let mut wake = screen.next_clock;
+            if let Some(t) = screen.state.next_tick(now) {
+                wake = wake.min(t);
+            }
+            if let Some(h) = &screen.held {
+                wake = wake.min(h.next);
+            }
+            let timeout = wake.saturating_duration_since(Instant::now()).max(Duration::from_millis(1));
+            let mut wake_fds = vec![checker.wake_fd()];
+            if let Some(scene) = &screen.scene {
+                wake_fds.push(scene.events_fd());
+            }
+            // A resize waiting for its commit is looked at again soon.
+            let timeout = if screen.surfaces.iter().any(|s| s.resizing.is_some()) {
+                timeout.min(Duration::from_millis(10))
+            } else {
+                timeout
+            };
+            self.pump(timeout, &wake_fds)?;
+        }
+    }
+}
+
+fn bind(list: &GlobalList, qh: &QueueHandle<Wl>) -> Result<Globals, String> {
+    let need = |what: &str| format!("the compositor has no {what}");
+    let compositor: WlCompositor = list.bind(qh, 4..=6, ()).map_err(|_| need("wl_compositor"))?;
+    let subcompositor: WlSubcompositor = list.bind(qh, 1..=1, ()).map_err(|_| need("wl_subcompositor"))?;
+    let shm: WlShm = list.bind(qh, 1..=1, ()).map_err(|_| need("wl_shm"))?;
+    let manager: ExtSessionLockManagerV1 =
+        list.bind(qh, 1..=1, ()).map_err(|_| need("ext-session-lock-v1"))?;
+    let seat: WlSeat = list.bind(qh, 1..=7, ()).map_err(|_| need("wl_seat"))?;
+    let keyboard = seat.get_keyboard(qh, ());
+    let idle: Option<ExtIdleNotifierV1> = list.bind(qh, 1..=1, ()).ok();
+    Ok(Globals {
+        compositor,
+        subcompositor,
+        shm,
+        manager,
+        seat,
+        idle,
+        _keyboard: keyboard,
+    })
+}
+
+impl Wl {
+    fn add_output(&mut self, registry: &WlRegistry, name: u32, version: u32, qh: &QueueHandle<Wl>) {
+        let wl: WlOutput = registry.bind(name, version.min(4), qh, name);
+        self.outputs.push(Output {
+            name,
+            wl,
+            mode: None,
+            scale: 1,
+            ready: false,
+        });
+    }
+
+    /// A key event as the state machine's key, through the keymap.
+    fn translate(&mut self, code: u32, pressed: bool) -> Option<Key> {
+        if !pressed {
+            return None;
+        }
+        let state = self.xkb.as_ref()?;
+        let keycode = xkb::Keycode::new(code + 8);
+        let sym = state.key_get_one_sym(keycode).raw();
+        let ctrl = state.mod_name_is_active(xkb::MOD_NAME_CTRL, xkb::STATE_MODS_EFFECTIVE);
+        let alt = state.mod_name_is_active(xkb::MOD_NAME_ALT, xkb::STATE_MODS_EFFECTIVE);
+        let logo = state.mod_name_is_active(xkb::MOD_NAME_LOGO, xkb::STATE_MODS_EFFECTIVE);
+        use xkb::keysyms;
+        match sym {
+            keysyms::KEY_Return | keysyms::KEY_KP_Enter | keysyms::KEY_ISO_Enter => Some(Key::Enter),
+            keysyms::KEY_Escape => Some(Key::Clear),
+            keysyms::KEY_BackSpace => Some(Key::Backspace),
+            keysyms::KEY_u | keysyms::KEY_U if ctrl => Some(Key::Clear),
+            _ if ctrl || alt || logo => None,
+            _ => {
+                let text = state.key_get_utf8(keycode);
+                (!text.is_empty()).then_some(Key::Text(text))
+            }
+        }
+    }
+
+    fn caps_lock(&self) -> bool {
+        self.xkb
+            .as_ref()
+            .is_some_and(|s| s.mod_name_is_active(xkb::MOD_NAME_CAPS, xkb::STATE_MODS_LOCKED))
+    }
+
+    /// The layout in use and whether there is more than one.
+    fn layout(&self) -> (String, bool) {
+        match (&self.keymap, &self.xkb) {
+            (Some(keymap), Some(state)) => {
+                let index = state.serialize_layout(xkb::STATE_LAYOUT_EFFECTIVE);
+                (keymap.layout_get_name(index).to_owned(), keymap.num_layouts() > 1)
+            }
+            _ => (String::new(), false),
+        }
+    }
+}
+
+// ── the lock screen while it is up ───────────────────────────────────
+
+/// A key held down, repeating.
+struct Held {
+    code: u32,
+    key: Key,
+    next: Instant,
+    interval: Duration,
+}
+
+/// One monitor's lock surface and the card over it.
+struct LockSurface {
+    output: u32,
+    slot: Option<usize>,
+    surface: WlSurface,
+    lock_surface: ExtSessionLockSurfaceV1,
+    card: WlSurface,
+    subsurface: WlSubsurface,
+    size: Option<(u32, u32)>,
+    card_rect: (i32, i32, u32, u32),
+    sheets: Option<(pleamar::embed::Sheet, pleamar::embed::Sheet)>,
+    plain: Option<WlBuffer>,
+    /// The commit at the size last asked for, until it is made.
+    resizing: Option<pleamar::embed::Commit>,
+    /// A configure of that same size, acked once it is.
+    deferred_ack: Option<u32>,
+}
+
+struct Screen {
+    lock: ExtSessionLockV1,
+    surfaces: Vec<LockSurface>,
+    scene: Option<LockScene>,
+    state: Lock,
+    confirmed: bool,
+    held: Option<Held>,
+    next_clock: Instant,
+    /// The user's font size: the card grows with it.
+    font_size: f64,
+}
+
+/// Where the card goes on a monitor of `size`, for the font size: centred
+/// across, a little below the middle (the clock is above it).
+pub fn card_rect(size: (u32, u32), font_size: f64) -> (i32, i32, u32, u32) {
+    let f = (font_size / 11.0).clamp(0.75, 3.0);
+    let (w, h) = (size.0 as f64, size.1 as f64);
+    let cw = (360.0 * f).min(w - 32.0).max(1.0).round();
+    let ch = (232.0 * f).min(h - 32.0).max(1.0).round();
+    let x = ((w - cw) / 2.0).round();
+    let y = (h * 0.56 - ch / 2.0).clamp(0.0, (h - ch).max(0.0)).round();
+    (x as i32, y as i32, cw as u32, ch as u32)
+}
+
+impl Screen {
+    fn add_surface(&mut self, output: &Output, g: &Globals, qh: &QueueHandle<Wl>) {
+        let used: Vec<usize> = self.surfaces.iter().filter_map(|s| s.slot).collect();
+        let slot = (0..SLOTS).find(|k| !used.contains(k));
+        let surface = g.compositor.create_surface(qh, ());
+        let lock_surface = self.lock.get_lock_surface(&surface, &output.wl, qh, output.name);
+        let card = g.compositor.create_surface(qh, ());
+        let subsurface = g.subcompositor.get_subsurface(&card, &surface, qh, ());
+        subsurface.set_desync();
+        // The card takes no input; the keyboard is the lock surface's.
+        let region = g.compositor.create_region(qh, ());
+        card.set_input_region(Some(&region));
+        region.destroy();
+        self.surfaces.push(LockSurface {
+            output: output.name,
+            slot,
+            surface,
+            lock_surface,
+            card,
+            subsurface,
+            size: None,
+            card_rect: (0, 0, 1, 1),
+            sheets: None,
+            plain: None,
+            resizing: None,
+            deferred_ack: None,
+        });
+    }
+
+    fn remove_surface(&mut self, output: u32) {
+        let Some(i) = self.surfaces.iter().position(|s| s.output == output) else {
+            return;
+        };
+        let s = self.surfaces.remove(i);
+        if let (Some(scene), Some((backdrop, card))) = (&self.scene, s.sheets) {
+            scene.detach(card);
+            scene.detach(backdrop);
+        }
+        if let (Some(scene), Some(k)) = (&mut self.scene, s.slot) {
+            scene.fact(&format!("ow.{k}"), "0");
+        }
+        s.subsurface.destroy();
+        s.card.destroy();
+        s.lock_surface.destroy();
+        s.surface.destroy();
+    }
+
+    /// A configure for a monitor's lock surface: ack it, and (re)attach the
+    /// scene at that size.
+    fn configured(
+        &mut self,
+        output: u32,
+        serial: u32,
+        size: (u32, u32),
+        scale: i32,
+        g: &Globals,
+        qh: &QueueHandle<Wl>,
+    ) {
+        let font_size = self.font_size;
+        let Some(s) = self.surfaces.iter_mut().find(|s| s.output == output) else {
+            return;
+        };
+        let size = (size.0.max(1), size.1.max(1));
+        let scale = scale.max(1) as f32;
+        if s.size == Some(size) {
+            // The same size: acked now, unless a resize is still on its way
+            // (then a frame of the old size may yet come, which this ack
+            // would make wrong): after it.
+            if s.resizing.as_ref().is_some_and(|c| c.poll().is_none()) {
+                s.deferred_ack = Some(serial);
+            } else {
+                s.lock_surface.ack_configure(serial);
+            }
+            return;
+        }
+        s.card_rect = card_rect(size, font_size);
+        let (cx, cy, cw, ch) = s.card_rect;
+        let first = s.size.is_none();
+        s.size = Some(size);
+        if let (Some(scene), Some(k)) = (&mut self.scene, s.slot) {
+            scene.fact(&format!("ow.{k}"), &size.0.to_string());
+            scene.fact(&format!("oh.{k}"), &size.1.to_string());
+            scene.fact(&format!("cx.{k}"), &cx.to_string());
+            scene.fact(&format!("cy.{k}"), &cy.to_string());
+            scene.fact("cw", &cw.to_string());
+            scene.fact("ch", &ch.to_string());
+        }
+        if let (Some(scene), Some((backdrop, card))) = (&self.scene, &s.sheets) {
+            // A new size: the ack (and the card's place) go right before the
+            // first commit at that size, so no frame of the old size follows
+            // the ack.
+            let (lock_surface, subsurface) = (s.lock_surface.clone(), s.subsurface.clone());
+            let commit = scene.resize(backdrop, size, scale, move || {
+                lock_surface.ack_configure(serial);
+                subsurface.set_position(cx, cy);
+            });
+            let _ = scene.resize(card, (cw, ch), scale, || {});
+            s.resizing = Some(commit);
+            s.deferred_ack = None;
+            return;
+        }
+        s.lock_surface.ack_configure(serial);
+        s.subsurface.set_position(cx, cy);
+        if first && let (Some(scene), Some(k)) = (&self.scene, s.slot) {
+            let backdrop = scene.attach_backdrop(k, &s.surface, size, scale);
+            let card = scene.attach_card(k, &s.card, (cw, ch), scale);
+            match (backdrop, card) {
+                (Ok(b), Ok(c)) => {
+                    s.sheets = Some((b, c));
+                    return;
+                }
+                (b, c) => {
+                    eprintln!("victi-lock: the scene cannot show on a monitor; a plain surface instead");
+                    if let Ok(b) = b {
+                        scene.detach(b);
+                    }
+                    if let Ok(c) = c {
+                        scene.detach(c);
+                    }
+                }
+            }
+        }
+        // No scene (or not for this monitor): a plain dark surface.
+        let buffer = plain_buffer(g, qh, size, PLAIN_ENTRY);
+        s.surface.attach(Some(&buffer), 0, 0);
+        s.surface.damage_buffer(0, 0, size.0 as i32, size.1 as i32);
+        s.surface.commit();
+        s.plain = Some(buffer);
+    }
+
+    /// Acks that waited for a resize to be committed.
+    fn deferred_acks(&mut self) {
+        for s in &mut self.surfaces {
+            if s.resizing.as_ref().is_some_and(|c| c.poll().is_some()) {
+                s.resizing = None;
+                if let Some(serial) = s.deferred_ack.take() {
+                    s.lock_surface.ack_configure(serial);
+                }
+            }
+        }
+    }
+
+    /// Sends what is shown now to the scene (only what changed is sent).
+    fn show(&mut self, wl: &Wl, now: Instant) {
+        let shown = self.state.shown(now);
+        let (layout, layouts) = wl.layout();
+        let Some(scene) = &mut self.scene else {
+            return;
+        };
+        scene.fact("phase", shown.phase.name());
+        scene.fact("dots", &shown.dots.to_string());
+        scene.fact("caps", if wl.caps_lock() { "true" } else { "false" });
+        scene.fact("layouts", if layouts { "true" } else { "false" });
+        scene.text("layout_name", &layout);
+        scene.text("message", &shown.message);
+        scene.text("clock_text", &clock::time());
+        scene.text("date_text", &clock::date());
+    }
+
+    fn teardown(&mut self) {
+        for s in std::mem::take(&mut self.surfaces) {
+            if let (Some(scene), Some((backdrop, card))) = (&self.scene, s.sheets) {
+                scene.detach(card);
+                scene.detach(backdrop);
+            }
+            s.subsurface.destroy();
+            s.card.destroy();
+            s.lock_surface.destroy();
+            s.surface.destroy();
+        }
+    }
+}
+
+/// The colour of a plain lock surface (no scene): a dark grey.
+const PLAIN_ENTRY: u32 = 0xff0b0d11;
+
+/// A solid shm buffer.
+fn plain_buffer(g: &Globals, qh: &QueueHandle<Wl>, size: (u32, u32), argb: u32) -> WlBuffer {
+    use std::io::Write;
+    let (w, h) = (size.0 as i32, size.1 as i32);
+    let stride = w * 4;
+    let len = (stride * h) as usize;
+    // SAFETY: memfd_create with a static name.
+    let fd = unsafe { libc::memfd_create(c"victi-lock".as_ptr(), libc::MFD_CLOEXEC) };
+    // SAFETY: a fresh descriptor, owned from here.
+    let fd = unsafe { <OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(fd) };
+    let mut file = std::fs::File::from(fd);
+    let row: Vec<u8> = std::iter::repeat_n(argb.to_le_bytes(), w as usize).flatten().collect();
+    for _ in 0..h {
+        let _ = file.write_all(&row);
+    }
+    let pool = g.shm.create_pool(file.as_fd(), len as i32, qh, ());
+    let buffer = pool.create_buffer(0, w, h, stride, wl_shm::Format::Xrgb8888, qh, ());
+    pool.destroy();
+    buffer
+}
+
+// ── Wayland handlers ──────────────────────────────────────────────────
+
+impl Dispatch<WlRegistry, GlobalListContents> for Wl {
+    fn event(
+        state: &mut Self,
+        registry: &WlRegistry,
+        event: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_registry::Event::Global { name, interface, version } if interface == "wl_output" => {
+                state.add_output(registry, name, version, qh);
+            }
+            wl_registry::Event::GlobalRemove { name } => {
+                if state.outputs.iter().any(|o| o.name == name) {
+                    state.inbox.removed.push(name);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlOutput, u32> for Wl {
+    fn event(
+        state: &mut Self,
+        _: &WlOutput,
+        event: wl_output::Event,
+        name: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let Some(output) = state.outputs.iter_mut().find(|o| o.name == *name) else {
+            return;
+        };
+        match event {
+            wl_output::Event::Mode { flags: WEnum::Value(flags), width, height, .. }
+                if flags.contains(wl_output::Mode::Current) =>
+            {
+                output.mode = Some((width, height));
+            }
+            wl_output::Event::Scale { factor } => output.scale = factor,
+            wl_output::Event::Done => output.ready = true,
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ExtSessionLockV1, ()> for Wl {
+    fn event(
+        state: &mut Self,
+        _: &ExtSessionLockV1,
+        event: ext_session_lock_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            ext_session_lock_v1::Event::Locked => state.inbox.locked = true,
+            ext_session_lock_v1::Event::Finished => state.inbox.finished = true,
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ExtSessionLockSurfaceV1, u32> for Wl {
+    fn event(
+        state: &mut Self,
+        _: &ExtSessionLockSurfaceV1,
+        event: ext_session_lock_surface_v1::Event,
+        output: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let ext_session_lock_surface_v1::Event::Configure { serial, width, height } = event {
+            state.inbox.configures.push((*output, serial, width, height));
+        }
+    }
+}
+
+impl Dispatch<WlKeyboard, ()> for Wl {
+    fn event(
+        state: &mut Self,
+        _: &WlKeyboard,
+        event: wl_keyboard::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_keyboard::Event::Keymap { format: WEnum::Value(wl_keyboard::KeymapFormat::XkbV1), fd, size } => {
+                // SAFETY: the compositor's keymap, mapped read-only by xkbcommon.
+                let keymap = unsafe {
+                    xkb::Keymap::new_from_fd(
+                        &state.xkb_context,
+                        fd,
+                        size as usize,
+                        xkb::KEYMAP_FORMAT_TEXT_V1,
+                        xkb::COMPILE_NO_FLAGS,
+                    )
+                };
+                match keymap {
+                    Ok(Some(keymap)) => {
+                        state.xkb = Some(xkb::State::new(&keymap));
+                        state.keymap = Some(keymap);
+                    }
+                    _ => eprintln!("victi-lock: the compositor's keymap cannot be read"),
+                }
+                state.inbox.keyboard_changed = true;
+            }
+            wl_keyboard::Event::Key { key, state: WEnum::Value(s), .. } => {
+                state.inbox.keys.push((key, s == wl_keyboard::KeyState::Pressed));
+            }
+            wl_keyboard::Event::Modifiers { mods_depressed, mods_latched, mods_locked, group, .. } => {
+                if let Some(x) = &mut state.xkb {
+                    x.update_mask(mods_depressed, mods_latched, mods_locked, 0, 0, group);
+                }
+                state.inbox.keyboard_changed = true;
+            }
+            wl_keyboard::Event::RepeatInfo { rate, delay } => state.repeat = (rate, delay),
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ExtIdleNotificationV1, ()> for Wl {
+    fn event(
+        state: &mut Self,
+        _: &ExtIdleNotificationV1,
+        event: ext_idle_notification_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let ext_idle_notification_v1::Event::Idled = event {
+            state.inbox.idled = true;
+        }
+    }
+}
+
+impl Dispatch<WlCallback, ()> for Wl {
+    fn event(
+        state: &mut Self,
+        _: &WlCallback,
+        event: wl_callback::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_callback::Event::Done { .. } = event {
+            state.inbox.synced = true;
+        }
+    }
+}
+
+wayland_client::delegate_noop!(Wl: ignore WlCompositor);
+wayland_client::delegate_noop!(Wl: ignore WlSurface);
+wayland_client::delegate_noop!(Wl: ignore WlSubcompositor);
+wayland_client::delegate_noop!(Wl: ignore WlSubsurface);
+wayland_client::delegate_noop!(Wl: ignore WlShm);
+wayland_client::delegate_noop!(Wl: ignore WlShmPool);
+wayland_client::delegate_noop!(Wl: ignore WlBuffer);
+wayland_client::delegate_noop!(Wl: ignore WlSeat);
+wayland_client::delegate_noop!(Wl: ignore wayland_client::protocol::wl_region::WlRegion);
+wayland_client::delegate_noop!(Wl: ExtSessionLockManagerV1);
+wayland_client::delegate_noop!(Wl: ExtIdleNotifierV1);
+
+#[cfg(test)]
+mod tests {
+    use super::card_rect;
+
+    #[test]
+    fn the_card_is_centred_and_fits() {
+        let (x, y, w, h) = card_rect((1280, 720), 11.0);
+        assert_eq!((w, h), (360, 232));
+        assert_eq!(x, (1280 - 360) / 2);
+        assert!(y > 720 / 3 && y as u32 + h < 720);
+        // A bigger font, a bigger card; a tiny monitor, a card that fits.
+        assert_eq!(card_rect((1920, 1080), 22.0).2, 720);
+        let (x, y, w, h) = card_rect((300, 200), 22.0);
+        assert!(x >= 0 && y >= 0 && w <= 300 && h <= 200);
+    }
+}
