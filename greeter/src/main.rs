@@ -1,0 +1,393 @@
+//! `victi-greeter`: the VictiDE login screen, a greeter for greetd.
+//!
+//! It talks to greetd over `$GREETD_SOCK` (greetd-ipc(7)), shows
+//! `greeter.scn` with scaena (`pleamar::embed`) on an overlay layer surface
+//! per monitor, reads the keyboard itself, and once PAM is satisfied tells
+//! greetd which session to start, then exits. It runs as greetd's greeter
+//! user, inside `victi-greeter-session`, which runs limen for it alone.
+//!
+//! See `greeter/README.md` for the options, the installation and the tests.
+
+mod app;
+// The lock's clock and password buffer, compiled in so there is one of each.
+#[path = "../../lock/src/clock.rs"]
+mod clock;
+mod ipc;
+mod link;
+mod memory;
+mod power;
+mod scene;
+#[path = "../../lock/src/secret.rs"]
+mod secret;
+mod sessions;
+mod state;
+mod theme;
+mod users;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Duration;
+
+const HELP: &str = "victi-greeter [options]
+  The VictiDE login screen: a greetd greeter. Needs $GREETD_SOCK (greetd sets
+  it) and a Wayland compositor to show on (victi-greeter-session runs limen
+  for it). Prints one line per step, never anything typed.
+
+  --scene PATH          the scene (default: $VICTI_SCENES/greeter/greeter.scn,
+                        PREFIX/share/victi/scenes/greeter/greeter.scn next to
+                        this program, /usr/share/victi/scenes/greeter/greeter.scn,
+                        or the one next to the sources)
+  --config-dir DIR      where the system's victi.toml is (default: /etc/victi)
+  --state-dir DIR       what it remembers: the last user, each user's session,
+                        accessibility (default: /var/lib/victi-greeter)
+  --sessions-dir DIR    look for Wayland sessions here (repeat; default:
+                        wayland-sessions of $XDG_DATA_DIRS, else of
+                        /usr/local/share and /usr/share)
+  --xsessions-dir DIR   look for X sessions here (repeat; default: xsessions
+                        of the same)
+  --x11-wrapper WORDS   runs an X session, its command after it (default:
+                        \"startx /usr/bin/env\"; \"\" lists no X sessions)
+  --session-wrapper WORDS
+                        put before every Wayland session's command (default: none)
+  --passwd FILE         read the accounts from this passwd-format file instead
+                        of the system's database (for tests)
+  --login-defs FILE     UID_MIN and UID_MAX (default: /etc/login.defs)
+  --accounts-dir DIR    AccountsService's directory (default: /var/lib/AccountsService)
+  --no-faces            show initials, no pictures
+  --no-power            no suspend, restart and power off buttons
+  --linger MS           after greetd said yes, keep the last frame this long
+                        while the compositor goes away (default: 3000)
+  -h, --help            this text
+  --version             the version";
+
+#[derive(Debug, PartialEq)]
+struct Cli {
+    scene: Option<PathBuf>,
+    config_dir: PathBuf,
+    state_dir: PathBuf,
+    sessions_dirs: Vec<PathBuf>,
+    xsessions_dirs: Vec<PathBuf>,
+    x11_wrapper: Vec<String>,
+    session_wrapper: Vec<String>,
+    passwd: Option<PathBuf>,
+    login_defs: PathBuf,
+    accounts_dir: PathBuf,
+    faces: bool,
+    power: bool,
+    linger: Duration,
+}
+
+enum Parsed {
+    Run(Box<Cli>),
+    Help,
+    Version,
+}
+
+fn words(v: &str) -> Vec<String> {
+    v.split_whitespace().map(str::to_owned).collect()
+}
+
+fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
+    let mut cli = Cli {
+        scene: None,
+        config_dir: PathBuf::from("/etc/victi"),
+        state_dir: PathBuf::from("/var/lib/victi-greeter"),
+        sessions_dirs: Vec::new(),
+        xsessions_dirs: Vec::new(),
+        x11_wrapper: sessions::Wrappers::default().x11,
+        session_wrapper: Vec::new(),
+        passwd: None,
+        login_defs: PathBuf::from("/etc/login.defs"),
+        accounts_dir: PathBuf::from("/var/lib/AccountsService"),
+        faces: true,
+        power: true,
+        linger: Duration::from_millis(3000),
+    };
+    let mut it = args.into_iter();
+    while let Some(arg) = it.next() {
+        let mut value = |name: &str| it.next().ok_or_else(|| format!("{name} needs a value"));
+        match arg.as_str() {
+            "--scene" => cli.scene = Some(PathBuf::from(value("--scene")?)),
+            "--config-dir" => cli.config_dir = PathBuf::from(value("--config-dir")?),
+            "--state-dir" => cli.state_dir = PathBuf::from(value("--state-dir")?),
+            "--sessions-dir" => cli.sessions_dirs.push(PathBuf::from(value("--sessions-dir")?)),
+            "--xsessions-dir" => cli.xsessions_dirs.push(PathBuf::from(value("--xsessions-dir")?)),
+            "--x11-wrapper" => cli.x11_wrapper = words(&value("--x11-wrapper")?),
+            "--session-wrapper" => cli.session_wrapper = words(&value("--session-wrapper")?),
+            "--passwd" => cli.passwd = Some(PathBuf::from(value("--passwd")?)),
+            "--login-defs" => cli.login_defs = PathBuf::from(value("--login-defs")?),
+            "--accounts-dir" => cli.accounts_dir = PathBuf::from(value("--accounts-dir")?),
+            "--no-faces" => cli.faces = false,
+            "--no-power" => cli.power = false,
+            "--linger" => {
+                let v = value("--linger")?;
+                let ms: u64 = v
+                    .parse()
+                    .map_err(|_| format!("--linger takes milliseconds, not '{v}'"))?;
+                cli.linger = Duration::from_millis(ms);
+            }
+            "-h" | "--help" => return Ok(Parsed::Help),
+            "--version" => return Ok(Parsed::Version),
+            other => return Err(format!("unknown argument '{other}'")),
+        }
+    }
+    Ok(Parsed::Run(Box::new(cli)))
+}
+
+/// Where the scene may be, in order: `$VICTI_SCENES`, the install layout
+/// next to this program, the system one, the sources.
+fn scene_candidates(scenes_env: Option<std::ffi::OsString>, exe: Option<PathBuf>) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some(dir) = scenes_env.filter(|d| !d.is_empty()) {
+        out.push(PathBuf::from(dir).join("greeter/greeter.scn"));
+    }
+    if let Some(prefix) = exe.as_deref().and_then(|e| e.parent()).and_then(|bin| bin.parent()) {
+        out.push(prefix.join("share/victi/scenes/greeter/greeter.scn"));
+    }
+    out.push(PathBuf::from("/usr/share/victi/scenes/greeter/greeter.scn"));
+    out.push(PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/greeter.scn")));
+    out
+}
+
+fn default_scene() -> PathBuf {
+    let exe = std::env::current_exe()
+        .ok()
+        .map(|e| std::fs::canonicalize(&e).unwrap_or(e));
+    scene_candidates(std::env::var_os("VICTI_SCENES"), exe)
+        .into_iter()
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from("greeter.scn"))
+}
+
+/// Nobody may read this process's memory (what is typed) from outside: no
+/// core dumps, no ptrace by other processes of the greeter's user.
+fn harden() {
+    // SAFETY: plain system calls with valid arguments.
+    unsafe {
+        let none = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        libc::setrlimit(libc::RLIMIT_CORE, &none);
+        libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0);
+    }
+}
+
+fn host_name() -> String {
+    let mut buf = [0u8; 256];
+    // SAFETY: gethostname into our buffer, NUL-terminated within it.
+    if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len() - 1) } != 0 {
+        return String::new();
+    }
+    let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
+    String::from_utf8_lossy(&buf[..end]).into_owned()
+}
+
+/// A directory of the greeter's own for the pictures it shows, removed when
+/// it goes.
+struct Faces(Option<PathBuf>);
+
+impl Faces {
+    fn make() -> Self {
+        let base = std::env::var_os("XDG_RUNTIME_DIR")
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let template = base.join("victi-greeter-faces.XXXXXX");
+        let Ok(c) = std::ffi::CString::new(template.as_os_str().as_encoded_bytes()) else {
+            return Faces(None);
+        };
+        let mut bytes = c.into_bytes_with_nul();
+        // SAFETY: a NUL-terminated template we own; mkdtemp makes it 0700.
+        let made = unsafe { libc::mkdtemp(bytes.as_mut_ptr().cast()) };
+        if made.is_null() {
+            eprintln!(
+                "victi-greeter: no directory for pictures in {}; initials only",
+                base.display()
+            );
+            return Faces(None);
+        }
+        bytes.pop();
+        Faces(Some(PathBuf::from(String::from_utf8_lossy(&bytes).into_owned())))
+    }
+
+    fn remove(&mut self) {
+        if let Some(dir) = self.0.take() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+impl Drop for Faces {
+    fn drop(&mut self) {
+        self.remove();
+    }
+}
+
+fn main() -> ExitCode {
+    let cli = match parse_args(std::env::args().skip(1).collect()) {
+        Ok(Parsed::Run(cli)) => cli,
+        Ok(Parsed::Help) => {
+            println!("{HELP}");
+            return ExitCode::SUCCESS;
+        }
+        Ok(Parsed::Version) => {
+            println!("victi-greeter {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        Err(e) => {
+            eprintln!("victi-greeter: {e}\n{HELP}");
+            return ExitCode::from(2);
+        }
+    };
+    harden();
+    clock::init_locale();
+    let Some(sock) = std::env::var_os("GREETD_SOCK").filter(|s| !s.is_empty()) else {
+        eprintln!("victi-greeter: GREETD_SOCK is not set: run me as greetd's greeter (greeter/README.md)");
+        return ExitCode::FAILURE;
+    };
+    let link = match link::Link::connect(std::path::Path::new(&sock)) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!(
+                "victi-greeter: cannot reach greetd at {}: {e}",
+                PathBuf::from(&sock).display()
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut faces = if cli.faces { Faces::make() } else { Faces(None) };
+    let users = users::list(&users::Sources {
+        passwd: cli.passwd.clone(),
+        login_defs: cli.login_defs.clone(),
+        accounts: cli.accounts_dir.clone(),
+        faces_to: faces.0.clone(),
+    });
+    let wrappers = sessions::Wrappers {
+        wayland: cli.session_wrapper.clone(),
+        x11: cli.x11_wrapper.clone(),
+    };
+    let mut dirs: Vec<(PathBuf, sessions::Kind)> = Vec::new();
+    if cli.sessions_dirs.is_empty() && cli.xsessions_dirs.is_empty() {
+        dirs = sessions::dirs(std::env::var("XDG_DATA_DIRS").ok().as_deref());
+    } else {
+        dirs.extend(cli.sessions_dirs.iter().map(|d| (d.clone(), sessions::Kind::Wayland)));
+        dirs.extend(cli.xsessions_dirs.iter().map(|d| (d.clone(), sessions::Kind::X11)));
+    }
+    let lang = ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .iter()
+        .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()));
+    let search = std::env::var("PATH").unwrap_or_else(|_| "/usr/local/bin:/usr/bin:/bin".into());
+    let found = sessions::list(&dirs, &sessions::locale_names(lang.as_deref()), &search, &wrappers);
+    println!("users {} sessions {}", users.len(), found.len());
+    if found.is_empty() {
+        eprintln!("victi-greeter: no session to start was found (looked in wayland-sessions and xsessions)");
+    }
+    let memory = memory::Memory::load(&cli.state_dir);
+    let (mut greeter, first) = state::Greeter::new(users, found, wrappers, memory);
+    let logind = if cli.power {
+        match power::Logind::start() {
+            Ok(l) => Some(l),
+            Err(e) => {
+                eprintln!("victi-greeter: no power buttons ({e})");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let mut client = match app::Client::connect() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("victi-greeter: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let settings = app::Settings {
+        scene: cli.scene.clone().unwrap_or_else(default_scene),
+        base: theme::load(&cli.config_dir),
+        host: host_name(),
+        state_dir: cli.state_dir.clone(),
+        linger: cli.linger,
+    };
+    let result = client.run(&settings, &mut greeter, first, &link, logind.as_ref());
+    faces.remove();
+    match result {
+        Ok(app::Ended::Started) => {
+            // Out at once, without tearing anything down: the last frame
+            // stays until the compositor is gone.
+            println!("done");
+            std::process::exit(0);
+        }
+        Ok(app::Ended::Lost) => ExitCode::FAILURE,
+        Err(e) => {
+            eprintln!("victi-greeter: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn arguments_are_read() {
+        let Ok(Parsed::Run(cli)) = parse_args(args(&[])) else {
+            panic!()
+        };
+        assert_eq!(cli.config_dir, PathBuf::from("/etc/victi"));
+        assert_eq!(cli.state_dir, PathBuf::from("/var/lib/victi-greeter"));
+        assert_eq!(cli.x11_wrapper, ["startx", "/usr/bin/env"]);
+        assert!(cli.faces && cli.power);
+        let Ok(Parsed::Run(cli)) = parse_args(args(&[
+            "--sessions-dir",
+            "/a",
+            "--sessions-dir",
+            "/b",
+            "--x11-wrapper",
+            "",
+            "--session-wrapper",
+            "/usr/bin/env FOO=1",
+            "--no-faces",
+            "--no-power",
+            "--linger",
+            "100",
+        ])) else {
+            panic!()
+        };
+        assert_eq!(cli.sessions_dirs, [PathBuf::from("/a"), PathBuf::from("/b")]);
+        assert!(cli.x11_wrapper.is_empty());
+        assert_eq!(cli.session_wrapper, ["/usr/bin/env", "FOO=1"]);
+        assert!(!cli.faces && !cli.power);
+        assert_eq!(cli.linger, Duration::from_millis(100));
+        assert!(parse_args(args(&["--linger", "soon"])).is_err());
+        assert!(parse_args(args(&["--nope"])).is_err());
+        assert!(parse_args(args(&["--scene"])).is_err());
+        assert!(matches!(parse_args(args(&["-h"])), Ok(Parsed::Help)));
+    }
+
+    #[test]
+    fn the_scene_is_looked_for_where_the_session_installs_it() {
+        let c = scene_candidates(Some("/s".into()), Some(PathBuf::from("/opt/victi/bin/victi-greeter")));
+        assert_eq!(c[0], PathBuf::from("/s/greeter/greeter.scn"));
+        assert_eq!(c[1], PathBuf::from("/opt/victi/share/victi/scenes/greeter/greeter.scn"));
+        assert_eq!(c[2], PathBuf::from("/usr/share/victi/scenes/greeter/greeter.scn"));
+        assert!(c[3].ends_with("greeter/greeter.scn") && c[3].is_file());
+    }
+
+    #[test]
+    fn the_faces_directory_is_private_and_goes() {
+        let mut f = Faces::make();
+        let dir = f.0.clone().expect("a directory");
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        std::fs::write(dir.join("x.png"), b"x").unwrap();
+        f.remove();
+        assert!(!dir.exists());
+    }
+}

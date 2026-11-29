@@ -1,0 +1,1295 @@
+//! The Wayland side: the connection, a full-screen layer surface on the
+//! overlay layer of every monitor (with a card subsurface over its middle
+//! and a chrome subsurface, as big as the monitor, over both),
+//! the keyboard and the pointer, and the loop that ties them to the state
+//! machine, greetd, logind and the scene.
+//!
+//! limen runs nothing but this client while the greeter is up (the wrapper
+//! starts it with no window manager and no shell), so overlay layer surfaces
+//! anchored to every edge with an exclusive zone of -1 cover each monitor,
+//! and keyboard interactivity `exclusive` gives the keyboard to the greeter
+//! whatever the pointer does (limen gives the keyboard to the topmost such
+//! surface, with or without a window manager).
+//!
+//! Wayland handlers only record what happened; the loop acts on it, so the
+//! order of things is in one place.
+
+use std::{
+    os::fd::{AsFd, AsRawFd, OwnedFd},
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+use wayland_client::{
+    Connection, Dispatch, EventQueue, QueueHandle, WEnum,
+    backend::WaylandError,
+    globals::{GlobalList, GlobalListContents, registry_queue_init},
+    protocol::{
+        wl_buffer::WlBuffer,
+        wl_callback::{self, WlCallback},
+        wl_compositor::WlCompositor,
+        wl_keyboard::{self, WlKeyboard},
+        wl_output::{self, WlOutput},
+        wl_pointer::{self, WlPointer},
+        wl_registry::{self, WlRegistry},
+        wl_seat::{self, WlSeat},
+        wl_shm::{self, WlShm},
+        wl_shm_pool::WlShmPool,
+        wl_subcompositor::WlSubcompositor,
+        wl_subsurface::WlSubsurface,
+        wl_surface::WlSurface,
+    },
+};
+use wayland_protocols::wp::cursor_shape::v1::client::{
+    wp_cursor_shape_device_v1::{self, WpCursorShapeDeviceV1},
+    wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
+};
+use wayland_protocols_wlr::layer_shell::v1::client::{
+    zwlr_layer_shell_v1::{self, ZwlrLayerShellV1},
+    zwlr_layer_surface_v1::{self, ZwlrLayerSurfaceV1},
+};
+use xkbcommon::xkb;
+
+use crate::{
+    clock,
+    link::Link,
+    memory::Memory,
+    power::{Logind, Told},
+    scene::{Around, FALLBACK_CARD, GreeterScene, SLOTS},
+    state::{Action, Greeter, Key},
+    theme,
+};
+
+/// What the program was asked to do.
+pub struct Settings {
+    pub scene: PathBuf,
+    /// The system's appearance (`victi.toml`), before the login screen's changes.
+    pub base: victi_config::Appearance,
+    pub host: String,
+    pub state_dir: PathBuf,
+    /// How long to keep the last frame after greetd said yes, waiting for
+    /// the compositor to go away.
+    pub linger: Duration,
+}
+
+/// How the greeter ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Ended {
+    /// greetd will start the session.
+    Started,
+    /// The connection to greetd broke.
+    Lost,
+}
+
+// ── state the Wayland handlers write ─────────────────────────────────
+
+struct Output {
+    name: u32,
+    wl: WlOutput,
+    scale: i32,
+    ready: bool,
+}
+
+#[derive(Clone)]
+enum Pointer {
+    Enter { surface: WlSurface, x: f64, y: f64 },
+    Leave { surface: WlSurface },
+    Motion { x: f64, y: f64 },
+    Button { code: u32, pressed: bool },
+    Wheel { notches: f32 },
+}
+
+#[derive(Default)]
+struct Inbox {
+    /// (output's registry name, serial, width, height)
+    configures: Vec<(u32, u32, u32, u32)>,
+    closed: Vec<u32>,
+    removed: Vec<u32>,
+    /// (evdev code, pressed, what it means): translated as it comes, with
+    /// the modifiers of that moment (a Shift released later in the same
+    /// batch must not undo Shift+Tab).
+    keys: Vec<(u32, bool, Option<Key>)>,
+    pointer: Vec<Pointer>,
+    synced: bool,
+}
+
+pub struct Wl {
+    outputs: Vec<Output>,
+    inbox: Inbox,
+    xkb_context: xkb::Context,
+    keymap: Option<xkb::Keymap>,
+    xkb: Option<xkb::State>,
+    /// The last modifiers the compositor sent (depressed, latched, locked, group).
+    mods: (u32, u32, u32, u32),
+    /// A layout chosen on the login screen, over the compositor's group.
+    layout_override: Option<u32>,
+    repeat: (i32, i32),
+    pointer_serial: u32,
+}
+
+pub struct Globals {
+    compositor: WlCompositor,
+    subcompositor: WlSubcompositor,
+    shm: WlShm,
+    layers: ZwlrLayerShellV1,
+    _keyboard: WlKeyboard,
+    _pointer: Option<WlPointer>,
+    cursor: Option<WpCursorShapeDeviceV1>,
+}
+
+pub struct Client {
+    pub connection: Connection,
+    queue: EventQueue<Wl>,
+    qh: QueueHandle<Wl>,
+    globals: Globals,
+    wl: Wl,
+}
+
+impl Client {
+    pub fn connect() -> Result<Self, String> {
+        let connection = Connection::connect_to_env().map_err(|e| format!("no Wayland compositor: {e}"))?;
+        let (list, mut queue) =
+            registry_queue_init::<Wl>(&connection).map_err(|e| format!("reading the compositor's globals: {e}"))?;
+        let qh = queue.handle();
+        let mut wl = Wl {
+            outputs: Vec::new(),
+            inbox: Inbox::default(),
+            xkb_context: xkb::Context::new(xkb::CONTEXT_NO_FLAGS),
+            keymap: None,
+            xkb: None,
+            mods: (0, 0, 0, 0),
+            layout_override: None,
+            repeat: (25, 600),
+            pointer_serial: 0,
+        };
+        let globals = bind(&list, &qh)?;
+        for g in list.contents().clone_list() {
+            if g.interface == "wl_output" {
+                wl.add_output(list.registry(), g.name, g.version, &qh);
+            }
+        }
+        queue
+            .roundtrip(&mut wl)
+            .map_err(|e| format!("talking to the compositor: {e}"))?;
+        Ok(Self {
+            connection,
+            queue,
+            qh,
+            globals,
+            wl,
+        })
+    }
+
+    fn pump(&mut self, timeout: Duration, extra: &[i32]) -> Result<(), String> {
+        self.queue
+            .dispatch_pending(&mut self.wl)
+            .map_err(|e| format!("the compositor: {e}"))?;
+        let _ = self.connection.flush();
+        if let Some(guard) = self.queue.prepare_read() {
+            let fd = guard.connection_fd().as_raw_fd();
+            let mut fds = vec![libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            }];
+            for e in extra {
+                fds.push(libc::pollfd {
+                    fd: *e,
+                    events: libc::POLLIN,
+                    revents: 0,
+                });
+            }
+            let ms = timeout.as_millis().min(i32::MAX as u128) as i32;
+            // SAFETY: an array of pollfds of the given length.
+            let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) };
+            if n > 0 && fds[0].revents != 0 {
+                match guard.read() {
+                    Ok(_) => {}
+                    Err(WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                    Err(e) => return Err(format!("the compositor: {e}")),
+                }
+            } else {
+                drop(guard);
+            }
+        }
+        self.queue
+            .dispatch_pending(&mut self.wl)
+            .map_err(|e| format!("the compositor: {e}"))?;
+        Ok(())
+    }
+
+    fn sync(&mut self) -> Result<(), String> {
+        self.wl.inbox.synced = false;
+        self.connection.display().sync(&self.qh, ());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !self.wl.inbox.synced {
+            if Instant::now() > deadline {
+                return Err("the compositor does not answer".into());
+            }
+            self.pump(Duration::from_millis(50), &[])?;
+        }
+        Ok(())
+    }
+
+    /// Runs the login screen until greetd will start a session (or is gone).
+    pub fn run(
+        &mut self,
+        settings: &Settings,
+        greeter: &mut Greeter,
+        first: Vec<Action>,
+        link: &Link,
+        logind: Option<&Logind>,
+    ) -> Result<Ended, String> {
+        let appearance = theme::apply(&settings.base, &greeter.access());
+        let scene = match GreeterScene::open(&self.connection, &settings.scene, &appearance) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                // A login screen that cannot draw its scene still takes the
+                // keys, on plain surfaces: someone who knows their way can
+                // still log in.
+                eprintln!("victi-greeter: the scene did not open ({e}); plain surfaces instead");
+                None
+            }
+        };
+        if let Some(s) = &scene
+            && !s.draws_glass()
+        {
+            eprintln!("victi-greeter: the compositor has no limen_materials_v1: scaena draws the card's glass");
+        }
+        let card_base = scene.as_ref().map_or(
+            (f64::from(FALLBACK_CARD.0), f64::from(FALLBACK_CARD.1)),
+            GreeterScene::card_size,
+        );
+        let mut screen = Screen {
+            surfaces: Vec::new(),
+            scene,
+            held: None,
+            next_clock: Instant::now(),
+            font_size: appearance.font_size,
+            card_base,
+            form: None,
+            pointer_on: None,
+            appearance,
+        };
+        let result = self.lead(&mut screen, settings, greeter, first, link, logind);
+        if !matches!(result, Ok(Ended::Started)) {
+            screen.teardown();
+            let _ = self.sync();
+        }
+        // After a start the surfaces stay as they are: the last frame stays
+        // on screen until the compositor goes (the wrapper ends it).
+        if let Some(scene) = screen.scene.take() {
+            if matches!(result, Ok(Ended::Started)) {
+                // Keep the sheets' buffers: leak nothing, show the last frame.
+                std::mem::forget(std::mem::take(&mut screen.surfaces));
+                std::mem::forget(scene);
+            } else {
+                scene.close();
+            }
+        }
+        result
+    }
+
+    fn act(
+        &mut self,
+        actions: Vec<Action>,
+        screen: &mut Screen,
+        settings: &Settings,
+        greeter: &mut Greeter,
+        link: &Link,
+        logind: Option<&Logind>,
+    ) -> bool {
+        let mut started = false;
+        for action in actions {
+            match action {
+                Action::Send(order) => {
+                    println!("{}", order_line(&order));
+                    link.send(order);
+                }
+                Action::Started => started = true,
+                Action::NextLayout => self.wl.next_layout(),
+                Action::Power(p) => {
+                    println!("power {}", p.name());
+                    match logind {
+                        Some(l) => l.ask(p),
+                        None => eprintln!("victi-greeter: no logind to {}", p.name()),
+                    }
+                }
+                Action::Access(row) => {
+                    let current = theme::resolved(&settings.base, &greeter.access());
+                    greeter.toggle_access(row, current);
+                    println!("access {row}");
+                    let appearance = theme::apply(&settings.base, &greeter.access());
+                    screen.restyle(appearance);
+                }
+                Action::Save => save(&greeter.memory, settings),
+            }
+        }
+        started
+    }
+
+    fn lead(
+        &mut self,
+        screen: &mut Screen,
+        settings: &Settings,
+        greeter: &mut Greeter,
+        first: Vec<Action>,
+        link: &Link,
+        logind: Option<&Logind>,
+    ) -> Result<Ended, String> {
+        let mut started_at: Option<Instant> = None;
+        let mut lost_at: Option<Instant> = None;
+        let mut pending = first;
+        let mut shown = false;
+        let mut said: (&str, &str, &str) = ("", "", "");
+        println!("ready");
+        loop {
+            let now = Instant::now();
+            let mut actions = std::mem::take(&mut pending);
+            for output in self.wl.outputs.iter().filter(|o| o.ready) {
+                if !screen.surfaces.iter().any(|s| s.output == output.name) {
+                    screen.add_surface(output, &self.globals, &self.qh);
+                }
+            }
+            let inbox = std::mem::take(&mut self.wl.inbox);
+            for name in inbox.closed.iter().chain(&inbox.removed) {
+                screen.remove_surface(*name);
+            }
+            for name in inbox.removed {
+                self.wl.outputs.retain(|o| {
+                    if o.name == name {
+                        o.wl.release();
+                    }
+                    o.name != name
+                });
+            }
+            for (name, serial, w, h) in inbox.configures {
+                let scale = self
+                    .wl
+                    .outputs
+                    .iter()
+                    .find(|o| o.name == name)
+                    .map_or(1, |o| o.scale.max(1));
+                screen.configured(name, serial, (w, h), scale, &self.globals, &self.qh);
+            }
+
+            if started_at.is_none() {
+                for (code, pressed, key) in inbox.keys {
+                    if let Some(key) = key {
+                        actions.extend(greeter.key(key.clone(), now));
+                        let repeats = !matches!(key, Key::Enter | Key::Escape | Key::Tab | Key::BackTab);
+                        let (rate, delay) = self.wl.repeat;
+                        screen.held = (pressed && repeats && rate > 0).then(|| Held {
+                            code,
+                            key,
+                            next: now + Duration::from_millis(delay.max(0) as u64),
+                            interval: Duration::from_millis(1000 / rate.max(1) as u64),
+                        });
+                    } else if !pressed && screen.held.as_ref().is_some_and(|h| h.code == code) {
+                        screen.held = None;
+                    }
+                }
+                if let Some(held) = &mut screen.held
+                    && now >= held.next
+                {
+                    held.next = now + held.interval;
+                    let key = held.key.clone();
+                    actions.extend(greeter.key(key, now));
+                }
+                for p in inbox.pointer {
+                    screen.pointer(p, &self.wl, &self.globals);
+                }
+                if let Some(scene) = &screen.scene {
+                    let first_row = greeter.shown(now).first;
+                    for (event, sheet) in scene.drain_events() {
+                        match event {
+                            pleamar::embed::Event::Emitted { name, value, .. } => {
+                                if let Some(ui) = crate::scene::ui_event(&name, value, first_row) {
+                                    actions.extend(greeter.ui(ui, now));
+                                }
+                            }
+                            pleamar::embed::Event::Cursor { cursor, .. }
+                                if sheet.is_some() && screen.pointer_on.is_some() =>
+                            {
+                                self.wl.set_cursor(&self.globals, cursor.shape());
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                while let Some(heard) = link.heard() {
+                    if let crate::link::Heard::Broken(e) = &heard {
+                        eprintln!("victi-greeter: lost greetd: {e}");
+                        lost_at.get_or_insert(now);
+                    }
+                    actions.extend(greeter.heard(heard, now));
+                }
+                if let Some(l) = logind {
+                    while let Some(told) = l.told() {
+                        match told {
+                            Told::Can(can) => greeter.set_power(can),
+                            Told::Done(p, Ok(())) => println!("power {} done", p.name()),
+                            Told::Done(p, Err(e)) => eprintln!("victi-greeter: logind would not {}: {e}", p.name()),
+                        }
+                    }
+                }
+                greeter.set_layouts(self.wl.layout().1);
+                greeter.tick(now);
+                if self.act(actions, screen, settings, greeter, link, logind) {
+                    println!("started");
+                    started_at = Some(now);
+                }
+            } else if let Some(scene) = &screen.scene {
+                let _ = scene.drain_events();
+            }
+            if now >= screen.next_clock {
+                screen.next_clock = now + clock::until_next_minute();
+            }
+            screen.deferred_acks();
+            screen.show(greeter, &self.wl, settings, now);
+            // A line for each step (what the screen shows, never what is
+            // typed): the log, and the tests, follow them.
+            let s = greeter.shown(now);
+            let steps = (s.phase, s.focus.name(), s.menu);
+            if steps.0 != said.0 {
+                println!("phase {}", steps.0);
+            }
+            if steps.1 != said.1 {
+                println!("focus {}", steps.1);
+            }
+            if steps.2 != said.2 {
+                println!("menu {}", steps.2);
+            }
+            said = steps;
+            // Once every monitor shows the scene's frames (and not the plain
+            // colour of the start), say so: tests and the log wait for it.
+            if !shown && screen.presented() {
+                shown = true;
+                println!("shown");
+            }
+
+            if let Some(t) = started_at
+                && now.duration_since(t) >= settings.linger
+            {
+                return Ok(Ended::Started);
+            }
+            if let Some(t) = lost_at
+                && now.duration_since(t) >= Duration::from_secs(5)
+            {
+                return Ok(Ended::Lost);
+            }
+
+            let mut wake = screen.next_clock;
+            if let Some(t) = greeter.next_tick(now) {
+                wake = wake.min(t);
+            }
+            if let Some(h) = &screen.held {
+                wake = wake.min(h.next);
+            }
+            if let Some(t) = started_at {
+                wake = wake.min(t + settings.linger);
+            }
+            if let Some(t) = lost_at {
+                wake = wake.min(t + Duration::from_secs(5));
+            }
+            let mut timeout = wake
+                .saturating_duration_since(Instant::now())
+                .max(Duration::from_millis(1));
+            if screen.surfaces.iter().any(|s| s.resizing.is_some()) {
+                timeout = timeout.min(Duration::from_millis(10));
+            }
+            if !shown {
+                timeout = timeout.min(Duration::from_millis(30));
+            }
+            let mut wake_fds = vec![link.wake_fd()];
+            if let Some(l) = logind {
+                wake_fds.push(l.wake_fd());
+            }
+            if let Some(scene) = &screen.scene {
+                wake_fds.push(scene.events_fd());
+            }
+            match self.pump(timeout, &wake_fds) {
+                Ok(()) => {}
+                // The wrapper ends the compositor once greetd said yes: the
+                // last frame stayed on screen until then.
+                Err(_) if started_at.is_some() => return Ok(Ended::Started),
+                Err(e) => return Err(e),
+            }
+        }
+    }
+}
+
+/// The line said for an order: what it is, never what it carries.
+fn order_line(order: &crate::link::Order) -> String {
+    use crate::link::Order;
+    match order {
+        Order::Create(_) => "create_session".into(),
+        Order::Answer(Some(_)) => "answer".into(),
+        Order::Answer(None) => "acknowledge".into(),
+        Order::Start { .. } => "start_session".into(),
+        Order::Cancel => "cancel_session".into(),
+    }
+}
+
+fn save(memory: &Memory, settings: &Settings) {
+    if let Err(e) = memory.save(&settings.state_dir) {
+        eprintln!(
+            "victi-greeter: cannot remember the last user and session in {} ({e})",
+            settings.state_dir.display()
+        );
+    }
+}
+
+fn bind(list: &GlobalList, qh: &QueueHandle<Wl>) -> Result<Globals, String> {
+    let need = |what: &str| format!("the compositor has no {what}");
+    let compositor: WlCompositor = list.bind(qh, 4..=6, ()).map_err(|_| need("wl_compositor"))?;
+    let subcompositor: WlSubcompositor = list.bind(qh, 1..=1, ()).map_err(|_| need("wl_subcompositor"))?;
+    let shm: WlShm = list.bind(qh, 1..=1, ()).map_err(|_| need("wl_shm"))?;
+    let layers: ZwlrLayerShellV1 = list.bind(qh, 1..=4, ()).map_err(|_| need("zwlr_layer_shell_v1"))?;
+    let seat: WlSeat = list.bind(qh, 1..=7, ()).map_err(|_| need("wl_seat"))?;
+    let keyboard = seat.get_keyboard(qh, ());
+    let pointer = Some(seat.get_pointer(qh, ()));
+    let cursor = list
+        .bind::<WpCursorShapeManagerV1, _, _>(qh, 1..=1, ())
+        .ok()
+        .zip(pointer.as_ref())
+        .map(|(m, p)| m.get_pointer(p, qh, ()));
+    Ok(Globals {
+        compositor,
+        subcompositor,
+        shm,
+        layers,
+        _keyboard: keyboard,
+        _pointer: pointer,
+        cursor,
+    })
+}
+
+impl Wl {
+    fn add_output(&mut self, registry: &WlRegistry, name: u32, version: u32, qh: &QueueHandle<Wl>) {
+        let wl: WlOutput = registry.bind(name, version.min(4), qh, name);
+        self.outputs.push(Output {
+            name,
+            wl,
+            scale: 1,
+            ready: false,
+        });
+    }
+
+    fn apply_mods(&mut self) {
+        let (d, l, k, g) = self.mods;
+        let group = self.layout_override.unwrap_or(g);
+        if let Some(x) = &mut self.xkb {
+            x.update_mask(d, l, k, 0, 0, group);
+        }
+    }
+
+    /// The next layout of the keymap, on the login screen only.
+    fn next_layout(&mut self) {
+        let n = self.keymap.as_ref().map_or(1, |k| k.num_layouts()).max(1);
+        let now = self
+            .xkb
+            .as_ref()
+            .map_or(0, |s| s.serialize_layout(xkb::STATE_LAYOUT_EFFECTIVE));
+        self.layout_override = Some((now + 1) % n);
+        self.apply_mods();
+        println!("layout {}", self.layout().0);
+    }
+
+    fn translate(&mut self, code: u32, pressed: bool) -> Option<Key> {
+        if !pressed {
+            return None;
+        }
+        let state = self.xkb.as_ref()?;
+        let keycode = xkb::Keycode::new(code + 8);
+        let sym = state.key_get_one_sym(keycode).raw();
+        let ctrl = state.mod_name_is_active(xkb::MOD_NAME_CTRL, xkb::STATE_MODS_EFFECTIVE);
+        let alt = state.mod_name_is_active(xkb::MOD_NAME_ALT, xkb::STATE_MODS_EFFECTIVE);
+        let logo = state.mod_name_is_active(xkb::MOD_NAME_LOGO, xkb::STATE_MODS_EFFECTIVE);
+        let shift = state.mod_name_is_active(xkb::MOD_NAME_SHIFT, xkb::STATE_MODS_EFFECTIVE);
+        use xkb::keysyms;
+        match sym {
+            keysyms::KEY_Return | keysyms::KEY_KP_Enter | keysyms::KEY_ISO_Enter => Some(Key::Enter),
+            keysyms::KEY_Escape => Some(Key::Escape),
+            keysyms::KEY_BackSpace => Some(Key::Backspace),
+            keysyms::KEY_Tab if shift => Some(Key::BackTab),
+            keysyms::KEY_ISO_Left_Tab => Some(Key::BackTab),
+            keysyms::KEY_Tab => Some(Key::Tab),
+            keysyms::KEY_Up | keysyms::KEY_KP_Up => Some(Key::Up),
+            keysyms::KEY_Down | keysyms::KEY_KP_Down => Some(Key::Down),
+            keysyms::KEY_Left | keysyms::KEY_KP_Left => Some(Key::Left),
+            keysyms::KEY_Right | keysyms::KEY_KP_Right => Some(Key::Right),
+            keysyms::KEY_Home | keysyms::KEY_KP_Home => Some(Key::Home),
+            keysyms::KEY_End | keysyms::KEY_KP_End => Some(Key::End),
+            keysyms::KEY_u | keysyms::KEY_U if ctrl => Some(Key::ClearLine),
+            _ if ctrl || alt || logo => None,
+            _ => {
+                let text = state.key_get_utf8(keycode);
+                (!text.is_empty()).then_some(Key::Text(text))
+            }
+        }
+    }
+
+    fn caps_lock(&self) -> bool {
+        self.xkb
+            .as_ref()
+            .is_some_and(|s| s.mod_name_is_active(xkb::MOD_NAME_CAPS, xkb::STATE_MODS_LOCKED))
+    }
+
+    fn layout(&self) -> (String, bool) {
+        match (&self.keymap, &self.xkb) {
+            (Some(keymap), Some(state)) => {
+                let index = state.serialize_layout(xkb::STATE_LAYOUT_EFFECTIVE);
+                (keymap.layout_get_name(index).to_owned(), keymap.num_layouts() > 1)
+            }
+            _ => (String::new(), false),
+        }
+    }
+
+    fn set_cursor(&self, g: &Globals, shape: u32) {
+        if let Some(device) = &g.cursor
+            && let Ok(shape) = wp_cursor_shape_device_v1::Shape::try_from(shape)
+        {
+            device.set_shape(self.pointer_serial, shape);
+        }
+    }
+}
+
+// ── the screen while it is up ─────────────────────────────────────────
+
+struct Held {
+    code: u32,
+    key: Key,
+    next: Instant,
+    interval: Duration,
+}
+
+/// Which of a monitor's three surfaces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Backdrop,
+    Card,
+    Chrome,
+}
+
+/// The scene on a monitor's three surfaces.
+struct Sheets {
+    backdrop: pleamar::embed::Sheet,
+    card: pleamar::embed::Sheet,
+    chrome: pleamar::embed::Sheet,
+}
+
+impl Sheets {
+    fn get(&self, part: Part) -> &pleamar::embed::Sheet {
+        match part {
+            Part::Backdrop => &self.backdrop,
+            Part::Card => &self.card,
+            Part::Chrome => &self.chrome,
+        }
+    }
+
+    fn presented(&self) -> bool {
+        [&self.backdrop, &self.card, &self.chrome]
+            .iter()
+            .all(|s| s.presented().is_some())
+    }
+
+    fn detach(self, scene: &GreeterScene) {
+        scene.detach(self.chrome);
+        scene.detach(self.card);
+        scene.detach(self.backdrop);
+    }
+}
+
+/// One monitor: its layer surface (the backdrop), the card over its middle
+/// and the chrome over both, as big as the monitor.
+struct Surface {
+    output: u32,
+    slot: Option<usize>,
+    surface: WlSurface,
+    layer: ZwlrLayerSurfaceV1,
+    card: WlSurface,
+    card_sub: WlSubsurface,
+    chrome: WlSurface,
+    chrome_sub: WlSubsurface,
+    size: Option<(u32, u32)>,
+    scale: f32,
+    card_rect: (i32, i32, u32, u32),
+    sheets: Option<Sheets>,
+    plain: Option<WlBuffer>,
+    resizing: Option<pleamar::embed::Commit>,
+    deferred_ack: Option<u32>,
+}
+
+impl Surface {
+    fn destroy(self, scene: Option<&GreeterScene>) {
+        if let (Some(scene), Some(sheets)) = (scene, self.sheets) {
+            sheets.detach(scene);
+        }
+        self.chrome_sub.destroy();
+        self.chrome.destroy();
+        self.card_sub.destroy();
+        self.card.destroy();
+        self.layer.destroy();
+        self.surface.destroy();
+    }
+}
+
+struct Screen {
+    surfaces: Vec<Surface>,
+    scene: Option<GreeterScene>,
+    held: Option<Held>,
+    next_clock: Instant,
+    font_size: f64,
+    card_base: (f64, f64),
+    /// The slot that shows the form; `None` until a monitor is there.
+    form: Option<usize>,
+    /// Where the pointer is: an output and which of its surfaces.
+    pointer_on: Option<(u32, Part)>,
+    appearance: victi_config::Appearance,
+}
+
+/// Where the card goes on a monitor of `size`, for the font size: centred
+/// across, a little below the middle (the clock is above it), clear of the
+/// bar at the bottom. `base` is its size at 11 pt, which the scene says
+/// (`card_w`, `card_h` in greeter.scn).
+pub fn card_rect(size: (u32, u32), font_size: f64, base: (f64, f64)) -> (i32, i32, u32, u32) {
+    let f = (font_size / 11.0).clamp(0.75, 3.0);
+    let (w, h) = (size.0 as f64, size.1 as f64);
+    // The bar's row: 40 at 11 pt, 24 from the bottom, 12 more above it.
+    let bar = (40.0 + 24.0 + 12.0) * f;
+    let cw = (base.0 * f).min(w - 32.0).max(1.0).round();
+    let ch = (base.1 * f).min(h - bar - 16.0).max(1.0).round();
+    let x = ((w - cw) / 2.0).round();
+    let y = (h * 0.56 - ch / 2.0).min(h - bar - ch).max(0.0).round();
+    (x as i32, y as i32, cw as u32, ch as u32)
+}
+
+impl Screen {
+    fn add_surface(&mut self, output: &Output, g: &Globals, qh: &QueueHandle<Wl>) {
+        let used: Vec<usize> = self.surfaces.iter().filter_map(|s| s.slot).collect();
+        let slot = (0..SLOTS).find(|k| !used.contains(k));
+        let surface = g.compositor.create_surface(qh, ());
+        let layer = g.layers.get_layer_surface(
+            &surface,
+            Some(&output.wl),
+            zwlr_layer_shell_v1::Layer::Overlay,
+            "victi-greeter".into(),
+            qh,
+            output.name,
+        );
+        use zwlr_layer_surface_v1::Anchor;
+        layer.set_anchor(Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right);
+        layer.set_exclusive_zone(-1);
+        layer.set_size(0, 0);
+        layer.set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::Exclusive);
+        // A new subsurface goes on top of its siblings: the card, then the
+        // chrome over it.
+        let card = g.compositor.create_surface(qh, ());
+        let card_sub = g.subcompositor.get_subsurface(&card, &surface, qh, ());
+        card_sub.set_desync();
+        let chrome = g.compositor.create_surface(qh, ());
+        let chrome_sub = g.subcompositor.get_subsurface(&chrome, &surface, qh, ());
+        chrome_sub.set_desync();
+        chrome_sub.set_position(0, 0);
+        surface.commit();
+        if self.form.is_none() {
+            self.form = slot;
+        }
+        self.surfaces.push(Surface {
+            output: output.name,
+            slot,
+            surface,
+            layer,
+            card,
+            card_sub,
+            chrome,
+            chrome_sub,
+            size: None,
+            scale: output.scale.max(1) as f32,
+            card_rect: (0, 0, 1, 1),
+            sheets: None,
+            plain: None,
+            resizing: None,
+            deferred_ack: None,
+        });
+    }
+
+    fn remove_surface(&mut self, output: u32) {
+        let Some(i) = self.surfaces.iter().position(|s| s.output == output) else {
+            return;
+        };
+        let s = self.surfaces.remove(i);
+        let slot = s.slot;
+        s.destroy(self.scene.as_ref());
+        if let (Some(scene), Some(k)) = (&mut self.scene, slot) {
+            scene.fact(&format!("ow.{k}"), "0");
+        }
+        if self.pointer_on.is_some_and(|(o, _)| o == output) {
+            self.pointer_on = None;
+        }
+        if self.form == slot {
+            self.form = self.surfaces.iter().filter_map(|s| s.slot).min();
+        }
+    }
+
+    fn configured(
+        &mut self,
+        output: u32,
+        serial: u32,
+        size: (u32, u32),
+        scale: i32,
+        g: &Globals,
+        qh: &QueueHandle<Wl>,
+    ) {
+        let (font_size, card_base) = (self.font_size, self.card_base);
+        let Some(s) = self.surfaces.iter_mut().find(|s| s.output == output) else {
+            return;
+        };
+        let size = (size.0.max(1), size.1.max(1));
+        let scale = scale.max(1) as f32;
+        if s.size == Some(size) && s.scale == scale {
+            if s.resizing.as_ref().is_some_and(|c| c.poll().is_none()) {
+                s.deferred_ack = Some(serial);
+            } else {
+                s.layer.ack_configure(serial);
+            }
+            return;
+        }
+        s.card_rect = card_rect(size, font_size, card_base);
+        let (cx, cy, cw, ch) = s.card_rect;
+        let first = s.size.is_none();
+        s.size = Some(size);
+        s.scale = scale;
+        if let (Some(scene), Some(k)) = (&mut self.scene, s.slot) {
+            scene.fact(&format!("ow.{k}"), &size.0.to_string());
+            scene.fact(&format!("oh.{k}"), &size.1.to_string());
+            scene.fact(&format!("cx.{k}"), &cx.to_string());
+            scene.fact(&format!("cy.{k}"), &cy.to_string());
+            scene.fact("cw", &cw.to_string());
+            scene.fact("ch", &ch.to_string());
+        }
+        if let (Some(scene), Some(sheets)) = (&self.scene, &s.sheets) {
+            let (layer, card_sub) = (s.layer.clone(), s.card_sub.clone());
+            let commit = scene.resize(&sheets.backdrop, size, scale, move || {
+                layer.ack_configure(serial);
+                card_sub.set_position(cx, cy);
+            });
+            let _ = scene.resize(&sheets.card, (cw, ch), scale, || {});
+            let _ = scene.resize(&sheets.chrome, size, scale, || {});
+            s.resizing = Some(commit);
+            s.deferred_ack = None;
+            return;
+        }
+        s.layer.ack_configure(serial);
+        s.card_sub.set_position(cx, cy);
+        // A plain backdrop at once, before the scene's first frame: limen
+        // gives the keyboard to a layer surface once it has a buffer, so
+        // keys typed right away are not lost, and the screen is never left
+        // with nothing on it.
+        let buffer = plain_buffer(g, qh, size, PLAIN);
+        s.surface.attach(Some(&buffer), 0, 0);
+        s.surface.damage_buffer(0, 0, size.0 as i32, size.1 as i32);
+        s.surface.commit();
+        s.plain = Some(buffer);
+        if first && let (Some(scene), Some(k)) = (&self.scene, s.slot) {
+            let backdrop = scene.attach_backdrop(k, &s.surface, size, scale);
+            let card = scene.attach_card(k, &s.card, (cw, ch), scale);
+            let chrome = scene.attach_chrome(k, &s.chrome, size, scale);
+            match (backdrop, card, chrome) {
+                (Ok(backdrop), Ok(card), Ok(chrome)) => s.sheets = Some(Sheets { backdrop, card, chrome }),
+                (b, c, h) => {
+                    eprintln!("victi-greeter: the scene cannot show on a monitor; a plain surface instead");
+                    for sheet in [b, c, h].into_iter().flatten() {
+                        scene.detach(sheet);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Every monitor with the scene has had a frame of it.
+    fn presented(&self) -> bool {
+        !self.surfaces.is_empty()
+            && self.scene.is_some()
+            && self.surfaces.iter().all(|s| match &s.sheets {
+                Some(sheets) => sheets.presented(),
+                None => s.slot.is_none() && s.size.is_some(),
+            })
+    }
+
+    fn deferred_acks(&mut self) {
+        for s in &mut self.surfaces {
+            if s.resizing.as_ref().is_some_and(|c| c.poll().is_some()) {
+                s.resizing = None;
+                if let Some(serial) = s.deferred_ack.take() {
+                    s.layer.ack_configure(serial);
+                }
+            }
+        }
+    }
+
+    /// A new appearance (the accessibility menu): the theme, and the card's
+    /// size for the font.
+    fn restyle(&mut self, appearance: victi_config::Appearance) {
+        self.font_size = appearance.font_size;
+        if let Some(scene) = &mut self.scene {
+            scene.theme(&appearance);
+        }
+        self.appearance = appearance;
+        for s in &mut self.surfaces {
+            let Some(size) = s.size else { continue };
+            s.card_rect = card_rect(size, self.font_size, self.card_base);
+            let (cx, cy, cw, ch) = s.card_rect;
+            if let (Some(scene), Some(k)) = (&mut self.scene, s.slot) {
+                scene.fact(&format!("cx.{k}"), &cx.to_string());
+                scene.fact(&format!("cy.{k}"), &cy.to_string());
+                scene.fact("cw", &cw.to_string());
+                scene.fact("ch", &ch.to_string());
+            }
+            if let (Some(scene), Some(sheets)) = (&self.scene, &s.sheets) {
+                let card_sub = s.card_sub.clone();
+                let _ = scene.resize(&sheets.card, (cw, ch), s.scale, move || card_sub.set_position(cx, cy));
+                s.card_sub.set_position(cx, cy);
+            }
+        }
+    }
+
+    /// Which monitor's surface this is, which of its surfaces, and its slot.
+    fn place_of(&self, surface: &WlSurface) -> Option<(u32, Part, Option<usize>)> {
+        self.surfaces.iter().find_map(|s| {
+            let part = if &s.surface == surface {
+                Part::Backdrop
+            } else if &s.card == surface {
+                Part::Card
+            } else if &s.chrome == surface {
+                Part::Chrome
+            } else {
+                return None;
+            };
+            Some((s.output, part, s.slot))
+        })
+    }
+
+    fn sheet_at(&self, place: Option<(u32, Part)>) -> Option<&pleamar::embed::Sheet> {
+        let (output, part) = place?;
+        let s = self.surfaces.iter().find(|s| s.output == output)?;
+        Some(s.sheets.as_ref()?.get(part))
+    }
+
+    fn pointer(&mut self, p: Pointer, wl: &Wl, g: &Globals) {
+        let Some(scene) = &self.scene else { return };
+        let instance = scene.instance();
+        match p {
+            Pointer::Enter { surface, x, y, .. } => {
+                let Some((output, part, slot)) = self.place_of(&surface) else {
+                    eprintln!("victi-greeter: the pointer entered a surface that is not ours");
+                    return;
+                };
+                if let Some(sheet) = self.sheet_at(Some((output, part))) {
+                    instance.pointer_enter(sheet, x, y);
+                }
+                self.pointer_on = Some((output, part));
+                // The form follows the pointer to its monitor.
+                if slot.is_some() && slot != self.form {
+                    self.form = slot;
+                    println!("form {}", slot.unwrap_or(0));
+                }
+                wl.set_cursor(g, 1);
+            }
+            Pointer::Leave { surface } => {
+                if let Some((output, part, _)) = self.place_of(&surface)
+                    && let Some(sheet) = self.sheet_at(Some((output, part)))
+                {
+                    instance.pointer_leave(sheet);
+                }
+                self.pointer_on = None;
+            }
+            Pointer::Motion { x, y } => {
+                if let Some(sheet) = self.sheet_at(self.pointer_on) {
+                    instance.pointer_motion(sheet, x, y);
+                }
+            }
+            Pointer::Button { code, pressed } => {
+                if let Some(sheet) = self.sheet_at(self.pointer_on) {
+                    instance.button(sheet, code, pressed);
+                }
+            }
+            Pointer::Wheel { notches } => {
+                if let Some(sheet) = self.sheet_at(self.pointer_on) {
+                    instance.wheel(sheet, notches);
+                }
+            }
+        }
+    }
+
+    fn show(&mut self, greeter: &Greeter, wl: &Wl, settings: &Settings, now: Instant) {
+        let (layout_name, layouts) = wl.layout();
+        let around = Around {
+            caps: wl.caps_lock(),
+            layouts,
+            layout_name,
+            clock: clock::time(),
+            date: clock::date(),
+            host: settings.host.clone(),
+            large_text: theme::resolved(&settings.base, &greeter.access()).large_text == Some(true),
+        };
+        let form = self.form.unwrap_or(0);
+        let Some(scene) = &mut self.scene else { return };
+        scene.fact("form", &form.to_string());
+        scene.send(crate::scene::values(&greeter.shown(now), &around));
+    }
+
+    fn teardown(&mut self) {
+        for s in std::mem::take(&mut self.surfaces) {
+            s.destroy(self.scene.as_ref());
+        }
+    }
+}
+
+/// The colour of a plain surface (before the scene's first frame, or with
+/// no scene): the backdrop's darkest.
+const PLAIN: u32 = 0xff080a0d;
+
+fn plain_buffer(g: &Globals, qh: &QueueHandle<Wl>, size: (u32, u32), argb: u32) -> WlBuffer {
+    use std::io::Write;
+    let (w, h) = (size.0 as i32, size.1 as i32);
+    let stride = w * 4;
+    let len = (stride * h) as usize;
+    // SAFETY: memfd_create with a static name.
+    let fd = unsafe { libc::memfd_create(c"victi-greeter".as_ptr(), libc::MFD_CLOEXEC) };
+    // SAFETY: a fresh descriptor, owned from here.
+    let fd = unsafe { <OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(fd) };
+    let mut file = std::fs::File::from(fd);
+    let row: Vec<u8> = std::iter::repeat_n(argb.to_le_bytes(), w as usize).flatten().collect();
+    for _ in 0..h {
+        let _ = file.write_all(&row);
+    }
+    let pool = g.shm.create_pool(file.as_fd(), len as i32, qh, ());
+    let buffer = pool.create_buffer(0, w, h, stride, wl_shm::Format::Xrgb8888, qh, ());
+    pool.destroy();
+    buffer
+}
+
+// ── Wayland handlers ──────────────────────────────────────────────────
+
+impl Dispatch<WlRegistry, GlobalListContents> for Wl {
+    fn event(
+        state: &mut Self,
+        registry: &WlRegistry,
+        event: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_registry::Event::Global {
+                name,
+                interface,
+                version,
+            } if interface == "wl_output" => state.add_output(registry, name, version, qh),
+            wl_registry::Event::GlobalRemove { name } if state.outputs.iter().any(|o| o.name == name) => {
+                state.inbox.removed.push(name)
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlOutput, u32> for Wl {
+    fn event(
+        state: &mut Self,
+        _: &WlOutput,
+        event: wl_output::Event,
+        name: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let Some(output) = state.outputs.iter_mut().find(|o| o.name == *name) else {
+            return;
+        };
+        match event {
+            wl_output::Event::Scale { factor } => output.scale = factor,
+            wl_output::Event::Done => output.ready = true,
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ZwlrLayerSurfaceV1, u32> for Wl {
+    fn event(
+        state: &mut Self,
+        _: &ZwlrLayerSurfaceV1,
+        event: zwlr_layer_surface_v1::Event,
+        output: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwlr_layer_surface_v1::Event::Configure { serial, width, height } => {
+                state.inbox.configures.push((*output, serial, width, height))
+            }
+            zwlr_layer_surface_v1::Event::Closed => state.inbox.closed.push(*output),
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlSeat, ()> for Wl {
+    fn event(_: &mut Self, _: &WlSeat, _: wl_seat::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+}
+
+impl Dispatch<WlKeyboard, ()> for Wl {
+    fn event(
+        state: &mut Self,
+        _: &WlKeyboard,
+        event: wl_keyboard::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_keyboard::Event::Keymap {
+                format: WEnum::Value(wl_keyboard::KeymapFormat::XkbV1),
+                fd,
+                size,
+            } => {
+                // SAFETY: the compositor's keymap, mapped read-only by xkbcommon.
+                let keymap = unsafe {
+                    xkb::Keymap::new_from_fd(
+                        &state.xkb_context,
+                        fd,
+                        size as usize,
+                        xkb::KEYMAP_FORMAT_TEXT_V1,
+                        xkb::COMPILE_NO_FLAGS,
+                    )
+                };
+                match keymap {
+                    Ok(Some(keymap)) => {
+                        state.xkb = Some(xkb::State::new(&keymap));
+                        state.keymap = Some(keymap);
+                        state.layout_override = None;
+                        state.apply_mods();
+                    }
+                    _ => eprintln!("victi-greeter: the compositor's keymap cannot be read"),
+                }
+            }
+            wl_keyboard::Event::Key {
+                key,
+                state: WEnum::Value(s),
+                ..
+            } => {
+                let pressed = s == wl_keyboard::KeyState::Pressed;
+                let meaning = state.translate(key, pressed);
+                state.inbox.keys.push((key, pressed, meaning));
+            }
+            wl_keyboard::Event::Modifiers {
+                mods_depressed,
+                mods_latched,
+                mods_locked,
+                group,
+                ..
+            } => {
+                // The compositor switching layouts itself wins over a choice here.
+                if group != state.mods.3 {
+                    state.layout_override = None;
+                }
+                state.mods = (mods_depressed, mods_latched, mods_locked, group);
+                state.apply_mods();
+            }
+            wl_keyboard::Event::RepeatInfo { rate, delay } => state.repeat = (rate, delay),
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlPointer, ()> for Wl {
+    fn event(state: &mut Self, _: &WlPointer, event: wl_pointer::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        let p = match event {
+            wl_pointer::Event::Enter {
+                serial,
+                surface,
+                surface_x,
+                surface_y,
+            } => {
+                state.pointer_serial = serial;
+                Pointer::Enter {
+                    surface,
+                    x: surface_x,
+                    y: surface_y,
+                }
+            }
+            wl_pointer::Event::Leave { surface, .. } => Pointer::Leave { surface },
+            wl_pointer::Event::Motion {
+                surface_x, surface_y, ..
+            } => Pointer::Motion {
+                x: surface_x,
+                y: surface_y,
+            },
+            wl_pointer::Event::Button {
+                button,
+                state: WEnum::Value(s),
+                ..
+            } => Pointer::Button {
+                code: button,
+                pressed: s == wl_pointer::ButtonState::Pressed,
+            },
+            wl_pointer::Event::AxisValue120 {
+                axis: WEnum::Value(wl_pointer::Axis::VerticalScroll),
+                value120,
+            } => Pointer::Wheel {
+                notches: -(value120 as f32) / 120.0,
+            },
+            _ => return,
+        };
+        state.inbox.pointer.push(p);
+    }
+}
+
+impl Dispatch<WlCallback, ()> for Wl {
+    fn event(
+        state: &mut Self,
+        _: &WlCallback,
+        event: wl_callback::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_callback::Event::Done { .. } = event {
+            state.inbox.synced = true;
+        }
+    }
+}
+
+wayland_client::delegate_noop!(Wl: ignore WlCompositor);
+wayland_client::delegate_noop!(Wl: ignore WlSurface);
+wayland_client::delegate_noop!(Wl: ignore WlSubcompositor);
+wayland_client::delegate_noop!(Wl: ignore WlSubsurface);
+wayland_client::delegate_noop!(Wl: ignore WlShm);
+wayland_client::delegate_noop!(Wl: ignore WlShmPool);
+wayland_client::delegate_noop!(Wl: ignore WlBuffer);
+wayland_client::delegate_noop!(Wl: ignore wayland_client::protocol::wl_region::WlRegion);
+wayland_client::delegate_noop!(Wl: ZwlrLayerShellV1);
+wayland_client::delegate_noop!(Wl: WpCursorShapeManagerV1);
+wayland_client::delegate_noop!(Wl: ignore WpCursorShapeDeviceV1);
+
+#[cfg(test)]
+mod tests {
+    use super::card_rect;
+
+    const BASE: (f64, f64) = (400.0, 360.0);
+
+    #[test]
+    fn the_card_is_centred_and_fits() {
+        let (x, y, w, h) = card_rect((1280, 720), 11.0, BASE);
+        assert_eq!((w, h), (400, 360));
+        assert_eq!(x, (1280 - 400) / 2);
+        assert!(y > 720 / 4 && y as u32 + h < 720 - 76);
+        assert_eq!(card_rect((1920, 1080), 16.5, BASE).2, 600);
+        // A large font on a small monitor: the card stays clear of the bar.
+        let (_, y, _, h) = card_rect((1280, 720), 16.0, BASE);
+        assert!(y as f64 + h as f64 <= 720.0 - 76.0 * 16.0 / 11.0 + 0.5, "{y} {h}");
+        let (x, y, w, h) = card_rect((300, 200), 22.0, BASE);
+        assert!(x >= 0 && y >= 0 && w <= 300 && h <= 200);
+    }
+}
