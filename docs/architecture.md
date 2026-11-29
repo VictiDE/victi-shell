@@ -2,7 +2,7 @@
 
 ## Role
 
-This repository is the look of VictiDE. It holds scenes and their logic, one small supervisor binary, and the screen lock (`victi-lock`, a binary of its own). It has no rendering code and no window policy.
+This repository is the look of VictiDE. It holds scenes and their logic, one small supervisor binary, and the screen lock (`victi-lock`, a binary of its own). It has no rendering code and no window policy. What a scene cannot do in the frozen scene language and scaena's services (capture the screen, keep a clipboard history, fit a picture to an output's pixels, ask logind about inhibitors) the supervisor does, as a small Wayland and D-Bus client of its own, and tells the scenes.
 
 ## Layout
 
@@ -18,6 +18,11 @@ victi-shell/
                        wm.luau (metator's state), tray.luau, status.luau
   notifications/       the notification server's popups and the notification centre
   launcher/            the application launcher
+  wallpaper/           the wallpaper (one process per output): wallpaper.scn, its logic, mesh.wgsl (the shell's own)
+  osd/                 the on-screen display (volume, microphone, backlight, layout, locks)
+  session/             the session menu (lock, log out, suspend, hibernate, restart, power off)
+  screenshot/          the screenshot tool's overlay (region, window)
+  clipboard/           the clipboard history's picker
   lock/                the screen lock: the `victi-lock` binary (Rust) and its scene, lock.scn (see lock/README.md)
   greeter/             the login screen: `victi-greeter` and `victi-greeter-session` (Rust), greeter.scn
                        and its backdrop shader, greetd's configuration (see greeter/README.md)
@@ -32,6 +37,9 @@ victi-shell/
     controls.scn       plate, focus ring, button, icon button, switch, menu row, badge, separator
     icons.scn          status and control glyphs drawn with shapes
     system-icons.scn   the login screen's glyphs: power, restart, suspend, desktop, keyboard, accessibility, person
+    glyphs.scn         more glyphs: sun, microphone, keyboard, locks, power, region, window, display, clipboard…
+    overlay.scn        the overlays' pieces: OSD glass, the frosted scrim, tool glass, an opaque card plate,
+                       key hints, a level bar
   supervisor/          the `victi-shell` binary (Rust)
     src/main.rs        arguments, wiring, the settings watchers, the main loop
     src/shell.rs       the running shell: feeds, routes, the groups matched to the plan
@@ -43,33 +51,73 @@ victi-shell/
     src/control.rs     `victi-shell msg`: the supervisor's own socket
     src/facts.rs       victi.toml and shell.toml as lines for the scenes
     src/scenefile.rs   the bar's height written into a prepared copy of it
-    src/exec.rs        Exec= lines and detached launches (terminal entries)
+    src/exec.rs        detached launches (a screenshot's Open, the lock)
     src/policy.rs      the restart back-off
+    src/wl/            the supervisor's Wayland client: the outputs (wl_output 4, xdg_output), screenshots
+                       (ext-image-copy-capture-v1, turned upright), the clipboard (ext-data-control-v1,
+                       wlr-data-control as a fallback)
+    src/picture.rs     pictures: decode, fit to an output (cover, contain, center, tile, span), cut, PNG
+    src/wallpaper.rs   what each output's wallpaper shows; pictures made at its pixels, cached
+    src/screenshot.rs  freeze, pick, cut, where screenshots are saved
+    src/clipboard.rs   the history: bounded, secrets left out, newest first
+    src/power.rs       logind (Can…, inhibitors, actions), lock, log out
+    src/notify.rs      notifications the supervisor sends, and their actions
   examples/
     shell.toml         a shell.toml with every bar module shown (what victi-config's default should be)
   tests/
     check.sh           every scene passes `scaena --check`
     e2e/run.py         the shell end to end under headless limen (see Tests)
     e2e/sni_item.py    a StatusNotifierItem with a menu, for it
+    e2e/fake_login1.py a stand-in for logind's power side on the test's private system bus
 ```
 
 ## Processes
 
-The supervisor starts one `scaena` process per group and restarts a group that exits (0.5 s, doubling to 10 s; given up after 5 quick failures until its settings change):
+The supervisor runs the scenes in two `scaena host` processes (see "Hosts" below; a process per scene with `VICTI_SHELL_HOST=off`), and keeps every group going: a process or a host that exits is started again (0.5 s, doubling to 10 s; given up after 5 quick failures until its settings change), a hosted scene that fails is started again by its host. The groups:
 
 | Process | Scene | Answers as | Why separate |
 |---|---|---|---|
 | a bar per output | `bar/bar.scn` (a prepared copy, see below) with `--screen OUTPUT` | `victi-bar-OUTPUT` | one per monitor: each its own workspaces and title; one dying leaves the others |
 | notifications | `notifications/notifications.scn` | `victi-notifications` | owns the `org.freedesktop.Notifications` name |
 | launcher | `launcher/launcher.scn` | `victi-launcher` | resident, so it opens at once; has no surface while closed |
+| a wallpaper per output | `wallpaper/wallpaper.scn` with `--screen OUTPUT` | `victi-wallpaper-OUTPUT` | each output its own picture and size; one dying leaves the others |
+| on-screen display | `osd/osd.scn` | `victi-osd` | shows for a second at a time; resident, so it shows at once |
+| session menu | `session/session.scn` | `victi-session-menu` | must work when anything else has failed |
+| screenshot tool | `screenshot/screenshot.scn` | `victi-screenshot` | resident, so the overlay shows at once over the frozen frame |
+| clipboard history | `clipboard/clipboard.scn` | `victi-clipboard` | its picker; the history itself is the supervisor's |
 | each `[components]` entry | its `scene` (relative to the scenes directory, or absolute) | `victi-NAME` | the user's own scenes, themed like the rest |
 | lock | `lock/` (`victi-lock`) | — | must not share a process with anything that can crash it |
 
 The bars are per output because metator's state is per output and a scene copied per monitor (`screens: each`) cannot match a monitor's name to a list the logic got. `screens: each` is also not available to the bar for a language reason: its popups (calendar, tray menu, tooltip) are scene-level `popup`s, which the language refuses inside the per-monitor copy that `each` makes (`a popup goes at the scene level, not inside a group or a component`), and its facts (`kb`, `kb_pos`, `cal_open`, `menu_open`, the tooltip's) would be shared by the copies, so a calendar would open on every monitor at once. With one process per output and `--screen OUTPUT` the bar's single surface is on one monitor, and `screen.width` is that monitor's own (scaena's rule: the main surface measures the monitor it has been shown on the longest, and follows its mode). The outputs come from metator; until metator has named any (no window manager, or not up within 1.5 s of start), one bar runs where the compositor puts it, with `wm.present false`. Outputs once named are kept while metator restarts, so the bars stay.
 
+The five built-in components (wallpaper, osd, session, screenshot, clipboard) run unless `[components]` says otherwise under their own name: `osd = { enabled = false, scene = "osd/osd.scn" }` turns the on-screen display off, and another `scene` runs one's own in its place, fed and followed as the built-in one (`plan::BUILTIN`). That is how they are configured until shell.toml has sections of their own (below).
+
 The lock is its own program, `victi-lock`, not a scaena process the supervisor runs: it holds the session lock, reads the password and talks to PAM, and draws its scene through scaena's embedding. It runs as `victi-lock --daemon` (started by the session) to lock when the seat is idle for `[lock] idle_after` and before the system sleeps (`lock_before_sleep`); a key binding runs a plain `victi-lock`, which asks that daemon to lock over its socket and locks by itself if none answers, so it never starts a second program that fights the daemon for the session lock. The scenes in `wm/` are not started here: `metator` loads them.
 
-Every process is started with `--stall 0` (scaena's default stalls the logic for 600 ms after each decision, a demonstration that the renderer does not wait for it) and `--no-hud`.
+### Hosts
+
+A `scaena` process per scene cost 120–220 MB each (a Vulkan device, the driver's heap and pipelines, the fonts, an atlas, per process), and the shell now has a dozen scenes. scaena's host mode (scaena's `victi/host.md`) runs many standalone scenes in one process, each with its own state, logic, permissions, socket, surfaces and failures, sharing the connection, the device, the fonts, the atlas and the services. The supervisor (`plan::with_hosts`, `group::run_hosted`):
+
+| Host | Scenes | Why |
+|---|---|---|
+| `victi-host` | the bars, the notifications, the launcher, the wallpapers, the on-screen display, the components of `[components]` | everything that is shown all the time or for a moment, and everything that takes input from other programs |
+| `victi-host-private` | the session menu, the screenshot tool, the clipboard history | the scenes that act on the session (power off, log out) or hold what is sensitive (the frozen screen, what was copied), and take nothing from other programs: a native crash the main host may meet (in a driver, or decoding an icon a notification or a tray item sent, in a scene of the user's) takes neither the way out nor that data with it, and no scene of the user's shares their address space |
+| (programs of their own) | the lock (`victi-lock`), the greeter | they hold the session's security: never a scene in a host |
+
+- Each host is a group of its own (`scaena host --answer-as NAME`), run like any process (restart with back-off, give up), started before the scenes and stopped after them.
+- A hosted scene is `add NAME ARGS` on its host's socket (the same arguments a process would get, quoted), not a process; its feeds, inbox and follow go to its own socket as before (the host keeps it across the scene's restarts). Once a second the group reads the host's `list`: `running gen N` (a new N is a restart inside the host, which tells the new run every fact and text said before, so nothing is pushed again), `waiting`, `given-up` (given up, as a process would be, until its settings change), or missing (the host started again: added again, and its feeds pushed again). Stopping it is `remove NAME`; new arguments (a bar's new height) are a `remove` and an `add`.
+- `victi-shell msg status`: a hosted scene's `list` line and its host's pid (`bar:DP-1: running gen 2 up 120.4s restarts 1 scene … (in victi-host, pid 4242)`).
+- Isolation lost against a process per scene (scaena's host.md): a native crash, a Wayland protocol error, a hang in shared code or a leak takes the whole host; its scenes come back together when the supervisor starts it again. Kept: a scene's render, logic or Wayland side failing, a runaway script, a scene that does not compile: that scene alone, started again alone.
+- `VICTI_SHELL_HOST=off`, or `[components] host = { enabled = false, scene = "host" }` until shell.toml has `[shell] host = false`: a process per scene, as before (for debugging, or to isolate everything).
+
+Measured with `tests/e2e/run.py OUT --measure` (one 1280 × 720 output, the eight scenes: a bar, the notifications, the launcher, a wallpaper, the on-screen display, the session menu, the screenshot tool, the clipboard history; resident memory summed over the scaena processes, 8 s after everything is up, then after each overlay has been shown once):
+
+| | lavapipe, 8 processes | lavapipe, 2 hosts | RTX 4060, 8 processes | RTX 4060, 2 hosts |
+|---|---|---|---|---|
+| at rest | 805 MB | 313 MB | 1310 MB, 103 MiB video | 397 MB, 38 MiB video |
+| after each overlay was shown | 1506 MB | 465 MB | 1777 MB, 433 MiB video | 483 MB, 166 MiB video |
+
+Every process and hosted scene is started with `--stall 0` (scaena's default stalls the logic for 600 ms after each decision, a demonstration that the renderer does not wait for it) and `--no-hud`.
 
 ### Surfaces that are not there
 
@@ -89,6 +137,10 @@ Each process answers on its control socket (`$XDG_RUNTIME_DIR/scaena/DISPLAY/NAM
 | the bell | `fact notif.count N`, `fact notif.dnd true\|false` (what the notifications scene says) | bars |
 | the focused output | `text out.focused NAME` (metator's focused output; without metator, the name the bar's monitor has, `get screen.name`) | notifications, launcher |
 | notifications settings | `fact corner top_left\|…`, `fact timeout_ms N`, `fact max_visible N` | notifications |
+| one output's wallpaper | `fact wall.kind generated\|color\|picture`, `fact wall.r/g/b`, `text wall.path PATH` (the picture made for this output) | that output's wallpaper |
+| logind | `fact can.suspend\|hibernate\|reboot\|poweroff\|logout`, `text session.problem`, `text session.inhibitors JSON` | session menu |
+| the clipboard history | `fact clip.count N`, `text clip.list JSON` (newest first: id, kind, preview, detail, a picture's preview file, when) | clipboard |
+| the power button | `fact session.button` (the session menu runs) | bars |
 
 The bar's height: the `surface` slots take only literal numbers, so the supervisor copies `bar/` and `lib/` into `$XDG_RUNTIME_DIR/victi-shell-PID/scenes-H/` and writes the height into the two lines of bar.scn marked `// @bar-height`; the bar runs from there. The height is `[bar] height`, or more when the font is large (2.4 times the body text, so text always fits: 40 px at 11 pt, 64 px at 20 pt). A new height starts the bars again; everything else applies live.
 
@@ -100,12 +152,13 @@ A scene asks through a live text the supervisor follows (`watch 0 PREFIX` on its
 |---|---|---|---|
 | bar | `shell.req` | `SEQ wm focus-workspace N` · `switch-workspace-up` · `switch-workspace-down` · `toggle-mode` | metator `action …`, after `focus-output-left/right` until that bar's output has the focus (metator's workspace actions act on the focused output) |
 | bar | `shell.req` | `SEQ notifications centre` | `emit centre_toggle` to the notifications |
-| launcher | `launch.req` | `SEQ term EXEC` | an entry with `Terminal=true`: `[launcher] terminal` + EXEC (desktop-entry quoting, field codes dropped), in a session of its own, with no xdg-activation token (see below) |
 | notifications | `notif.count`, `notif.dnd` (facts) | — | the bell feed above |
+| bar | `shell.req` | `SEQ session menu` | `emit toggle` to the session menu |
+| session menu | `session.req` | `SEQ refresh` · `SEQ check ACTION` · `SEQ do ACTION [force]` | logind's `Can…` and `ListInhibitors` into the logind feed; the inhibitors blocking ACTION as `text session.blockers` and `emit checked N`; the action (below), then `emit done` or `text session.error` and `emit failed` |
+| screenshot | `shot.req` | `SEQ region X Y W H` · `SEQ window ID` · `SEQ output` · `SEQ next` · `SEQ mode M` · `SEQ cancel` | the region cut from the frozen frame, the window captured alone, the frozen output; the next output's frame; saved, copied, notified |
+| clipboard | `clip.req` | `SEQ pick ID` · `SEQ remove ID` · `SEQ clear` | the entry offered as the clipboard's selection again (and moved to the top), removed, everything forgotten |
 
-`SEQ` makes two equal requests two changes. A bar may ask for those four actions only; anything else is refused and logged. Ordinary launcher entries are started by scaena itself (`apps.launch`), with an xdg-activation token, so the new window may take the focus.
-
-Terminal entries are not: scaena's `apps.launch` opens them with `xdg-terminal-exec`, which picks the terminal from `xdg-terminals.list` (desktop ids) and knows nothing of `[launcher] terminal` (a command and its arguments), so routing them through it would ignore the setting (and `foot` in shell.toml would no longer be the terminal that opens). They stay with the supervisor, which has no token to give. What it takes to change that is in scaena: `apps.launch` must take the terminal to use (a list of words, or an environment variable the supervisor sets for the scene) and keep passing the activation token; the launcher then asks the scene for every entry and `launch.req` goes away.
+`SEQ` makes two equal requests two changes. A bar may ask for those four actions only; anything else is refused and logged. Every launcher entry is started by scaena itself (`apps.launch`), with an xdg-activation token, so the new window may take the focus; one that runs in a terminal opens in `[launcher] terminal`, which the supervisor gives the launcher as `--terminal` (its words as a shell writes them; a new setting starts the launcher again). The supervisor's own `launch.req` is gone.
 
 ### `victi-shell msg`
 
@@ -117,8 +170,19 @@ Terminal entries are not: scaena's `apps.launch` opens them with `xdg-terminal-e
 | `bar focus` | the keyboard to the bar of the focused output |
 | `bar capture on\|off` | the capture indicator |
 | `notifications dnd [on\|off\|toggle]` · `centre` · `clear` | do not disturb, the centre, dismiss all |
-| `NAME EVENT [NUMBER]` | `emit EVENT [NUMBER]` to that group (`bar`, `notifications`, `launcher`, a component) |
+| `wallpaper set PATH [cover\|contain\|center\|tile] [OUTPUT]` | a picture (the client makes PATH whole) |
+| `wallpaper color #RRGGBB [OUTPUT]` · `default [OUTPUT]` · `span on\|off` · `wallpaper` | a colour, the shell's own, one picture across every output, what each output shows |
+| `osd volume up\|down\|mute` · `osd mic mute` · `osd brightness up\|down` | change it and show it (the keys) |
+| `osd layout NAME` · `osd caps on\|off` · `osd num on\|off` | show a keyboard change |
+| `session [toggle\|open\|close]` | the session menu |
+| `session lock` · `session logout\|suspend\|hibernate\|reboot\|poweroff` | lock now; the menu, opened on that action and asking |
+| `session locked` | the lock says it locked (`victi-lock` does): the clipboard history is forgotten |
+| `screenshot [region\|window\|output]` | a screenshot (`output` answers with the saved file's path) |
+| `clipboard [toggle\|open\|close]` · `clipboard clear` | the history's picker; forget everything |
+| `NAME EVENT [NUMBER]` | `emit EVENT [NUMBER]` to that group (`bar`, `notifications`, `launcher`, `osd`, `session`, `screenshot`, `clipboard`, a component) |
 | `status` | the groups and their pids |
+
+A word with a space travels in double quotes (`victi-shell msg` quotes it; `\"` and `\\` inside), so a picture's path may have spaces.
 
 A key for the launcher, in metator.toml:
 
@@ -176,6 +240,162 @@ The sizes metator needs before it can draw (they make a window's box, the size o
 
 The frame's zones are metator's hit zones (`src/chrome/geometry.rs`, `hit`) written out: the edges reach 8 px past the visible frame (`frame.reach`), corners are an L of both edges, the top 3 px of the title bar resize, buttons win over the title bar. Its look: the glass of the whole outer box (a translucent window has glass behind it too) with a soft shadow inside the reach, rounded 12 px outside and concentric with the window's clip (10 px), an accent outline on the focused window and a faint one on the others (the outline lies inside the outer box: a stroke is centred on its shape's edge, so the shape is inset by half the stroke; nothing is drawn past the box, and the line meets the window's content without a gap), the title centred between the buttons, quieter on an unfocused window; buttons show a background on hover and act on release over them, close turning red. High contrast makes the glass opaque, the outline and the text full strength; reduced motion turns every spring into a cut; the title bar grows with the font size (metator computes its height). The tabs of a tabbed column share the title's span in equal parts (at most 8), the shown one a lit pill (stronger in high contrast); their zones are declared after the title bar's, so a press on a tab picks it and a drag on the bar between them still moves the window.
 
+## The wallpaper
+
+One process per output, on layer-shell's background level, `reserve: -1` so it lies under the bar's exclusive zone too (the bar is glass, and glass needs something behind it). Without metator to name the outputs, one where the compositor puts it, showing the first output's choice.
+
+- **What it shows.** The shell's own: `wallpaper/mesh.wgsl`, a scene shader that paints four soft lights in the accent's family (the accent, a neighbour either side of it on the hue wheel, a quiet one further round, never so far that it turns muddy) over a deep ground (dark) or a pale one (light), mixed in Oklab with half a level of noise so 8 bits do not band. It reads no time, so it is painted once; the scheme glides on a slow spring (a cut with reduced motion); high contrast flattens it to black or white. A plain colour. Or a picture, with a fit: `cover` (the whole output, the picture cut to its shape), `contain` (the whole picture, round it the picture's own mean colour, darkened), `center` and `tile` (the picture's own pixels). One choice for every output or one per output; `span` lays one picture over the rectangle of all outputs and gives each its part.
+- **A picture is fitted by the supervisor**, never by the scene (`src/wallpaper.rs`, `src/picture.rs`): decoded once, fitted to the output's size *in pixels as it is seen* (its mode, turned by its transform; at 1.25 a 2560 × 1600 output turned 90 gets a 1600 × 2560 picture), written to `$XDG_CACHE_HOME/victi-shell/wallpaper/HASH-WxH.png` (the hash covers the file, its size and time, the fit, the size and the span), and the scene draws that file over its surface with `fit: fill`. So the scene holds a picture the size of its output, whatever the file's size, and draws it pixel for pixel at any scale; scaena's large-picture path (a texture of its own, never enlarged) keeps it sharp. The work runs on a thread; until it is done the scene keeps what it shows; files no longer shown leave the cache.
+- **Changes cross-fade** (`wallpaper.luau`): two slots; the new choice goes into the one underneath (drawn, so its picture loads), after 350 ms the top one fades out over 700 ms, then the slots swap. Changes during a fade wait; only the last is shown. With reduced motion it is a cut. On start the shell's own shows at once, and a picture cross-fades in when it is made.
+- **Settings.** Until shell.toml has a `[wallpaper]` section, the choice is made at run time with `victi-shell msg wallpaper …` and kept in `$XDG_STATE_HOME/victi-shell/wallpaper.json` (the shape the proposed section has, below).
+
+## The on-screen display
+
+A card (`OsdGlass`, a rounded rectangle, not a capsule) 40 px above the bottom of the focused output, on the overlay level, no keyboard, unmapped when gone. A glyph on a plate (the accent while on; a quiet veil while muted or off), the name and value over a level bar (volume, microphone, backlight), or the name and the new state in larger type (layout, Caps Lock, Num Lock). It rises and fades in on a spring, stays 1.6 s after the last change (`hold_ms`), and fades out; a cut with reduced motion.
+
+- **What shows it.** scaena's `audio` and `brightness` services, so a change made anywhere shows (the first report is not a change); and `victi-shell msg osd …` (the keys): the volume moves in steps of 5 %, held to 0–100 % and to whole steps (62 → 65), unmuting on the way up; it shows even when nothing moves (at 100 %). The microphone is the default source (monitors are not inputs). The backlight shows only where `brightness.present` is true (scaena sets it with `brightnessctl`).
+- **The keyboard.** No service of scaena's, and no client but the focused one hears modifiers, says the layout, Caps Lock or Num Lock. metator does (limen tells it), so the supervisor reads a `keyboard` event from metator's socket (`metator.rs`, `Keyboard`: `layout`, `caps_lock`, `num_lock`) and tells the display what changed. metator's IPC does not have it yet (below); until then `victi-shell msg osd layout NAME | caps on|off | num on|off` shows them.
+
+## The session menu
+
+The focused output, covered on the overlay level (over the bar, `reserve: -1`) by a frosted scrim (`ScrimGlass`), the clock and the date, and a row of tiles: Lock, Log out, Suspend, Hibernate, Restart, Power off. It takes the keyboard while open (Left, Right, Tab choose; Enter or Space acts; Escape goes back, then closes); the chosen tile has the accent's veil and, once the keyboard moved, the focus ring; hover chooses too. What logind does not allow is dimmed and skipped; Hibernate is left out where logind says it cannot be done; Log out is dimmed without a session launcher. Lock is chosen when it opens.
+
+- **Asking.** Lock and Suspend act at once. Log out, Restart and Power off ask on a card (the tiles fade out under it, so nothing shows through its glass): "The computer restarts in 9 s.", a ring round the glyph running down, "Cancel" and "Restart now"; Enter acts now, Escape cancels, and at zero it acts. Before Suspend, Hibernate, Restart and Power off the supervisor asks logind for the inhibitors; a `block` one for that action (`sleep` or `shutdown`) puts a card up: "A program is holding back the restart", who and why ("Firefox — Playing video"), "Cancel" (chosen) and "Restart anyway" (then the countdown, and the action is asked for with `force`). The supervisor checks again when acting.
+- **Doing.** logind's `Suspend`, `Hibernate`, `Reboot`, `PowerOff` with `interactive` true (polkit may ask; a refusal comes back on the card as "That did not work" and logind's words). Suspend and hibernate forget the clipboard history first. Lock runs `victi-lock` (which asks the session's lock daemon). Log out ends the VictiDE session the way victi-session ends it (its `docs/session.md`, "Ending"): SIGTERM to the session launcher, which stops every part in order. The launcher is `VICTI_SESSION_PID` (not set by victi-session yet, below), else this shell's parent if its name is `victi-session`; without one, Log out is dimmed and asking for it says why. Never `TerminateSession`: under a nested or test session that would end the session it runs in.
+- **Opened** from the bar's power button (module 9, stop 23: always last on the right while the menu runs), `victi-shell msg session`, and `victi-shell msg session reboot` (any action: the menu opens on it and asks; `session lock` locks at once).
+
+## Screenshots
+
+`victi-shell msg screenshot [region|window|output]` (region by default).
+
+- **Capture** (`src/wl/capture.rs`): a connection made for the occasion; every output through `ext-output-image-capture-source-manager-v1` and `ext-image-copy-capture-v1` into shared memory (`XRGB8888`, else `ARGB8888`), all at once; a window through `ext-foreign-toplevel-image-capture-source-manager-v1` by its `ext-foreign-toplevel-list-v1` identifier, alone, as its client drew it (no frame of the window manager's, glass over the empty desktop, limen's `docs/capture.md`). A frame comes in the output's buffer orientation; it is turned upright by the inverse of the output's transform (`src/wl/upright.rs`; checked on all eight in tests/e2e). The cursor is not painted in.
+- **Freeze.** For a region or a window every output is captured the moment the order comes; the focused output's frame is written to `$XDG_RUNTIME_DIR/victi-shell-PID/screenshot/freeze-OUTPUT.png` and the scene draws it under its veil, so nothing moves while picking and the region is cut from that very capture (logical pixels times the output's scale, `screenshot::cut`). The whole output is captured and saved at once, with no overlay.
+- **The overlay** (`screenshot/screenshot.scn`): the frozen output; a bar at the top (Region, Window, Screen, Next display when there are several, close) and the keys at the foot, on opaque cards (`CardPlate`: glass would let the frozen frame show through, it being the scene's own). Region: drag (the rest dimmed, a line and corner marks round it, its size in pixels beside it), drag inside it to move it; from the keyboard an arrow makes one in the middle, arrows move it (Shift: by ten), Ctrl+arrows resize it; Enter takes it (with none, the whole output), Escape cancels, Tab switches to Window, Shift+Tab goes to the next output. Window: with metator's `windows` the window under the pointer lights up (its own surface, inside its frame; the one on top where they overlap) and a press takes it; without them a list of the compositor's toplevels with their apps' icons, the focused one first (Up, Down, Enter).
+- **Afterwards**: saved as `Screenshot_YYYY-MM-DD_HH-MM-SS.png` (`-2`… if taken) in `$XDG_PICTURES_DIR/Screenshots`, else the pictures folder of `user-dirs.dirs`, else `~/Pictures/Screenshots`; put on the clipboard as `image/png` by the clipboard manager below (which stays alive as its source, and keeps it in the history); a notification "Screenshot saved" with the picture, `Open` (also the card's own press: `xdg-open`) and `Copy path`. A failure is a notification too.
+
+## The clipboard history
+
+The supervisor is a clipboard manager (`src/wl/watch.rs`, `src/clipboard.rs`) on its long-lived Wayland connection, through `ext-data-control-v1` (`zwlr_data_control_manager_v1` where only that is offered).
+
+- **Reading.** Each new selection is read in one type, a picture if one is offered (`image/png`, `jpeg`, `webp`, `gif`), else text (`text/plain;charset=utf-8` and its kin), on a thread of its own with a limit of 16 MiB and 3 s, so a stuck owner never holds the shell. Not kept: a selection offered with `x-kde-passwordManagerHint` (KeePassXC, Bitwarden, KDE, `wl-copy --sensitive`; it is what `wl-paste --watch` reports as `CLIPBOARD_STATE=sensitive`), blank text, anything past the limit. The same content again moves to the top. 50 entries and 64 MiB at most (the oldest go first).
+- **In memory only.** Nothing is written to disk but each picture's preview (480 × 240 at most) in the supervisor's runtime directory, which goes with it. Forgotten when the session locks (`victi-lock` says `session locked` to the supervisor when the compositor confirms the lock; the session menu's lock, suspend and hibernate do it themselves).
+- **Offering.** A chosen entry becomes the selection again: a data-control source of the supervisor's in every type it was kept for, plus `application/x-victi-shell-clipboard`, by which its own offers are told from new ones. When the clipboard is emptied because its owner went away, the entry it held is offered again, so what was copied survives the program that copied it (a secret, never kept, is not).
+- **The picker** (`clipboard/clipboard.scn`): a panel on the focused output like the launcher's; type to filter (the logic keeps the query, so Delete stays free), Up and Down, Enter puts the entry back on the clipboard and closes, Delete removes it, Shift+Delete or "Clear all" forgets everything, Escape closes; rows show a picture's preview or a text glyph, the first line, the size and how long ago.
+
+## Key bindings
+
+What victi-config's default `metator.toml` should bind (`spawn` with these commands; the shell's programs are on the session's `PATH`):
+
+```toml
+[[bindings]]
+chord = "XF86AudioRaiseVolume"
+action = "spawn"
+command = ["victi-shell", "msg", "osd", "volume", "up"]
+
+[[bindings]]
+chord = "XF86AudioLowerVolume"
+action = "spawn"
+command = ["victi-shell", "msg", "osd", "volume", "down"]
+
+[[bindings]]
+chord = "XF86AudioMute"
+action = "spawn"
+command = ["victi-shell", "msg", "osd", "volume", "mute"]
+
+[[bindings]]
+chord = "XF86AudioMicMute"          # needs the key name in victi-config's KEYS (below)
+action = "spawn"
+command = ["victi-shell", "msg", "osd", "mic", "mute"]
+
+[[bindings]]
+chord = "XF86MonBrightnessUp"
+action = "spawn"
+command = ["victi-shell", "msg", "osd", "brightness", "up"]
+
+[[bindings]]
+chord = "XF86MonBrightnessDown"
+action = "spawn"
+command = ["victi-shell", "msg", "osd", "brightness", "down"]
+
+[[bindings]]
+chord = "Print"
+action = "spawn"
+command = ["victi-shell", "msg", "screenshot", "region"]
+
+[[bindings]]
+chord = "Shift+Print"
+action = "spawn"
+command = ["victi-shell", "msg", "screenshot", "output"]
+
+[[bindings]]
+chord = "Super+Shift+S"
+action = "spawn"
+command = ["victi-shell", "msg", "screenshot", "region"]
+
+[[bindings]]
+chord = "Super+Shift+W"
+action = "spawn"
+command = ["victi-shell", "msg", "screenshot", "window"]
+
+[[bindings]]
+chord = "Super+Escape"
+action = "spawn"
+command = ["victi-shell", "msg", "session"]
+
+[[bindings]]
+chord = "Super+V"
+action = "spawn"
+command = ["victi-shell", "msg", "clipboard"]
+```
+
+## What the overlays need from elsewhere
+
+- **metator's IPC** (`docs/ipc.md`): `windows` is there now and used (the screenshot tool picks the window under the pointer, at its `content`); still missing, an addition old clients can ignore: `keyboard` in the state and a `keyboard` event, `{"layout": "English (US)", "caps_lock": false, "num_lock": true}` (the active layout's xkb name and the two locks, from `limen_seat_v1`'s keymap and modifiers). The on-screen display then shows layout and lock changes by itself (`metator::Keyboard`, read already).
+- **victi-config** (shell.toml; the supervisor reads none of this yet and uses these defaults):
+
+  ```toml
+  [wallpaper]
+  mode = "generated"          # generated | picture | color
+  path = ""                   # the picture (~ allowed)
+  fit = "cover"               # cover | contain | center | tile
+  color = "#1e2127"           # mode = "color", and round a contained or centred picture ("" : the picture's mean colour)
+  span = false                # one picture across every output
+
+  [wallpaper.outputs.DP-1]    # one output's own, the same keys
+  mode = "picture"
+  path = "~/Pictures/portrait.jpg"
+  fit = "contain"
+
+  [osd]
+  enabled = true
+  timeout_ms = 1600
+  step = 5                    # per cent a volume or brightness key moves
+
+  [session]
+  enabled = true
+  countdown = 10              # seconds before log out, restart, power off
+  lock_command = ["victi-lock"]
+
+  [screenshot]
+  enabled = true
+  folder = ""                 # "": $XDG_PICTURES_DIR/Screenshots
+  copy = true                 # put it on the clipboard
+  notify = true
+
+  [clipboard]
+  enabled = true
+  max_entries = 50
+  max_bytes = 67108864        # all entries together
+  clear_on_lock = true
+  keep_pictures = true
+  persist = false             # in memory only
+  ```
+  Until then the components are turned off or replaced through `[components]` under their names (`wallpaper`, `osd`, `session`, `screenshot`, `clipboard`), and the wallpaper is chosen with `victi-shell msg wallpaper` (kept in `$XDG_STATE_HOME/victi-shell/wallpaper.json`). In `metator.toml`: the key name `XF86AudioMicMute` (keysym `0x1008ffb2`) in `KEYS`, and the default bindings above.
+- **victi-config** for the hosts: `[shell] host = true` (false: a process per scene) and, if wanted, `[shell] private = ["session", "screenshot", "clipboard"]` (the scenes of the second host); today `VICTI_SHELL_HOST` and `[components] host` stand in.
+- **victi-session**: export the launcher's pid to the parts as `VICTI_SESSION_PID` (logging out sends it SIGTERM; today only a shell whose parent is `victi-session` finds it), or offer a socket to end the session on; and keep `victi-lock` on the parts' `PATH`, as it does.
+- **limen**: the same identifier in `ext-foreign-toplevel-list-v1` as in `limen_window_v1` (and so metator's `windows[].id`): the list's are its own today, so a window picked where metator says it is is found in the list by its app id and title (and, when two windows share both, cut from the frozen screen instead of captured alone); honour `captures: hidden` (it does not; the screenshot tool does not use it anyway, as a surface with it is not told to assistive technology either); after an output is turned at run time (`output-set … transform=…`) it sometimes showed only black on that output although the wallpaper and the bar were mapped there (seen turning an output from flipped to flipped-90 under tests/e2e on lavapipe, in most runs, never on the RTX 4060; tests/e2e says `KNOWN ISSUE` with the state when it happens); limen's blur at the edge of an output-sized glass (the session menu's scrim) darkens the outermost pixels.
+- **scaena**: a way to know a picture has been loaded (`image … = from` loads on the workshop thread; the wallpaper waits a fixed 350 ms before fading, so a slow load shows the fade starting late); a service for the keyboard's layout and locks would remove the metator detour; `capture.freeze` exists but the supervisor's own capture is used so that the region is cut from what is shown.
+
 ## Rules every scene follows
 
 - Every action is reachable from the keyboard, and the focused element is visible.
@@ -213,8 +433,8 @@ The theme comes from the system's `victi.toml` through the supervisor's `facts.r
 ## Tests
 
 - `sh tests/check.sh`: `scaena --check` on every scene, every part and library through the scenes that use them, the bar's height in step with its token and its two `@bar-height` marks.
-- `cd supervisor && cargo test`: the plan, the feeds and lines, the restart policy, child handling, the socket protocols (said lines, complaints, `watch` lines), metator's state and each output's share, focus walking between outputs, `msg` parsing and its socket, Exec parsing and detached launches, the prepared bar scene.
-- `tests/e2e/run.py OUTDIR [--gallery]`: limen headless, metator and victi-shell on a private runtime directory, a private `dbus-daemon`, and a private pipewire + wireplumber (every hardware monitor off) + pipewire-pulse with a null sink; driven through limen's debug socket. It checks: only the bar has a surface at rest; a click on a workspace cell switches the workspace in metator, and back; the mode switches; the clock opens and closes the calendar; the volume shows the sink's 62 % and a click mutes and unmutes it (pactl); a tray item of the test's own is activated by a click and its dbusmenu row reaches it; a notification's action button reaches `notify-send`; do not disturb keeps a popup back and the bell counts it; the launcher opens with the keyboard, filters as typed, and Enter starts a desktop entry's window; the bar takes and gives back the keyboard; a killed bar comes back with the state. `--gallery` adds pictures of the bar with the calendar and popups, the launcher and the centre in dark, light, high contrast and 16 pt. It fails if any process of the session is left. Software Vulkan by default, `VICTI_E2E_GPU=hardware` for the card.
+- `cd supervisor && cargo test`: the plan (and the built-in components, replaced or turned off by name; the two hosts and which scenes go in which; the launcher's terminal), a hosted scene added, added again when its host lost it, and removed (against a stand-in host), the feeds and lines, the restart policy, child handling, the socket protocols (said lines, complaints, `watch` lines), metator's state and each output's share (and its proposed `windows` and `keyboard`), focus walking between outputs, `msg` parsing (every new order, quoted words) and its socket, Exec parsing and detached launches, the prepared bar scene; pictures fitted (cover, contain, center, tile, span) and cut at a scale; the wallpaper's choices, jobs at each output's upright pixels, its worker and cache; a buffer turned upright for every transform; the clipboard history (order, duplicates, limits, secrets, previews); logind's inhibitors and lines without a system bus; where screenshots go and the windows offered.
+- `tests/e2e/run.py OUTDIR [--gallery]`: limen headless, metator and victi-shell on a private runtime directory, a private `dbus-daemon`, a second one standing in for the system bus with `fake_login1.py` on it, and a private pipewire + wireplumber (every hardware monitor off) + pipewire-pulse with a null sink and a virtual microphone; stand-ins for `victi-lock`, `xdg-open` and the session launcher (a sleeping process as `VICTI_SESSION_PID`); driven through limen's debug socket. Besides the checks below, the features: the wallpaper (the shell's own is a gradient; a 4000 × 3000 picture covering, made at 1280 × 720; the cross-fade's midway values, and none with reduced motion; a colour; contain; a second output at 1.25, turned 90, 270, flipped, flipped-90 and 180, its picture and its screenshot upright), the on-screen display (the volume key to 65 %, a change made with pactl, mute and the key that unmutes, the microphone, Caps Lock, the layout, the backlight keys showing nothing without a backlight, gone by itself), the session menu (the bar's power button, hibernate left out, suspend from the keyboard, a restart held back by Firefox's inhibitor and said so, Escape on the countdown doing nothing, the countdown running out, Enter powering off now, lock, log out ending the launcher), screenshots (the output equal to limen's frame, the notification's Copy path and Open, a dragged region cut from the freeze, a region from the keyboard, Escape, a window alone, picked where metator says it is, and from the keyboard), the clipboard (text kept, a `--sensitive` secret not, a picture, the picker's filter and Enter, Delete, a copy that outlives its owner, locking clears it). It checks: only the bar has a surface at rest; a click on a workspace cell switches the workspace in metator, and back; the mode switches; the clock opens and closes the calendar; the volume shows the sink's 62 % and a click mutes and unmutes it (pactl); a tray item of the test's own is activated by a click and its dbusmenu row reaches it; a notification's action button reaches `notify-send`; do not disturb keeps a popup back and the bell counts it; the launcher opens with the keyboard, filters as typed, and Enter starts a desktop entry's window; the bar takes and gives back the keyboard; in hosts: the bar's render made to fail (`fault render`, with `PLEAMAR_HOST_FAULTS`) gets a new surface alone (the other scenes keep theirs), with its state; the on-screen display's logic made to fail starts again and works; the main host killed comes back with every scene while the private host goes on (with `VICTI_SHELL_HOST=off`: a killed bar process comes back with the state). `--measure` only measures the scene processes' memory, at rest and after each overlay was shown. `--gallery` adds pictures of the bar with the calendar and popups, the launcher and the centre, the wallpaper, the on-screen display, the session menu (and a restart held back, and its countdown), the screenshot tool (a region, the window list) and the clipboard history, in dark, light, high contrast and 16 pt. It fails if any process of the session is left. Software Vulkan by default, `VICTI_E2E_GPU=hardware` for the card.
 - The window manager's scenes are drawn by metator under headless limen in metator's end-to-end test (`tests/e2e/frames.rs`).
 - Lock scenarios: the compositor's side in `limen/tests/lock`, the program's in `lock/tests/e2e.rs` (including keys typed the moment the lock is confirmed).
 - `cd greeter && cargo test`: greetd's protocol against greetd's own crate and recorded bytes, the greeter's state machine through every shape of PAM conversation, session entries, accounts, the remembered state, the wrapper. `VICTI_LIMEN=… cargo test --test e2e`: the login screen under headless limen and a fake greetd (a wrong and a right password, a conversation of several messages, another user, the session menu with an X session, the accessibility menu, power against a fake logind, two monitors, the whole wrapper), with pictures in each scheme.
@@ -230,6 +450,4 @@ The theme comes from the system's `victi.toml` through the supervisor's `facts.r
 - Lists have no record identity: a card animates in when its record is marked `fresh` and out when marked `leaving`, rather than by its own identity.
 - `role:` and `label:` reach assistive technology (AT-SPI, through scaena's AccessKit bridge) for standalone scenes: the bar, launcher, notifications and the shell's own components. Embedded scenes (the window manager's, the lock's) are not bridged. Every actionable element carries both; tests/e2e checks that every zone on a surface that is up has a role and a label.
 
-## Open
 
-- On-screen displays (volume, brightness) in `osd/`.

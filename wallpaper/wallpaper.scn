@@ -1,0 +1,101 @@
+// The wallpaper: one monitor's background, on layer-shell's background level
+// under every window, covering the whole output (under the bar too, which
+// is glass and needs something behind it).
+//
+// One process per output, like the bar: the supervisor starts this scene
+// with `--screen NAME --answer-as victi-wallpaper-NAME` and tells it what to
+// show (supervisor/src/wallpaper.rs):
+//
+//   wall.kind        generated | color | picture
+//   wall.r/g/b       the colour (or what is round a contained picture)
+//   text wall.path   the picture, already made at this output's pixels
+//   and the theme (lib/theme.scn), for the shell's own wallpaper
+//
+// The shell's own (`generated`) is a still mesh of soft light in the
+// accent's family (mesh.wgsl), dark or light with the scheme, flat in high
+// contrast: painted once, it costs nothing while nothing changes. A picture
+// fills the surface pixel for pixel: the supervisor made it at the output's
+// own size, whatever its scale or turn.
+//
+// A change cross-fades: the new one is put under the one shown, given a
+// moment to load, and the old one fades out over it (wallpaper.luau). With
+// reduced motion it is a cut.
+
+language 0.9
+import "../lib/tokens.scn"
+
+scene Wallpaper {
+    surface {
+        size: full, full
+        anchor: center
+        level: background
+        // -1: under every exclusive zone (the bar's), not beside it.
+        reserve: -1
+        keyboard: none
+        agent: hidden
+    }
+
+    include "../lib/theme.scn"
+
+    // ── what the supervisor says ─────────────────────────────────
+    fact wall.kind: generated | color | picture = generated
+    fact wall.r = 0.118
+    fact wall.g = 0.129
+    fact wall.b = 0.153
+    text wall.path = ""
+
+    // ── two slots, for the cross-fade (set by the logic) ─────────
+    fact slot.0.kind: generated | color | picture = generated
+    fact slot.0.r = 0.118
+    fact slot.0.g = 0.129
+    fact slot.0.b = 0.153
+    text slot.0.path = ""
+    fact slot.1.kind: generated | color | picture = generated
+    fact slot.1.r = 0.118
+    fact slot.1.g = 0.129
+    fact slot.1.b = 0.153
+    text slot.1.path = ""
+    image pic.0 = from slot.0.path, 0, 0
+    image pic.1 = from slot.1.path, 0, 0
+
+    // Which slot is on top (the one shown, and the one leaving during a fade).
+    fact top_1 = false
+    // The other slot is drawn, under it, while a change comes in.
+    fact under_on = false
+    event arm ->
+    event go ->
+    event swap ->
+    prop fade = 1 ~700ms
+    on go while not still { fade: 0 ~700ms }
+    on go while still { fade: 0 ~0ms }
+    on swap { toggle top_1; fade: 1 ~0ms; under_on = false }
+    on arm { under_on = true }
+
+    // The shell's own: the scheme glides, it does not jump.
+    prop lightness = 0 ~motion_slow
+    follow lightness = if(scheme == light, 1, 0)
+    let light_now = if(still, if(scheme == light, 1, 0), lightness)
+
+    shader mesh = file "mesh.wgsl"
+
+    let W = screen.width
+    let H = screen.height
+
+    repeat k in 0..2 {
+        let on_top = if(k == 1, top_1, not top_1)
+        group {
+            z: if(on_top, 1, 0)
+            opacity: if(on_top, fade, if(under_on, 1, 0))
+            shader mesh {
+                at: 0, 0
+                size: W, H
+                values: light_now, if(contrast_on, 1, 0)
+                colors: accent
+                show: slot.$k.kind == generated
+            }
+            box { from: 0, 0; size: W, H; color: rgb(slot.$k.r, slot.$k.g, slot.$k.b)
+                  show: slot.$k.kind != generated }
+            image pic.$k { at: 0, 0; size: W, H; fit: fill; show: slot.$k.kind == picture }
+        }
+    }
+}

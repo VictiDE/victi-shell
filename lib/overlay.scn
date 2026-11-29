@@ -1,0 +1,117 @@
+// overlay: the materials and pieces of what the shell lays over the whole
+// screen or shows for a moment: the on-screen display's pill, the session
+// menu's frosted backdrop and its tiles, the screenshot tool's bars, the
+// clipboard's panel, and the key hints they share.
+//
+// The same contract as lib/glass.scn: a scene asks for the name and never
+// writes glass properties itself; limen draws the glass (limen_materials_v1),
+// scaena the border and the shadow; high contrast (`contrast_on`) turns each
+// into an opaque plate with a full-strength border.
+//
+// A scene that uses these imports lib/tokens.scn, lib/materials.scn and
+// lib/controls.scn and includes lib/theme.scn.
+
+language 0.9
+import "materials.scn"
+
+library Overlay {
+    // The on-screen display's pill: read at a glance over any window, so as
+    // tinted as a popup, with a short shadow (it reaches 16 px below).
+    component OsdGlass(w: number, h: number, radius: number = 16) {
+        size: w, h
+        body {
+            color: mix(glass_tint, solid_plate, contrast_on)
+            glass: 100% - 100% * contrast_on
+            frost: 100%
+            tint: 92%
+            refraction: 30%
+            dispersion: 0%
+            highlight: 30%
+            shadow: 0, 6, 16, 26% - 26% * contrast_on
+            border: border_w, edge_line
+            box { from: 0, 0; size: w, h; corner: radius }
+        }
+    }
+
+    // The session menu's backdrop: the whole screen frosted and taken down
+    // (dark) or lifted (light), so the tiles stand alone; opaque in high
+    // contrast. `on` (0 to 1) fades it. limen mixes in linear light, so a
+    // white window under 86 % of a dark tint still came out mid grey: it
+    // takes this much for the words on it to read over anything.
+    component ScrimGlass(w: number, h: number, on: number = 1) {
+        size: w, h
+        body {
+            color: mix(if(scheme == light, #e6eaf0, #05070a), solid_plate, contrast_on)
+            glass: 100% - 100% * contrast_on
+            frost: 100%
+            tint: if(scheme == light, 88%, 94%)
+            refraction: 0%
+            dispersion: 0%
+            highlight: 0%
+            opacity: on
+            box { from: 0, 0; size: w, h; corner: 0 }
+        }
+    }
+
+    // A bar of the screenshot tool, or a small card over the frozen screen:
+    // tinted like the launcher's panel, as it is read and pressed closely.
+    component ToolGlass(w: number, h: number, radius: number = 12) {
+        size: w, h
+        body {
+            color: mix(glass_tint, solid_plate, contrast_on)
+            glass: 100% - 100% * contrast_on
+            frost: 100%
+            tint: 95%
+            refraction: 22%
+            dispersion: 0%
+            highlight: 20%
+            shadow: 0, 6, 14, 30% - 30% * contrast_on
+            border: border_w, edge_line
+            box { from: 0, 0; size: w, h; corner: radius }
+        }
+    }
+
+    // A card over the scene's own picture (the screenshot tool's bars and
+    // list, drawn over the frozen screen): no glass, since what is behind
+    // it is the scene's and glass would let it through, but the glass's own
+    // colour, nearly opaque, with a shadow.
+    component CardPlate(w: number, h: number, radius: number = 12) {
+        size: w, h
+        body {
+            color: mix(glass_tint, solid_plate, contrast_on)
+            opacity: if(contrast_on, 100%, 96%)
+            shadow: 0, 8, 20, 34% - 34% * contrast_on
+            border: border_w, edge_line
+            box { from: 0, 0; size: w, h; corner: radius }
+        }
+    }
+
+    // A key and what it does, for the hints at the foot of a panel.
+    component KeyHint(key: text, what: text) {
+        size: kh_row.width, round(20 * ui)
+        row kh_row {
+            at: 0, round(10 * ui)
+            anchor: left middle
+            gap: space_1 + 2
+            align: center
+            group {
+                size: kh_key.width + 10, round(17 * ui)
+                box { from: 0, 0; size: kh_key.width + 10, round(17 * ui); corner: radius_sm; color: fg; opacity: if(contrast_on, 0%, 10%) }
+                box { from: 0, 0; size: kh_key.width + 10, round(17 * ui); corner: radius_sm; stroke: 1; color: fg; opacity: if(contrast_on, 100%, 0%) }
+                text key { at: 5, round(8.5 * ui); anchor: left center; size: size_caption; weight: weight_medium; color: fg_2; family: font; measure: kh_key }
+            }
+            text what { size: size_caption; color: fg_3; family: font }
+        }
+        measure kh_key
+    }
+
+    // A level, as a track and its fill (`level` 0 to 1). `quiet` (muted)
+    // takes the fill down to the secondary text colour. Rounded like
+    // everything else, never into a capsule: a third of its height.
+    component LevelBar(w: number, h: number, level: number, quiet: bool = false) {
+        size: w, h
+        box { from: 0, 0; size: w, h; corner: h / 3; color: fg; opacity: if(contrast_on, 30%, 16%) }
+        box { from: 0, 0; size: max(w * clamp(level, 0, 1), h), h; corner: h / 3
+              color: if(quiet, fg_3, if(contrast_on, fg, accent)); opacity: if(level > 0.001, 1, 0) }
+    }
+}

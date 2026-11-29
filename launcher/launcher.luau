@@ -13,7 +13,6 @@ local MAX = 8 -- the model's size
 
 local apps = {}
 local history = {} -- id → { n = times opened, t = last time (s) }
-local seq = 0
 
 local ok, saved = pcall(sys.ask, "files.read", "history.json", "json")
 if ok and type(saved) == "table" then
@@ -168,15 +167,12 @@ on("launch", function(i)
     if not a then
         return
     end
-    if a.terminal then
-        -- The terminal is the shell's setting: the supervisor starts it.
-        seq += 1
-        text["launch.req"] = tostring(seq) .. " term " .. a.exec
-    else
-        local done, err = pcall(sys.call, "apps.launch", a.exec)
-        if not done then
-            log("cannot launch", a.name, err)
-        end
+    -- scaena starts every entry, with an activation token; one that runs in
+    -- a terminal opens in `[launcher] terminal`, which the supervisor gives
+    -- this scene as `--terminal`.
+    local done, err = pcall(sys.call, "apps.launch", a.exec)
+    if not done then
+        log("cannot launch", a.name, err)
     end
     local h = history[a.id] or { n = 0, t = 0 }
     h.n = (h.n or 0) + 1

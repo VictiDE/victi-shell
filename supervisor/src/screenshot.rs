@@ -1,0 +1,447 @@
+//! Screenshots: taken through the compositor (src/wl/capture.rs), picked in
+//! `screenshot/screenshot.scn`, saved to `~/Pictures/Screenshots/`.
+//!
+//! A region or a window is picked over a freeze frame: every output is
+//! captured the moment the order comes, and the scene draws the frame of the
+//! output it is on under its veil, so what is picked is what was there when
+//! the key was pressed, and the region is cut from that very capture. A
+//! window is captured alone (as its client drew it, without the window
+//! manager's frame, `ext-foreign-toplevel-image-capture-source`) once it is
+//! picked. The whole output is captured at once, with no overlay.
+//!
+//! Which windows there are comes from the compositor's toplevel list (title,
+//! app id, identifier). Where they are is the window manager's to say: with
+//! metator's `windows` the scene picks the window under the pointer (or
+//! with the arrows); without them, it offers the list.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use serde_json::json;
+
+use crate::control::ShotMode;
+use crate::metator::WindowGeom;
+use crate::picture::Image;
+use crate::wl::OutputInfo;
+use crate::wl::capture::{self, Snapshot};
+
+/// A pick going on.
+struct Pending {
+    snap: Snapshot,
+    shown: usize,
+    mode: ShotMode,
+    focus_window: Option<Focused>,
+    geoms: Vec<WindowGeom>,
+}
+
+pub struct Shots {
+    pending: Mutex<Option<Pending>>,
+    /// Where the freeze frames go: the supervisor's own runtime directory.
+    dir: PathBuf,
+    seq: AtomicU64,
+}
+
+/// Where screenshots are saved: `$XDG_PICTURES_DIR/Screenshots`, the
+/// pictures folder of `user-dirs.dirs`, else `~/Pictures/Screenshots`.
+pub fn folder() -> PathBuf {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    if let Some(p) = std::env::var_os("XDG_PICTURES_DIR").filter(|p| !p.is_empty()) {
+        return PathBuf::from(p).join("Screenshots");
+    }
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".config"));
+    if let Ok(dirs) = std::fs::read_to_string(config.join("user-dirs.dirs"))
+        && let Some(p) = pictures_from_user_dirs(&dirs, &home)
+    {
+        return p.join("Screenshots");
+    }
+    home.join("Pictures").join("Screenshots")
+}
+
+/// `XDG_PICTURES_DIR="$HOME/Pictures"` of a `user-dirs.dirs`.
+fn pictures_from_user_dirs(text: &str, home: &Path) -> Option<PathBuf> {
+    let line = text.lines().find(|l| l.trim_start().starts_with("XDG_PICTURES_DIR="))?;
+    let value = line.split_once('=')?.1.trim().trim_matches('"');
+    let path = match value.strip_prefix("$HOME") {
+        Some(rest) => home.join(rest.trim_start_matches('/')),
+        None => PathBuf::from(value),
+    };
+    (path.is_absolute() && path != home).then_some(path)
+}
+
+/// `Screenshot_2026-11-29_15-04-05.png`, local time.
+pub fn file_name(t: libc::time_t) -> String {
+    // SAFETY: localtime_r fills the struct we give it.
+    let tm = unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&t, &mut tm);
+        tm
+    };
+    format!(
+        "Screenshot_{:04}-{:02}-{:02}_{:02}-{:02}-{:02}.png",
+        tm.tm_year + 1900,
+        tm.tm_mon + 1,
+        tm.tm_mday,
+        tm.tm_hour,
+        tm.tm_min,
+        tm.tm_sec
+    )
+}
+
+/// A path in `dir` for `name` that is not taken: `name`, `name-2`, …
+pub fn free_path(dir: &Path, name: &str) -> PathBuf {
+    let p = dir.join(name);
+    if !p.exists() {
+        return p;
+    }
+    let stem = name.strip_suffix(".png").unwrap_or(name);
+    (2..)
+        .map(|n| dir.join(format!("{stem}-{n}.png")))
+        .find(|p| !p.exists())
+        .expect("a free name")
+}
+
+/// The focused window as metator names it: its identifier, app id and title.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Focused {
+    pub window: String,
+    pub app_id: String,
+    pub title: String,
+}
+
+impl Focused {
+    /// Whether a toplevel is this window. limen's toplevel list has
+    /// identifiers of its own (not metator's `limen-window-N`), so the app id
+    /// and the title count too.
+    fn is(&self, w: &crate::wl::ToplevelInfo) -> bool {
+        (!self.window.is_empty() && self.window == w.identifier)
+            || (!self.app_id.is_empty() && self.app_id == w.app_id && self.title == w.title)
+    }
+}
+
+/// The toplevel of the compositor's list that is metator's window `g`:
+/// limen's list has identifiers of its own, so by app id and title, and
+/// only when exactly one window has them.
+fn toplevel_of<'a>(windows: &'a [crate::wl::ToplevelInfo], g: &WindowGeom) -> Option<&'a crate::wl::ToplevelInfo> {
+    let mut same = windows
+        .iter()
+        .filter(|w| w.identifier == g.window || (w.app_id == g.app_id && w.title == g.title));
+    let first = same.next()?;
+    same.next().is_none().then_some(first)
+}
+
+/// Whether the window manager placed any window: then windows are picked
+/// where they are; else from the compositor's list.
+pub fn has_geometry(geoms: &[WindowGeom]) -> bool {
+    geoms.iter().any(|g| g.rect.is_some())
+}
+
+/// The windows the scene offers, as JSON: the focused one first. With the
+/// window manager's places, the windows shown on `output` at their place in
+/// it (the window's own surface, inside its frame), the topmost last;
+/// without, the compositor's list.
+pub fn windows_json(
+    windows: &[crate::wl::ToplevelInfo],
+    geoms: &[WindowGeom],
+    output: &OutputInfo,
+    focused: Option<&Focused>,
+) -> String {
+    let mut rows: Vec<(bool, serde_json::Value)> = Vec::new();
+    if has_geometry(geoms) {
+        for g in geoms {
+            let Some(r) = g.content.or(g.rect) else { continue };
+            if !g.visible || (!g.output.is_empty() && g.output != output.name) {
+                continue;
+            }
+            let is_focus = focused.is_some_and(|f| !f.window.is_empty() && f.window == g.window);
+            rows.push((
+                is_focus,
+                json!({
+                    "id": g.window,
+                    "title": if g.title.is_empty() { &g.app_id } else { &g.title },
+                    "app": g.app_id,
+                    "x": r[0] - output.logical.0 as f64, "y": r[1] - output.logical.1 as f64, "w": r[2], "h": r[3],
+                    "stack": g.stack,
+                    "focused": is_focus,
+                }),
+            ));
+        }
+    } else {
+        for w in windows {
+            let is_focus = focused.is_some_and(|f| f.is(w));
+            rows.push((
+                is_focus,
+                json!({
+                    "id": w.identifier,
+                    "title": if w.title.is_empty() { &w.app_id } else { &w.title },
+                    "app": w.app_id,
+                    "x": -1.0, "y": -1.0, "w": 0.0, "h": 0.0,
+                    "stack": 0,
+                    "focused": is_focus,
+                }),
+            ));
+        }
+    }
+    // The focused one first, the rest as they were listed.
+    rows.sort_by_key(|(f, _)| !*f);
+    serde_json::Value::Array(rows.into_iter().map(|(_, v)| v).collect()).to_string()
+}
+
+impl Shots {
+    pub fn new(dir: PathBuf) -> Shots {
+        Shots {
+            pending: Mutex::new(None),
+            dir,
+            seq: AtomicU64::new(0),
+        }
+    }
+
+    /// The whole output with the focus (or the first), now.
+    pub fn output_now(focused: Option<&str>) -> Result<Image, String> {
+        let snap = capture::snapshot()?;
+        let i = focused
+            .and_then(|f| snap.outputs.iter().position(|(o, _)| o.name == f))
+            .unwrap_or(0);
+        snap.outputs
+            .into_iter()
+            .nth(i)
+            .map(|(_, img)| img)
+            .ok_or_else(|| "no output".into())
+    }
+
+    /// Freezes every output and gets the scene's lines for the one with the focus.
+    pub fn begin(
+        &self,
+        mode: ShotMode,
+        focused_output: Option<&str>,
+        focus_window: Option<Focused>,
+        geoms: Vec<WindowGeom>,
+    ) -> Result<Vec<String>, String> {
+        let snap = capture::snapshot()?;
+        let shown = focused_output
+            .and_then(|f| snap.outputs.iter().position(|(o, _)| o.name == f))
+            .unwrap_or(0);
+        let mut p = Pending {
+            snap,
+            shown,
+            mode,
+            focus_window,
+            geoms,
+        };
+        let lines = self.lines(&mut p)?;
+        *self.pending.lock().unwrap() = Some(p);
+        Ok(lines)
+    }
+
+    /// The next output's freeze frame.
+    pub fn next_output(&self) -> Result<Vec<String>, String> {
+        let mut guard = self.pending.lock().unwrap();
+        let p = guard.as_mut().ok_or("no screenshot is being picked")?;
+        p.shown = (p.shown + 1) % p.snap.outputs.len().max(1);
+        self.lines(p)
+    }
+
+    pub fn set_mode(&self, mode: ShotMode) {
+        if let Some(p) = self.pending.lock().unwrap().as_mut() {
+            p.mode = mode;
+        }
+    }
+
+    fn lines(&self, p: &mut Pending) -> Result<Vec<String>, String> {
+        let (output, frame) = p.snap.outputs.get(p.shown).ok_or("no output")?;
+        let n = self.seq.fetch_add(1, Ordering::SeqCst);
+        // One file per output, written again for each screenshot: a new name
+        // each time would take new room in the scene's atlas (scaena reads a
+        // `?N` version as the same picture made again).
+        let path = self.dir.join(format!("freeze-{}.png", crate::plan::tidy(&output.name)));
+        frame.save_png(&path, true)?;
+        let mode = match p.mode {
+            ShotMode::Window => "window",
+            _ => "region",
+        };
+        Ok(vec![
+            format!("text shot.where {}", crate::say::one_line(&output.name)),
+            format!(
+                "text shot.frame {}?{n}",
+                crate::say::one_line(&path.display().to_string())
+            ),
+            format!("fact shot.mode {mode}"),
+            format!("fact shot.outputs {}", p.snap.outputs.len()),
+            format!("fact shot.geometry {}", has_geometry(&p.geoms)),
+            format!(
+                "text shot.windows {}",
+                windows_json(&p.snap.windows, &p.geoms, output, p.focus_window.as_ref())
+            ),
+            "emit begin".into(),
+        ])
+    }
+
+    /// Ends the pick; what was picked, as a picture.
+    pub fn pick(&self, request: &[&str]) -> Result<Image, String> {
+        let p = self
+            .pending
+            .lock()
+            .unwrap()
+            .take()
+            .ok_or("no screenshot is being picked")?;
+        let (output, frame) = p.snap.outputs.into_iter().nth(p.shown).ok_or("no output")?;
+        match request {
+            ["region", x, y, w, h] => {
+                let num = |s: &str| s.parse::<f64>().map_err(|_| format!("'{s}' is not a number"));
+                let (x, y, w, h) = (num(x)?, num(y)?, num(w)?, num(h)?);
+                Ok(cut(&frame, &output, x, y, w, h))
+            }
+            ["output"] => Ok(frame),
+            ["window", id] => {
+                // A window of the compositor's list: captured alone.
+                if p.snap.windows.iter().any(|w| w.identifier == *id) {
+                    return capture::window(id);
+                }
+                // One of the window manager's: alone if it can be told in the
+                // compositor's list, else cut from the frozen screen.
+                let g = p
+                    .geoms
+                    .iter()
+                    .find(|g| g.window == *id)
+                    .ok_or_else(|| format!("no window {id}"))?;
+                if let Some(t) = toplevel_of(&p.snap.windows, g)
+                    && let Ok(img) = capture::window(&t.identifier)
+                {
+                    return Ok(img);
+                }
+                let r = g.content.or(g.rect).ok_or("the window has no place")?;
+                Ok(cut(
+                    &frame,
+                    &output,
+                    r[0] - output.logical.0 as f64,
+                    r[1] - output.logical.1 as f64,
+                    r[2],
+                    r[3],
+                ))
+            }
+            other => Err(format!("cannot read the pick '{}'", other.join(" "))),
+        }
+    }
+
+    pub fn cancel(&self) {
+        self.pending.lock().unwrap().take();
+    }
+}
+
+/// The region (x, y, w, h), in the output's logical pixels, of its frame.
+pub fn cut(frame: &Image, output: &OutputInfo, x: f64, y: f64, w: f64, h: f64) -> Image {
+    let k = frame.width as f64 / output.logical.2.max(1) as f64;
+    let px = |v: f64| (v * k).round().max(0.0) as u32;
+    let (x0, y0) = (px(x), px(y));
+    let (x1, y1) = (px(x + w), px(y + h));
+    frame.crop(x0, y0, x1.saturating_sub(x0).max(1), y1.saturating_sub(y0).max(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wl::{ToplevelInfo, Transform};
+
+    #[test]
+    fn a_region_is_cut_at_the_outputs_scale() {
+        // A 1.5 output: 1280 logical pixels wide, 1920 real ones.
+        let frame = Image::filled(1920, 1080, [1, 2, 3]);
+        let output = OutputInfo {
+            name: "DP-1".into(),
+            mode: (1920, 1080),
+            transform: Transform::Normal,
+            logical: (0, 0, 1280, 720),
+        };
+        let cut = cut(&frame, &output, 100.0, 50.0, 200.0, 100.0);
+        assert_eq!((cut.width, cut.height), (300, 150));
+    }
+
+    #[test]
+    fn screenshots_go_to_the_pictures_folder() {
+        let home = Path::new("/home/me");
+        assert_eq!(
+            pictures_from_user_dirs("# x\nXDG_PICTURES_DIR=\"$HOME/Bilder\"\n", home),
+            Some(PathBuf::from("/home/me/Bilder"))
+        );
+        // A folder that is the home itself means "not set".
+        assert_eq!(pictures_from_user_dirs("XDG_PICTURES_DIR=\"$HOME/\"\n", home), None);
+        let name = file_name(0);
+        assert!(name.starts_with("Screenshot_19") && name.ends_with(".png"), "{name}");
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.png"), b"x").unwrap();
+        assert_eq!(free_path(dir.path(), "a.png"), dir.path().join("a-2.png"));
+        assert_eq!(free_path(dir.path(), "b.png"), dir.path().join("b.png"));
+    }
+
+    #[test]
+    fn the_windows_offered_put_the_focused_one_first() {
+        let w = |id: &str, title: &str| ToplevelInfo {
+            identifier: id.into(),
+            title: title.into(),
+            app_id: "app".into(),
+        };
+        let output = OutputInfo {
+            name: "DP-1".into(),
+            mode: (100, 100),
+            transform: Transform::Normal,
+            logical: (1000, 0, 100, 100),
+        };
+        let list = [w("a", "First"), w("b", "Second"), w("c", "")];
+        let focus = Focused {
+            window: "b".into(),
+            ..Focused::default()
+        };
+        let j: serde_json::Value = serde_json::from_str(&windows_json(&list, &[], &output, Some(&focus))).unwrap();
+        assert_eq!(j[0]["id"], "b");
+        assert_eq!(j[0]["focused"], true);
+        // Known by its app and title when the identifiers differ (limen's list has its own).
+        let focus = Focused {
+            window: "limen-window-9".into(),
+            app_id: "app".into(),
+            title: "First".into(),
+        };
+        let j: serde_json::Value = serde_json::from_str(&windows_json(&list, &[], &output, Some(&focus))).unwrap();
+        assert_eq!(j[0]["id"], "a");
+        assert_eq!(j[2]["title"], "app", "no title: its app");
+        assert_eq!(j[1]["x"], -1.0, "no geometry");
+        // With geometry: metator's windows, placed in the output, only the ones on it.
+        let geoms = vec![
+            WindowGeom {
+                window: "limen-window-1".into(),
+                app_id: "app".into(),
+                title: "First".into(),
+                output: "DP-1".into(),
+                rect: Some([1008.0, 18.0, 54.0, 44.0]),
+                content: Some([1010.0, 20.0, 50.0, 40.0]),
+                ..WindowGeom::default()
+            },
+            WindowGeom {
+                window: "limen-window-2".into(),
+                output: "HDMI-A-1".into(),
+                rect: Some([0.0, 0.0, 10.0, 10.0]),
+                ..WindowGeom::default()
+            },
+        ];
+        let focus = Focused {
+            window: "limen-window-1".into(),
+            ..Focused::default()
+        };
+        let j: serde_json::Value = serde_json::from_str(&windows_json(&list, &geoms, &output, Some(&focus))).unwrap();
+        let ids: Vec<&str> = j
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["limen-window-1"]);
+        assert_eq!((j[0]["x"].as_f64(), j[0]["y"].as_f64()), (Some(10.0), Some(20.0)));
+        assert_eq!(j[0]["focused"], true);
+        // Told in the compositor's list by its app and title, when only one has them.
+        assert_eq!(toplevel_of(&list, &geoms[0]).map(|t| t.identifier.as_str()), Some("a"));
+    }
+}

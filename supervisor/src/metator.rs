@@ -63,6 +63,67 @@ pub struct Focus {
     pub workspace: u32,
 }
 
+/// A window as metator's `windows` lists it (metator/docs/ipc.md): where it
+/// is, for the screenshot tool to pick it under the pointer.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct WindowGeom {
+    /// limen's identifier (`id` in the state, as `focus.window`).
+    #[serde(alias = "id")]
+    pub window: String,
+    pub app_id: String,
+    pub title: String,
+    pub output: String,
+    /// The box drawn on screen, frame included, in global logical pixels
+    /// (`null` while it has no place).
+    pub rect: Option<[f64; 4]>,
+    /// The window's own surface inside its frame.
+    pub content: Option<[f64; 4]>,
+    /// On screen now.
+    pub visible: bool,
+    pub floating: bool,
+    pub always_on_top: bool,
+    /// Its place from the bottom: metator lists tiled windows, then free
+    /// ones; the ones kept on top above all. Worked out, not said.
+    #[serde(skip)]
+    pub stack: u32,
+}
+
+impl Default for WindowGeom {
+    fn default() -> Self {
+        WindowGeom {
+            window: String::new(),
+            app_id: String::new(),
+            title: String::new(),
+            output: String::new(),
+            rect: None,
+            content: None,
+            visible: true,
+            floating: false,
+            always_on_top: false,
+            stack: 0,
+        }
+    }
+}
+
+/// Numbers the windows from the bottom of the stack.
+fn stack(windows: &mut [WindowGeom]) {
+    for (i, w) in windows.iter_mut().enumerate() {
+        w.stack = i as u32 + if w.floating { 10_000 } else { 0 } + if w.always_on_top { 20_000 } else { 0 };
+    }
+}
+
+/// The keyboard's layout and locks (`keyboard`, which metator's IPC does
+/// not have yet: what the on-screen display reads once it does).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Keyboard {
+    /// The active layout's name, as xkb says it (`English (US)`).
+    pub layout: String,
+    pub caps_lock: bool,
+    pub num_lock: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct State {
@@ -70,6 +131,8 @@ pub struct State {
     pub layout: String,
     pub outputs: Vec<Output>,
     pub focus: Option<Focus>,
+    pub windows: Vec<WindowGeom>,
+    pub keyboard: Option<Keyboard>,
 }
 
 impl State {
@@ -80,7 +143,10 @@ impl State {
         };
         match v.get("event").and_then(Value::as_str) {
             Some("state") => match serde_json::from_value::<State>(v["state"].clone()) {
-                Ok(s) => *self = s,
+                Ok(s) => {
+                    *self = s;
+                    stack(&mut self.windows);
+                }
                 Err(_) => return false,
             },
             Some("workspaces") => match serde_json::from_value::<Vec<Output>>(v["outputs"].clone()) {
@@ -88,6 +154,17 @@ impl State {
                 Err(_) => return false,
             },
             Some("focus") => self.focus = serde_json::from_value::<Option<Focus>>(v["focus"].clone()).unwrap_or(None),
+            Some("windows") => match serde_json::from_value::<Vec<WindowGeom>>(v["windows"].clone()) {
+                Ok(w) => {
+                    self.windows = w;
+                    stack(&mut self.windows);
+                }
+                Err(_) => return false,
+            },
+            Some("keyboard") => match serde_json::from_value::<Keyboard>(v["keyboard"].clone()) {
+                Ok(k) => self.keyboard = Some(k),
+                Err(_) => return false,
+            },
             Some("mode") => {
                 if let Some(m) = v["mode"].as_str() {
                     self.mode = m.to_owned();
@@ -294,6 +371,32 @@ mod tests {
         assert_eq!(
             socket_name(Path::new("/run/user/1000/limen-0")).unwrap(),
             "metator-limen-0.sock"
+        );
+    }
+
+    #[test]
+    fn windows_and_the_keyboard_are_read_when_metator_says_them() {
+        let mut s = state();
+        assert!(s.windows.is_empty() && s.keyboard.is_none(), "a state without them");
+        assert!(s.apply(
+            r#"{"event":"windows","windows":[{"id":"limen-window-7","output":"DP-1","rect":[8,48,948,1024],"content":[10,50,944,1020],"visible":true,"floating":true},{"id":"w2","rect":null}]}"#
+        ));
+        assert_eq!(s.windows[0].window, "limen-window-7");
+        assert_eq!(s.windows[0].content, Some([10.0, 50.0, 944.0, 1020.0]));
+        assert_eq!(s.windows[1].rect, None);
+        assert!(s.windows[1].visible, "visible unless it says otherwise");
+        assert!(
+            s.windows[0].stack > s.windows[1].stack,
+            "a free window is above a tiled one"
+        );
+        assert!(s.apply(r#"{"event":"keyboard","keyboard":{"layout":"German","caps_lock":true}}"#));
+        assert_eq!(
+            s.keyboard,
+            Some(Keyboard {
+                layout: "German".into(),
+                caps_lock: true,
+                num_lock: false
+            })
         );
     }
 

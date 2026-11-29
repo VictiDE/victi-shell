@@ -313,6 +313,8 @@ impl Client {
                 screen.confirmed = true;
                 println!("locked");
                 triggers.locked();
+                // The shell forgets what was copied (its clipboard history).
+                let _ = crate::control::tell_shell_locked();
             }
             // A second order to lock, or the system going to sleep, while the
             // screen is up: answered `locked` at once, or when it is.

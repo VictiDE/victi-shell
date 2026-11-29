@@ -28,6 +28,10 @@ on("bell_press", function()
     request("notifications", "centre")
 end)
 
+on("session_press", function()
+    request("session", "menu")
+end)
+
 -- Enter (or Space) on a stop. The clock's (11) and the network's (20) are
 -- the scene's own rules.
 on("activate", function(stop)
@@ -44,5 +48,7 @@ on("activate", function(stop)
         sys.call("audio.mute")
     elseif stop == 22 then
         request("notifications", "centre")
+    elseif stop == 23 then
+        request("session", "menu")
     end
 end)

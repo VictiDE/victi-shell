@@ -1,0 +1,385 @@
+// The screenshot tool: pick a region or a window over a frozen picture of
+// the output, or take the whole output.
+//
+// `victi-shell msg screenshot [region|window|output]`: the supervisor
+// captures every output the moment the order comes (supervisor/src/
+// screenshot.rs) and tells this scene the frozen frame of the output with
+// the focus; the scene shows it under its veil, so nothing moves while the
+// pick is made, and what is picked is cut from that very capture. The whole
+// output is taken at once, without this scene.
+//
+// Region: drag a rectangle (the rest is dimmed, its size in pixels beside
+// it); drag inside it to move it. From the keyboard: an arrow makes one in
+// the middle, the arrows move it (Shift: ten at a time), Ctrl and the arrows
+// change its size; Enter takes it (with none, the whole output), Escape
+// cancels. Window: with the window manager's geometry, the window under the
+// pointer lights up and a press takes it; without it (metator's IPC does
+// not say where windows are yet), a list to choose from. A window is taken
+// alone, without the frame round it (the arrows go from window to window,
+// Enter takes the lit one; the focused one is lit first). The bar at the top switches the mode,
+// takes the whole output, and goes to the next output (Tab).
+//
+// From the supervisor: `shot.where` (the output), `shot.frame` (the frozen
+// picture), `shot.mode`, `shot.outputs` (how many), `shot.scale` (pixels per
+// logical pixel), `shot.geometry` (whether windows have places), `shot.windows`
+// (JSON), then `begin`. What it asks: `text shot.req` ("SEQ region X Y W H",
+// "SEQ window ID", "SEQ output", "SEQ next", "SEQ mode M", "SEQ cancel").
+
+language 0.9
+import "../lib/tokens.scn"
+import "../lib/materials.scn"
+import "../lib/controls.scn"
+import "../lib/icons.scn"
+import "../lib/glyphs.scn"
+import "../lib/overlay.scn"
+
+scene Screenshot {
+    surface {
+        size: full, full
+        anchor: center
+        level: overlay
+        reserve: -1
+        keyboard: exclusive while shown
+        screens: shot.where
+        open: shown or seen_t > 0.01
+        // Not `captures: hidden`: the frame is captured before this shows,
+        // and a hidden surface is not told to assistive technology either.
+    }
+
+    include "../lib/theme.scn"
+
+    // ── from the supervisor ──────────────────────────────────────
+    text shot.where = ""
+    text shot.frame = ""
+    fact shot.mode: region | window = region
+    fact shot.outputs = 1
+    fact shot.scale = 1
+    fact shot.geometry = false
+    text shot.windows = "[]"
+    event begin ->
+
+    image frozen = from shot.frame, 0, 0
+
+    // ── the logic's ──────────────────────────────────────────────
+    fact shown = false
+    model wins max 16 { id: text; title: text; app: text; icon: image 32, 32; x: number; y: number; w: number; h: number; focused: bool }
+    fact row = 0                // the window chosen in the list
+    fact hov = -1               // the window under the pointer (with geometry)
+    text shot.req = ""
+    event take ->               // Enter, or the bar's button: the region (or the output)
+    event take_output ->
+    event take_window ->        // (index)
+    event cancel ->
+    event next_output ->
+    event set_mode ->           // (0 region, 1 window)
+
+    // ── the region: two corners, in logical pixels ───────────────
+    fact has_sel = false
+    fact dragging = false
+    fact ax = 0
+    fact ay = 0
+    fact bx = 0
+    fact by = 0
+    fact mx0 = 0
+    fact my0 = 0
+    fact nx0 = 0
+    fact ny0 = 0
+
+    let W = screen.width
+    let H = screen.height
+    let selx = clamp(min(ax, bx), 0, W)
+    let sely = clamp(min(ay, by), 0, H)
+    let selw = clamp(max(ax, bx), 0, W) - selx
+    let selh = clamp(max(ay, by), 0, H) - sely
+    let region_on = shot.mode == region and has_sel
+
+    // ── opening ──────────────────────────────────────────────────
+    prop seen_t = 0 ~motion_fast
+    follow seen_t = if(shown, 1, 0)
+    let seen = if(still, if(shown, 1, 0), seen_t)
+    let veil = if(contrast_on, 62%, 46%)
+
+    group {
+        opacity: seen
+        // The frozen output, pixel for pixel.
+        image frozen { at: 0, 0; size: W, H; fit: fill }
+
+        // The region: everything else dimmed, a line round it, its size.
+        group {
+            show: shot.mode == region
+            box { from: 0, 0; size: W, H; color: #000000; opacity: if(has_sel, 0, veil * 0.7) }
+            group {
+                show: has_sel
+                box { from: 0, 0; size: W, sely; color: #000000; opacity: veil }
+                box { from: 0, sely + selh; size: W, H - sely - selh; color: #000000; opacity: veil }
+                box { from: 0, sely; size: selx, selh; color: #000000; opacity: veil }
+                box { from: selx + selw, sely; size: W - selx - selw, selh; color: #000000; opacity: veil }
+                box { from: selx - 1, sely - 1; size: selw + 2, selh + 2; stroke: 1; color: #000000; opacity: 45% }
+                box { from: selx, sely; size: selw, selh; stroke: 1.5; color: if(contrast_on, #ffffff, accent) }
+                repeat c in 0..4 {
+                    box { at: selx + selw * mod(c, 2), sely + selh * floor(c / 2); size: 7, 7; corner: 1.5
+                          color: #ffffff; opacity: 100% }
+                    box { at: selx + selw * mod(c, 2), sely + selh * floor(c / 2); size: 7, 7; corner: 1.5; stroke: 1
+                          color: if(contrast_on, #000000, accent) }
+                }
+                // Its size in pixels, under it (or inside, at the bottom edge).
+                let rw = readout.width + 14
+                let rh = round(22 * ui)
+                let rx = clamp(selx + selw - rw, 4, W - rw - 4)
+                let ry = if(sely + selh + rh + 8 > H, sely + selh - rh - 6, sely + selh + 6)
+                box { from: rx, ry; size: rw, rh; corner: radius_sm + 1; color: if(contrast_on, solid_plate, #000000)
+                      opacity: if(contrast_on, 100%, 72%) }
+                box { from: rx, ry; size: rw, rh; corner: radius_sm + 1; stroke: 1; color: fg; opacity: if(contrast_on, 100%, 0%) }
+                text "{round(selw * shot.scale)} × {round(selh * shot.scale)}" {
+                    at: rx + 7, ry + rh / 2; anchor: left center; size: size_caption; weight: weight_medium
+                    color: if(contrast_on, fg, #ffffff); family: font; measure: readout }
+            }
+            measure readout
+        }
+
+        // The window: the one under the pointer lights up (with geometry),
+        // or a list to choose from.
+        group {
+            show: shot.mode == window
+            box { from: 0, 0; size: W, H; color: #000000; opacity: veil * 0.75 }
+            group {
+                show: shot.geometry
+                for r in wins {
+                    group {
+                        show: r.w > 0
+                        let lit = hov == r.index
+                        box { from: r.x, r.y; size: r.w, r.h; corner: 2; color: accent; opacity: if(lit, 18%, 0%) }
+                        box { from: r.x, r.y; size: r.w, r.h; corner: 2; stroke: 2; color: if(contrast_on, #ffffff, accent)
+                              opacity: if(lit, 100%, 0%) }
+                        // Its name, on a small dark plate at its top left.
+                        row {
+                            at: r.x + 8, r.y + 8
+                            show: lit
+                            padding: 6
+                            fill: #000000 78%
+                            corner: radius_sm + 1
+                            text r.title { size: size_caption; weight: weight_medium; color: #ffffff; family: font
+                                           width: max(r.w - 40, 40); tight: true; lines: 1 }
+                        }
+                        zone box win_hit { from: r.x, r.y; size: r.w, r.h; cursor: pointer; role: button; label: "Window: {r.title}"; selected: lit }
+                        on enter win_hit { hov = r.index }
+                        on press win_hit { emit take_window(r.index) }
+                    }
+                }
+            }
+            // The list.
+            let lw = round(min(520 * ui, W - 2 * space_6))
+            let lrow = round(48 * ui)
+            let lh = wins.count * (lrow + space_half) + 2 * space_2 + round(44 * ui)
+            group {
+                show: not shot.geometry
+                move: (W - lw) / 2, max((H - lh) / 2, round(96 * ui))
+                CardPlate(lw, lh, radius_xl)
+                text "Choose a window" { at: space_5, round(24 * ui); anchor: left center; size: size_body; weight: weight_strong
+                                         color: fg; family: font }
+                text "{wins.count} open" { at: lw - space_5, round(24 * ui); anchor: right center; size: size_caption; color: fg_3; family: font }
+                column {
+                    at: space_2, round(44 * ui)
+                    gap: space_half
+                    for r in wins {
+                        group {
+                            size: lw - 2 * space_2, lrow
+                            let on = row == r.index
+                            Plate(lw - 2 * space_2, lrow, pick_hit.hover * if(on, 0, 1), pick_hit.pressed, if(on, 1, 0))
+                            group {
+                                move: space_3, (lrow - round(28 * ui)) / 2
+                                box { from: 0, 0; size: round(28 * ui), round(28 * ui); corner: radius_md; color: fg; opacity: if(contrast_on, 0%, 8%) }
+                                group { move: round(6 * ui), round(6 * ui); IconWindow(round(16 * ui), fg_3) }
+                                image r.icon { at: 0, 0; size: round(28 * ui), round(28 * ui) }
+                            }
+                            column {
+                                at: space_3 + round(28 * ui) + space_3, lrow / 2
+                                anchor: left middle
+                                gap: 1
+                                text r.title { size: size_small; weight: weight_medium; color: if(contrast_on and on, on_accent, fg); family: font
+                                               width: lw - 2 * space_2 - round(28 * ui) - 3 * space_3 - 60; lines: 1 }
+                                text r.app { size: size_caption; color: if(contrast_on and on, on_accent, fg_3); family: font
+                                             width: lw - 2 * space_2 - round(28 * ui) - 3 * space_3 - 60; lines: 1 }
+                            }
+                            text "focused" { at: lw - 2 * space_2 - space_3, lrow / 2; anchor: right center; size: size_caption
+                                             color: if(contrast_on and on, on_accent, fg_3); family: font; show: r.focused }
+                            zone box pick_hit { from: 0, 0; size: lw - 2 * space_2, lrow; corner: radius_md; cursor: pointer
+                                                role: item; label: "{r.title} ({r.app})"; selected: on }
+                            on enter pick_hit { row = r.index }
+                            on press pick_hit { emit take_window(r.index) }
+                        }
+                    }
+                }
+                text "No windows are open" { at: lw / 2, round(64 * ui); anchor: center; size: size_small; color: fg_3; family: font
+                                             show: wins.count == 0 }
+            }
+        }
+
+        // The whole surface, for dragging out a region (under the bar and the list).
+        zone box canvas { from: 0, 0; size: W, H; cursor: crosshair; role: region; label: "The frozen screen: drag to choose a region"
+                          active: shot.mode == region }
+        zone box moving { from: selx, sely; size: selw, selh; cursor: move; role: region; label: "The chosen region: drag to move it"
+                          active: region_on and not dragging }
+
+        // ── the bar ──────────────────────────────────────────────
+        let bh = round(44 * ui)
+        let seg = round(108 * ui)
+        let bw = 3 * seg + 2 * space_1 + 2 * space_1 + if(shot.outputs > 1, seg + space_2, 0) + bh + space_2
+        group {
+            // Below where the bar is, so the frozen bar stays readable.
+            move: (W - bw) / 2, round(64 * ui)
+            CardPlate(bw, bh, radius_lg)
+            row {
+                at: space_1, space_1
+                gap: space_1
+                align: center
+                Mode(0, "Region", shot.mode == region)
+                Mode(1, "Window", shot.mode == window)
+                Mode(2, "Screen", false)
+                group {
+                    size: seg + space_2, bh - 2 * space_1
+                    show: shot.outputs > 1
+                    box { from: space_1, 6; size: 1, bh - 2 * space_1 - 12; color: edge; opacity: edge_alpha }
+                    group {
+                        move: space_2, 0
+                        Plate(seg, bh - 2 * space_1, next_hit.hover, next_hit.pressed, 0)
+                        row {
+                            at: seg / 2, (bh - 2 * space_1) / 2
+                            anchor: center middle
+                            gap: space_1 + 2
+                            align: center
+                            text "Next display" { size: size_small; weight: weight_medium; color: fg; family: font }
+                            IconChevron(round(14 * ui), fg_2, 1)
+                        }
+                        zone box next_hit { from: 0, 0; size: seg, bh - 2 * space_1; corner: radius_md; cursor: pointer
+                                            role: button; label: "Next display" }
+                        on press next_hit { emit next_output }
+                    }
+                }
+                group {
+                    size: bh - 2 * space_1, bh - 2 * space_1
+                    Plate(bh - 2 * space_1, bh - 2 * space_1, close_hit.hover, close_hit.pressed, 0)
+                    group { move: (bh - 2 * space_1 - round(16 * ui)) / 2, (bh - 2 * space_1 - round(16 * ui)) / 2
+                            IconClose(round(16 * ui), fg_2) }
+                    zone box close_hit { from: 0, 0; size: bh - 2 * space_1, bh - 2 * space_1; corner: radius_md; cursor: pointer
+                                         role: button; label: "Cancel the screenshot" }
+                    on press close_hit { emit cancel }
+                }
+            }
+        }
+
+        // ── hints ────────────────────────────────────────────────
+        let hh = round(36 * ui)
+        let hw = hints.width + 2 * space_4
+        group {
+            move: (W - hw) / 2, H - hh - round(space_6 * ui)
+            CardPlate(hw, hh, radius_md + 2)
+            row hints {
+                at: space_4, hh / 2
+                anchor: left middle
+                gap: space_4
+                align: center
+                group {
+                    size: region_hints.width, round(20 * ui)
+                    show: shot.mode == region
+                    row region_hints {
+                        at: 0, round(10 * ui)
+                        anchor: left middle
+                        gap: space_4
+                        align: center
+                        KeyHint("drag", "select")
+                        KeyHint("← → ↑ ↓", "move")
+                        KeyHint("ctrl", "resize")
+                        KeyHint("↵", if(has_sel, "take", "whole screen"))
+                    }
+                }
+                group {
+                    size: window_hints.width, round(20 * ui)
+                    show: shot.mode == window
+                    row window_hints {
+                        at: 0, round(10 * ui)
+                        anchor: left middle
+                        gap: space_4
+                        align: center
+                        KeyHint("↑ ↓", "choose")
+                        KeyHint("↵", "take")
+                    }
+                }
+                KeyHint("tab", "mode")
+                KeyHint("esc", "cancel")
+            }
+        }
+    }
+
+    // One of the bar's three: what it does is said by its number.
+    component Mode(n: number, name: text, on: bool) {
+        let seg = round(108 * ui)
+        let h = round(44 * ui) - 2 * space_1
+        size: seg, h
+        Plate(seg, h, mode_hit.hover * if(on, 0, 1), mode_hit.pressed, if(on, 1, 0))
+        row {
+            at: seg / 2, h / 2
+            anchor: center middle
+            gap: space_1 + 2
+            align: center
+            group { size: round(16 * ui), round(16 * ui); show: n == 0; IconRegion(round(16 * ui), if(on and not contrast_on, accent, fg_2)) }
+            group { size: round(16 * ui), round(16 * ui); show: n == 1; IconWindow(round(16 * ui), if(on and not contrast_on, accent, fg_2)) }
+            group { size: round(16 * ui), round(16 * ui); show: n == 2; IconDisplay(round(16 * ui), fg_2) }
+            text name { size: size_small; weight: weight_medium; color: fg; family: font }
+        }
+        zone box mode_hit { from: 0, 0; size: seg, h; corner: radius_md; cursor: pointer; role: tab; label: name; selected: on }
+        on press mode_hit { emit set_mode(n) }
+    }
+
+    // ── dragging out a region ────────────────────────────────────
+    on press canvas { ax = pointer.x; ay = pointer.y; bx = pointer.x; by = pointer.y; dragging = true; has_sel = true }
+    on drag canvas { bx = clamp(pointer.x, 0, W); by = clamp(pointer.y, 0, H) }
+    // Where the button comes up is the corner, whatever the last drag said.
+    on release canvas { dragging = false; bx = clamp(pointer.x, 0, W); by = clamp(pointer.y, 0, H)
+                        mx0 = min(ax, bx); bx = max(ax, bx); ax = mx0; my0 = min(ay, by); by = max(ay, by); ay = my0
+                        has_sel = abs(bx - ax) > 3 and abs(by - ay) > 3 }
+    on press moving { mx0 = ax; my0 = ay; nx0 = bx; ny0 = by }
+    on drag moving { ax = clamp(mx0 + drag.dx, 0, W - (nx0 - mx0)); ay = clamp(my0 + drag.dy, 0, H - (ny0 - my0))
+                     bx = ax + (nx0 - mx0); by = ay + (ny0 - my0) }
+
+    // ── the keyboard ─────────────────────────────────────────────
+    // An arrow with nothing chosen: a region in the middle, half the output.
+    let no_sel = shot.mode == region and not has_sel
+    on key Left while shown and no_sel { ax = W / 4; ay = H / 4; bx = 3 * W / 4; by = 3 * H / 4; has_sel = true }
+    on key Right while shown and no_sel { ax = W / 4; ay = H / 4; bx = 3 * W / 4; by = 3 * H / 4; has_sel = true }
+    on key Up while shown and no_sel and shot.mode == region { ax = W / 4; ay = H / 4; bx = 3 * W / 4; by = 3 * H / 4; has_sel = true }
+    on key Down while shown and no_sel and shot.mode == region { ax = W / 4; ay = H / 4; bx = 3 * W / 4; by = 3 * H / 4; has_sel = true }
+    // Moving it, one pixel (Shift: ten), never off the output.
+    on key Left while region_on { ax = max(ax - 1, 0); bx = ax + selw }
+    on key Right while region_on { bx = min(bx + 1, W); ax = bx - selw }
+    on key Up while region_on { ay = max(ay - 1, 0); by = ay + selh }
+    on key Down while region_on { by = min(by + 1, H); ay = by - selh }
+    on key Shift+Left while region_on { ax = max(ax - 10, 0); bx = ax + selw }
+    on key Shift+Right while region_on { bx = min(bx + 10, W); ax = bx - selw }
+    on key Shift+Up while region_on { ay = max(ay - 10, 0); by = ay + selh }
+    on key Shift+Down while region_on { by = min(by + 10, H); ay = by - selh }
+    // Its size: Ctrl and the arrows move the bottom right corner.
+    on key Ctrl+Left while region_on { bx = max(bx - 1, ax + 4) }
+    on key Ctrl+Right while region_on { bx = min(bx + 1, W) }
+    on key Ctrl+Up while region_on { by = max(by - 1, ay + 4) }
+    on key Ctrl+Down while region_on { by = min(by + 1, H) }
+    on key Ctrl+Shift+Left while region_on { bx = max(bx - 10, ax + 4) }
+    on key Ctrl+Shift+Right while region_on { bx = min(bx + 10, W) }
+    on key Ctrl+Shift+Up while region_on { by = max(by - 10, ay + 4) }
+    on key Ctrl+Shift+Down while region_on { by = min(by + 10, H) }
+    // The window list.
+    on key Down while shown and shot.mode == window and not shot.geometry { row = min(row + 1, max(wins.count - 1, 0)) }
+    on key Up while shown and shot.mode == window and not shot.geometry { row = max(row - 1, 0) }
+    on key Return while shown and shot.mode == window and not shot.geometry { emit take_window(row) }
+    // With places: the arrows go from window to window, Enter takes the lit one.
+    on key Down while shown and shot.mode == window and shot.geometry { hov = if(hov + 1 >= wins.count, 0, hov + 1) }
+    on key Right while shown and shot.mode == window and shot.geometry { hov = if(hov + 1 >= wins.count, 0, hov + 1) }
+    on key Up while shown and shot.mode == window and shot.geometry { hov = if(hov <= 0, max(wins.count - 1, 0), hov - 1) }
+    on key Left while shown and shot.mode == window and shot.geometry { hov = if(hov <= 0, max(wins.count - 1, 0), hov - 1) }
+    on key Return while shown and shot.mode == window and shot.geometry and hov >= 0 { emit take_window(hov) }
+    on key Return while shown and shot.mode == region { emit take }
+    on key space while shown and shot.mode == window { emit take_window(if(shot.geometry, hov, row)) }
+    on key Tab while shown { emit set_mode(if(shot.mode == region, 1, 0)) }
+    on key Shift+Tab while shown { emit next_output }
+    on key Escape while shown { emit cancel }
+}

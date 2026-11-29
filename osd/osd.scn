@@ -1,0 +1,139 @@
+// The on-screen display: a small glass card near the bottom of the focused
+// output that says what just changed (the volume, the microphone, the
+// backlight, the keyboard's layout, Caps Lock, Num Lock) and fades away.
+//
+// What changes it:
+//   - the services' own reports (scaena's `audio` and `brightness`): a change
+//     made anywhere (a mixer, another program, a key handled elsewhere) shows;
+//   - `victi-shell msg osd …`, which the supervisor turns into the events
+//     below: the volume and backlight keys bound in metator.toml make the
+//     change here and show it, even when nothing moves (at 100 %);
+//   - the keyboard as metator says it (layout, Caps Lock, Num Lock), relayed
+//     by the supervisor as `osd.layout`/`osd.caps`/`osd.num` and `show_…`.
+//
+// The backlight shows only where there is one (`brightness.present`). It
+// takes no keyboard and holds nothing to press; closed, scaena unmaps it.
+
+language 0.9
+import "../lib/tokens.scn"
+import "../lib/materials.scn"
+import "../lib/controls.scn"
+import "../lib/icons.scn"
+import "../lib/glyphs.scn"
+import "../lib/overlay.scn"
+
+scene Osd {
+    surface {
+        size: 520, 220
+        anchor: bottom
+        margin: 0, 0, 40, 0
+        level: overlay
+        keyboard: none
+        // The output with the focus when it showed (set by the logic).
+        screens: osd.where
+        open: shown or seen_t > 0.01
+    }
+
+    permissions { services: "audio", "audio.*", "brightness", "brightness.*" }
+
+    include "../lib/theme.scn"
+
+    text out.focused = ""           // the supervisor's: the output with the focus
+    text osd.where = ""
+
+    // ── what it shows (set by osd.luau) ──────────────────────────
+    fact shown = false
+    fact hold_ms = 1600             // how long it stays after the last change
+    fact osd.kind: volume | mic | brightness | layout | caps | num = volume
+    fact osd.level = 0              // 0 to 1, for the level kinds
+    fact osd.quiet = false          // muted, or a lock that is off
+    text osd.label = "Volume"
+    text osd.value = ""
+    // From the supervisor, for the keyboard kinds.
+    text osd.layout = ""
+    fact osd.caps = false
+    fact osd.num = false
+
+    // ── orders (victi-shell msg osd …) ───────────────────────────
+    event vol_up ->
+    event vol_down ->
+    event vol_mute ->
+    event mic_mute ->
+    event bright_up ->
+    event bright_down ->
+    event show_layout ->
+    event show_caps ->
+    event show_num ->
+
+    // ── measures ─────────────────────────────────────────────────
+    let surf_w = 520
+    let surf_h = 220
+    let level_kind = osd.kind == volume or osd.kind == mic or osd.kind == brightness
+    let cw = round(min(max(312 * ui, 312), surf_w - 2 * space_6))
+    let ch = round(68 * ui)
+    let cx = (surf_w - cw) / 2
+    let cy = surf_h - ch - space_6
+    let plate = round(40 * ui)
+    let pad = round(space_3 * ui + 2)
+    let tx = pad + plate + space_3
+    let tw = cw - tx - pad
+
+    // ── showing and going ────────────────────────────────────────
+    prop seen_t = 0 ~motion_base
+    follow seen_t = if(shown, 1, 0)
+    let seen = if(still, if(shown, 1, 0), seen_t)
+    prop lvl = 0 ~motion_fast
+    follow lvl = osd.level
+    let level_now = if(still, osd.level, lvl)
+
+    group {
+        opacity: seen
+        pivot: surf_w / 2, cy + ch
+        scale: 0.96 + 0.04 * seen
+        move: 0, (1 - seen) * 10
+
+        group {
+            move: cx, cy
+            OsdGlass(cw, ch, radius_lg + 4)
+            // The glyph on its plate: the accent while it is on, a quiet veil
+            // while it is muted or off.
+            box { from: pad, (ch - plate) / 2; size: plate, plate; corner: radius_lg
+                  color: if(osd.quiet, fg, accent); opacity: if(osd.quiet, if(contrast_on, 0%, 10%), 100%) }
+            box { from: pad, (ch - plate) / 2; size: plate, plate; corner: radius_lg; stroke: border_w; color: fg
+                  opacity: if(contrast_on and osd.quiet, 100%, 0%) }
+            group {
+                move: pad + (plate - icon_md * ui) / 2, (ch - icon_md * ui) / 2
+                let glyph = if(osd.quiet, fg_2, on_accent)
+                group { show: osd.kind == volume; IconSpeaker(icon_md * ui, glyph, level_now, osd.quiet) }
+                group { show: osd.kind == mic; IconMic(icon_md * ui, glyph, osd.quiet) }
+                group { show: osd.kind == brightness; IconSun(icon_md * ui, glyph, level_now) }
+                group { show: osd.kind == layout; IconKeyboard(icon_md * ui, glyph) }
+                group { show: osd.kind == caps; IconCapsLock(icon_md * ui, glyph) }
+                group { show: osd.kind == num; IconNumLock(icon_md * ui, glyph) }
+            }
+
+            // A level: its name and value over a bar.
+            group {
+                show: level_kind
+                text osd.label { at: tx, ch / 2 - round(8 * ui); anchor: left center; size: size_small; weight: weight_medium
+                                 color: fg; family: font; width: tw - 60 * ui; lines: 1 }
+                text osd.value { at: cw - pad, ch / 2 - round(8 * ui); anchor: right center; size: size_small
+                                 weight: weight_medium; color: if(osd.quiet, fg_3, fg_2); family: font }
+                group {
+                    move: tx, ch / 2 + round(7 * ui)
+                    LevelBar(tw, round(6 * ui), level_now, osd.quiet)
+                }
+            }
+            // A keyboard change: what it is, and what it is now, larger.
+            group {
+                show: not level_kind
+                text osd.label { at: tx, ch / 2 - round(9 * ui); anchor: left center; size: size_caption; color: fg_3; family: font
+                                 width: tw; lines: 1 }
+                text osd.value { at: tx, ch / 2 + round(8 * ui); anchor: left center; size: size_title; weight: weight_strong
+                                 color: if(osd.quiet, fg_2, fg); family: font; width: tw; lines: 1 }
+            }
+            zone box osd_now { from: 0, 0; size: cw, ch; corner: radius_lg + 4; role: region
+                               label: "{osd.label}: {osd.value}"; value: "{osd.value}" }
+        }
+    }
+}

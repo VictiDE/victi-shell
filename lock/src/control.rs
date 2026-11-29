@@ -32,6 +32,36 @@ pub fn socket_path() -> Option<PathBuf> {
     Some(PathBuf::from(dir).join(format!("victi-lock-{}.sock", display::socket_display())))
 }
 
+/// Where the shell's supervisor listens (`victi-shell msg`): the same rule
+/// as its own `control.rs`.
+fn shell_socket() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("VICTI_SHELL_SOCKET").filter(|p| !p.is_empty()) {
+        return Some(PathBuf::from(p));
+    }
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty())?;
+    Some(PathBuf::from(dir).join(format!("victi-shell-{}.sock", display::socket_display())))
+}
+
+/// Tells the shell the session is locked (`session locked`: it forgets the
+/// clipboard history). On a thread of its own and with short timeouts, so
+/// a shell that is missing or slow never holds the lock up; whatever goes
+/// wrong is left at that.
+pub fn tell_shell_locked() -> Option<std::thread::JoinHandle<()>> {
+    let path = shell_socket()?;
+    std::thread::Builder::new()
+        .name("tell-shell".into())
+        .spawn(move || {
+            let Ok(mut s) = UnixStream::connect(&path) else { return };
+            let _ = s.set_write_timeout(Some(Duration::from_millis(500)));
+            let _ = s.set_read_timeout(Some(Duration::from_millis(500)));
+            if s.write_all(b"session locked\n").is_ok() {
+                let mut reply = String::new();
+                let _ = BufReader::new(s).read_line(&mut reply);
+            }
+        })
+        .ok()
+}
+
 /// The daemon's end: a socket that is removed when it goes.
 pub struct Control {
     listener: UnixListener,
@@ -146,6 +176,27 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("lock.sock");
         (dir, path)
+    }
+
+    #[test]
+    fn the_shell_is_told_when_the_session_locks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shell.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        // SAFETY: only this test reads VICTI_SHELL_SOCKET.
+        unsafe { std::env::set_var("VICTI_SHELL_SOCKET", &path) };
+        let told = tell_shell_locked().expect("a socket to tell");
+        let (stream, _) = listener.accept().unwrap();
+        let mut w = stream.try_clone().unwrap();
+        let mut line = String::new();
+        BufReader::new(stream).read_line(&mut line).unwrap();
+        assert_eq!(line, "session locked\n");
+        writeln!(w, "ok").unwrap();
+        told.join().unwrap();
+        // With nobody there it gives up quietly.
+        drop(listener);
+        let _ = std::fs::remove_file(&path);
+        tell_shell_locked().unwrap().join().unwrap();
     }
 
     #[test]

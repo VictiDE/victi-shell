@@ -1,0 +1,294 @@
+// The session menu: lock, log out, suspend, hibernate, restart, power off.
+//
+// It covers the focused output on the overlay level (over the bar too) with
+// a frosted backdrop and a row of tiles, and takes the keyboard while open:
+// Left and Right (or Tab) choose, Enter or Space acts, Escape goes back and
+// then closes. It opens from the bar's power button, from
+// `victi-shell msg session` (bind it to a key), and on
+// `victi-shell msg session reboot` (and the other actions) with that action
+// chosen and asking.
+//
+// Lock and suspend act at once. Log out, restart and power off ask first: a
+// card with a countdown (ten seconds, then it acts; Enter acts now, Escape
+// cancels). Before suspend, hibernate, restart and power off the supervisor
+// asks logind who holds an inhibitor that blocks it; if somebody does, the
+// card says who and why, and asks whether to go ahead anyway. What logind
+// does not allow here (`can.*`) is dimmed and skipped; hibernate is not shown
+// at all where it cannot be done.
+//
+// From the supervisor (supervisor/src/power.rs), when it opens: `can.suspend`,
+// `can.hibernate`, `can.reboot`, `can.poweroff` (logind's Can…), `can.logout`
+// (a VictiDE session launcher to end), `session.problem` (why logind could
+// not be asked), and per action asked about, `session.blockers` (JSON) and
+// `checked`; after acting, `done` or `failed` with `session.error`. What it
+// asks goes into `text session.req` ("SEQ refresh", "SEQ check ACTION",
+// "SEQ do ACTION [force]"), which the supervisor follows.
+
+language 0.9
+import "../lib/tokens.scn"
+import "../lib/materials.scn"
+import "../lib/controls.scn"
+import "../lib/icons.scn"
+import "../lib/glyphs.scn"
+import "../lib/overlay.scn"
+
+scene SessionMenu {
+    surface {
+        size: full, full
+        anchor: center
+        level: overlay
+        reserve: -1
+        keyboard: exclusive while shown
+        screens: session.where
+        open: shown or seen_t > 0.01
+    }
+
+    permissions { services: "clock" }
+
+    include "../lib/theme.scn"
+
+    service clock { time: text = ""; date: text = "" }
+
+    text out.focused = ""
+    text session.where = ""
+
+    // ── from the supervisor ──────────────────────────────────────
+    fact can.suspend = false
+    fact can.hibernate = false
+    fact can.reboot = false
+    fact can.poweroff = false
+    fact can.logout = false
+    text session.problem = ""
+    text session.inhibitors = "[]"
+    text session.blockers = "[]"
+    text session.error = ""
+    event checked ->            // (action): who blocks it is in session.blockers
+    event done ->
+    event failed ->
+
+    // ── orders ───────────────────────────────────────────────────
+    event toggle ->
+    event open ->
+    event close ->
+    event ask ->                // (action): open on it, asking
+
+    // ── the logic's ──────────────────────────────────────────────
+    fact shown = false
+    fact stage: menu | checking | blocked | confirm | busy | failed = menu
+    fact sel = 0                // the tile chosen, by its action
+    fact chosen = 0             // the action being asked about or done
+    fact left = 10              // seconds before it acts
+    fact total = 10
+    fact card_btn = 1           // on a card: 0 the quiet button, 1 the main one
+    fact kb_used = false        // the keyboard moved the choice: show its ring
+    model blockers max 4 { who: text; why: text }
+    fact has_problem = false
+    // The card's words, written by the logic for the action and the stage.
+    text card.title = ""
+    text card.body = ""
+    text card.main = ""
+    text card.quiet = "Cancel"
+    text session.req = ""
+    event pick ->               // (action): a tile pressed
+    event move ->               // (-1 | 1): Left, Right
+    event confirm_now ->        // the card's main button
+    event back ->               // the card's quiet button, or Escape
+
+    // Each action: 0 lock, 1 log out, 2 suspend, 3 hibernate, 4 restart, 5 power off.
+    let enabled[6]
+    enabled[0] = 1
+    enabled[1] = can.logout
+    enabled[2] = can.suspend
+    enabled[3] = can.hibernate
+    enabled[4] = can.reboot
+    enabled[5] = can.poweroff
+    let present[6]
+    present[0] = 1
+    present[1] = 1
+    present[2] = 1
+    present[3] = can.hibernate
+    present[4] = 1
+    present[5] = 1
+
+    // ── measures ─────────────────────────────────────────────────
+    let W = screen.width
+    let H = screen.height
+    let tw = round(112 * ui)
+    let th = round(120 * ui)
+    let tgap = round(space_4 * ui)
+    let shown_n = present[0] + present[1] + present[2] + present[3] + present[4] + present[5]
+    let row_w = shown_n * tw + (shown_n - 1) * tgap
+    let row_x = (W - row_w) / 2
+    let row_y = H / 2 - th / 2
+    // Where each tile goes: the ones not shown take no room.
+    let tx[6]
+    let run = 0
+    repeat k in 0..6 {
+        tx[k] = row_x + run
+        run += present[k] * (tw + tgap)
+    }
+
+    // ── opening ──────────────────────────────────────────────────
+    prop seen_t = 0 ~motion_base
+    follow seen_t = if(shown, 1, 0)
+    let seen = if(still, if(shown, 1, 0), seen_t)
+    let carding = stage == blocked or stage == confirm or stage == failed or stage == busy
+    prop card_t = 0 ~motion_fast
+    follow card_t = if(carding, 1, 0)
+    let card = if(still, if(carding, 1, 0), card_t)
+    prop ring_t = 1 ~1000ms
+    follow ring_t = left / max(total, 1)
+    let ring = if(still, left / max(total, 1), ring_t)
+
+    ScrimGlass(W, H, seen)
+
+    // ── the clock ────────────────────────────────────────────────
+    group {
+        // A card stands alone: what is under it would show through its glass.
+        opacity: seen * (1 - card)
+        text clock.time { at: W / 2, row_y - round(108 * ui); anchor: center; size: size_body * 3.2; weight: weight_light
+                          color: fg; family: font }
+        text clock.date { at: W / 2, row_y - round(58 * ui); anchor: center; size: size_title; color: fg_2; family: font }
+    }
+
+    // ── the tiles ────────────────────────────────────────────────
+    group {
+        opacity: seen * (1 - card)
+        move: 0, (1 - seen) * 12
+        repeat k in 0..6 {
+            group {
+                show: present[k] > 0.5
+                move: tx[k], row_y
+                let on = sel == k
+                prop lit = 0 ~motion_fast
+                follow lit = if(on, 1, 0)
+                let l = if(still, if(on, 1, 0), lit)
+                group {
+                    opacity: if(enabled[k] > 0.5, 1, opacity_disabled)
+                    // A plate of the glass's own colour under each tile, so its
+                    // words read over a bright window behind the scrim.
+                    box { from: 0, 0; size: tw, th; corner: radius_lg; color: glass_tint; opacity: if(contrast_on, 0%, 62%) }
+                    box { from: 0, 0; size: tw, th; corner: radius_lg; color: fg; opacity: if(contrast_on, 0%, 6%) * (1 - l) }
+                    Plate(tw, th, tile.hover * (1 - l) * enabled[k], tile.pressed, l, radius_lg)
+                    box { from: 0, 0; size: tw, th; corner: radius_lg; stroke: border_w; color: fg; opacity: if(contrast_on, 100%, 0%) * (1 - l) }
+                    group {
+                        move: (tw - round(32 * ui)) / 2, round(26 * ui)
+                        let tone = if(contrast_on and on, fg, if(on, accent, fg))
+                        group { show: k == 0; IconLock(round(32 * ui), tone) }
+                        group { show: k == 1; IconLogout(round(32 * ui), tone) }
+                        group { show: k == 2; IconMoon(round(32 * ui), tone) }
+                        group { show: k == 3; IconHibernate(round(32 * ui), tone) }
+                        group { show: k == 4; IconRestart(round(32 * ui), tone) }
+                        group { show: k == 5; IconPower(round(32 * ui), tone) }
+                    }
+                    text pick(k, "Lock", "Log out", "Suspend", "Hibernate", "Restart", "Power off") {
+                        at: tw / 2, th - round(30 * ui); anchor: center; size: size_small; weight: weight_medium
+                        color: fg; family: font }
+                }
+                FocusRing(tw, th, radius_lg, if(kb_used and on and stage == menu, 1, 0))
+                zone box tile { from: 0, 0; size: tw, th; corner: radius_lg; cursor: if(enabled[k] > 0.5, pointer, not_allowed)
+                                role: button; label: pick(k, "Lock", "Log out", "Suspend", "Hibernate", "Restart", "Power off")
+                                selected: on; active: enabled[k] > 0.5 and stage == menu }
+                on enter tile while enabled[k] > 0.5 and stage == menu { sel = k; kb_used = false }
+                on press tile { emit pick(k) }
+            }
+        }
+        // Why something is missing, if logind could not be asked.
+        text session.problem { at: W / 2, row_y + th + round(36 * ui); anchor: center; size: size_small; color: fg_3; family: font
+                               show: has_problem }
+        row {
+            at: W / 2, row_y + th + round(72 * ui)
+            anchor: center middle
+            gap: space_5
+            align: center
+            KeyHint("← →", "choose")
+            KeyHint("↵", "select")
+            KeyHint("esc", "close")
+        }
+    }
+
+    // ── the card: asking, blocked, failed ────────────────────────
+    let cw = round(min(440 * ui, W - 2 * space_6))
+    let n_block = blockers.count
+    // As tall as what it says: its words (measured), then the buttons.
+    let ch = round(space_6 * ui) + max(round(48 * ui), card_words.height) + round(space_6 * ui) + round(32 * ui) + round(space_5 * ui)
+    let ccx = (W - cw) / 2
+    let ccy = H / 2 - ch / 2
+    group {
+        show: card > 0.01
+        opacity: card * seen
+        pivot: W / 2, H / 2
+        scale: 0.97 + 0.03 * card
+        group {
+            move: ccx, ccy
+            // Opaque: glass here would show the windows through the scrim's frost.
+            CardPlate(cw, ch, radius_xl)
+            // The glyph, with the countdown round it while asking.
+            let gs = round(48 * ui)
+            group {
+                move: round(space_6 * ui), round(space_6 * ui)
+                box { from: 0, 0; size: gs, gs; corner: radius_lg; color: if(stage == failed, tone_danger, accent)
+                      opacity: if(contrast_on, 0%, 16%) }
+                box { from: 0, 0; size: gs, gs; corner: radius_lg; stroke: border_w; color: fg; opacity: if(contrast_on, 100%, 0%) }
+                arc { at: gs / 2, gs / 2; radius: gs / 2 + 5; span: ring * 360deg; rotate: ring * 180deg; width: 2.5
+                      color: if(contrast_on, fg, accent); opacity: if(stage == confirm, 1, 0) }
+                group {
+                    move: (gs - round(24 * ui)) / 2, (gs - round(24 * ui)) / 2
+                    let tone = if(contrast_on, fg, if(stage == failed, tone_danger, accent))
+                    group { show: chosen == 0; IconLock(round(24 * ui), tone) }
+                    group { show: chosen == 1; IconLogout(round(24 * ui), tone) }
+                    group { show: chosen == 2; IconMoon(round(24 * ui), tone) }
+                    group { show: chosen == 3; IconHibernate(round(24 * ui), tone) }
+                    group { show: chosen == 4; IconRestart(round(24 * ui), tone) }
+                    group { show: chosen == 5; IconPower(round(24 * ui), tone) }
+                }
+            }
+            let bx = round(space_6 * ui) + round(48 * ui) + space_4
+            let bw = cw - bx - round(space_6 * ui)
+            column card_words {
+                at: bx, round(space_6 * ui)
+                gap: space_1 + 2
+                text card.title { size: size_title; weight: weight_strong; color: fg; family: font; width: bw; lines: 2 }
+                text card.body { size: size_small; color: fg_2; family: font; width: bw; lines: 4; show: stage != blocked }
+                group {
+                    size: bw, n_block * round(26 * ui)
+                    show: stage == blocked
+                    column {
+                        at: 0, 0
+                        gap: 0
+                        for b in blockers {
+                            group {
+                                size: bw, round(26 * ui)
+                                box { from: 0, round(11 * ui); size: 4, 4; corner: 1; color: tone_warning }
+                                text "{b.who}{? — {b.why}}" { at: 12, round(13 * ui); anchor: left center; size: size_small; color: fg
+                                                             family: font; width: bw - 12; lines: 1 }
+                            }
+                        }
+                    }
+                }
+            }
+            // The buttons, at the card's foot, the main one on the right.
+            row {
+                at: cw - round(space_6 * ui), ch - round(space_5 * ui)
+                anchor: right bottom
+                gap: space_2
+                align: center
+                Button(card.quiet, back, 0, false, if(card_btn == 0 or stage == failed, 1, 0) * if(kb_used, 1, 0))
+                    { show: stage != busy and stage != checking }
+                Button(card.main, confirm_now, 0, true, if(card_btn == 1, 1, 0) * if(kb_used, 1, 0))
+                    { show: stage == confirm or stage == blocked }
+            }
+        }
+    }
+
+    // ── keys ─────────────────────────────────────────────────────
+    on key Right while shown { emit move(1) }
+    on key Left while shown { emit move(-1) }
+    on key Tab while shown { emit move(1) }
+    on key Shift+Tab while shown { emit move(-1) }
+    on key Return while shown and stage == menu { emit pick(sel) }
+    on key space while shown and stage == menu { emit pick(sel) }
+    on key Return while shown and carding and card_btn == 1 and stage != failed { emit confirm_now }
+    on key Return while shown and carding and (card_btn == 0 or stage == failed) { emit back }
+    on key Escape while shown { emit back }
+}
