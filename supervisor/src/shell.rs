@@ -50,6 +50,8 @@ struct Running {
     kind: Kind,
     /// The host it runs in, if it is hosted.
     host: Option<String>,
+    /// The name it answers to (in its host's `list`).
+    say_name: String,
     gave_up: bool,
 }
 
@@ -607,22 +609,45 @@ impl Shell {
     pub fn answer(&self, words: &[&str]) -> Result<String, String> {
         match crate::control::parse(words)? {
             crate::control::Order::Status => {
-                let groups = self.groups.lock().unwrap();
-                let mut keys: Vec<&String> = groups.keys().collect();
-                keys.sort();
-                Ok(keys
+                type Seen = (String, bool, Arc<Pid>, Option<String>, String);
+                let seen: Vec<Seen> = {
+                    let groups = self.groups.lock().unwrap();
+                    let mut keys: Vec<&String> = groups.keys().collect();
+                    keys.sort();
+                    keys.into_iter()
+                        .map(|k| {
+                            let r = &groups[k];
+                            (k.clone(), r.gave_up, r.pid.clone(), r.host.clone(), r.say_name.clone())
+                        })
+                        .collect()
+                };
+                // What each host says now (its groups ask only once a
+                // minute), not under the groups' lock.
+                let mut lists: HashMap<String, Option<String>> = HashMap::new();
+                for (_, _, pid, host, _) in &seen {
+                    if let Some(h) = host
+                        && pid.get() != 0
+                        && !lists.contains_key(h)
+                    {
+                        lists.insert(h.clone(), group::host_order(h, "list").ok());
+                    }
+                }
+                Ok(seen
                     .into_iter()
-                    .map(|k| {
-                        let r = &groups[k];
-                        let state = if r.gave_up {
+                    .map(|(k, gave_up, pid, host, say_name)| {
+                        let state = if gave_up {
                             "given up".to_owned()
-                        } else if r.pid.get() == 0 {
+                        } else if pid.get() == 0 {
                             "starting".to_owned()
-                        } else if let Some(host) = &r.host {
+                        } else if let Some(host) = &host {
                             // A hosted scene: what its host says of it, and the host's pid.
-                            format!("{} (in {host}, pid {})", r.pid.line(), r.pid.get())
+                            let line = lists
+                                .get(host)
+                                .and_then(|l| group::list_line(l.as_deref()?, &say_name))
+                                .map_or_else(|| pid.line(), str::to_owned);
+                            format!("{line} (in {host}, pid {})", pid.get())
                         } else {
-                            format!("pid {}", r.pid.get())
+                            format!("pid {}", pid.get())
                         };
                         format!("{k}: {state}")
                     })
@@ -1281,6 +1306,7 @@ impl Shell {
                 pid: pid.clone(),
                 kind: p.kind.clone(),
                 host: p.host.clone(),
+                say_name: p.say_name.clone(),
                 gave_up: false,
                 handle: Some(group::spawn_group(spec, self.timing, stop, self.say.clone(), pid, {
                     // A group that gave up is noted by the next reconcile.

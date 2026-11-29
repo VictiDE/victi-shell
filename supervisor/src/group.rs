@@ -105,8 +105,8 @@ pub struct Timing {
     pub grace: Duration,
     /// How often a hosted scene asks its host whether it still has it, when
     /// nothing else says to: a host that started again is noticed at once
-    /// (`STARTS`); this is for a scene the host gave up on, and for the
-    /// line `victi-shell msg status` shows. Each look costs a connection
+    /// (`STARTS`); this is for a scene the host gave up on (`victi-shell
+    /// msg status` asks the hosts itself). Each look costs a connection
     /// and a thread in the host: once a minute, not every second (soak
     /// a finding).
     pub host_look: Duration,
