@@ -11,6 +11,12 @@ driven through limen's debug socket like a person would, and photographed.
                                        processes, at rest and after each
                                        overlay was shown once
                                        (VICTI_SHELL_HOST=off: a process each)
+    tests/e2e/run.py OUTDIR --idle [SECONDS]
+                                       only the wake-ups of every process at
+                                       rest with victi-config's default
+                                       shell.toml (the whole bar, the clock
+                                       in minutes), over two windows of
+                                       SECONDS (30), each thread's own
 
 The programs come from the environment (defaults: the side-by-side
 checkouts' release builds under ../):
@@ -195,8 +201,8 @@ class Session:
 
     # ── starting and stopping ───────────────────────────────────
 
-    def start(self, victi_toml=""):
-        self.write_config("shell.toml", SHELL_TOML)
+    def start(self, victi_toml="", shell_toml=SHELL_TOML):
+        self.write_config("shell.toml", shell_toml)
         self.write_config("metator.toml", METATOR_TOML)
         self.write_config("limen.toml", LIMEN_TOML)
         self.write_config("victi.toml", victi_toml or "version = 1\n")
@@ -1720,6 +1726,71 @@ def measure(s):
     print(f"MEASURE after each was shown: {n} scaena processes, {rss} MB resident" + (f", {vram} MiB video" if vram is not None else ""), flush=True)
 
 
+DRIVER_THREADS = ("llvmpipe-", "[vkps]", "card", "gpu device crea")
+
+
+def threads_of(s):
+    """Every thread of every process of the session: (pid, name) of the
+    process to {(tid, thread name): context switches so far}."""
+    out = {}
+    for pid, comm in s.leftovers():
+        name = comm
+        if comm == "scaena":
+            try:
+                with open(f"/proc/{pid}/cmdline", "rb") as f:
+                    words = f.read().split(b"\0")
+                if b"--answer-as" in words:
+                    name = "scaena " + words[words.index(b"--answer-as") + 1].decode()
+            except (OSError, IndexError):
+                pass
+        tasks = {}
+        try:
+            for tid in os.listdir(f"/proc/{pid}/task"):
+                try:
+                    with open(f"/proc/{pid}/task/{tid}/status") as f:
+                        st = dict(l.split(":", 1) for l in f if ":" in l)
+                    n = int(st["voluntary_ctxt_switches"]) + int(st["nonvoluntary_ctxt_switches"])
+                    tasks[(tid, st["Name"].strip())] = n
+                except (OSError, KeyError, ValueError):
+                    pass
+        except OSError:
+            continue
+        out[(pid, name)] = tasks
+    return out
+
+
+def idle(s, seconds):
+    """Wake-ups of every process (and its busiest threads) with nothing to do."""
+    s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=90)
+    s.until(lambda: s.layer(WALL) is not None, "the wallpaper")
+    s.pointer(SIZE[0] // 2, SIZE[1] // 2)
+    time.sleep(10)
+    s.settle()
+    for window in range(2):
+        f0 = s.state()["frames"]
+        a, t0 = threads_of(s), time.time()
+        time.sleep(seconds)
+        b, dt = threads_of(s), time.time() - t0
+        frames = s.state()["frames"] - f0
+        print(f"IDLE window {window + 1}: {dt:.0f} s, limen drew {frames} frames", flush=True)
+        shell_total = shell_own = 0.0
+        for key in sorted(b):
+            before = a.get(key, {})
+            per = {t: (n - before.get(t, n)) / dt for t, n in b[key].items()}
+            total = sum(per.values())
+            # The card driver's threads: lavapipe's, NVIDIA's, and those it
+            # starts from scaena's `card` thread (named after it).
+            own = sum(v for (tid, name), v in per.items() if not name.startswith(DRIVER_THREADS))
+            if key[1] not in ("limen", "metator", "dbus-daemon", "pipewire", "wireplumber", "pipewire-pulse",
+                              "python3", "sleep"):
+                shell_total += total
+                shell_own += own
+            busy = ", ".join(f"{name} {v:.1f}" for (tid, name), v in sorted(per.items(), key=lambda x: -x[1]) if v >= 0.05)
+            print(f"IDLE   {key[1]:28} {total:6.1f}/s  (without the driver's {own:.1f})   {busy}", flush=True)
+        print(f"IDLE   the shell (supervisor and its scenes): {shell_total:.1f} wake-ups/s, "
+              f"{shell_own:.1f} without the card driver's threads", flush=True)
+
+
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
@@ -1727,6 +1798,12 @@ def main():
     s = Session(out)
     failed = None
     try:
+        if "--idle" in sys.argv:
+            defaults = os.path.join(ROOT, "victi-config", "defaults", "shell.toml")
+            s.start(shell_toml=open(defaults).read() if os.path.exists(defaults) else SHELL_TOML)
+            at = sys.argv.index("--idle")
+            idle(s, float(sys.argv[at + 1]) if len(sys.argv) > at + 1 else 30.0)
+            return
         s.start()
         if "--measure" in sys.argv:
             measure(s)
