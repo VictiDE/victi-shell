@@ -1,0 +1,68 @@
+# victi-lock
+
+The VictiDE screen lock. A program of its own, so that nothing else can crash it: it takes the session lock (`ext-session-lock-v1`), shows `lock.scn` with scaena (`pleamar::embed`) on a lock surface per monitor, reads the password from the keyboard itself, checks it with PAM on a thread of its own, and unlocks when it is right. The guarantees are the compositor's: while locked, limen shows nothing but the lock surfaces and gives input to nothing else, and if victi-lock dies, the session stays locked (a new victi-lock can take over).
+
+```
+victi-lock                          # lock now; exits once unlocked
+victi-lock --daemon --idle-after 300   # stay running; lock after 5 minutes idle (ext-idle-notify-v1)
+victi-lock --daemon --lock-now      # both: lock now, then on every idle
+```
+
+| Option | |
+|---|---|
+| `--lock-now` | lock at once (the default without `--daemon`) |
+| `--daemon` | stay running and lock whenever the seat has been idle for `--idle-after` seconds (default 300) |
+| `--scene PATH` | the scene; by default `$VICTI_SHELL/lock/lock.scn`, `/usr/share/victi-shell/lock/lock.scn`, or the one next to the sources |
+| `--config-dir DIR` | where `victi.toml` is (default `~/.config/victi`); read at each lock |
+| `--pam-service NAME` | the PAM service, a file in `/etc/pam.d` (default `victi-lock`, shipped as `pam.d/victi-lock`: `auth include login`) |
+
+It prints one line per step on stdout, never anything typed: `locking`, `locked` (the compositor confirmed it), `checking`, `failed N`, `unlocked`. Exit status 0 after an unlock; 1 if the compositor refused the lock (another one holds the session) or the connection went.
+
+## Layout
+
+```
+lock/
+  Cargo.toml      the `victi-lock` binary; scaena, victi-config, wayland-client (libwayland), xkbcommon
+  lock.scn        the scene: backdrop, clock and date, the glass card with the field
+  pam.d/          the PAM service file, for packaging
+  src/
+    main.rs       arguments, hardening, the lock-now and daemon modes
+    app.rs        Wayland: the lock, a lock surface and a card subsurface per monitor, keyboard (xkb), idle; the loop
+    state.rs      the state machine: keys in, actions and what is shown out; failures and back-off (no I/O)
+    secret.rs     the password buffer: one fixed, mlock'd buffer, wiped on clear and drop, never printed
+    auth.rs       the authenticator on its own thread (PAM; with the `test-auth` feature, a stand-in)
+    pam.rs        PAM through its C interface: pam_start, pam_authenticate, the conversation
+    scene.rs      the scene through pleamar::embed: two sheets per monitor, facts sent when they change
+    theme.rs      victi.toml's appearance as the scene's theme facts (the supervisor's facts.rs, compiled in)
+    clock.rs      time and date in the user's locale
+  tests/e2e.rs    under a headless limen
+```
+
+## How it works
+
+- **Surfaces.** For each monitor (up to four drawn; more get a plain dark surface), a lock surface showing the scene's plane at (k·16384, 0) (the backdrop: a dim colour with a soft light of the accent, the clock, the date), and a desynchronised subsurface over its middle showing the plane at (k·16384 + 12288, 0) (the card). The card is glass (`CardGlass` in `lib/materials.scn`); limen draws it over the backdrop below it, so the blur sees the lock's own backdrop and never the session. The card grows with the font size.
+- **Configure.** The first configure is acked before the scene is attached. A later one with a new size is acked from scaena's render thread right before the first commit at that size (`Change::before_commit`), together with the card's new place, so no frame of the old size follows the ack (the compositor would end the client for it).
+- **Keyboard.** victi-lock binds the seat's keyboard itself and turns keys into text with xkbcommon and the compositor's keymap; keys never reach the scene. Enter submits, Backspace deletes a character, Escape or Ctrl+U clears, keys repeat as the compositor says. Caps Lock and the layout's name (when the keymap has more than one) are shown.
+- **Checking.** The password moves out of the field into the checker's thread (`Checker`), which wakes the loop through a pipe when PAM answers; the screen keeps drawing meanwhile. A wrong password clears the field and says so; from the third failure in a row the next try waits 5 s, doubling up to 60 s (typing is allowed, Enter is not). A PAM error ("cannot check the password") counts as a failure.
+- **Memory.** The password lives in one fixed 512-byte buffer locked into memory and wiped when cleared, moved or dropped; the characters each key produced are wiped when the key is dropped; PAM's copies are freed by PAM. The process is not dumpable (`PR_SET_DUMPABLE` 0, no core files), so other processes of the user cannot read it.
+- **Settings.** `victi.toml`'s appearance (scheme, accent, font, font size, reduced motion, high contrast) is read at each lock and given to the scene as the shell's theme facts; reduced motion also settles every spring; high contrast makes the backdrop black or white, the card opaque, muted text full strength. limen's own high-contrast mode reaches the scene as `contrast.high` and draws the glass opaque too.
+- **Without a scene.** If the scene cannot be opened (a broken file, no GPU), the monitors get a plain dark surface and the password is still taken and checked: a lock that cannot draw still locks and still unlocks.
+
+## Tests
+
+```
+cargo test                                   # the state machine, the buffer, arguments, the theme, and PAM saying no
+VICTI_LIMEN=…/limen/target/debug/limen VICTI_STUB_CLIENT=…/limen/target/debug/stub-client \
+    cargo test --features test-auth --test e2e   # end to end; pictures in target/e2e/
+```
+
+- `auth::tests::pam_says_a_wrong_password_is_wrong` runs the real PAM with a password that is wrong on purpose, through a service that uses pam_unix alone (`VICTI_LOCK_PAM_SERVICE`, default `vlock`, which Arch has; skipped where it does not exist). No test can type a real password: success is tested with the stand-in.
+- `tests/e2e.rs` (feature `test-auth`, where `VICTI_LOCK_TEST_PASSWORD` stands in for PAM; never in an installed build) starts the `limen` binary headless with a red window, runs victi-lock, types through limen's debug socket and reads the screen: locked with nothing of the window, typed dots cleared by Escape, a wrong password shown as an error, the right one unlocking (the window back); the real PAM saying no, then victi-lock killed and the session staying locked and black, and a new victi-lock taking over; the settings (light, high contrast, 16 pt, reduced motion) reaching the screen. It runs on software Vulkan (`VK_ICD_FILENAMES`) and on the GPU.
+
+## Not done
+
+- Lock before sleep: an inhibitor on logind's `PrepareForSleep` (D-Bus), locking before the machine sleeps.
+- The daemon watches no signal or socket to lock on demand; a key binding runs `victi-lock` (a second one is refused by the compositor while one holds the lock).
+- Settings are read at each lock, not watched while locked.
+- More than four monitors get black, not the scene.
+- PAM is not timed out: a module that hangs leaves the screen saying "Checking…" (Escape does not cancel it).
