@@ -1,6 +1,13 @@
 //! Which scene processes should run, from the settings and the outputs: one
-//! bar per output that gets one, the notifications, the launcher, and the
-//! extra components of `[components]`. Pure, so it is tested on its own.
+//! bar per output that gets one, the notifications, the launcher, the
+//! built-in components (a wallpaper per output, the on-screen display, the
+//! session menu, the screenshot tool, the clipboard history), and the extra
+//! components of `[components]`. Pure, so it is tested on its own.
+//!
+//! The built-in components run unless `[components]` says otherwise under
+//! their own name: `osd = { enabled = false, scene = "osd/osd.scn" }` turns
+//! the on-screen display off, and another `scene` runs a scene of one's own
+//! in its place (fed and followed as the built-in one is).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -15,7 +22,44 @@ pub enum Kind {
     Bar(Option<String>),
     Notifications,
     Launcher,
+    /// The desktop's picture on one output (or, with no window manager to
+    /// name them, on the one the compositor chooses).
+    Wallpaper(Option<String>),
+    Osd,
+    SessionMenu,
+    Screenshot,
+    Clipboard,
     Component(String),
+}
+
+/// The built-in components: their name in `[components]`, their scene, the
+/// name they answer to.
+pub const BUILTIN: [(&str, &str, &str); 5] = [
+    ("wallpaper", "wallpaper/wallpaper.scn", "victi-wallpaper"),
+    ("osd", "osd/osd.scn", "victi-osd"),
+    ("session", "session/session.scn", "victi-session-menu"),
+    ("screenshot", "screenshot/screenshot.scn", "victi-screenshot"),
+    ("clipboard", "clipboard/clipboard.scn", "victi-clipboard"),
+];
+
+/// Whether a built-in component runs, and its scene: its default, or what
+/// `[components]` says under its name.
+pub fn builtin_scene(config: &ShellConfig, name: &str, scenes: &Path) -> Option<PathBuf> {
+    let (_, default, _) = BUILTIN.iter().find(|(n, _, _)| *n == name)?;
+    match config.components.get(name) {
+        Some(c) if !c.enabled => None,
+        Some(c) => Some(resolve(scenes, &c.scene)),
+        None => Some(scenes.join(default)),
+    }
+}
+
+fn resolve(scenes: &Path, scene: &str) -> PathBuf {
+    let path = Path::new(scene);
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        scenes.join(path)
+    }
 }
 
 /// One process to run.
@@ -33,7 +77,7 @@ impl Planned {
     /// scaena's arguments for it.
     pub fn args(&self) -> Vec<OsString> {
         let mut args: Vec<OsString> = vec!["--scene".into(), self.scene.clone().into()];
-        if let Kind::Bar(Some(output)) = &self.kind {
+        if let Kind::Bar(Some(output)) | Kind::Wallpaper(Some(output)) = &self.kind {
             args.push("--screen".into());
             args.push(output.into());
         }
@@ -110,16 +154,51 @@ pub fn plan(config: &ShellConfig, outputs: Option<&[String]>, scenes: &Path, bar
             scene: scenes.join("launcher/launcher.scn"),
         });
     }
+    if let Some(scene) = builtin_scene(config, "wallpaper", scenes) {
+        match outputs {
+            Some(names) if !names.is_empty() => {
+                for name in names {
+                    out.push(Planned {
+                        key: format!("wallpaper:{name}"),
+                        kind: Kind::Wallpaper(Some(name.clone())),
+                        say_name: format!("victi-wallpaper-{}", tidy(name)),
+                        scene: scene.clone(),
+                    });
+                }
+            }
+            _ => out.push(Planned {
+                key: "wallpaper".into(),
+                kind: Kind::Wallpaper(None),
+                say_name: "victi-wallpaper".into(),
+                scene,
+            }),
+        }
+    }
+    for (name, kind) in [
+        ("osd", Kind::Osd),
+        ("session", Kind::SessionMenu),
+        ("screenshot", Kind::Screenshot),
+        ("clipboard", Kind::Clipboard),
+    ] {
+        if let Some(scene) = builtin_scene(config, name, scenes) {
+            let say_name = BUILTIN
+                .iter()
+                .find(|(n, _, _)| *n == name)
+                .map(|(_, _, s)| *s)
+                .unwrap_or(name);
+            out.push(Planned {
+                key: name.into(),
+                kind,
+                say_name: say_name.into(),
+                scene,
+            });
+        }
+    }
     for (name, component) in &config.components {
-        if !component.enabled {
+        if !component.enabled || BUILTIN.iter().any(|(n, _, _)| *n == name.as_str()) {
             continue;
         }
-        let path = Path::new(&component.scene);
-        let scene = if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            scenes.join(path)
-        };
+        let scene = resolve(scenes, &component.scene);
         out.push(Planned {
             key: format!("component:{name}"),
             kind: Kind::Component(name.as_str().to_owned()),
@@ -147,7 +226,19 @@ mod tests {
             Path::new("/s"),
             Path::new("/run/bar/bar.scn"),
         );
-        assert_eq!(keys(&p), ["bar", "notifications", "launcher"]);
+        assert_eq!(
+            keys(&p),
+            [
+                "bar",
+                "notifications",
+                "launcher",
+                "wallpaper",
+                "osd",
+                "session",
+                "screenshot",
+                "clipboard"
+            ]
+        );
         assert_eq!(p[0].say_name, "victi-bar");
         assert_eq!(p[1].scene, Path::new("/s/notifications/notifications.scn"));
         let args = p[0].args();
@@ -166,7 +257,7 @@ mod tests {
         assert!(p[1].args().windows(2).any(|w| w[0] == "--screen" && w[1] == "HDMI-A-1"));
         c.bar.outputs = BarOutputs::Named(vec!["eDP-1".into()]);
         let p = plan(&c, Some(&outputs), Path::new("/s"), Path::new("/b.scn"));
-        assert_eq!(keys(&p), ["bar:eDP-1", "notifications", "launcher"]);
+        assert_eq!(keys(&p)[..3], ["bar:eDP-1", "notifications", "launcher"]);
     }
 
     #[test]
@@ -174,8 +265,54 @@ mod tests {
         let mut c = ShellConfig::default();
         c.bar.enabled = false;
         c.launcher.enabled = false;
+        for name in ["wallpaper", "osd", "session", "screenshot", "clipboard"] {
+            c.components.insert(
+                name.parse().unwrap(),
+                ComponentConfig {
+                    enabled: false,
+                    scene: format!("{name}/{name}.scn"),
+                },
+            );
+        }
         let p = plan(&c, None, Path::new("/s"), Path::new("/b.scn"));
         assert_eq!(keys(&p), ["notifications"]);
+    }
+
+    #[test]
+    fn a_wallpaper_per_output_and_one_scene_each_for_the_rest() {
+        let c = ShellConfig::default();
+        let outputs = ["DP-1".to_owned(), "HDMI-A-1".to_owned()];
+        let p = plan(&c, Some(&outputs), Path::new("/s"), Path::new("/b.scn"));
+        let wall = p.iter().find(|p| p.key == "wallpaper:HDMI-A-1").unwrap();
+        assert_eq!(wall.say_name, "victi-wallpaper-HDMI-A-1");
+        assert_eq!(wall.scene, Path::new("/s/wallpaper/wallpaper.scn"));
+        assert!(wall.args().windows(2).any(|w| w[0] == "--screen" && w[1] == "HDMI-A-1"));
+        let session = p.iter().find(|p| p.key == "session").unwrap();
+        assert_eq!(
+            (session.kind.clone(), session.say_name.as_str()),
+            (Kind::SessionMenu, "victi-session-menu")
+        );
+        assert!(
+            p.iter()
+                .any(|p| p.key == "screenshot" && p.scene == Path::new("/s/screenshot/screenshot.scn"))
+        );
+    }
+
+    #[test]
+    fn a_built_in_component_can_be_replaced_by_name() {
+        let mut c = ShellConfig::default();
+        c.components.insert(
+            "osd".parse().unwrap(),
+            ComponentConfig {
+                enabled: true,
+                scene: "/home/me/my-osd.scn".into(),
+            },
+        );
+        let p = plan(&c, None, Path::new("/s"), Path::new("/b.scn"));
+        let osd: Vec<&Planned> = p.iter().filter(|p| p.kind == Kind::Osd).collect();
+        assert_eq!(osd.len(), 1, "it runs once, as the built-in one");
+        assert_eq!(osd[0].scene, Path::new("/home/me/my-osd.scn"));
+        assert!(!p.iter().any(|p| p.key == "component:osd"));
     }
 
     #[test]

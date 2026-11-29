@@ -16,8 +16,19 @@
 //! | `notifications dnd [on\|off\|toggle]` | do not disturb |
 //! | `notifications centre` | the notification centre, open or closed |
 //! | `notifications clear` | every notification dismissed |
+//! | `wallpaper set PATH [cover\|contain\|center\|tile] [OUTPUT]` | a picture as the wallpaper, of every output or of one |
+//! | `wallpaper color #RRGGBB [OUTPUT]` · `default [OUTPUT]` · `span on\|off` | a plain colour, the shell's own, one picture across all outputs |
+//! | `osd volume up\|down\|mute` · `osd mic mute` · `osd brightness up\|down` | change it and show it (key bindings) |
+//! | `osd layout NAME` · `osd caps on\|off` · `osd num on\|off` | show a keyboard change |
+//! | `session [toggle\|open\|close]` · `session lock\|logout\|suspend\|hibernate\|reboot\|poweroff` | the session menu; an action asks first |
+//! | `session locked` | the screen lock says it locked (the clipboard history is cleared) |
+//! | `screenshot [region\|window\|output]` | a screenshot: pick a region or a window, or the whole output now |
+//! | `clipboard [toggle\|open\|close]` · `clipboard clear` | the clipboard history |
 //! | `NAME EVENT [NUMBER]` | `emit EVENT [NUMBER]` to that group's scenes (`bar`, `notifications`, `launcher`, a component) |
 //! | `status` | the groups, their pids |
+//!
+//! A word with a space in it travels in double quotes (`\"` and `\\` inside),
+//! so a path to a picture can have spaces.
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -33,8 +44,83 @@ pub enum Target {
     FocusedBar,
     Notifications,
     Launcher,
+    Osd,
+    SessionMenu,
+    Screenshot,
+    Clipboard,
     /// A group by its name: a component of `[components]`.
     Named(String),
+}
+
+/// How a screenshot is taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShotMode {
+    /// A rectangle dragged over the frozen screen.
+    Region,
+    /// A window, picked over the frozen screen.
+    Window,
+    /// The whole output with the focus, at once.
+    Output,
+}
+
+/// What the session menu's actions are, by the words that name them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Power {
+    Lock,
+    Logout,
+    Suspend,
+    Hibernate,
+    Reboot,
+    Poweroff,
+}
+
+impl Power {
+    pub fn parse(s: &str) -> Option<Power> {
+        Some(match s {
+            "lock" => Power::Lock,
+            "logout" | "log-out" => Power::Logout,
+            "suspend" | "sleep" => Power::Suspend,
+            "hibernate" => Power::Hibernate,
+            "reboot" | "restart" => Power::Reboot,
+            "poweroff" | "power-off" | "shutdown" => Power::Poweroff,
+            _ => return None,
+        })
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Power::Lock => "lock",
+            Power::Logout => "logout",
+            Power::Suspend => "suspend",
+            Power::Hibernate => "hibernate",
+            Power::Reboot => "reboot",
+            Power::Poweroff => "poweroff",
+        }
+    }
+
+    /// Its number in the session menu's row (session/session.scn).
+    pub fn index(self) -> u32 {
+        self as u32
+    }
+}
+
+/// A change of wallpaper. `output`: one output only (else all of them).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Wallpaper {
+    Picture {
+        path: String,
+        fit: Option<String>,
+        output: Option<String>,
+    },
+    Color {
+        hex: String,
+        output: Option<String>,
+    },
+    Default {
+        output: Option<String>,
+    },
+    Span(bool),
+    Show,
 }
 
 /// A parsed order.
@@ -43,6 +129,13 @@ pub enum Order {
     /// Lines to say to the target's scenes.
     Say(Target, Vec<String>),
     Status,
+    Wallpaper(Wallpaper),
+    Screenshot(ShotMode),
+    /// Lock at once; any other action opens the menu on it, which asks first.
+    Session(Power),
+    /// The lock says the session is locked (`session locked`).
+    SessionLocked,
+    ClipboardClear,
 }
 
 fn event_name(s: &str) -> bool {
@@ -63,6 +156,69 @@ pub fn parse(words: &[&str]) -> Result<Order, String> {
         ["notifications", "dnd", "off"] => say(Target::Notifications, "emit dnd_set 0"),
         ["notifications", "centre" | "center"] => say(Target::Notifications, "emit centre_toggle"),
         ["notifications", "clear"] => say(Target::Notifications, "emit clear_all"),
+        ["wallpaper"] | ["wallpaper", "show" | "status"] => Ok(Order::Wallpaper(Wallpaper::Show)),
+        ["wallpaper", "set", path, rest @ ..] if rest.len() <= 2 => {
+            let (mut fit, mut output) = (None, None);
+            for w in rest {
+                if crate::picture::Fit::parse(w).is_some() && fit.is_none() {
+                    fit = Some((*w).to_owned());
+                } else if output.is_none() {
+                    output = Some((*w).to_owned());
+                } else {
+                    return Err(format!("cannot read '{}'", words.join(" ")));
+                }
+            }
+            Ok(Order::Wallpaper(Wallpaper::Picture {
+                path: (*path).to_owned(),
+                fit,
+                output,
+            }))
+        }
+        ["wallpaper", "color" | "colour", hex, rest @ ..] if rest.len() <= 1 => {
+            if crate::picture::parse_hex(hex).is_none() {
+                return Err(format!("'{hex}' is not a colour: #RRGGBB"));
+            }
+            Ok(Order::Wallpaper(Wallpaper::Color {
+                hex: (*hex).to_owned(),
+                output: rest.first().map(|s| (*s).to_owned()),
+            }))
+        }
+        ["wallpaper", "default", rest @ ..] if rest.len() <= 1 => Ok(Order::Wallpaper(Wallpaper::Default {
+            output: rest.first().map(|s| (*s).to_owned()),
+        })),
+        ["wallpaper", "span", v @ ("on" | "off")] => Ok(Order::Wallpaper(Wallpaper::Span(*v == "on"))),
+        ["osd", "volume", "up"] => say(Target::Osd, "emit vol_up"),
+        ["osd", "volume", "down"] => say(Target::Osd, "emit vol_down"),
+        ["osd", "volume", "mute"] => say(Target::Osd, "emit vol_mute"),
+        ["osd", "mic" | "microphone", "mute"] => say(Target::Osd, "emit mic_mute"),
+        ["osd", "brightness", "up"] => say(Target::Osd, "emit bright_up"),
+        ["osd", "brightness", "down"] => say(Target::Osd, "emit bright_down"),
+        ["osd", "layout", name @ ..] if !name.is_empty() => Ok(Order::Say(
+            Target::Osd,
+            vec![
+                format!("text osd.layout {}", crate::say::one_line(&name.join(" "))),
+                "emit show_layout".into(),
+            ],
+        )),
+        ["osd", key @ ("caps" | "num"), v @ ("on" | "off")] => Ok(Order::Say(
+            Target::Osd,
+            vec![format!("fact osd.{key} {}", *v == "on"), format!("emit show_{key}")],
+        )),
+        ["session"] | ["session", "toggle"] => say(Target::SessionMenu, "emit toggle"),
+        ["session", "open"] => say(Target::SessionMenu, "emit open"),
+        ["session", "close"] => say(Target::SessionMenu, "emit close"),
+        ["session", "locked"] => Ok(Order::SessionLocked),
+        ["session", action] if Power::parse(action).is_some() => {
+            Ok(Order::Session(Power::parse(action).expect("checked")))
+        }
+        ["screenshot"] => Ok(Order::Screenshot(ShotMode::Region)),
+        ["screenshot", "region" | "area"] => Ok(Order::Screenshot(ShotMode::Region)),
+        ["screenshot", "window"] => Ok(Order::Screenshot(ShotMode::Window)),
+        ["screenshot", "output" | "screen" | "display"] => Ok(Order::Screenshot(ShotMode::Output)),
+        ["clipboard"] | ["clipboard", "toggle"] => say(Target::Clipboard, "emit toggle"),
+        ["clipboard", "open"] => say(Target::Clipboard, "emit open"),
+        ["clipboard", "close"] => say(Target::Clipboard, "emit close"),
+        ["clipboard", "clear"] => Ok(Order::ClipboardClear),
         [name, event, rest @ ..] if rest.len() <= 1 => {
             if !event_name(event) {
                 return Err(format!("'{event}' is not an event name"));
@@ -79,6 +235,10 @@ pub fn parse(words: &[&str]) -> Result<Order, String> {
                 "bar" => Target::Bars,
                 "notifications" => Target::Notifications,
                 "launcher" => Target::Launcher,
+                "osd" => Target::Osd,
+                "session" => Target::SessionMenu,
+                "screenshot" => Target::Screenshot,
+                "clipboard" => Target::Clipboard,
                 other => Target::Named(other.to_owned()),
             };
             Ok(Order::Say(target, vec![format!("emit {event}{value}")]))
@@ -86,6 +246,60 @@ pub fn parse(words: &[&str]) -> Result<Order, String> {
         [] => Err("say what: victi-shell msg COMPONENT EVENT [VALUE] (see victi-shell --help)".to_owned()),
         _ => Err(format!("cannot read '{}'", words.join(" "))),
     }
+}
+
+/// A word as the socket takes it: in double quotes if it has a space, a
+/// quote or a backslash.
+pub fn quote(w: &str) -> String {
+    if !w.is_empty() && !w.contains(|c: char| c.is_whitespace() || c == '"' || c == '\\') {
+        return w.to_owned();
+    }
+    let mut q = String::from("\"");
+    for c in w.chars() {
+        if c == '"' || c == '\\' {
+            q.push('\\');
+        }
+        q.push(c);
+    }
+    q.push('"');
+    q
+}
+
+/// The words of a line, as [`quote`] wrote them.
+pub fn split(line: &str) -> Result<Vec<String>, String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let (mut in_word, mut quoted) = (false, false);
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                in_word = true;
+            }
+            '\\' if quoted => match chars.next() {
+                Some(n) => word.push(n),
+                None => return Err("a line that ends in a backslash".into()),
+            },
+            c if c.is_whitespace() && !quoted => {
+                if in_word {
+                    words.push(std::mem::take(&mut word));
+                    in_word = false;
+                }
+            }
+            c => {
+                word.push(c);
+                in_word = true;
+            }
+        }
+    }
+    if quoted {
+        return Err("a quote that is not closed".into());
+    }
+    if in_word {
+        words.push(word);
+    }
+    Ok(words)
 }
 
 /// Where the supervisor of this session listens.
@@ -120,10 +334,15 @@ pub fn listen(answer: impl Fn(&[&str]) -> Result<String, String> + Send + Sync +
                 if BufReader::new(stream).read_line(&mut line).is_err() {
                     return;
                 }
-                let words: Vec<&str> = line.split_whitespace().collect();
-                let reply = match answer(&words) {
-                    Ok(s) if s.is_empty() => "ok".to_owned(),
-                    Ok(s) => format!("ok {s}"),
+                let reply = match split(line.trim_end()) {
+                    Ok(owned) => {
+                        let words: Vec<&str> = owned.iter().map(String::as_str).collect();
+                        match answer(&words) {
+                            Ok(s) if s.is_empty() => "ok".to_owned(),
+                            Ok(s) => format!("ok {s}"),
+                            Err(e) => format!("error {e}"),
+                        }
+                    }
                     Err(e) => format!("error {e}"),
                 };
                 let _ = writeln!(writer, "{}", reply.replace('\n', "\\n"));
@@ -140,9 +359,11 @@ pub fn send(words: &[String]) -> Result<String, String> {
     let mut stream =
         UnixStream::connect(&path).map_err(|e| format!("no victi-shell answers on {}: {e}", path.display()))?;
     stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
+        // A screenshot of the output answers once it is saved.
+        .set_read_timeout(Some(Duration::from_secs(20)))
         .map_err(|e| e.to_string())?;
-    writeln!(stream, "{}", words.join(" ")).map_err(|e| e.to_string())?;
+    let line: Vec<String> = words.iter().map(|w| quote(w)).collect();
+    writeln!(stream, "{}", line.join(" ")).map_err(|e| e.to_string())?;
     let mut reply = String::new();
     BufReader::new(stream)
         .read_line(&mut reply)
@@ -199,6 +420,72 @@ mod tests {
     }
 
     #[test]
+    fn the_new_orders() {
+        assert_eq!(
+            parse(&["wallpaper", "set", "/p/a b.jpg", "contain", "DP-1"]),
+            Ok(Order::Wallpaper(Wallpaper::Picture {
+                path: "/p/a b.jpg".into(),
+                fit: Some("contain".into()),
+                output: Some("DP-1".into())
+            }))
+        );
+        assert_eq!(
+            parse(&["wallpaper", "set", "/p/a.jpg"]),
+            Ok(Order::Wallpaper(Wallpaper::Picture {
+                path: "/p/a.jpg".into(),
+                fit: None,
+                output: None
+            }))
+        );
+        assert!(parse(&["wallpaper", "color", "nope"]).is_err());
+        assert_eq!(
+            parse(&["wallpaper", "color", "#102030"]),
+            Ok(Order::Wallpaper(Wallpaper::Color {
+                hex: "#102030".into(),
+                output: None
+            }))
+        );
+        assert_eq!(
+            parse(&["wallpaper", "span", "on"]),
+            Ok(Order::Wallpaper(Wallpaper::Span(true)))
+        );
+        assert_eq!(parse(&["osd", "volume", "up"]), say(Target::Osd, "emit vol_up"));
+        assert_eq!(
+            parse(&["osd", "layout", "English", "(US)"]),
+            Ok(Order::Say(
+                Target::Osd,
+                vec!["text osd.layout English (US)".into(), "emit show_layout".into()]
+            ))
+        );
+        assert_eq!(
+            parse(&["osd", "caps", "on"]),
+            Ok(Order::Say(
+                Target::Osd,
+                vec!["fact osd.caps true".into(), "emit show_caps".into()]
+            ))
+        );
+        assert_eq!(parse(&["session"]), say(Target::SessionMenu, "emit toggle"));
+        assert_eq!(parse(&["session", "restart"]), Ok(Order::Session(Power::Reboot)));
+        assert_eq!(parse(&["screenshot"]), Ok(Order::Screenshot(ShotMode::Region)));
+        assert_eq!(
+            parse(&["screenshot", "output"]),
+            Ok(Order::Screenshot(ShotMode::Output))
+        );
+        assert_eq!(parse(&["clipboard"]), say(Target::Clipboard, "emit toggle"));
+        assert_eq!(parse(&["clipboard", "clear"]), Ok(Order::ClipboardClear));
+        assert_eq!(parse(&["osd", "flash"]), say(Target::Osd, "emit flash"));
+    }
+
+    #[test]
+    fn words_with_spaces_travel_quoted() {
+        for w in ["plain", "two words", "a \"quote\"", "back\\slash", ""] {
+            let line = format!("set {} end", quote(w));
+            assert_eq!(split(&line).unwrap(), ["set", w, "end"], "{line}");
+        }
+        assert!(split("say \"open").is_err());
+    }
+
+    #[test]
     fn an_order_goes_round_the_socket() {
         let dir = tempfile::tempdir().unwrap();
         // SAFETY: only this test reads VICTI_SHELL_SOCKET.
@@ -213,6 +500,7 @@ mod tests {
         .unwrap();
         assert_eq!(send(&["ping".into()]), Ok("pong".into()));
         assert_eq!(send(&["pang".into()]), Err("no pang".into()));
+        assert_eq!(send(&["two words".into()]), Err("no two words".into()));
         // A second supervisor does not take the socket.
         assert!(listen(|_| Ok(String::new())).is_err());
     }

@@ -63,6 +63,48 @@ pub struct Focus {
     pub workspace: u32,
 }
 
+/// Where a window is (`windows`, which metator's IPC does not have yet: the
+/// shape the screenshot tool reads once it does, docs/architecture.md).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct WindowGeom {
+    pub window: String,
+    pub app_id: String,
+    pub title: String,
+    pub output: String,
+    /// x, y, width, height in global logical pixels, as drawn.
+    pub rect: [f64; 4],
+    /// Shown now (on a shown workspace, not minimized).
+    pub visible: bool,
+    /// Its place in the stack, 0 the bottom.
+    pub stack: u32,
+}
+
+impl Default for WindowGeom {
+    fn default() -> Self {
+        WindowGeom {
+            window: String::new(),
+            app_id: String::new(),
+            title: String::new(),
+            output: String::new(),
+            rect: [0.0; 4],
+            visible: true,
+            stack: 0,
+        }
+    }
+}
+
+/// The keyboard's layout and locks (`keyboard`, which metator's IPC does
+/// not have yet: what the on-screen display reads once it does).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Keyboard {
+    /// The active layout's name, as xkb says it (`English (US)`).
+    pub layout: String,
+    pub caps_lock: bool,
+    pub num_lock: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct State {
@@ -70,6 +112,8 @@ pub struct State {
     pub layout: String,
     pub outputs: Vec<Output>,
     pub focus: Option<Focus>,
+    pub windows: Vec<WindowGeom>,
+    pub keyboard: Option<Keyboard>,
 }
 
 impl State {
@@ -88,6 +132,14 @@ impl State {
                 Err(_) => return false,
             },
             Some("focus") => self.focus = serde_json::from_value::<Option<Focus>>(v["focus"].clone()).unwrap_or(None),
+            Some("windows") => match serde_json::from_value::<Vec<WindowGeom>>(v["windows"].clone()) {
+                Ok(w) => self.windows = w,
+                Err(_) => return false,
+            },
+            Some("keyboard") => match serde_json::from_value::<Keyboard>(v["keyboard"].clone()) {
+                Ok(k) => self.keyboard = Some(k),
+                Err(_) => return false,
+            },
             Some("mode") => {
                 if let Some(m) = v["mode"].as_str() {
                     self.mode = m.to_owned();
@@ -294,6 +346,29 @@ mod tests {
         assert_eq!(
             socket_name(Path::new("/run/user/1000/limen-0")).unwrap(),
             "metator-limen-0.sock"
+        );
+    }
+
+    #[test]
+    fn windows_and_the_keyboard_are_read_when_metator_says_them() {
+        let mut s = state();
+        assert!(
+            s.windows.is_empty() && s.keyboard.is_none(),
+            "today's metator says neither"
+        );
+        assert!(s.apply(
+            r#"{"event":"windows","windows":[{"window":"w1","output":"DP-1","rect":[10,20,300,200],"stack":2}]}"#
+        ));
+        assert_eq!(s.windows[0].rect, [10.0, 20.0, 300.0, 200.0]);
+        assert!(s.windows[0].visible, "visible unless it says otherwise");
+        assert!(s.apply(r#"{"event":"keyboard","keyboard":{"layout":"German","caps_lock":true}}"#));
+        assert_eq!(
+            s.keyboard,
+            Some(Keyboard {
+                layout: "German".into(),
+                caps_lock: true,
+                num_lock: false
+            })
         );
     }
 

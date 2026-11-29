@@ -10,6 +10,7 @@
 //! what a bar asks for goes back to metator. `victi-shell msg` talks to a
 //! running supervisor. SIGTERM and SIGINT stop everything and exit.
 
+mod clipboard;
 mod control;
 mod display;
 mod exec;
@@ -17,11 +18,17 @@ mod facts;
 mod feed;
 mod group;
 mod metator;
+mod notify;
+mod picture;
 mod plan;
 mod policy;
+mod power;
 mod say;
 mod scenefile;
+mod screenshot;
 mod shell;
+mod wallpaper;
+mod wl;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -58,6 +65,24 @@ victi-shell msg COMPONENT EVENT [VALUE]
   notifications dnd [on|off|toggle] do not disturb
   notifications centre              the notification centre
   notifications clear               dismiss every notification
+  wallpaper set PATH [cover|contain|center|tile] [OUTPUT]
+                                    a picture as the wallpaper (all outputs, or one)
+  wallpaper color #RRGGBB [OUTPUT]  a plain colour
+  wallpaper default [OUTPUT]        the shell's own gradient
+  wallpaper span on|off             one picture across every output
+  wallpaper                         what each output shows
+  osd volume up|down|mute           the volume, shown (bind XF86AudioRaiseVolume…)
+  osd mic mute                      the microphone
+  osd brightness up|down            the backlight, where there is one
+  osd layout NAME | caps on|off | num on|off   show a keyboard change
+  session [toggle|open|close]       the session menu (lock, log out, sleep, restart…)
+  session lock                      lock now
+  session logout|suspend|hibernate|reboot|poweroff
+                                    the menu, asking before it does that
+  screenshot [region|window|output] pick a region or a window, or the output now;
+                                    saved to ~/Pictures/Screenshots and copied
+  clipboard [toggle|open|close]     the clipboard history
+  clipboard clear                   forget it
   NAME EVENT [NUMBER]               emit EVENT to that group's scenes
   status                            what runs";
 
@@ -218,6 +243,8 @@ fn run(cli: Cli) -> ExitCode {
         watch_settings::<ShellConfig>(dir.as_deref(), move |c| shell.set_shell_config(c))
     };
     shell.set_shell_config(shell_config_now(dir.as_deref()));
+    // The outputs (for the wallpaper) and the clipboard's history.
+    shell.start_wayland();
 
     // metator.
     {
@@ -280,10 +307,29 @@ fn shell_config_now(dir: Option<&std::path::Path>) -> ShellConfig {
         .unwrap_or_default()
 }
 
+/// A picture's path is the caller's: made whole here, where the caller's
+/// directory is known (`victi-shell msg wallpaper set ./a.jpg`).
+fn absolute_paths(mut words: Vec<String>) -> Vec<String> {
+    if words.len() >= 3 && words[0] == "wallpaper" && words[1] == "set" {
+        let p = PathBuf::from(&words[2]);
+        let p = match words[2].strip_prefix("~/") {
+            Some(rest) => std::env::var_os("HOME").map_or(p.clone(), |h| PathBuf::from(h).join(rest)),
+            None => p,
+        };
+        let full = if p.is_absolute() {
+            p
+        } else {
+            std::env::current_dir().map_or(p.clone(), |d| d.join(p))
+        };
+        words[2] = full.display().to_string();
+    }
+    words
+}
+
 fn main() -> ExitCode {
     match parse_args(std::env::args().skip(1).collect()) {
         Ok(Parsed::Run(cli)) => run(cli),
-        Ok(Parsed::Msg(words)) => match control::send(&words) {
+        Ok(Parsed::Msg(words)) => match control::send(&absolute_paths(words)) {
             Ok(reply) => {
                 if !reply.is_empty() {
                     println!("{reply}");

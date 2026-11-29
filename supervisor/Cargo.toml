@@ -12,6 +12,19 @@ libc = "0.2"
 signal-hook = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The supervisor's own Wayland client (src/wl/): the outputs (for the
+# wallpaper), screenshots (ext-image-copy-capture) and the clipboard history
+# (ext-data-control, wlr-data-control). Pure Rust, no libwayland needed.
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+# Wallpapers decoded once and scaled to each output; screenshots and
+# clipboard previews written out.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
+png = "0.18"
+# logind on the system bus (the session menu) and notifications on the
+# session bus (a screenshot's "Open" and "Copy path"); the same zbus as scaena's.
+zbus = "5"
 
 [dev-dependencies]
 tempfile = "3"
