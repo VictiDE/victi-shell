@@ -2,7 +2,8 @@
 // with room reserved so windows stay out from under it. A strip of glass
 // (StripGlass, lib/glass.scn) and up to seven modules on three sides, as shell.toml
 // says: workspaces, title, clock, tray, battery, network, volume. After them,
-// at the far end, the notification bell and the capture indicator.
+// at the far end, the notification bell, the capture indicator and the power
+// button (the session menu).
 //
 // One process per monitor: the supervisor (`victi-shell`) starts this scene
 // with `--screen NAME --answer-as victi-bar-NAME` for each output the bar
@@ -52,6 +53,7 @@ import "../lib/materials.scn"
 import "../lib/glass.scn"
 import "../lib/controls.scn"
 import "../lib/icons.scn"
+import "../lib/glyphs.scn"
 
 scene Bar {
     // The surface slots take plain numbers, not names. The supervisor writes
@@ -123,9 +125,9 @@ scene Bar {
 
     // ── the layout: where each module goes ───────────────────────
     // Modules, by number: 0 workspaces, 1 title, 2 clock, 3 tray, 4 battery,
-    // 5 network, 6 volume, and two that always go last on the right: 7 the
-    // notification bell, 8 the capture indicator.
-    let side[9]
+    // 5 network, 6 volume, and three that always go last on the right: 7 the
+    // notification bell, 8 the capture indicator, 9 the power button.
+    let side[10]
     side[0] = pick(place.workspaces, 0, 1, 2, 3)
     side[1] = pick(place.title, 0, 1, 2, 3)
     side[2] = pick(place.clock, 0, 1, 2, 3)
@@ -135,7 +137,8 @@ scene Bar {
     side[6] = pick(place.volume, 0, 1, 2, 3)
     side[7] = 3
     side[8] = 3
-    let rank[9]
+    side[9] = 3
+    let rank[10]
     rank[0] = order.workspaces
     rank[1] = order.title
     rank[2] = order.clock
@@ -145,8 +148,9 @@ scene Bar {
     rank[6] = order.volume
     rank[7] = 100
     rank[8] = 101
+    rank[9] = 102
     // Whether each has something to show (its data source is there).
-    let has[9]
+    let has[10]
     has[0] = wm.present
     has[1] = wm.present and wm.has_focus
     has[2] = 1
@@ -156,13 +160,14 @@ scene Bar {
     has[6] = audio_ok
     has[7] = notif.enabled
     has[8] = capture.active
-    let vis[9]
-    repeat m in 0..9 {
+    has[9] = session.button
+    let vis[10]
+    repeat m in 0..10 {
         vis[m] = side[m] > 0 and has[m]
     }
     // Their widths, as measured by their own layouts (declared in modules/,
     // read here before they are written, which layouts allow).
-    let wid[9]
+    let wid[10]
     wid[0] = m_workspaces.width
     wid[1] = m_title.width
     wid[2] = m_clock.width
@@ -172,6 +177,7 @@ scene Bar {
     wid[6] = m_volume.width
     wid[7] = m_bell.width
     wid[8] = m_capture.width
+    wid[9] = m_session.width
 
     // How much each side takes, and where each module starts inside its side.
     // The title (1) is left out of the centre's sum used for its own room, so
@@ -181,10 +187,10 @@ scene Bar {
     let take_r = 0
     let take_c_bare = 0
     let beside_title = 0
-    let lead[9]
-    repeat i in 0..9 {
+    let lead[10]
+    repeat i in 0..10 {
         let o = 0
-        repeat j in 0..9 {
+        repeat j in 0..10 {
             o += (side[j] == side[i]) * vis[j] * ((rank[j] < rank[i]) or (rank[j] == rank[i] and j < i)) * (wid[j] + bar_gap)
         }
         lead[i] = o
@@ -196,8 +202,8 @@ scene Bar {
     }
     let start_c = (W - max(take_c - bar_gap, 0)) / 2
     let start_r = W - bar_edge_pad - max(take_r - bar_gap, 0)
-    let mx[9]
-    repeat m in 0..9 {
+    let mx[10]
+    repeat m in 0..10 {
         mx[m] = pick(side[m], -10000, bar_edge_pad, start_c, start_r) + lead[m]
     }
     // The room the title may take: up to the centre's modules on its side
@@ -215,10 +221,11 @@ scene Bar {
     // ── keyboard stops ───────────────────────────────────────────
     // Everything that can be pressed, numbered: workspaces 0 to 9, the mode
     // 10, the clock 11, tray icons 12 to 19, network 20, volume 21, the bell
-    // 22. They are ordered by where they are, so Left and Right go along the
-    // bar; one that is not shown goes last and is never reached.
-    let stop_x[23]
-    let stop_on[23]
+    // 22, the power button 23. They are ordered by where they are, so Left
+    // and Right go along the bar; one that is not shown goes last and is
+    // never reached.
+    let stop_x[24]
+    let stop_on[24]
     repeat k in 0..10 {
         stop_x[k] = mx[0] + ws_pad + k * (ws_cw + ws_gap)
         stop_on[k] = vis[0] and k < ws.count
@@ -237,13 +244,15 @@ scene Bar {
     stop_on[21] = vis[6]
     stop_x[22] = mx[7]
     stop_on[22] = vis[7]
-    let stop_order[23] = sort(s in 0..23 by not stop_on[s], stop_x[s])
+    stop_x[23] = mx[9]
+    stop_on[23] = vis[9]
+    let stop_order[24] = sort(s in 0..24 by not stop_on[s], stop_x[s])
     let stops_shown = 0
-    repeat s in 0..23 {
+    repeat s in 0..24 {
         stops_shown += stop_on[s]
     }
     // The stop that has the ring (-1: none); each module draws its own ring.
-    let ring_at = if(kb, stop_order[clamp(kb_pos, 0, 22)], -1)
+    let ring_at = if(kb, stop_order[clamp(kb_pos, 0, 23)], -1)
 
     // ── the background ───────────────────────────────────────────
     StripGlass(W, bar_h)
@@ -261,6 +270,7 @@ scene Bar {
     include "modules/volume.scn"
     include "modules/bell.scn"
     include "modules/capture.scn"
+    include "modules/session.scn"
 
     // ── the tooltip ──────────────────────────────────────────────
     // One for the whole bar: a module that has something to say on hover sets

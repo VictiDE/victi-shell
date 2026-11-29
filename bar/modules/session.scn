@@ -1,0 +1,32 @@
+// The power button, always last on the right while the session menu runs:
+// a press (or Enter on its stop) opens the session menu (lock, log out,
+// suspend, restart, power off) on this monitor.
+//
+// Data: `session.button`, set by the supervisor (false when the session
+// menu is turned off in [components]); the press goes back as a request
+// ("session menu").
+
+part Session {
+    fact session.button = true
+    event session_press ->
+
+    row m_session {
+        at: mx[9], cy
+        anchor: left middle
+        show: vis[9]
+        space bar_item_pad
+        IconPower(icon_s, fg)
+        space bar_item_pad
+    }
+    group {
+        move: mx[9], item_y
+        show: vis[9]
+        Plate(m_session.width, item_h, session_hit.hover, session_hit.pressed)
+        FocusRing(m_session.width, item_h, radius_md, if(ring_at == 23, 1, 0))
+        zone box session_hit { from: 0, 0; size: m_session.width, item_h; corner: radius_md; cursor: pointer; role: button
+                               label: "Power and session: lock, log out, restart, power off" }
+    }
+    on press session_hit { emit session_press }
+    on hover session_hit for 500ms { tip_text = "Lock, log out, restart…"; tip_x = mx[9] + m_session.width / 2; tip_open = true }
+    on leave session_hit { tip_open = false }
+}
