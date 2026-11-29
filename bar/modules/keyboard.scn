@@ -32,13 +32,7 @@ part Keyboard {
         zone box kbd_hit { from: 0, 0; size: m_keyboard.width, item_h; corner: radius_md; cursor: pointer; role: button
                            label: "Keyboard layout: {kbd.name}" }
     }
-    // No tooltip once it has been pressed, until the pointer leaves. scaena
-    // gives a popup that opens within 1.5 s of a press a grab, and the
-    // tooltip opening under the pointer half a second after a press here
-    // ended in limen's protocol error "xdg_popup was not created on the
-    // topmost popup", which takes the whole host down (seen in tests/e2e).
-    fact kbd_pressed = false
-    on press kbd_hit { tip_open = false; kbd_pressed = true; emit kbd_press }
-    on hover kbd_hit for 500ms while not kbd_pressed { tip_text = kbd.name; tip_x = mx[10] + m_keyboard.width / 2; tip_open = true }
-    on leave kbd_hit { tip_open = false; kbd_pressed = false }
+    on press kbd_hit { tip_open = false; emit kbd_press }
+    on hover kbd_hit for 500ms { tip_text = kbd.name; tip_x = mx[10] + m_keyboard.width / 2; tip_open = true }
+    on leave kbd_hit { tip_open = false }
 }

@@ -945,9 +945,10 @@ def keyboard(s):
     s.until(lambda: s.metator_state()["keyboard"]["name"] == "Russian", "a click to switch to the next layout")
     s.until(lambda: text_of(s, BAR, "kbd.label") == "RU", "the bar to show RU")
     check(True, "a click on the layout switches to the next one (through metator), and the bar shows RU")
-    # The pointer stays on it: no tooltip after a press (see modules/keyboard.scn).
+    # The pointer stays on it: its tooltip may open over the bar just after
+    # the press (a tooltip never grabs), and the host lives through it
+    # (checked at the end).
     time.sleep(1.2)
-    check(s.get(BAR, "tip_open") == "false", "no tooltip under the pointer just after the press")
     s.until(lambda: s.layer(OSD) is not None and text_of(s, OSD, "osd.value") == "Russian", "the display to show the layout")
     check(text_of(s, OSD, "osd.label") == "Keyboard layout", "the on-screen display shows the new layout (Russian)")
     s.settle()
