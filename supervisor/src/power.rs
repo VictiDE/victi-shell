@@ -139,11 +139,28 @@ pub fn logind(action: Power) -> Result<(), String> {
     })
 }
 
-/// Runs the lock program, which asks the session's lock daemon.
-pub fn lock(program: &str) -> Result<(), String> {
-    crate::exec::spawn_detached(&[program.to_owned()])
+/// Runs the lock command (`[session] lock_command`, `victi-lock` by default),
+/// which asks the session's lock daemon.
+pub fn lock(command: &[String]) -> Result<(), String> {
+    let program = command.first().map_or("", String::as_str);
+    crate::exec::spawn_detached(command)
         .map(|_| ())
         .map_err(|e| format!("cannot run {program}: {e}"))
+}
+
+/// What the menu may offer: what logind allows and the session is able to
+/// do, cut down to the actions `[session] actions` lists.
+pub fn offered(
+    mut a: Abilities,
+    can_logout: bool,
+    offers: impl Fn(victi_config::SessionAction) -> bool,
+) -> (Abilities, bool) {
+    use victi_config::SessionAction as A;
+    a.suspend &= offers(A::Suspend);
+    a.hibernate &= offers(A::Hibernate);
+    a.reboot &= offers(A::Reboot);
+    a.poweroff &= offers(A::Poweroff);
+    (a, can_logout && offers(A::Logout))
 }
 
 /// The VictiDE session launcher that runs this shell, if there is one.
@@ -240,6 +257,27 @@ mod tests {
         let l = lines(&a, &i, false);
         assert!(l.contains(&"fact can.poweroff false".to_owned()));
         assert!(l.iter().any(|l| l.starts_with("text session.problem no system bus")));
+    }
+
+    #[test]
+    fn the_menu_offers_what_both_logind_and_the_settings_allow() {
+        use victi_config::SessionAction as A;
+        let all = Abilities {
+            suspend: true,
+            hibernate: true,
+            reboot: true,
+            poweroff: true,
+            problem: None,
+        };
+        let (a, out) = offered(all.clone(), true, |_| true);
+        assert!(a.suspend && a.hibernate && a.reboot && a.poweroff && out);
+        let (a, out) = offered(all.clone(), true, |x| matches!(x, A::Suspend | A::Lock));
+        assert!(a.suspend && !a.hibernate && !a.reboot && !a.poweroff && !out);
+        // Never more than logind says or the launcher makes possible.
+        let (a, out) = offered(Abilities::default(), false, |_| true);
+        assert!(!a.suspend && !a.hibernate && !a.reboot && !a.poweroff && !out);
+        let (_, out) = offered(all, false, |_| true);
+        assert!(!out);
     }
 
     #[test]

@@ -154,9 +154,21 @@ impl History {
         }
     }
 
+    /// New limits (`[clipboard]` changed): what is beyond them goes, oldest
+    /// first; the ids that were let go.
+    pub fn set_limits(&mut self, limits: Limits) -> Vec<u64> {
+        self.limits = limits;
+        self.trim()
+    }
+
     #[cfg(test)]
     pub fn entries(&self) -> impl Iterator<Item = &Entry> {
         self.entries.iter()
+    }
+
+    /// The ids of the entries `keep_out` says yes to.
+    pub fn entries_where(&self, keep_out: impl Fn(&Entry) -> bool) -> Vec<u64> {
+        self.entries.iter().filter(|e| keep_out(e)).map(|e| e.id).collect()
     }
 
     pub fn len(&self) -> usize {
@@ -278,6 +290,38 @@ mod tests {
             .collect();
         assert_eq!(order, ["alpha", "beta"]);
         assert_eq!(h.get(a).unwrap().when, 3);
+    }
+
+    #[test]
+    fn new_limits_let_go_of_the_oldest() {
+        let mut h = History::new(Limits::default());
+        let ids: Vec<u64> = ["a", "b", "c", "d"]
+            .iter()
+            .enumerate()
+            .map(|(i, s)| h.add(Kind::Text, "text/plain", t(s), i as u64).unwrap().0)
+            .collect();
+        assert!(
+            h.set_limits(Limits {
+                entries: 10,
+                ..Limits::default()
+            })
+            .is_empty()
+        );
+        let gone = h.set_limits(Limits {
+            entries: 2,
+            ..Limits::default()
+        });
+        assert_eq!(gone, [ids[0], ids[1]]);
+        assert_eq!(h.len(), 2);
+        // By bytes too: the newest is always kept.
+        let gone = h.set_limits(Limits {
+            entries: 50,
+            bytes: 1,
+            clear_on_lock: false,
+        });
+        assert_eq!(gone.len(), 1);
+        assert_eq!(h.len(), 1);
+        assert!(!h.limits.clear_on_lock);
     }
 
     #[test]

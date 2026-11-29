@@ -1,5 +1,6 @@
 //! Screenshots: taken through the compositor (src/wl/capture.rs), picked in
-//! `screenshot/screenshot.scn`, saved to `~/Pictures/Screenshots/`.
+//! `screenshot/screenshot.scn`, saved where `[screenshot]` of shell.toml says
+//! (by default `~/Pictures/Screenshots/`).
 //!
 //! A region or a window is picked over a freeze frame: every output is
 //! captured the moment the order comes, and the scene draws the frame of the
@@ -42,12 +43,23 @@ pub struct Shots {
     seq: AtomicU64,
 }
 
-/// Where screenshots are saved: `$XDG_PICTURES_DIR/Screenshots`, the
-/// pictures folder of `user-dirs.dirs`, else `~/Pictures/Screenshots`.
-pub fn folder() -> PathBuf {
+/// Where screenshots are saved: `[screenshot] folder` (a leading `~` is the
+/// home directory, a relative one lies under it), and when that is empty
+/// `$XDG_PICTURES_DIR/Screenshots`, the pictures folder of `user-dirs.dirs`,
+/// else `~/Pictures/Screenshots`.
+pub fn folder(configured: &str) -> PathBuf {
     let home = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp"));
+    let configured = configured.trim();
+    if !configured.is_empty() {
+        return match configured.strip_prefix("~/") {
+            Some(rest) => home.join(rest),
+            None if configured == "~" => home,
+            None => home.join(configured),
+        };
+    }
     if let Some(p) = std::env::var_os("XDG_PICTURES_DIR").filter(|p| !p.is_empty()) {
         return PathBuf::from(p).join("Screenshots");
     }
@@ -74,23 +86,28 @@ fn pictures_from_user_dirs(text: &str, home: &Path) -> Option<PathBuf> {
     (path.is_absolute() && path != home).then_some(path)
 }
 
-/// `Screenshot_2026-11-29_15-04-05.png`, local time.
-pub fn file_name(t: libc::time_t) -> String {
-    // SAFETY: localtime_r fills the struct we give it.
-    let tm = unsafe {
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&t, &mut tm);
-        tm
+/// The name `[screenshot] file_name` gives (a strftime string, in local
+/// time): `Screenshot_2026-11-29_15-04-05.png` by default. What strftime
+/// writes as a `/` (`%D` does) becomes `-`: it is a name, not a path.
+pub fn file_name(pattern: &str, t: libc::time_t) -> String {
+    const DEFAULT: &str = "Screenshot_%Y-%m-%d_%H-%M-%S.png";
+    let format = |pattern: &str| -> Option<String> {
+        let c = std::ffi::CString::new(pattern).ok()?;
+        // SAFETY: localtime_r fills the struct we give it; strftime writes at
+        // most `buf.len()` bytes and returns how many.
+        let (n, buf) = unsafe {
+            let mut tm: libc::tm = std::mem::zeroed();
+            libc::localtime_r(&t, &mut tm);
+            let mut buf = [0u8; 512];
+            let n = libc::strftime(buf.as_mut_ptr().cast(), buf.len(), c.as_ptr(), &tm);
+            (n, buf)
+        };
+        let name = String::from_utf8_lossy(&buf[..n]).replace('/', "-");
+        (!name.trim().is_empty() && name != "." && name != "..").then_some(name)
     };
-    format!(
-        "Screenshot_{:04}-{:02}-{:02}_{:02}-{:02}-{:02}.png",
-        tm.tm_year + 1900,
-        tm.tm_mon + 1,
-        tm.tm_mday,
-        tm.tm_hour,
-        tm.tm_min,
-        tm.tm_sec
-    )
+    format(pattern)
+        .or_else(|| format(DEFAULT))
+        .unwrap_or_else(|| "Screenshot.png".to_owned())
 }
 
 /// A path in `dir` for `name` that is not taken: `name`, `name-2`, …
@@ -99,9 +116,12 @@ pub fn free_path(dir: &Path, name: &str) -> PathBuf {
     if !p.exists() {
         return p;
     }
-    let stem = name.strip_suffix(".png").unwrap_or(name);
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => name.split_at(i),
+        _ => (name, ""),
+    };
     (2..)
-        .map(|n| dir.join(format!("{stem}-{n}.png")))
+        .map(|n| dir.join(format!("{stem}-{n}{ext}")))
         .find(|p| !p.exists())
         .expect("a free name")
 }
@@ -370,12 +390,47 @@ mod tests {
         );
         // A folder that is the home itself means "not set".
         assert_eq!(pictures_from_user_dirs("XDG_PICTURES_DIR=\"$HOME/\"\n", home), None);
-        let name = file_name(0);
+        let name = file_name("Screenshot_%Y-%m-%d_%H-%M-%S.png", 0);
         assert!(name.starts_with("Screenshot_19") && name.ends_with(".png"), "{name}");
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a.png"), b"x").unwrap();
         assert_eq!(free_path(dir.path(), "a.png"), dir.path().join("a-2.png"));
         assert_eq!(free_path(dir.path(), "b.png"), dir.path().join("b.png"));
+        std::fs::write(dir.path().join("a-2.png"), b"x").unwrap();
+        std::fs::write(dir.path().join("C.PNG"), b"x").unwrap();
+        assert_eq!(free_path(dir.path(), "a.png"), dir.path().join("a-3.png"));
+        assert_eq!(free_path(dir.path(), "C.PNG"), dir.path().join("C-2.PNG"));
+    }
+
+    #[test]
+    fn the_file_name_follows_the_pattern() {
+        // 2001-09-09 01:46:40 UTC; the local time may move the day or the hour.
+        let t = 1_000_000_000;
+        let name = file_name("shot-%Y.png", t);
+        assert_eq!(name, "shot-2001.png");
+        assert_eq!(file_name("100%%.png", t), "100%.png");
+        assert!(
+            file_name("%F_%T.png", t).starts_with("2001-09-"),
+            "{}",
+            file_name("%F_%T.png", t)
+        );
+        // A slash from a conversion is not a directory.
+        assert!(!file_name("%D.png", t).contains('/'));
+        // Nothing usable falls back to the default pattern.
+        assert!(file_name("", t).starts_with("Screenshot_2001-09-"));
+        assert!(file_name("a\0b.png", t).starts_with("Screenshot_2001-09-"));
+    }
+
+    #[test]
+    fn the_configured_folder_is_the_homes_unless_absolute() {
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| "/tmp".into()));
+        assert_eq!(folder("/srv/shots"), PathBuf::from("/srv/shots"));
+        assert_eq!(folder("~/Shots"), home.join("Shots"));
+        assert_eq!(folder("~"), home);
+        assert_eq!(folder("Shots/here"), home.join("Shots/here"));
+        assert_eq!(folder("  /srv/shots "), PathBuf::from("/srv/shots"));
+        // Empty: the pictures folder of the user (not the configured one).
+        assert!(folder("").ends_with("Screenshots"));
     }
 
     #[test]

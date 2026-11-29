@@ -33,6 +33,23 @@ pub const OWN_TYPE: &str = "application/x-victi-shell-clipboard";
 /// The most a selection is read up to, and how long its owner gets.
 const READ_PATIENCE: Duration = Duration::from_secs(3);
 
+/// What of the clipboard the shell keeps, asked for each new selection (so
+/// a change of `[clipboard]` applies at once): nothing of it is read that
+/// is not wanted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Keeps {
+    pub text: bool,
+    pub pictures: bool,
+}
+
+impl Keeps {
+    #[cfg(test)]
+    pub const ALL: Keeps = Keeps {
+        text: true,
+        pictures: true,
+    };
+}
+
 /// What the watch tells the shell.
 pub trait Listener: Send + Sync {
     fn outputs(&self, outputs: Vec<OutputInfo>);
@@ -43,6 +60,8 @@ pub trait Listener: Send + Sync {
     fn skipped(&self, offered: Vec<String>);
     /// The clipboard is empty: emptied, or its owner went away.
     fn emptied(&self);
+    /// What is kept of a new selection.
+    fn keeps(&self) -> Keeps;
 }
 
 /// Something for the clipboard: the same bytes in every type listed.
@@ -85,9 +104,11 @@ fn pipe() -> std::io::Result<(OwnedFd, OwnedFd)> {
     Ok(unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) })
 }
 
-/// Starts the watch on its own thread. `keep_clipboard`: whether to run the
-/// clipboard's device at all. Returns `None` without a display.
-pub fn start(listener: Arc<dyn Listener>, keep_clipboard: bool) -> Option<Watch> {
+/// Starts the watch on its own thread. The clipboard's device is always run
+/// (the screenshot tool puts its pictures on the clipboard through it); what
+/// is read of a selection is up to [`Listener::keeps`]. Returns `None`
+/// without a display.
+pub fn start(listener: Arc<dyn Listener>) -> Option<Watch> {
     let conn = match Connection::connect_to_env() {
         Ok(c) => c,
         Err(e) => {
@@ -100,7 +121,7 @@ pub fn start(listener: Arc<dyn Listener>, keep_clipboard: bool) -> Option<Watch>
     std::thread::Builder::new()
         .name("wayland".into())
         .spawn(move || {
-            if let Err(e) = run(conn, listener, rx, wake_r, keep_clipboard) {
+            if let Err(e) = run(conn, listener, rx, wake_r) {
                 eprintln!("victi-shell: the Wayland connection ended: {e}");
             }
         })
@@ -151,8 +172,8 @@ impl Device {
 }
 
 /// The type a selection is read in: a picture if there is one, else text;
-/// `None` if neither is offered.
-pub fn chosen_type(offered: &[String]) -> Option<String> {
+/// `None` if neither is offered or wanted.
+pub fn chosen_type(offered: &[String], keeps: Keeps) -> Option<String> {
     const PICTURES: [&str; 4] = ["image/png", "image/jpeg", "image/webp", "image/gif"];
     const TEXTS: [&str; 5] = [
         "text/plain;charset=utf-8",
@@ -161,7 +182,17 @@ pub fn chosen_type(offered: &[String]) -> Option<String> {
         "STRING",
         "TEXT",
     ];
-    for want in PICTURES.iter().chain(&TEXTS) {
+    if keeps.pictures {
+        for want in PICTURES {
+            if let Some(t) = offered.iter().find(|t| t.eq_ignore_ascii_case(want)) {
+                return Some(t.clone());
+            }
+        }
+    }
+    if !keeps.text {
+        return None;
+    }
+    for want in TEXTS {
         if let Some(t) = offered.iter().find(|t| t.eq_ignore_ascii_case(want)) {
             return Some(t.clone());
         }
@@ -169,13 +200,7 @@ pub fn chosen_type(offered: &[String]) -> Option<String> {
     offered.iter().find(|t| t.starts_with("text/plain")).cloned()
 }
 
-fn run(
-    conn: Connection,
-    listener: Arc<dyn Listener>,
-    rx: Receiver<Command>,
-    wake: OwnedFd,
-    keep_clipboard: bool,
-) -> Result<(), String> {
+fn run(conn: Connection, listener: Arc<dyn Listener>, rx: Receiver<Command>, wake: OwnedFd) -> Result<(), String> {
     let (globals, mut queue) = registry_queue_init::<Client>(&conn).map_err(|e| e.to_string())?;
     let qh = queue.handle();
     let mut client = Client {
@@ -187,7 +212,7 @@ fn run(
             client.add_output(globals.registry(), g.name, g.version, &qh);
         }
     }
-    let device = if keep_clipboard {
+    let device = {
         let seat: Option<wl_seat::WlSeat> = globals.bind(&qh, 1..=7, ()).ok();
         match seat {
             Some(seat) => {
@@ -208,8 +233,6 @@ fn run(
             }
             None => None,
         }
-    } else {
-        None
     };
 
     let mut last_outputs: Option<Vec<OutputInfo>> = None;
@@ -246,7 +269,7 @@ fn run(
                         current_offer = Some(offer);
                         continue;
                     }
-                    match chosen_type(&offered) {
+                    match chosen_type(&offered, listener.keeps()) {
                         Some(mime) if !crate::clipboard::is_secret(&offered) => {
                             read_offer(&conn, &offer, mime, offered, listener.clone());
                         }
@@ -401,18 +424,37 @@ mod tests {
     #[test]
     fn a_picture_is_read_before_its_text() {
         assert_eq!(
-            chosen_type(&types(&["text/html", "image/png", "text/plain"])).as_deref(),
+            chosen_type(&types(&["text/html", "image/png", "text/plain"]), Keeps::ALL).as_deref(),
             Some("image/png")
         );
         assert_eq!(
-            chosen_type(&types(&["TEXT", "text/plain;charset=utf-8", "UTF8_STRING"])).as_deref(),
+            chosen_type(&types(&["TEXT", "text/plain;charset=utf-8", "UTF8_STRING"]), Keeps::ALL).as_deref(),
             Some("text/plain;charset=utf-8")
         );
         assert_eq!(
-            chosen_type(&types(&["text/plain;charset=iso-8859-1"])).as_deref(),
+            chosen_type(&types(&["text/plain;charset=iso-8859-1"]), Keeps::ALL).as_deref(),
             Some("text/plain;charset=iso-8859-1")
         );
-        assert_eq!(chosen_type(&types(&["application/x-thing", "text/uri-list"])), None);
+        assert_eq!(
+            chosen_type(&types(&["application/x-thing", "text/uri-list"]), Keeps::ALL),
+            None
+        );
+    }
+
+    #[test]
+    fn what_is_not_kept_is_not_chosen() {
+        let both = types(&["image/png", "text/plain"]);
+        let text = Keeps {
+            text: true,
+            pictures: false,
+        };
+        let none = Keeps {
+            text: false,
+            pictures: false,
+        };
+        assert_eq!(chosen_type(&both, text).as_deref(), Some("text/plain"));
+        assert_eq!(chosen_type(&types(&["image/png"]), text), None);
+        assert_eq!(chosen_type(&both, none), None);
     }
 
     #[test]
