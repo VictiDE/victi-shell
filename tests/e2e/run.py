@@ -1647,16 +1647,14 @@ def hosted(s):
     s.until(lambda: s.layer(MENU) is None, "the menu closed")
     check(True, "a host that dies comes back with every scene, told the state again")
 
-    # What limen does with it: a surface made before the bar (the notifications,
-    # here, which have shown a popup already) is no longer put below its strip.
-    # Not this repository's to fix (limen: arrange the exclusive zones of every
-    # layer surface first, as wlroots does, or map a layer surface again at
-    # the end when it is unmapped and remapped); said, not failed.
+    # A surface made before the bar (the notifications, here, which have shown
+    # a popup already) must still be put below the bar's strip: limen arranges
+    # layer surfaces by layer and exclusive zone, not by age. Said, not failed.
     subprocess.run(["notify-send", "-a", "Mail", "-u", "critical", "After the restart", "Where does this popup go?"], env=s.env, timeout=10)
     s.until(lambda: s.layer("victi-notifications") is not None, "a popup after the restart")
     top = s.layer("victi-notifications")["rect"][1]
     if top < 40:
-        print(f"  KNOWN ISSUE: after a bar restart the popups are placed at y={top:.0f}, over the bar (limen arranges layer surfaces in creation order)", flush=True)
+        print(f"  NOTE: after a bar restart the popups are placed at y={top:.0f}, over the bar (limen should arrange layer surfaces by layer and zone, not by age)", flush=True)
     else:
         print(f"  ok  the popups are still placed below the bar after it restarted (y={top:.0f})", flush=True)
 

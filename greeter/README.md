@@ -97,7 +97,7 @@ Arch Linux; other distributions differ in package names and the `greeter` user.
    install -Dm644 -t /usr/share/victi/scenes/greeter victi-shell/greeter/greeter.scn victi-shell/greeter/backdrop.wgsl
    install -Dm644 -t /usr/share/victi/scenes/lib victi-shell/lib/*.scn
    ```
-   (victi-session's `just install /usr` installs limen, the session and the shell's scenes; until it knows the greeter, the lines above are what it lacks: the two binaries and `backdrop.wgsl`, which its scene file list leaves out.)
+   (victi-session's `just install /usr` installs all of this: the two binaries, the sysusers and tmpfiles files, an example greetd configuration in `share/victi/greeter/`, and every file of the greeter's scene directory including `backdrop.wgsl`; the lines above are for a build outside it.)
 4. The greeter's user and its state directory:
    ```
    install -Dm644 victi-shell/greeter/data/victi-greeter.sysusers.conf /usr/lib/sysusers.d/victi-greeter.conf
@@ -138,14 +138,14 @@ VICTI_LIMEN=…/limen/target/release/limen cargo test --test e2e -- --test-threa
 
 ## Not done
 
-- limen has no single-client ("kiosk") mode: the greeter is a client on the overlay layer of a compositor that runs nothing else (below).
+- The greeter does not use limen's kiosk mode (`limen --kiosk -- COMMAND [ARG...]`: runs the one client, its windows full-screen on every output, no window manager, limen exits with the program's status and keeps the last frame on the monitors). The wrapper starts limen on a socket of its own, waits for it, starts the greeter and stops limen itself (below).
 - No AccountsService D-Bus: accounts come from NSS and files the greeter can read. No hidden user list option, no language chooser, no on-screen keyboard, no screen reader (embedded scenes are not bridged to AT-SPI).
 - The layout chosen on the login screen is not handed to the session.
 - More than four monitors get a plain surface.
 
 ## What would make it better
 
-- **limen**: a single-client mode (`--kiosk PROGRAM`: run one client, give it every monitor and the keyboard, exit with it), so the wrapper need not wait for a socket, stop a compositor and order the end itself. A hand-over without a flash: at exit limen removes its framebuffers (`DrmBackend::drop`, `RMFB`), which turns off the planes they are on, so the console shows between the login screen and the session's first modeset; closing them with `DRM_IOCTL_MODE_CLOSEFB` (Linux 6.9) and leaving the CRTCs on would keep the login screen's last frame until the session's limen takes over (today the greeter keeps it only until limen exits). Reading the system's `victi.toml` (`high_contrast`, `reduced_motion`), so its glass and cursor follow the login screen's settings, and `[input.keyboard]` from systemd-localed when there is no `limen.toml` (the wrapper does that by hand now).
+- **limen** has the means for both of these, and the greeter does not use them yet. Kiosk mode (`--kiosk -- victi-greeter ...`) would let the wrapper drop its wait for a socket and its own handling of the end: it would run `limen --backend drm --kiosk -- victi-greeter ARGS` and exit with limen's status (the greeter's layer surfaces are arranged as they ask; limen passes SIGTERM on to the program). The wrapper would still have to pass `--config-dir` and the keyboard file to limen as now, and `started` would have to reach the wrapper some other way than the greeter's pipe, or the wrapper would stop caring (limen exits when the greeter does). A hand-over without a flash: with `--kiosk` limen keeps the last frame on the monitors at exit (`--drm-keep-frame-on-exit`, on by default there; `DRM_IOCTL_MODE_CLOSEFB`, Linux 6.9, docs/drm.md in limen), where the wrapper's limen, started without it, removes its framebuffers and the monitor goes dark until the session's first modeset (`--limen-arg --drm-keep-frame-on-exit` would give the wrapper the same today, untried here). limen now also reads `high_contrast` and `reduced_motion` from a `victi.toml` in its settings directory and takes the keyboard layouts from systemd-localed's files when `limen.toml` has none, so the `limen.toml` the wrapper writes by hand for the layouts (`keyboard.rs`) could go; this was not tried either.
 - **scaena**: an accessibility bridge for embedded scenes (the login screen, like the lock, is not exposed to screen readers); keyboard focus inside the runtime (the greeter builds its own focus ring from facts); a way to tell a zone's hover spring inside a nested group (the menus' rows have no hover).
 - **victi-config**: a `greeter.toml` (or `[greeter]` in `victi.toml`): the X wrapper, a session wrapper, hiding the user list, the default session, instead of command-line options in greetd's configuration.
-- **victi-session**: `just install` should install `victi-greeter`, `victi-greeter-session`, the greeter's sysusers and tmpfiles files, and `*.wgsl` scene files (its `scene_files` leaves `greeter/backdrop.wgsl` out today, without which the scene does not load); `docs/architecture.md` §7 can then say the own greeter exists, and `data/victi.desktop` is what the greeter offers first.
+- **victi-session**: `just install` installs `victi-greeter`, `victi-greeter-session`, the sysusers and tmpfiles files and every scene file, `backdrop.wgsl` included; what is still missing is a run with a real greetd (the checklist above).
