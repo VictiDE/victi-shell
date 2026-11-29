@@ -1108,7 +1108,16 @@ fn the_lock_in_each_scheme() {
             s["lock"]["surfaces"][0]["size"][0] == SIZE.0
         });
         session.quiet();
-        let picture = session.picture(name);
+        // The plain surface victi-lock shows before the scene's first frame
+        // (dark grey, as the dark backdrop is) may still be up when the
+        // screen rests: a scene that takes long to start under load.
+        let deadline = Instant::now() + TIMEOUT;
+        let mut picture = session.picture(name);
+        while name != "dark" && picture.pixel(8, 8) == [0x0b, 0x0d, 0x11] && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(200));
+            session.quiet();
+            picture = session.picture(name);
+        }
         let corner = picture.pixel(8, 8);
         match name {
             "dark" => assert!(corner.iter().all(|c| *c < 40), "the dark backdrop is {corner:?}"),
