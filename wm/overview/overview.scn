@@ -122,31 +122,20 @@ scene Overview {
                 color: on_veil
                 opacity: if(on and hot and not sel, 45%, 0)
             }
-            // The label: the title on a small dark pill under the window.
-            measure label.$i
-            group {
-                show: on
-                box {
-                    at: ov[i].lx + ov[i].lw / 2, ov[i].ly + size_small
-                    size: label[i].width + 2 * space_3, size_small + 2 * space_2
-                    corner: radius_md
-                    color: mix(#0d0f12, glass_solid, high_contrast)
-                    opacity: if(sel, 80%, 55%)
-                }
-                text ov.$i.title {
-                    measure: label.$i
-                    tight: true
-                    at: ov[i].lx + ov[i].lw / 2, ov[i].ly + size_small
-                    anchor: center
-                    width: ov[i].lw - 2 * space_3 - 2 * space_2
-                    lines: 1
-                    align: center
-                    size: size_small
-                    weight: if(sel, weight_strong, weight_medium)
-                    color: #ffffff
-                    shadow: 0, 1, 3, 70%
-                    family: font
-                }
+            // The label under the window: light text with a soft shadow, on
+            // the frosted, darkened desktop.
+            text ov.$i.title {
+                at: ov[i].lx + ov[i].lw / 2, ov[i].ly + size_small
+                anchor: center
+                width: ov[i].lw - 2 * space_2
+                lines: 1
+                align: center
+                size: size_small
+                weight: if(sel, weight_strong, weight_medium)
+                color: on_veil
+                shadow: 0, 1, 3, 70%
+                family: font
+                opacity: if(on, if(sel, 100%, 80%), 0)
             }
             zone box win.$i {
                 from: ov[i].x, ov[i].y
