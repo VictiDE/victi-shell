@@ -17,7 +17,7 @@
 //! | `notifications dnd [on\|off\|toggle]` | do not disturb |
 //! | `notifications centre` | the notification centre, open or closed |
 //! | `notifications clear` | every notification dismissed |
-//! | `wallpaper set PATH [cover\|contain\|center\|tile] [OUTPUT]` | a picture as the wallpaper, of every output or of one |
+//! | `wallpaper set PATH [cover\|contain\|center\|tile] [OUTPUT]` | a picture as the wallpaper, of every output or of one (`background` or `both`, as the wallpaper portal says them, are accepted and mean the same; `lockscreen` is refused) |
 //! | `wallpaper color #RRGGBB [OUTPUT]` · `default [OUTPUT]` · `span on\|off` | a plain colour, the shell's own, one picture across all outputs |
 //! | `osd volume up\|down\|mute` · `osd mic mute` · `osd brightness up\|down` | change it and show it (key bindings) |
 //! | `osd layout NAME` · `osd caps on\|off` · `osd num on\|off` | show a keyboard change |
@@ -181,6 +181,14 @@ pub fn parse(words: &[&str]) -> Result<Order, String> {
         ["wallpaper", "set", path, rest @ ..] if rest.len() <= 2 => {
             let (mut fit, mut output) = (None, None);
             for w in rest {
+                // What the wallpaper portal says the picture is for. The
+                // desktop's wallpaper is the only one there is.
+                if matches!(*w, "background" | "both") {
+                    continue;
+                }
+                if *w == "lockscreen" {
+                    return Err("the lock screen has no wallpaper of its own".to_owned());
+                }
                 if crate::picture::Fit::parse(w).is_some() && fit.is_none() {
                     fit = Some((*w).to_owned());
                 } else if output.is_none() {
@@ -464,6 +472,17 @@ mod tests {
                 output: None
             }))
         );
+        for target in ["background", "both"] {
+            assert_eq!(
+                parse(&["wallpaper", "set", "/p/a.jpg", target]),
+                Ok(Order::Wallpaper(Wallpaper::Picture {
+                    path: "/p/a.jpg".into(),
+                    fit: None,
+                    output: None
+                }))
+            );
+        }
+        assert!(parse(&["wallpaper", "set", "/p/a.jpg", "lockscreen"]).is_err());
         assert!(parse(&["wallpaper", "color", "nope"]).is_err());
         assert_eq!(
             parse(&["wallpaper", "color", "#102030"]),
