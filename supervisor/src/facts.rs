@@ -129,6 +129,7 @@ mod tests {
             modules_left: vec![BarModule::Workspaces, BarModule::Title],
             modules_center: vec![BarModule::Clock],
             modules_right: vec![BarModule::Volume, BarModule::Battery],
+            clock: victi_config::ClockConfig { format: "%H:%M".into(), show_date: false },
             ..BarConfig::default()
         };
         let lines = bar_lines(&bar, 44, true);
