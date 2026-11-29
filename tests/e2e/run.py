@@ -512,7 +512,8 @@ def checks(s):
     os.kill(pid, signal.SIGKILL)
     s.until(lambda: "pid" in s.msg("status") and f"pid {pid}" not in s.msg("status"), "the bar to be started again")
     s.until(lambda: s.zone(BAR, label="Workspace 1") is not None, "the new bar to show the workspaces again")
-    check(True, "a bar that dies is started again and told the state")
+    s.until(lambda: s.zone(BAR, label="Test item") is not None, "the tray item in the new bar")
+    check(True, "a bar that dies is started again, told the state, and its tray filled again")
 
 
 THEMES = [

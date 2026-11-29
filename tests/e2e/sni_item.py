@@ -165,6 +165,14 @@ def main():
             return True  # no watcher yet: try again
 
     GLib.timeout_add(200, register)
+
+    # A new watcher (a bar started again) knows nothing of us: register
+    # again, as real items do.
+    def owner_changed(owner):
+        if owner:
+            GLib.timeout_add(100, register)
+
+    bus.watch_name_owner("org.kde.StatusNotifierWatcher", owner_changed)
     _ = held
     loop.run()
 
