@@ -77,9 +77,13 @@ pub struct Shell {
     relay_values: Mutex<(String, String)>,
     /// For a bar with no window manager to talk about.
     no_wm: Arc<Feed>,
-    /// The output with the focus (`text out.focused`), where the
-    /// notifications and the launcher show themselves.
-    focused_output: Arc<Feed>,
+    /// The primary output (`text out.primary`), where what shows on one
+    /// monitor only goes: the notifications, the launcher, the on-screen
+    /// display, the session menu, the clipboard history.
+    primary_output: Arc<Feed>,
+    /// The keyboard's layout for the bars (`fact kbd.many`, `text kbd.label`,
+    /// `text kbd.name`).
+    keyboard_feed: Arc<Feed>,
     wm: Mutex<Wm>,
     /// The prepared bar scene and the height it was prepared for.
     bar_scene: Mutex<Option<(u32, PathBuf)>>,
@@ -118,6 +122,46 @@ fn user_dir(var: &str, default: &str) -> PathBuf {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(default)))
         .unwrap_or_else(|| std::env::temp_dir().join(default))
+}
+
+/// What the bars are told of the keyboard: whether there is more than one
+/// layout (the module shows only then), the active one's short label and
+/// its name.
+pub fn keyboard_lines(k: Option<&Keyboard>) -> Vec<String> {
+    match k {
+        Some(k) if k.switches() => vec![
+            "fact kbd.many true".to_owned(),
+            format!("text kbd.label {}", say::one_line(&k.label())),
+            format!("text kbd.name {}", say::one_line(&k.name)),
+        ],
+        _ => vec!["fact kbd.many false".to_owned()],
+    }
+}
+
+/// What the on-screen display is told when the keyboard changes: the new
+/// layout's name and `show_layout`, when the active layout is another one
+/// than before. Nothing for metator's first word (not a change), nor when it
+/// stops saying.
+pub fn osd_layout_lines(before: Option<&Keyboard>, now: Option<&Keyboard>) -> Vec<String> {
+    match (before, now) {
+        (Some(b), Some(n)) if !n.name.is_empty() && (b.name != n.name || b.layout != n.layout) => vec![
+            format!("text osd.layout {}", say::one_line(&n.name)),
+            "emit show_layout".to_owned(),
+        ],
+        _ => Vec::new(),
+    }
+}
+
+/// The settings window's program, found on the session's `PATH`.
+const SETTINGS: &str = "victi-settings";
+
+/// How Settings is started: `victi-settings [--page PAGE]`.
+pub fn settings_command(page: Option<&str>) -> Vec<String> {
+    let mut words = vec![SETTINGS.to_owned()];
+    if let Some(p) = page {
+        words.extend(["--page".to_owned(), p.to_owned()]);
+    }
+    words
 }
 
 /// Hears the Wayland watch for the shell.
@@ -184,7 +228,8 @@ impl Shell {
             relay: Arc::new(Feed::default()),
             relay_values: Mutex::new(("0".into(), "false".into())),
             no_wm: Arc::new(Feed::new(vec!["fact wm.present false".into()])),
-            focused_output: Arc::new(Feed::default()),
+            primary_output: Arc::new(Feed::default()),
+            keyboard_feed: Arc::new(Feed::new(keyboard_lines(None))),
             wm: Mutex::new(Wm::default()),
             bar_scene: Mutex::new(None),
             settings: Mutex::new((config, appearance)),
@@ -398,13 +443,9 @@ impl Shell {
                 }
                 wm.state = Some(s.clone());
                 self.keyboard_changed(s.keyboard.as_ref());
-                if let Some(name) = s
-                    .focused_output()
-                    .map(|o| o.name.clone())
-                    .or_else(|| names.first().cloned())
-                {
-                    self.focused_output
-                        .set(vec![format!("text out.focused {}", say::one_line(&name))]);
+                if let Some(o) = s.primary_output() {
+                    self.primary_output
+                        .set(vec![format!("text out.primary {}", say::one_line(&o.name))]);
                 }
             }
             None => {
@@ -412,6 +453,7 @@ impl Shell {
                 for feed in wm.feeds.values() {
                     feed.set(vec!["fact wm.present false".into()]);
                 }
+                self.keyboard_changed(None);
             }
         }
         drop(wm);
@@ -469,11 +511,16 @@ impl Shell {
                     }
                 }
             }
+            // Pressed on one output's bar: the centre and the session menu
+            // open on that output (opened any other way, on the primary one).
             ("notifications", ["centre"]) => {
-                self.deliver(&crate::control::Target::Notifications, &["emit centre_toggle".into()]);
+                self.deliver(
+                    &Target::Notifications,
+                    &crate::control::here_lines(output, "centre_toggle"),
+                );
             }
             ("session", ["menu"]) => {
-                self.deliver(&Target::SessionMenu, &["emit toggle".into()]);
+                self.deliver(&Target::SessionMenu, &crate::control::here_lines(output, "toggle"));
             }
             _ => eprintln!("victi-shell: a bar asked for something unknown: {request}"),
         }
@@ -597,31 +644,77 @@ impl Shell {
                 self.clip_clear();
                 Ok(String::new())
             }
+            crate::control::Order::Settings(page) => self.open_settings(page.as_deref()).map(|()| String::new()),
+        }
+    }
+
+    // ── Settings ────────────────────────────────────────────────
+
+    /// Starts `victi-settings` (on a page), loose from the shell; one that
+    /// is open already shows the page instead (victi-settings hands over
+    /// itself). Missing, or failing as it starts, it is said in the log and
+    /// in a notification; the shell goes on.
+    fn open_settings(&self, page: Option<&str>) -> Result<(), String> {
+        let words = settings_command(page);
+        let me = self.me.clone();
+        let started = exec::spawn_watched(&words, move |status, took| {
+            // Gone at once with an error: it did not open (a page it does
+            // not know, no display, …); its own words are in the log above.
+            if !status.success()
+                && took < Duration::from_secs(5)
+                && let Some(shell) = me.upgrade()
+            {
+                let why = format!("{SETTINGS} stopped at once ({status}); the shell's log says why");
+                eprintln!("victi-shell: {why}");
+                shell.notify_settings(&why);
+            }
+        });
+        match started {
+            Ok(_) => {
+                eprintln!("victi-shell: started {}", words.join(" "));
+                Ok(())
+            }
+            Err(e) => {
+                let why = if e.kind() == std::io::ErrorKind::NotFound {
+                    format!("{SETTINGS} is not installed (not found on PATH)")
+                } else {
+                    format!("cannot start {SETTINGS}: {e}")
+                };
+                eprintln!("victi-shell: {why}");
+                self.notify_settings(&why);
+                Err(why)
+            }
+        }
+    }
+
+    fn notify_settings(&self, why: &str) {
+        if let Some(n) = self.notifier()
+            && let Err(e) = n.send(
+                "Settings",
+                "Settings could not be opened",
+                why,
+                "dialog-error",
+                None,
+                &[],
+                Box::new(|_| {}),
+            )
+        {
+            eprintln!("victi-shell: {e}");
         }
     }
 
     // ── the on-screen display ───────────────────────────────────
 
-    /// What metator says of the keyboard, when it changed since it last said.
+    /// What metator says of the keyboard (`None`: nothing, or metator is not
+    /// there): the bars' layout label, and the on-screen display when the
+    /// active layout changed since it last said.
     fn keyboard_changed(&self, now: Option<&Keyboard>) {
         let mut seen = self.keyboard.lock().unwrap();
-        let (Some(old), Some(new)) = (seen.as_ref(), now) else {
-            *seen = now.cloned();
+        if seen.as_ref() == now {
             return;
-        };
-        let mut lines = Vec::new();
-        if old.layout != new.layout && !new.layout.is_empty() {
-            lines.push(format!("text osd.layout {}", say::one_line(&new.layout)));
-            lines.push("emit show_layout".to_owned());
         }
-        if old.caps_lock != new.caps_lock {
-            lines.push(format!("fact osd.caps {}", new.caps_lock));
-            lines.push("emit show_caps".to_owned());
-        }
-        if old.num_lock != new.num_lock {
-            lines.push(format!("fact osd.num {}", new.num_lock));
-            lines.push("emit show_num".to_owned());
-        }
+        self.keyboard_feed.set(keyboard_lines(now));
+        let lines = osd_layout_lines(seen.as_ref(), now);
         *seen = now.cloned();
         drop(seen);
         if !lines.is_empty() {
@@ -682,6 +775,14 @@ impl Shell {
         };
         match w.as_slice() {
             ["refresh"] => self.refresh_session_info(),
+            // The menu's Settings tile: the menu closes once it started.
+            ["settings"] => match self.open_settings(None) {
+                Ok(()) => tell(vec!["emit done".into()]),
+                Err(e) => tell(vec![
+                    format!("text session.error {}", say::one_line(&e)),
+                    "emit failed".into(),
+                ]),
+            },
             ["check", action] => {
                 let Some(action) = Power::parse(action) else { return };
                 let (_, inhibitors) = power::query();
@@ -840,6 +941,7 @@ impl Shell {
             let p = shown.clone();
             let copied = if config.copy { " · copied to the clipboard" } else { "" };
             let sent = n.send(
+                "Screenshot",
                 "Screenshot saved",
                 &format!("{name} · {} × {}{copied}", img.width, img.height),
                 "applets-screenshooter",
@@ -867,7 +969,15 @@ impl Shell {
 
     fn notify_failure(&self, e: &str) {
         if let Some(n) = self.notifier() {
-            let _ = n.send("Screenshot not taken", e, "dialog-error", None, &[], Box::new(|_| {}));
+            let _ = n.send(
+                "Screenshot",
+                "Screenshot not taken",
+                e,
+                "dialog-error",
+                None,
+                &[],
+                Box::new(|_| {}),
+            );
         }
     }
 
@@ -1002,32 +1112,34 @@ impl Shell {
                 self.bar_settings.clone(),
                 self.relay.clone(),
                 self.wm_feed(output),
+                self.keyboard_feed.clone(),
             ],
             Kind::Bar(None) => vec![
                 self.theme.clone(),
                 self.bar_settings.clone(),
                 self.relay.clone(),
                 self.no_wm.clone(),
+                self.keyboard_feed.clone(),
             ],
             Kind::Notifications => vec![
                 self.theme.clone(),
                 self.notification_settings.clone(),
-                self.focused_output.clone(),
+                self.primary_output.clone(),
             ],
-            Kind::Launcher => vec![self.theme.clone(), self.focused_output.clone()],
+            Kind::Launcher => vec![self.theme.clone(), self.primary_output.clone()],
             Kind::Wallpaper(output) => vec![self.theme.clone(), self.walls.feed(output.as_deref())],
             Kind::Osd => vec![
                 self.theme.clone(),
-                self.focused_output.clone(),
+                self.primary_output.clone(),
                 self.osd_settings.clone(),
             ],
             Kind::SessionMenu => vec![
                 self.theme.clone(),
-                self.focused_output.clone(),
+                self.primary_output.clone(),
                 self.session_info.clone(),
             ],
             Kind::Screenshot => vec![self.theme.clone()],
-            Kind::Clipboard => vec![self.theme.clone(), self.focused_output.clone(), self.clip_feed.clone()],
+            Kind::Clipboard => vec![self.theme.clone(), self.primary_output.clone(), self.clip_feed.clone()],
             Kind::Component(_) => vec![self.theme.clone()],
             Kind::Host(_) => Vec::new(),
         }
@@ -1189,9 +1301,9 @@ impl Shell {
 
     /// Without a window manager nothing names the outputs: the bar, which
     /// the compositor put on one, says which (`screen.name`), and that one
-    /// is where the notifications and the launcher go.
+    /// is where the notifications, the launcher and the other overlays go.
     pub fn learn_output_from_bar(&self) {
-        if self.wm.lock().unwrap().state.is_some() || self.focused_output.snapshot().0 > 0 {
+        if self.wm.lock().unwrap().state.is_some() || self.primary_output.snapshot().0 > 0 {
             return;
         }
         let bar = self
@@ -1206,8 +1318,8 @@ impl Shell {
         {
             let name = name.trim_matches('"').trim();
             if !name.is_empty() && !name.starts_with('?') {
-                self.focused_output
-                    .set(vec![format!("text out.focused {}", say::one_line(name))]);
+                self.primary_output
+                    .set(vec![format!("text out.primary {}", say::one_line(name))]);
             }
         }
     }
@@ -1215,5 +1327,53 @@ impl Shell {
     /// Whether any group is still running or may start again.
     pub fn any_alive(&self) -> bool {
         self.groups.lock().unwrap().values().any(|r| !r.gave_up)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kb(layouts: &[&str], layout: u32) -> Keyboard {
+        Keyboard {
+            layouts: layouts.iter().map(|s| (*s).to_owned()).collect(),
+            layout,
+            name: layouts.get(layout as usize).copied().unwrap_or("").to_owned(),
+        }
+    }
+
+    #[test]
+    fn the_bars_show_the_layout_only_when_there_is_another() {
+        assert_eq!(keyboard_lines(None), ["fact kbd.many false"]);
+        assert_eq!(keyboard_lines(Some(&kb(&["English (US)"], 0))), ["fact kbd.many false"]);
+        assert_eq!(
+            keyboard_lines(Some(&kb(&["English (US)", "Russian"], 1))),
+            ["fact kbd.many true", "text kbd.label RU", "text kbd.name Russian"]
+        );
+    }
+
+    #[test]
+    fn the_display_shows_a_new_layout_and_nothing_else() {
+        let us = kb(&["English (US)", "Russian"], 0);
+        let ru = kb(&["English (US)", "Russian"], 1);
+        assert_eq!(
+            osd_layout_lines(Some(&us), Some(&ru)),
+            ["text osd.layout Russian", "emit show_layout"]
+        );
+        // metator's first word, and the same layout again: no change.
+        assert!(osd_layout_lines(None, Some(&ru)).is_empty());
+        assert!(osd_layout_lines(Some(&ru), Some(&ru)).is_empty());
+        assert!(osd_layout_lines(Some(&ru), None).is_empty());
+        // A second layout added to the keymap, the active one the same: nothing.
+        assert!(osd_layout_lines(Some(&kb(&["English (US)"], 0)), Some(&us)).is_empty());
+    }
+
+    #[test]
+    fn settings_is_started_on_a_page() {
+        assert_eq!(settings_command(None), ["victi-settings"]);
+        assert_eq!(
+            settings_command(Some("keyboard")),
+            ["victi-settings", "--page", "keyboard"]
+        );
     }
 }

@@ -1,6 +1,7 @@
 //! Notifications the supervisor sends itself (a screenshot taken, with
-//! "Open" and "Copy path"), through `org.freedesktop.Notifications` on the
-//! session bus, and the actions people press on them.
+//! "Open" and "Copy path"; Settings that could not be started), through
+//! `org.freedesktop.Notifications` on the session bus, and the actions people
+//! press on them.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -55,10 +56,13 @@ impl Notifier {
         Ok(Notifier { conn, waiting })
     }
 
-    /// Shows a notification. `actions`: (key, label); `image`: a picture's
-    /// path shown with it. `on_action` hears the key of the one pressed.
+    /// Shows a notification from `app` (the name it is shown under).
+    /// `actions`: (key, label); `image`: a picture's path shown with it.
+    /// `on_action` hears the key of the one pressed.
+    #[allow(clippy::too_many_arguments)]
     pub fn send(
         &self,
+        app: &str,
         summary: &str,
         body: &str,
         icon: &str,
@@ -74,7 +78,7 @@ impl Notifier {
         }
         hints.insert("desktop-entry", Value::from("victi-shell"));
         let id: u32 = proxy
-            .call("Notify", &("Screenshot", 0u32, icon, summary, body, flat, hints, -1i32))
+            .call("Notify", &(app, 0u32, icon, summary, body, flat, hints, -1i32))
             .map_err(|e| format!("cannot notify: {e}"))?;
         self.waiting.lock().unwrap().insert(id, on_action);
         Ok(id)

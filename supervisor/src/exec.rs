@@ -1,14 +1,33 @@
 //! Starting programs loose from the shell (a session of its own, no input,
-//! no output): what a screenshot's "Open" runs, and the lock.
+//! no output): what a screenshot's "Open" runs, the lock, Settings.
 //!
 //! The launcher's entries, terminal ones too, are scaena's (`apps.launch`,
 //! with the terminal given as `--terminal`), with an activation token.
 
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
 
 /// Starts a program loose from the shell: in a session of its own, with no
 /// input or output, and reaped on a thread so it leaves no zombie.
 pub fn spawn_detached(words: &[String]) -> std::io::Result<u32> {
+    spawn(words, false, |_, _| {})
+}
+
+/// Starts a program loose from the shell like [`spawn_detached`], but with
+/// its error output in the shell's log, and tells `exited` how it ended and
+/// after how long (on the thread that reaps it).
+pub fn spawn_watched(
+    words: &[String],
+    exited: impl FnOnce(ExitStatus, Duration) + Send + 'static,
+) -> std::io::Result<u32> {
+    spawn(words, true, exited)
+}
+
+fn spawn(
+    words: &[String],
+    log: bool,
+    exited: impl FnOnce(ExitStatus, Duration) + Send + 'static,
+) -> std::io::Result<u32> {
     let (program, args) = words
         .split_first()
         .ok_or_else(|| std::io::Error::other("nothing to run"))?;
@@ -17,7 +36,7 @@ pub fn spawn_detached(words: &[String]) -> std::io::Result<u32> {
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(if log { Stdio::inherit() } else { Stdio::null() });
     // SAFETY: setsid is async-signal-safe and touches nothing of ours.
     unsafe {
         use std::os::unix::process::CommandExt;
@@ -26,10 +45,13 @@ pub fn spawn_detached(words: &[String]) -> std::io::Result<u32> {
             Ok(())
         });
     }
+    let started = Instant::now();
     let mut child = command.spawn()?;
     let pid = child.id();
     std::thread::spawn(move || {
-        let _ = child.wait();
+        if let Ok(status) = child.wait() {
+            exited(status, started.elapsed());
+        }
     });
     Ok(pid)
 }
@@ -51,5 +73,19 @@ mod tests {
         }
         let sid: u32 = std::fs::read_to_string(&out).unwrap().trim().parse().unwrap();
         assert_eq!(sid, pid, "it leads a session of its own");
+    }
+
+    #[test]
+    fn a_watched_program_says_how_it_ended() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        spawn_watched(&["sh".into(), "-c".into(), "exit 3".into()], move |status, took| {
+            let _ = tx.send((status.code(), took));
+        })
+        .unwrap();
+        let (code, took) = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(code, Some(3));
+        assert!(took < Duration::from_secs(5));
+        let missing = spawn_watched(&["victi-no-such-program-here".into()], |_, _| {});
+        assert_eq!(missing.unwrap_err().kind(), std::io::ErrorKind::NotFound);
     }
 }

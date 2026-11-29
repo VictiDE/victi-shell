@@ -10,7 +10,8 @@
 //!
 //! | Order | What it does |
 //! |---|---|
-//! | `launcher toggle` · `open` · `close` | the launcher (bind `toggle` to a key) |
+//! | `launcher toggle` · `open` · `close` | the launcher (bind `toggle` to a key), on the primary output |
+//! | `launcher toggle\|open OUTPUT` | the launcher, on that output |
 //! | `bar focus` | the keyboard to the bar of the focused output |
 //! | `bar capture on` · `off` | the capture indicator |
 //! | `notifications dnd [on\|off\|toggle]` | do not disturb |
@@ -24,6 +25,7 @@
 //! | `session locked` | the screen lock says it locked (the clipboard history is cleared) |
 //! | `screenshot [region\|window\|output]` | a screenshot: pick a region or a window, or the whole output now |
 //! | `clipboard [toggle\|open\|close]` · `clipboard clear` | the clipboard history |
+//! | `settings [PAGE]` | starts `victi-settings` (on that page) |
 //! | `NAME EVENT [NUMBER]` | `emit EVENT [NUMBER]` to that group's scenes (`bar`, `notifications`, `launcher`, a component) |
 //! | `status` | the groups, their pids |
 //!
@@ -138,6 +140,22 @@ pub enum Order {
     /// The lock says the session is locked (`session locked`).
     SessionLocked,
     ClipboardClear,
+    /// `victi-settings`, on a page if one is named.
+    Settings(Option<String>),
+}
+
+/// The lines that open a one-monitor scene on a given output (a bar's press,
+/// `msg launcher open OUTPUT`): `text out.here NAME` and the event's `_here`
+/// form, which the scene opens there instead of on the primary output.
+/// Without an output (a bar with no window manager), the event itself.
+pub fn here_lines(output: Option<&str>, event: &str) -> Vec<String> {
+    match output {
+        Some(o) => vec![
+            format!("text out.here {}", crate::say::one_line(o)),
+            format!("emit {event}_here"),
+        ],
+        None => vec![format!("emit {event}")],
+    }
 }
 
 fn event_name(s: &str) -> bool {
@@ -150,6 +168,7 @@ pub fn parse(words: &[&str]) -> Result<Order, String> {
     match words {
         ["status"] => Ok(Order::Status),
         ["launcher", e @ ("toggle" | "open" | "close")] => say(Target::Launcher, &format!("emit {e}")),
+        ["launcher", e @ ("toggle" | "open"), output] => Ok(Order::Say(Target::Launcher, here_lines(Some(output), e))),
         ["bar", "focus"] => say(Target::FocusedBar, "emit kb_enter"),
         ["bar", "capture", "on"] => say(Target::Bars, "fact capture.active true"),
         ["bar", "capture", "off"] => say(Target::Bars, "fact capture.active false"),
@@ -222,6 +241,8 @@ pub fn parse(words: &[&str]) -> Result<Order, String> {
         ["clipboard", "open"] => say(Target::Clipboard, "emit open"),
         ["clipboard", "close"] => say(Target::Clipboard, "emit close"),
         ["clipboard", "clear"] => Ok(Order::ClipboardClear),
+        ["settings"] => Ok(Order::Settings(None)),
+        ["settings", page] if !page.is_empty() => Ok(Order::Settings(Some((*page).to_owned()))),
         [name, event, rest @ ..] if rest.len() <= 1 => {
             if !event_name(event) {
                 return Err(format!("'{event}' is not an event name"));
@@ -479,6 +500,33 @@ mod tests {
         assert_eq!(parse(&["clipboard"]), say(Target::Clipboard, "emit toggle"));
         assert_eq!(parse(&["clipboard", "clear"]), Ok(Order::ClipboardClear));
         assert_eq!(parse(&["osd", "flash"]), say(Target::Osd, "emit flash"));
+        assert_eq!(parse(&["settings"]), Ok(Order::Settings(None)));
+        assert_eq!(
+            parse(&["settings", "keyboard"]),
+            Ok(Order::Settings(Some("keyboard".into())))
+        );
+        assert!(parse(&["settings", "a", "b"]).is_err());
+        assert_eq!(
+            parse(&["launcher", "open", "HDMI-A-1"]),
+            Ok(Order::Say(
+                Target::Launcher,
+                vec!["text out.here HDMI-A-1".into(), "emit open_here".into()]
+            ))
+        );
+        assert_eq!(
+            parse(&["launcher", "toggle", "DP-1"]),
+            Ok(Order::Say(
+                Target::Launcher,
+                vec!["text out.here DP-1".into(), "emit toggle_here".into()]
+            ))
+        );
+        assert!(parse(&["launcher", "close", "DP-1"]).is_err());
+        // A bar with no window manager to name its output: the plain event.
+        assert_eq!(here_lines(None, "toggle"), ["emit toggle"]);
+        assert_eq!(
+            here_lines(Some("wl output 3"), "centre_toggle"),
+            ["text out.here wl output 3", "emit centre_toggle_here"]
+        );
     }
 
     #[test]

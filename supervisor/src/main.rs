@@ -64,7 +64,8 @@ victi-shell msg COMPONENT EVENT [VALUE]
   Tells the running shell something. For a key binding in metator.toml:
   spawn = [\"victi-shell\", \"msg\", \"launcher\", \"toggle\"].
 
-  launcher toggle|open|close        the launcher
+  launcher toggle|open|close        the launcher, on the primary output
+  launcher toggle|open OUTPUT       the launcher, on that output
   bar focus                         the keyboard to the bar (arrows, Enter, Escape)
   bar capture on|off                the capture indicator
   notifications dnd [on|off|toggle] do not disturb
@@ -89,6 +90,7 @@ victi-shell msg COMPONENT EVENT [VALUE]
                                     saved as [screenshot] of shell.toml says
   clipboard [toggle|open|close]     the clipboard history
   clipboard clear                   forget it
+  settings [PAGE]                   victi-settings, on that page (keyboard, bar, …)
   NAME EVENT [NUMBER]               emit EVENT to that group's scenes
   status                            what runs";
 
