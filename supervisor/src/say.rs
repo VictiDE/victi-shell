@@ -98,7 +98,7 @@ pub fn follow(scene: &str, prefixes: &[String], keep_going: &dyn Fn() -> bool, h
 
 /// The value of a followed text line, `text NAME VALUE`, if it is that name.
 /// Escapes the scene adds (`\n`, `\\`) are undone.
-pub fn text_value<'a>(line: &'a str, name: &str) -> Option<String> {
+pub fn text_value(line: &str, name: &str) -> Option<String> {
     let rest = line.strip_prefix("text ")?.strip_prefix(name)?;
     let value = rest.strip_prefix(' ').or_else(|| rest.is_empty().then_some(""))?;
     let mut out = String::new();

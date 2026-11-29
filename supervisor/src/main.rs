@@ -38,7 +38,10 @@ const HELP: &str = "victi-shell [options]
   launcher and the components of shell.toml, restarted when they exit, kept
   in step with victi.toml and shell.toml, and connected to metator.
 
-  --scenes DIR      where the shell's scenes are (bar/bar.scn, ...). Default: .
+  --scenes DIR      where the shell's scenes are (bar/bar.scn, ...). Default:
+                    $VICTI_SCENES, PREFIX/share/victi/scenes next to this
+                    program (PREFIX/bin/victi-shell), /usr/share/victi/scenes,
+                    or the current directory
   --scaena PATH     the scaena binary. Default: scaena, found on PATH
   --config-dir DIR  where victi.toml and shell.toml are. Default: ~/.config/victi
   -h, --help        this text
@@ -59,7 +62,8 @@ victi-shell msg COMPONENT EVENT [VALUE]
 
 #[derive(Debug, PartialEq, Eq)]
 struct Cli {
-    scenes: PathBuf,
+    /// `None`: found by `default_scenes`.
+    scenes: Option<PathBuf>,
     scaena: OsString,
     config_dir: Option<PathBuf>,
 }
@@ -76,12 +80,12 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
     if args.first().is_some_and(|a| a == "msg") {
         return Ok(Parsed::Msg(args[1..].to_vec()));
     }
-    let mut cli = Cli { scenes: PathBuf::from("."), scaena: OsString::from("scaena"), config_dir: None };
+    let mut cli = Cli { scenes: None, scaena: OsString::from("scaena"), config_dir: None };
     let mut it = args.into_iter();
     while let Some(arg) = it.next() {
         let mut value = |name: &str| it.next().ok_or_else(|| format!("{name} needs a value"));
         match arg.as_str() {
-            "--scenes" => cli.scenes = PathBuf::from(value("--scenes")?),
+            "--scenes" => cli.scenes = Some(PathBuf::from(value("--scenes")?)),
             "--scaena" => cli.scaena = OsString::from(value("--scaena")?),
             "--config-dir" => cli.config_dir = Some(PathBuf::from(value("--config-dir")?)),
             "-h" | "--help" => return Ok(Parsed::Help),
@@ -90,6 +94,28 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
         }
     }
     Ok(Parsed::Run(cli))
+}
+
+/// Where the scenes may be, in order: `$VICTI_SCENES` (as the session
+/// launcher names them), the install layout next to this program
+/// (`PREFIX/bin/victi-shell` → `PREFIX/share/victi/scenes`), the system
+/// one, the current directory (a checkout).
+fn scene_dirs(env: Option<OsString>, exe: Option<PathBuf>) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some(dir) = env.filter(|d| !d.is_empty()) {
+        out.push(PathBuf::from(dir));
+    }
+    if let Some(prefix) = exe.as_deref().and_then(|e| e.parent()).and_then(|bin| bin.parent()) {
+        out.push(prefix.join("share/victi/scenes"));
+    }
+    out.push(PathBuf::from("/usr/share/victi/scenes"));
+    out.push(PathBuf::from("."));
+    out
+}
+
+fn default_scenes() -> PathBuf {
+    let exe = std::env::current_exe().ok().map(|e| std::fs::canonicalize(&e).unwrap_or(e));
+    scene_dirs(std::env::var_os("VICTI_SCENES"), exe).into_iter().find(|d| d.join("bar/bar.scn").is_file()).unwrap_or_else(|| PathBuf::from("."))
 }
 
 /// Watches one settings file and hands each good value to `apply`.
@@ -124,11 +150,12 @@ fn watch_settings<T: victi_config::ConfigFile>(dir: Option<&std::path::Path>, ap
 }
 
 fn run(cli: Cli) -> ExitCode {
-    if !cli.scenes.join("bar/bar.scn").is_file() {
-        eprintln!("victi-shell: no scenes at {} (see --scenes)", cli.scenes.display());
+    let scenes = cli.scenes.clone().unwrap_or_else(default_scenes);
+    if !scenes.join("bar/bar.scn").is_file() {
+        eprintln!("victi-shell: no scenes at {} (see --scenes)", scenes.display());
         return ExitCode::from(2);
     }
-    let scenes = std::fs::canonicalize(&cli.scenes).unwrap_or(cli.scenes.clone());
+    let scenes = std::fs::canonicalize(&scenes).unwrap_or(scenes);
     let own = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_else(|| std::env::temp_dir().into_os_string())).join(format!("victi-shell-{}", std::process::id()));
     if let Err(e) = std::fs::create_dir_all(&own) {
         eprintln!("victi-shell: cannot make {}: {e}", own.display());
@@ -270,13 +297,20 @@ mod tests {
         let Ok(Parsed::Run(cli)) = parse_args(args(&["--scenes", "/s", "--scaena", "/bin/sc", "--config-dir", "/c"])) else {
             panic!("did not parse");
         };
-        assert_eq!(cli, Cli { scenes: "/s".into(), scaena: "/bin/sc".into(), config_dir: Some("/c".into()) });
+        assert_eq!(cli, Cli { scenes: Some("/s".into()), scaena: "/bin/sc".into(), config_dir: Some("/c".into()) });
     }
 
     #[test]
     fn defaults_apply() {
         let Ok(Parsed::Run(cli)) = parse_args(args(&[])) else { panic!("did not parse") };
-        assert_eq!(cli, Cli { scenes: ".".into(), scaena: "scaena".into(), config_dir: None });
+        assert_eq!(cli, Cli { scenes: None, scaena: "scaena".into(), config_dir: None });
+    }
+
+    #[test]
+    fn scenes_are_looked_for_where_the_session_installs_them() {
+        let d = scene_dirs(Some("/s".into()), Some(PathBuf::from("/opt/victi/bin/victi-shell")));
+        assert_eq!(d, [PathBuf::from("/s"), "/opt/victi/share/victi/scenes".into(), "/usr/share/victi/scenes".into(), ".".into()]);
+        assert_eq!(scene_dirs(None, None)[0], PathBuf::from("/usr/share/victi/scenes"));
     }
 
     #[test]
