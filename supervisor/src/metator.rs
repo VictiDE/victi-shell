@@ -49,6 +49,10 @@ pub struct Workspace {
 pub struct Output {
     pub name: String,
     pub focused: bool,
+    /// The compositor's primary output (limen.toml `[[output]] primary`, else
+    /// the one at the layout's origin). A metator from before it was said
+    /// leaves it out: false everywhere.
+    pub primary: bool,
     pub rect: [f64; 4],
     pub workspaces: Vec<Workspace>,
 }
@@ -113,15 +117,128 @@ fn stack(windows: &mut [WindowGeom]) {
     }
 }
 
-/// The keyboard's layout and locks (`keyboard`, which metator's IPC does
-/// not have yet: what the on-screen display reads once it does).
+/// The keyboard's layouts (`keyboard` in metator's state and its event):
+/// their names as xkb says them, the active one's index from 0 and its name.
+/// Caps Lock and Num Lock are not in metator's protocol.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct Keyboard {
-    /// The active layout's name, as xkb says it (`English (US)`).
-    pub layout: String,
-    pub caps_lock: bool,
-    pub num_lock: bool,
+    pub layouts: Vec<String>,
+    /// The active layout's index in `layouts`.
+    pub layout: u32,
+    /// The active layout's name (`English (US)`).
+    pub name: String,
+}
+
+impl Keyboard {
+    /// The active layout's short label (`EN`), told apart from another
+    /// layout of the same language by its number (`EN2`).
+    pub fn label(&self) -> String {
+        let labels = short_labels(&self.layouts);
+        labels
+            .get(self.layout as usize)
+            .cloned()
+            .unwrap_or_else(|| short_label(&self.name))
+    }
+
+    /// Whether there is a layout to switch to.
+    pub fn switches(&self) -> bool {
+        self.layouts.len() > 1
+    }
+}
+
+/// Languages as xkb names its layouts (the words before any bracket), and
+/// the two letters people know them by (ISO 639-1, as xkeyboard-config's own
+/// short descriptions mostly are).
+const LANGUAGES: &[(&str, &str)] = &[
+    ("Albanian", "SQ"),
+    ("Arabic", "AR"),
+    ("Armenian", "HY"),
+    ("Azerbaijani", "AZ"),
+    ("Belarusian", "BE"),
+    ("Bengali", "BN"),
+    ("Bosnian", "BS"),
+    ("Bulgarian", "BG"),
+    ("Catalan", "CA"),
+    ("Chinese", "ZH"),
+    ("Croatian", "HR"),
+    ("Czech", "CS"),
+    ("Danish", "DA"),
+    ("Dutch", "NL"),
+    ("English", "EN"),
+    ("Esperanto", "EO"),
+    ("Estonian", "ET"),
+    ("Finnish", "FI"),
+    ("French", "FR"),
+    ("Georgian", "KA"),
+    ("German", "DE"),
+    ("Greek", "EL"),
+    ("Hebrew", "HE"),
+    ("Hindi", "HI"),
+    ("Hungarian", "HU"),
+    ("Icelandic", "IS"),
+    ("Indonesian", "ID"),
+    ("Irish", "GA"),
+    ("Italian", "IT"),
+    ("Japanese", "JA"),
+    ("Kazakh", "KK"),
+    ("Korean", "KO"),
+    ("Kyrgyz", "KY"),
+    ("Latvian", "LV"),
+    ("Lithuanian", "LT"),
+    ("Macedonian", "MK"),
+    ("Mongolian", "MN"),
+    ("Norwegian", "NO"),
+    ("Persian", "FA"),
+    ("Polish", "PL"),
+    ("Portuguese", "PT"),
+    ("Romanian", "RO"),
+    ("Russian", "RU"),
+    ("Serbian", "SR"),
+    ("Slovak", "SK"),
+    ("Slovenian", "SL"),
+    ("Spanish", "ES"),
+    ("Swedish", "SV"),
+    ("Tajik", "TG"),
+    ("Thai", "TH"),
+    ("Turkish", "TR"),
+    ("Ukrainian", "UK"),
+    ("Uzbek", "UZ"),
+    ("Vietnamese", "VI"),
+];
+
+/// A layout's short label from its xkb name: `English (US)` → `EN`,
+/// `Russian` → `RU`; a language not in the table, its first two letters.
+pub fn short_label(name: &str) -> String {
+    let language = name.split(['(', ',']).next().unwrap_or("").trim();
+    if let Some((_, code)) = LANGUAGES.iter().find(|(l, _)| l.eq_ignore_ascii_case(language)) {
+        return (*code).to_owned();
+    }
+    let letters: String = language.chars().filter(|c| c.is_alphanumeric()).take(2).collect();
+    if letters.is_empty() {
+        "?".to_owned()
+    } else {
+        letters.to_uppercase()
+    }
+}
+
+/// Every layout's label, a second (third…) one of the same language numbered
+/// (`English (US)`, `English (Dvorak)` → `EN`, `EN2`).
+pub fn short_labels(names: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(names.len());
+    for name in names {
+        let base = short_label(name);
+        let before = out
+            .iter()
+            .filter(|l| **l == base || l.strip_prefix(base.as_str()).is_some_and(|n| n.parse::<u32>().is_ok()))
+            .count();
+        out.push(if before == 0 {
+            base
+        } else {
+            format!("{base}{}", before + 1)
+        });
+    }
+    out
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -161,8 +278,8 @@ impl State {
                 }
                 Err(_) => return false,
             },
-            Some("keyboard") => match serde_json::from_value::<Keyboard>(v["keyboard"].clone()) {
-                Ok(k) => self.keyboard = Some(k),
+            Some("keyboard") => match serde_json::from_value::<Option<Keyboard>>(v["keyboard"].clone()) {
+                Ok(k) => self.keyboard = k,
                 Err(_) => return false,
             },
             Some("mode") => {
@@ -186,6 +303,18 @@ impl State {
     /// The output with the focus, if one says so.
     pub fn focused_output(&self) -> Option<&Output> {
         self.outputs.iter().find(|o| o.focused)
+    }
+
+    /// Where what is shown on one monitor only goes (the notifications, the
+    /// on-screen display, the launcher, the session menu): the primary
+    /// output; from a metator that does not say which, the focused one; else
+    /// the first.
+    pub fn primary_output(&self) -> Option<&Output> {
+        self.outputs
+            .iter()
+            .find(|o| o.primary)
+            .or_else(|| self.focused_output())
+            .or_else(|| self.outputs.first())
     }
 
     /// What one output's bar is told: its workspaces, the focused window if
@@ -241,11 +370,12 @@ impl State {
 
 /// The actions a bar may ask for. Anything else from a scene is refused: a
 /// bar has no business spawning programs or closing windows.
-pub const BAR_ACTIONS: [&str; 4] = [
+pub const BAR_ACTIONS: [&str; 5] = [
     "focus-workspace",
     "switch-workspace-up",
     "switch-workspace-down",
     "toggle-mode",
+    "switch-layout",
 ];
 
 /// Whether an action is about the focused output's workspaces (and so needs
@@ -389,15 +519,78 @@ mod tests {
             s.windows[0].stack > s.windows[1].stack,
             "a free window is above a tiled one"
         );
-        assert!(s.apply(r#"{"event":"keyboard","keyboard":{"layout":"German","caps_lock":true}}"#));
+        assert!(s.apply(
+            r#"{"event":"keyboard","keyboard":{"layouts":["English (US)","Russian"],"layout":1,"name":"Russian"}}"#
+        ));
         assert_eq!(
             s.keyboard,
             Some(Keyboard {
-                layout: "German".into(),
-                caps_lock: true,
-                num_lock: false
+                layouts: vec!["English (US)".into(), "Russian".into()],
+                layout: 1,
+                name: "Russian".into(),
             })
         );
+        let k = s.keyboard.clone().unwrap();
+        assert_eq!(k.label(), "RU");
+        assert!(k.switches());
+        // Until limen has said the layouts, metator says null.
+        assert!(s.apply(r#"{"event":"keyboard","keyboard":null}"#));
+        assert!(s.keyboard.is_none());
+    }
+
+    #[test]
+    fn layouts_get_short_labels() {
+        assert_eq!(short_label("English (US)"), "EN");
+        assert_eq!(short_label("English (US, intl., with dead keys)"), "EN");
+        assert_eq!(short_label("Russian"), "RU");
+        assert_eq!(short_label("Russian (phonetic)"), "RU");
+        assert_eq!(short_label("German"), "DE");
+        assert_eq!(short_label("Ukrainian"), "UK");
+        assert_eq!(short_label("Portuguese (Brazil)"), "PT");
+        // Not in the table: its first two letters.
+        assert_eq!(short_label("Klingon"), "KL");
+        assert_eq!(short_label(""), "?");
+        let names: Vec<String> = ["English (US)", "Russian", "English (Dvorak)", "English (UK)"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(short_labels(&names), ["EN", "RU", "EN2", "EN3"]);
+        let k = Keyboard {
+            layouts: names,
+            layout: 2,
+            name: "English (Dvorak)".into(),
+        };
+        assert_eq!(k.label(), "EN2");
+        // An index past the list: the name's own label.
+        let k = Keyboard {
+            layouts: vec!["English (US)".into()],
+            layout: 5,
+            name: "German".into(),
+        };
+        assert_eq!(k.label(), "DE");
+        assert!(!k.switches(), "one layout: nothing to switch to");
+    }
+
+    #[test]
+    fn the_primary_output_is_where_one_monitor_things_go() {
+        let mut s = state();
+        // A metator that does not say which is primary: the focused one.
+        assert_eq!(s.primary_output().unwrap().name, "DP-1");
+        s.outputs[1].primary = true;
+        assert_eq!(s.primary_output().unwrap().name, "HDMI-A-1");
+        assert!(s.apply(
+            r#"{"event":"workspaces","outputs":[{"name":"DP-1","focused":false,"primary":false,"rect":[0,0,1920,1080],"workspaces":[]},
+                {"name":"HDMI-A-1","focused":true,"primary":true,"rect":[1920,0,1280,1024],"workspaces":[]}]}"#
+                .replace('\n', "")
+                .as_str()
+        ));
+        assert_eq!(s.primary_output().unwrap().name, "HDMI-A-1");
+        s.outputs.iter_mut().for_each(|o| {
+            o.primary = false;
+            o.focused = false;
+        });
+        assert_eq!(s.primary_output().unwrap().name, "DP-1", "nobody says: the first");
+        s.outputs.clear();
+        assert!(s.primary_output().is_none());
     }
 
     #[test]
