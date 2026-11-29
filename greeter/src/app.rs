@@ -824,9 +824,19 @@ impl Screen {
         let Some(scene) = &self.scene else {
             return;
         };
-        for s in &self.surfaces {
-            if let Some(sheets) = &s.sheets {
-                scene.keyboard_focus(&sheets.backdrop, on == Some(&s.surface));
+        // The scene's keyboard focus is one for all its sheets: told once,
+        // on the sheet that has it, or that none has.
+        let backdrops = || {
+            self.surfaces
+                .iter()
+                .filter_map(|s| Some((&s.surface, &s.sheets.as_ref()?.backdrop)))
+        };
+        match backdrops().find(|(surface, _)| on == Some(*surface)) {
+            Some((_, backdrop)) => scene.keyboard_focus(backdrop, true),
+            None => {
+                if let Some((_, backdrop)) = backdrops().next() {
+                    scene.keyboard_focus(backdrop, false);
+                }
             }
         }
     }
