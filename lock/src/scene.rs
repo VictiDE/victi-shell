@@ -5,12 +5,16 @@
 //! (k · [`STRIDE`], 0) on its lock surface (the backdrop) and at
 //! (k · [`STRIDE`] + [`CARD`], 0) on the card's subsurface. Facts and texts
 //! are sent only when they change.
+//!
+//! The scene is told to assistive technologies (AT-SPI) as the dialog "Lock
+//! screen", with `dots` kept secret ([`ACCESSIBLE_SECRETS`]; lock/README.md,
+//! "Accessibility").
 
-use std::collections::HashMap;
+use std::{collections::HashMap, rc::Rc};
 
-use pleamar::embed::{Commit, Events, Host, Instance, Options, Scene, Sheet, View};
+use pleamar::embed::{Accessible, AccessibleRole, Commit, Events, Host, Instance, Options, Scene, Sheet, View};
 use victi_config::Appearance;
-use wayland_client::{Connection, protocol::wl_surface::WlSurface};
+use wayland_client::protocol::wl_surface::WlSurface;
 
 use crate::theme::{self, Line};
 
@@ -26,20 +30,27 @@ pub const SLOTS: usize = 4;
 /// own, and for the plain surfaces drawn when no scene opens.
 pub const FALLBACK_CARD: (f32, f32) = (360.0, 232.0);
 
+/// The lock's window for assistive technologies.
+pub const ACCESSIBLE_NAME: &str = "Lock screen";
+
+/// What the scene is told that assistive technologies must never hear, nor
+/// anything drawn or worked out from it: how many characters are typed.
+pub const ACCESSIBLE_SECRETS: [&str; 1] = ["dots"];
+
 pub struct LockScene {
     // The instance goes before the host: its render lets go of the surfaces
     // first.
     instance: Instance,
     events: Events,
-    host: Host,
+    host: Rc<Host>,
     sent: HashMap<String, String>,
     /// The card's size at the default font size, as the scene says.
     card: (f32, f32),
 }
 
 impl LockScene {
-    pub fn open(connection: &Connection, path: &std::path::Path, appearance: &Appearance) -> Result<Self, String> {
-        let host = Host::new(connection).map_err(|e| e.to_string())?;
+    pub fn open(host: &Rc<Host>, path: &std::path::Path, appearance: &Appearance) -> Result<Self, String> {
+        let host = host.clone();
         let events = Events::new().map_err(|e| e.to_string())?;
         let scene = Scene::load(
             path,
@@ -56,6 +67,13 @@ impl LockScene {
             scene.let_value("card_h").unwrap_or(FALLBACK_CARD.1),
         );
         let instance = scene.start(&events).map_err(|e| e.to_string())?;
+        // Before anything is drawn: `dots` is never told, from the first frame.
+        instance.expose(Accessible {
+            name: ACCESSIBLE_NAME.into(),
+            role: AccessibleRole::Dialog,
+            lazy: false,
+            secret: ACCESSIBLE_SECRETS.iter().map(|s| (*s).to_owned()).collect(),
+        });
         let mut this = Self {
             instance,
             events,
@@ -171,6 +189,13 @@ impl LockScene {
             .send()
     }
 
+    /// Whether that sheet (a lock surface's backdrop) has the keyboard: for
+    /// assistive technologies the lock's window is then the active one. It
+    /// gives the scene no key.
+    pub fn keyboard_focus(&self, sheet: &Sheet, has: bool) {
+        self.instance.keyboard_focus(sheet, has);
+    }
+
     /// Returns once the render has let go of the surface.
     pub fn detach(&self, sheet: Sheet) {
         self.instance.detach(sheet);
@@ -201,6 +226,25 @@ mod tests {
         assert_eq!(scene.let_value("no_such_let"), None);
     }
 
+    /// What is kept from assistive technologies is the scene's (a name it
+    /// does not have would keep nothing), and it is the count of what is typed.
+    #[test]
+    fn the_count_of_what_is_typed_is_kept_from_assistive_technologies() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("lock.scn");
+        let scene = Scene::load(
+            &path,
+            Options {
+                reduced_motion: false,
+                hot_reload: false,
+            },
+        )
+        .expect("lock.scn loads");
+        assert!(ACCESSIBLE_SECRETS.contains(&"dots"));
+        for name in ACCESSIBLE_SECRETS {
+            assert!(scene.declares(name), "lock.scn has no {name}");
+        }
+    }
+
     /// The password is not in the scene, and the scene says nothing of it to
     /// assistive technology or an agent but the field's name.
     #[test]
@@ -215,7 +259,7 @@ mod tests {
         let zones: Vec<&&str> = code.iter().filter(|l| l.trim_start().starts_with("zone ")).collect();
         assert_eq!(zones.len(), 1, "{zones:?}");
         assert!(
-            zones[0].contains("label: \"Password\"") && zones[0].contains("agent: no"),
+            zones[0].contains("label: \"Password{layout_said}\"") && zones[0].contains("agent: no"),
             "{zones:?}"
         );
     }

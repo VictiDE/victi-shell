@@ -24,7 +24,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use fake_greetd::{CODE, FakeGreetd, PASSWORD};
+use fake_greetd::{CODE, COMPOSED, FakeGreetd, PASSWORD};
+
+#[path = "../../lock/tests/a11y/mod.rs"]
+mod a11y;
 
 const TIMEOUT: Duration = Duration::from_secs(90);
 
@@ -319,6 +322,12 @@ struct Limen {
 
 impl Limen {
     fn start(world: &World, name: &str, outputs: &str) -> Option<Self> {
+        Self::start_with_keyboard(world, name, outputs, None)
+    }
+
+    /// With this keyboard (`[input.keyboard]` of a `limen.toml` of the
+    /// world's); without, no configuration at all.
+    fn start_with_keyboard(world: &World, name: &str, outputs: &str, keyboard: Option<&str>) -> Option<Self> {
         let Some(bin) = limen_bin() else {
             eprintln!("skipped: set VICTI_LIMEN to limen's binary");
             return None;
@@ -326,8 +335,24 @@ impl Limen {
         let socket = world.dir.join("wayland");
         let debug = world.dir.join("debug");
         let mut limen = Command::new(bin);
+        limen.args(["--backend", "headless"]);
+        match keyboard {
+            Some(keyboard) => {
+                let config = world.dir.join("limen-config");
+                std::fs::create_dir_all(&config).unwrap();
+                std::fs::write(
+                    config.join("limen.toml"),
+                    format!("version = 1\n\n[input.keyboard]\n{keyboard}\n"),
+                )
+                .unwrap();
+                limen.arg("--config-dir").arg(&config);
+            }
+            None => {
+                limen.arg("--no-config");
+            }
+        }
         limen
-            .args(["--backend", "headless", "--no-config", "--outputs", outputs, "--socket"])
+            .args(["--outputs", outputs, "--socket"])
             .arg(&socket)
             .arg("--debug-socket")
             .arg(&debug)
@@ -349,10 +374,17 @@ impl Limen {
     }
 
     fn greeter(&self, world: &World, extra: &[&str]) -> Proc {
+        self.greeter_env(world, extra, &[])
+    }
+
+    fn greeter_env(&self, world: &World, extra: &[&str], env: &[(&str, &str)]) -> Proc {
         let mut command = Command::new(env!("CARGO_BIN_EXE_victi-greeter"));
         command.args(world.greeter_args()).args(extra);
         world.env(&mut command);
         command.env("WAYLAND_DISPLAY", &self.socket);
+        for (k, v) in env {
+            command.env(k, v);
+        }
         Proc::spawn(command)
     }
 }
@@ -550,6 +582,22 @@ const KEY_LEFT: u32 = 105;
 const KEY_END: u32 = 107;
 const KEY_LEFTSHIFT: u32 = 42;
 const KEY_CAPSLOCK: u32 = 58;
+/// The key right of L on a US keyboard: `'`, a dead acute in US international.
+const KEY_APOSTROPHE: u32 = 40;
+
+/// limen's keyboard for the composed-text tests: US international (dead
+/// keys), then Russian, Caps Lock going from one to the other.
+const US_INTL_AND_RU: &str = "layout = \"us,ru\"\nvariant = \"intl,\"\noptions = \"grp:caps_toggle\"";
+
+/// Types [`COMPOSED`] on [`US_INTL_AND_RU`] (from the US layout, ending on
+/// the Russian one): c a f, a dead acute and e, space, Caps Lock, q w.
+fn type_composed(d: &Debug) {
+    d.type_text("caf");
+    d.key(KEY_APOSTROPHE);
+    d.type_text("e ");
+    d.key(KEY_CAPSLOCK);
+    d.type_text("qw");
+}
 
 fn wait_line(p: &Proc, line: &str) {
     let deadline = Instant::now() + TIMEOUT;
@@ -1168,4 +1216,144 @@ fn the_screen_in_each_scheme() {
             s["layers"].as_array().is_some_and(|l| l.is_empty())
         });
     }
+}
+
+/// Composed text reaches a password: "Other user" dora, whose password
+/// (`COMPOSED`) is typed on limen's US international layout with a dead
+/// acute and an e, then, after Caps Lock (the layout switch), the Russian
+/// layout's letters. The same keys without composing would be wrong.
+#[test]
+fn a_dead_key_and_a_non_latin_layout_type_into_the_password() {
+    let world = World::new("composed");
+    let Some(limen) = Limen::start_with_keyboard(&world, "composed", "1280x720", Some(US_INTL_AND_RU)) else {
+        return;
+    };
+    let d = Debug::of(&limen);
+    let mut greeter = limen.greeter(&world, &[]);
+    wait_line(&greeter, "shown");
+    d.up();
+    d.key(KEY_END);
+    d.key(KEY_ENTER);
+    d.type_text("dora");
+    d.key(KEY_ENTER);
+    world.wait_greetd("create dora");
+    wait_line(&greeter, "phase prompt");
+    // The letters without the dead key: wrong.
+    d.type_text("cafe ");
+    d.key(KEY_CAPSLOCK);
+    d.type_text("qw");
+    d.key(KEY_CAPSLOCK);
+    d.key(KEY_ENTER);
+    world.wait_greetd("auth_error");
+    world.wait_greetd_count("create dora", 2);
+    wait_line(&greeter, "phase failed");
+    // Composed: right.
+    type_composed(&d);
+    d.picture("1-composed");
+    d.key(KEY_ENTER);
+    let start = world.start_line();
+    assert!(start.starts_with("start victi-session |"), "{start}");
+    wait_line(&greeter, "started");
+    assert!(greeter.wait_exit().success());
+    assert!(
+        greeter
+            .lines()
+            .iter()
+            .chain(greeter.errors().iter())
+            .all(|l| !l.contains(COMPOSED) && !l.contains("caf") && !l.contains('й'))
+    );
+}
+
+/// The login screen is read by a screen reader: one window of the
+/// greeter's, "Login", with the people to pick, the bar's buttons named, the
+/// prompt naming the password field, the layout in use and what went wrong;
+/// never a hidden answer, not even how much is typed (the tree is the same
+/// before and after typing). Skipped without AT-SPI's tools.
+#[test]
+fn the_login_screen_is_read_over_at_spi_and_tells_no_password() {
+    let dir = a11y::bus_dir("greeter");
+    let Some(buses) = a11y::Buses::start(&dir) else {
+        a11y::remove_bus_dir(&dir);
+        eprintln!("{}", a11y::SKIPPED);
+        return;
+    };
+    let world = World::new("atspi");
+    let Some(limen) = Limen::start_with_keyboard(&world, "atspi", "1280x720", Some(US_INTL_AND_RU)) else {
+        drop(buses);
+        a11y::remove_bus_dir(&dir);
+        return;
+    };
+    let d = Debug::of(&limen);
+    let address = buses.address.clone();
+    let mut greeter = limen.greeter_env(&world, &[], &[("DBUS_SESSION_BUS_ADDRESS", &address)]);
+    wait_line(&greeter, "shown");
+    d.up();
+
+    let deadline = Instant::now() + TIMEOUT;
+    let mut windows = buses.windows(&dir, "victi-greeter");
+    while windows.is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "the greeter is not on the bus: {:?}",
+            greeter.errors()
+        );
+        std::thread::sleep(Duration::from_millis(200));
+        windows = buses.windows(&dir, "victi-greeter");
+    }
+    assert_eq!(windows, ["Login"], "the greeter's windows on the bus");
+    let has = |nodes: &[serde_json::Value], what: &str| serde_json::to_string(nodes).unwrap().contains(what);
+    let list = buses.tree_until(&dir, "Login", |n| has(n, "Alice Liddell") && has(n, "Accessibility"));
+    for n in &list {
+        println!(
+            "{}{} «{}» {}",
+            "  ".repeat(n["depth"].as_u64().unwrap_or(0) as usize),
+            n["role"].as_str().unwrap_or(""),
+            n["name"].as_str().unwrap_or(""),
+            n
+        );
+    }
+    assert_eq!(list[0]["role"], "frame", "{list:?}");
+    for what in [
+        "Alice Liddell",
+        "Bob Builder",
+        "Accessibility",
+        "Session: VictiDE",
+        "Keyboard layout: English (US",
+    ] {
+        assert!(has(&list, what), "{what:?} is not told: {list:?}");
+    }
+
+    // Alice, her password field named by PAM's prompt.
+    d.key(KEY_ENTER);
+    world.wait_greetd("create alice");
+    wait_line(&greeter, "phase prompt");
+    d.quiet();
+    let before = buses.tree_until(&dir, "Login", |n| n.iter().any(|n| n["name"] == "Password"));
+    assert!(
+        before.iter().any(|n| n["name"] == "Password"),
+        "the field is not named: {before:?}"
+    );
+    // Typed: nothing of it is told, not even that something is.
+    d.type_text("hunter");
+    d.quiet();
+    std::thread::sleep(Duration::from_millis(1500));
+    let after = buses.tree_until(&dir, "Login", |n| n.iter().any(|n| n["name"] == "Password"));
+    assert!(!has(&after, "hunter"), "what was typed is told: {after:?}");
+    assert_eq!(a11y::told(&before), a11y::told(&after), "typing changed what is told");
+    d.key(KEY_ENTER);
+    world.wait_greetd("auth_error");
+    wait_line(&greeter, "phase failed");
+    let wrong = buses.tree_until(&dir, "Login", |n| has(n, "Wrong password"));
+    assert!(has(&wrong, "Wrong password"), "the failure is not told: {wrong:?}");
+    assert!(!has(&wrong, "hunter"), "{wrong:?}");
+    assert_eq!(buses.windows(&dir, "victi-greeter"), ["Login"]);
+
+    d.type_text(PASSWORD);
+    d.key(KEY_ENTER);
+    world.start_line();
+    wait_line(&greeter, "started");
+    assert!(greeter.wait_exit().success());
+    drop(limen);
+    drop(buses);
+    a11y::remove_bus_dir(&dir);
 }

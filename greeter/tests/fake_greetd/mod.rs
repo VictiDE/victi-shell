@@ -10,6 +10,8 @@
 //! - `bob`: an info message, an error message, a secret "Password: ", then
 //!   a visible "Verification code: ", right if they are [`PASSWORD`] and
 //!   [`CODE`];
+//! - `dora` (no account: typed in as "Other user"): a secret "Password: ",
+//!   right if it is [`COMPOSED`];
 //! - anyone else: "Password: ", always wrong.
 //!
 //! What happened is kept as lines (`create alice`, `secret`, `visible 424242`,
@@ -29,6 +31,8 @@ use greetd_ipc::{AuthMessageType as T, ErrorType, Request, Response, codec::Sync
 /// Test data, nobody's password.
 pub const PASSWORD: &str = "correct horse";
 pub const CODE: &str = "424242";
+/// Typed with a dead key and a second layout (`e2e.rs`, `type_composed`).
+pub const COMPOSED: &str = "café йц";
 
 enum Step {
     Ask(T, &'static str),
@@ -59,6 +63,7 @@ fn right(user: &str, answers: &[Option<String>]) -> bool {
     match user {
         "alice" | "carol" => a(0).as_deref() == Some(PASSWORD),
         "bob" => a(2).as_deref() == Some(PASSWORD) && a(3).as_deref() == Some(CODE),
+        "dora" => a(0).as_deref() == Some(COMPOSED),
         _ => false,
     }
 }

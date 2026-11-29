@@ -17,8 +17,11 @@
 use std::{
     os::fd::{AsFd, AsRawFd, OwnedFd},
     path::PathBuf,
+    rc::Rc,
     time::{Duration, Instant},
 };
+
+use pleamar::embed::{Host, KeyState};
 
 use wayland_client::{
     Connection, Dispatch, EventQueue, QueueHandle, WEnum,
@@ -109,6 +112,8 @@ struct Inbox {
     /// the modifiers of that moment (a Shift released later in the same
     /// batch must not undo Shift+Tab).
     keys: Vec<(u32, bool, Option<Key>)>,
+    /// The surface that has the keyboard changed (`wl_keyboard.enter`, `leave`).
+    keyboard_moved: bool,
     pointer: Vec<Pointer>,
     synced: bool,
 }
@@ -116,6 +121,12 @@ struct Inbox {
 pub struct Wl {
     outputs: Vec<Output>,
     inbox: Inbox,
+    /// scaena's side of the connection: its keyboard (`Host::keys`) turns
+    /// keys into text, composing dead keys and Compose.
+    host: Rc<Host>,
+    /// The keymap again, for what the greeter shows and chooses of it: Caps
+    /// Lock, the layouts and their names (scaena's keyboard does not say
+    /// them).
     xkb_context: xkb::Context,
     keymap: Option<xkb::Keymap>,
     xkb: Option<xkb::State>,
@@ -125,6 +136,8 @@ pub struct Wl {
     layout_override: Option<u32>,
     repeat: (i32, i32),
     pointer_serial: u32,
+    /// The surface that has the keyboard.
+    keyboard_on: Option<WlSurface>,
 }
 
 pub struct Globals {
@@ -151,9 +164,12 @@ impl Client {
         let (list, mut queue) =
             registry_queue_init::<Wl>(&connection).map_err(|e| format!("reading the compositor's globals: {e}"))?;
         let qh = queue.handle();
+        let globals = bind(&list, &qh)?;
+        let host = Host::new(&connection).map_err(|e| format!("scaena on the connection: {e}"))?;
         let mut wl = Wl {
             outputs: Vec::new(),
             inbox: Inbox::default(),
+            host: Rc::new(host),
             xkb_context: xkb::Context::new(xkb::CONTEXT_NO_FLAGS),
             keymap: None,
             xkb: None,
@@ -161,8 +177,8 @@ impl Client {
             layout_override: None,
             repeat: (25, 600),
             pointer_serial: 0,
+            keyboard_on: None,
         };
-        let globals = bind(&list, &qh)?;
         for g in list.contents().clone_list() {
             if g.interface == "wl_output" {
                 wl.add_output(list.registry(), g.name, g.version, &qh);
@@ -241,7 +257,7 @@ impl Client {
         logind: Option<&Logind>,
     ) -> Result<Ended, String> {
         let appearance = theme::apply(&settings.base, &greeter.access());
-        let scene = match GreeterScene::open(&self.connection, &settings.scene, &appearance) {
+        let scene = match GreeterScene::open(&self.wl.host, &settings.scene, &appearance) {
             Ok(s) => Some(s),
             Err(e) => {
                 // A login screen that cannot draw its scene still takes the
@@ -270,6 +286,7 @@ impl Client {
             form: None,
             pointer_on: None,
             appearance,
+            keyboard_unsaid: true,
         };
         let result = self.lead(&mut screen, settings, greeter, first, link, logind);
         if !matches!(result, Ok(Ended::Started)) {
@@ -371,6 +388,10 @@ impl Client {
                     .find(|o| o.name == name)
                     .map_or(1, |o| o.scale.max(1));
                 screen.configured(name, serial, (w, h), scale, &self.globals, &self.qh);
+            }
+
+            if inbox.keyboard_moved || screen.keyboard_unsaid {
+                screen.keyboard_moved(self.wl.keyboard_on.as_ref());
             }
 
             if started_at.is_none() {
@@ -579,6 +600,7 @@ impl Wl {
     fn apply_mods(&mut self) {
         let (d, l, k, g) = self.mods;
         let group = self.layout_override.unwrap_or(g);
+        self.host.modifiers(d, l, k, group);
         if let Some(x) = &mut self.xkb {
             x.update_mask(d, l, k, 0, 0, group);
         }
@@ -596,38 +618,13 @@ impl Wl {
         println!("layout {}", self.layout().0);
     }
 
-    fn translate(&mut self, code: u32, pressed: bool) -> Option<Key> {
-        if !pressed {
-            return None;
-        }
-        let state = self.xkb.as_ref()?;
-        let keycode = xkb::Keycode::new(code + 8);
-        let sym = state.key_get_one_sym(keycode).raw();
-        let ctrl = state.mod_name_is_active(xkb::MOD_NAME_CTRL, xkb::STATE_MODS_EFFECTIVE);
-        let alt = state.mod_name_is_active(xkb::MOD_NAME_ALT, xkb::STATE_MODS_EFFECTIVE);
-        let logo = state.mod_name_is_active(xkb::MOD_NAME_LOGO, xkb::STATE_MODS_EFFECTIVE);
-        let shift = state.mod_name_is_active(xkb::MOD_NAME_SHIFT, xkb::STATE_MODS_EFFECTIVE);
-        use xkb::keysyms;
-        match sym {
-            keysyms::KEY_Return | keysyms::KEY_KP_Enter | keysyms::KEY_ISO_Enter => Some(Key::Enter),
-            keysyms::KEY_Escape => Some(Key::Escape),
-            keysyms::KEY_BackSpace => Some(Key::Backspace),
-            keysyms::KEY_Tab if shift => Some(Key::BackTab),
-            keysyms::KEY_ISO_Left_Tab => Some(Key::BackTab),
-            keysyms::KEY_Tab => Some(Key::Tab),
-            keysyms::KEY_Up | keysyms::KEY_KP_Up => Some(Key::Up),
-            keysyms::KEY_Down | keysyms::KEY_KP_Down => Some(Key::Down),
-            keysyms::KEY_Left | keysyms::KEY_KP_Left => Some(Key::Left),
-            keysyms::KEY_Right | keysyms::KEY_KP_Right => Some(Key::Right),
-            keysyms::KEY_Home | keysyms::KEY_KP_Home => Some(Key::Home),
-            keysyms::KEY_End | keysyms::KEY_KP_End => Some(Key::End),
-            keysyms::KEY_u | keysyms::KEY_U if ctrl => Some(Key::ClearLine),
-            _ if ctrl || alt || logo => None,
-            _ => {
-                let text = state.key_get_utf8(keycode);
-                (!text.is_empty()).then_some(Key::Text(text))
-            }
-        }
+    /// A key press as the state machine's key: scaena's keyboard makes its
+    /// keysym and its text (composed), and no key reaches the scene.
+    fn translate(&self, code: u32) -> Option<Key> {
+        self.host
+            .keys()
+            .translate(code, KeyState::Pressed)
+            .and_then(crate::keys::meaning)
     }
 
     fn caps_lock(&self) -> bool {
@@ -747,6 +744,9 @@ struct Screen {
     /// Where the pointer is: an output and which of its surfaces.
     pointer_on: Option<(u32, Part)>,
     appearance: victi_config::Appearance,
+    /// The scene has not been told which of its sheets has the keyboard
+    /// since that changed or a sheet was attached.
+    keyboard_unsaid: bool,
 }
 
 /// Where the card goes on a monitor of `size`, for the font size: centred
@@ -813,6 +813,32 @@ impl Screen {
             resizing: None,
             deferred_ack: None,
         });
+    }
+
+    /// Tells the scene which of its sheets has the keyboard (the layer
+    /// surface limen gave it to), if any: for assistive technologies the
+    /// login screen's window is then the active one. Keys never go to the
+    /// scene.
+    fn keyboard_moved(&mut self, on: Option<&WlSurface>) {
+        self.keyboard_unsaid = false;
+        let Some(scene) = &self.scene else {
+            return;
+        };
+        // The scene's keyboard focus is one for all its sheets: told once,
+        // on the sheet that has it, or that none has.
+        let backdrops = || {
+            self.surfaces
+                .iter()
+                .filter_map(|s| Some((&s.surface, &s.sheets.as_ref()?.backdrop)))
+        };
+        match backdrops().find(|(surface, _)| on == Some(*surface)) {
+            Some((_, backdrop)) => scene.keyboard_focus(backdrop, true),
+            None => {
+                if let Some((_, backdrop)) = backdrops().next() {
+                    scene.keyboard_focus(backdrop, false);
+                }
+            }
+        }
     }
 
     fn remove_surface(&mut self, output: u32) {
@@ -897,7 +923,10 @@ impl Screen {
             let card = scene.attach_card(k, &s.card, (cw, ch), scale);
             let chrome = scene.attach_chrome(k, &s.chrome, size, scale);
             match (backdrop, card, chrome) {
-                (Ok(backdrop), Ok(card), Ok(chrome)) => s.sheets = Some(Sheets { backdrop, card, chrome }),
+                (Ok(backdrop), Ok(card), Ok(chrome)) => {
+                    s.sheets = Some(Sheets { backdrop, card, chrome });
+                    self.keyboard_unsaid = true;
+                }
                 (b, c, h) => {
                     eprintln!("victi-greeter: the scene cannot show on a monitor; a plain surface instead");
                     for sheet in [b, c, h].into_iter().flatten() {
@@ -1154,6 +1183,15 @@ impl Dispatch<WlKeyboard, ()> for Wl {
                 fd,
                 size,
             } => {
+                // scaena's keyboard gets the keymap too.
+                match fd.try_clone() {
+                    Ok(copy) => {
+                        if let Err(e) = state.host.keymap(copy, size) {
+                            eprintln!("victi-greeter: scaena cannot read the compositor's keymap: {e}");
+                        }
+                    }
+                    Err(e) => eprintln!("victi-greeter: the compositor's keymap cannot be copied: {e}"),
+                }
                 // SAFETY: the compositor's keymap, mapped read-only by xkbcommon.
                 let keymap = unsafe {
                     xkb::Keymap::new_from_fd(
@@ -1180,8 +1218,16 @@ impl Dispatch<WlKeyboard, ()> for Wl {
                 ..
             } => {
                 let pressed = s == wl_keyboard::KeyState::Pressed;
-                let meaning = state.translate(key, pressed);
+                let meaning = if pressed { state.translate(key) } else { None };
                 state.inbox.keys.push((key, pressed, meaning));
+            }
+            wl_keyboard::Event::Enter { surface, .. } => {
+                state.keyboard_on = Some(surface);
+                state.inbox.keyboard_moved = true;
+            }
+            wl_keyboard::Event::Leave { .. } => {
+                state.keyboard_on = None;
+                state.inbox.keyboard_moved = true;
             }
             wl_keyboard::Event::Modifiers {
                 mods_depressed,

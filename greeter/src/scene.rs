@@ -7,12 +7,15 @@
 //! (k · [`STRIDE`] + [`CHROME`], 0) on the subsurface above both (the clock,
 //! the bar and its menus, on the form's monitor). Facts and texts are sent
 //! only when they change.
+//!
+//! The scene is told to assistive technologies (AT-SPI) as the window
+//! "Login", with `dots` kept secret ([`ACCESSIBLE_SECRETS`]).
 
-use std::collections::HashMap;
+use std::{collections::HashMap, rc::Rc};
 
-use pleamar::embed::{Commit, Event, Events, Host, Instance, Options, Scene, Sheet, View};
+use pleamar::embed::{Accessible, AccessibleRole, Commit, Event, Events, Host, Instance, Options, Scene, Sheet, View};
 use victi_config::Appearance;
-use wayland_client::{Connection, protocol::wl_surface::WlSurface};
+use wayland_client::protocol::wl_surface::WlSurface;
 
 use crate::{
     state::{Focus, Shown, Ui},
@@ -33,11 +36,19 @@ pub const FALLBACK_CARD: (f32, f32) = (400.0, 360.0);
 /// How many sessions the scene's menu lists.
 pub const SESSION_ROWS: usize = 8;
 
+/// The login screen's window for assistive technologies.
+pub const ACCESSIBLE_NAME: &str = "Login";
+
+/// What the scene is told that assistive technologies must never hear, nor
+/// anything drawn or worked out from it: how many characters a hidden
+/// answer has.
+pub const ACCESSIBLE_SECRETS: [&str; 1] = ["dots"];
+
 pub struct GreeterScene {
     // The instance goes before the host: its render lets go of the surfaces first.
     instance: Instance,
     events: Events,
-    host: Host,
+    host: Rc<Host>,
     sent: HashMap<String, String>,
     card: (f32, f32),
 }
@@ -166,8 +177,8 @@ pub fn ui_event(name: &str, value: Option<f32>, first_row: usize) -> Option<Ui> 
 }
 
 impl GreeterScene {
-    pub fn open(connection: &Connection, path: &std::path::Path, appearance: &Appearance) -> Result<Self, String> {
-        let host = Host::new(connection).map_err(|e| e.to_string())?;
+    pub fn open(host: &Rc<Host>, path: &std::path::Path, appearance: &Appearance) -> Result<Self, String> {
+        let host = host.clone();
         let events = Events::new().map_err(|e| e.to_string())?;
         let scene = Scene::load(
             path,
@@ -182,6 +193,13 @@ impl GreeterScene {
             scene.let_value("card_h").unwrap_or(FALLBACK_CARD.1),
         );
         let instance = scene.start(&events).map_err(|e| e.to_string())?;
+        // Before anything is drawn: `dots` is never told, from the first frame.
+        instance.expose(Accessible {
+            name: ACCESSIBLE_NAME.into(),
+            role: AccessibleRole::Window,
+            lazy: false,
+            secret: ACCESSIBLE_SECRETS.iter().map(|s| (*s).to_owned()).collect(),
+        });
         let mut this = Self {
             instance,
             events,
@@ -338,6 +356,13 @@ impl GreeterScene {
         &self.instance
     }
 
+    /// Whether that sheet (a monitor's backdrop) has the keyboard: for
+    /// assistive technologies the login screen's window is then the active
+    /// one. It gives the scene no key.
+    pub fn keyboard_focus(&self, sheet: &Sheet, has: bool) {
+        self.instance.keyboard_focus(sheet, has);
+    }
+
     pub fn detach(&self, sheet: Sheet) {
         self.instance.detach(sheet);
     }
@@ -432,6 +457,17 @@ mod tests {
         let all = format!("{:?}", values(&g.shown(now), &Around::default()));
         assert!(!all.contains("hunter2") && !all.contains("hunter"), "{all}");
         assert!(all.contains("Fact(\"dots\", \"7\")"));
+    }
+
+    /// What is kept from assistive technologies is the scene's (a name it
+    /// does not have would keep nothing): the count a secret is sent as.
+    #[test]
+    fn the_count_of_a_secret_is_kept_from_assistive_technologies() {
+        let scene = Scene::load(scene_path(), Options::default()).expect("greeter.scn loads");
+        assert!(ACCESSIBLE_SECRETS.contains(&"dots"));
+        for name in ACCESSIBLE_SECRETS {
+            assert!(scene.declares(name), "greeter.scn has no {name}");
+        }
     }
 
     /// The scene has no input, no `value:` of a field, and its field is a
