@@ -12,14 +12,17 @@ enabled = true
 position = "top"
 # Logical pixels (16 to 256); a large font makes the bar taller.
 height = 40
-# "all", or a list of output names: ["DP-1", "eDP-1"].
+# "all", or a list of output names: ["DP-1", "eDP-1"]. What shows on one
+# monitor only (notifications, the on-screen display, the launcher, the
+# session menu) goes to the primary one: limen.toml's [[output]] primary.
 outputs = "all"
 # What each side shows, in order. Known modules: workspaces, title, clock,
 # tray, battery, network, volume. A module may appear once. A module whose
 # data source is missing (no battery, no sound server, no tray items, no
 # window manager) takes no room, so this list is safe on any machine. The
-# notification bell and the capture indicator are always at the far end of
-# the right side.
+# keyboard layout (while there is more than one), the notification bell, the
+# capture indicator and the power button are always at the far end of the
+# right side.
 modules_left = ["workspaces", "title"]
 modules_center = ["clock"]
 modules_right = ["tray", "network", "volume", "battery"]
@@ -90,7 +93,8 @@ span = false
 
 [osd]
 # The small card that shows the volume, the microphone, the backlight and the
-# keyboard's layout and locks.
+# keyboard's layout (and Caps Lock and Num Lock, when told), on the primary
+# output.
 enabled = true
 # Milliseconds it stays after the last change (100 to 60000).
 timeout_ms = 1600

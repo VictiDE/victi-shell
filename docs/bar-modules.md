@@ -15,11 +15,11 @@ part Weather {
     text weather.tip = ""
     event weather_press ->
 
-    // The module itself: one layout named m_NAME, at mx[K], centred on the bar.
+    // The module itself: one layout named m_NAME, at mx[K] (K = 11 here), centred on the bar.
     row m_weather {
-        at: mx[9], cy
+        at: mx[11], cy
         anchor: left middle
-        show: vis[9]
+        show: vis[11]
         gap: space_1 + 2
         align: center
         space bar_item_pad - space_1 - 2
@@ -29,15 +29,15 @@ part Weather {
     }
     // Its plate, ring and zone, the same for every module.
     group {
-        move: mx[9], item_y
-        show: vis[9]
+        move: mx[11], item_y
+        show: vis[11]
         Plate(m_weather.width, item_h, weather_hit.hover, weather_hit.pressed)
-        FocusRing(m_weather.width, item_h, radius_md, if(ring_at == 23, 1, 0))
+        FocusRing(m_weather.width, item_h, radius_md, if(ring_at == 25, 1, 0))
         zone box weather_hit { from: 0, 0; size: m_weather.width, item_h; corner: radius_md; cursor: pointer
                                role: button; label: "Weather, {weather.text}" }
     }
     on press weather_hit { emit weather_press }
-    on hover weather_hit for 500ms { tip_text = weather.tip; tip_x = mx[9] + m_weather.width / 2; tip_open = true }
+    on hover weather_hit for 500ms { tip_text = weather.tip; tip_x = mx[11] + m_weather.width / 2; tip_open = true }
     on leave weather_hit { tip_open = false }
 }
 ```
@@ -54,9 +54,9 @@ Rules every module follows:
 In `bar/bar.scn`:
 
 1. The setting: `fact place.weather: off | left | center | right = off` and `fact order.weather = 0`.
-2. Give it the next number K in the layout arrays (they are 9 long today: 0 to 6 the configurable modules, 7 the bell, 8 the capture mark) — make them one longer, and set `side[K] = pick(place.weather, 0, 1, 2, 3)`, `rank[K] = order.weather`, `has[K] = weather_ok`, `wid[K] = m_weather.width`. Every `repeat … in 0..9` over the modules becomes `0..10`.
+2. Give it the next number K in the layout arrays (they are 11 long today: 0 to 6 the configurable modules, 7 the bell, 8 the capture mark, 9 the power button, 10 the keyboard layout) — make them one longer, and set `side[K] = pick(place.weather, 0, 1, 2, 3)`, `rank[K] = order.weather`, `has[K] = weather_ok`, `wid[K] = m_weather.width`. Every `repeat … in 0..11` over the modules becomes `0..12`. (A module that always goes at the far right, as the bell and the keyboard layout do, has `side[K] = 3` and a high fixed rank instead of shell.toml's place and order.)
 3. `include "modules/weather.scn"` with the others.
-4. If it can be pressed, a keyboard stop: make `stop_x`/`stop_on` and `stop_order` one longer (`0..24`), and set `stop_x[23] = mx[K]`, `stop_on[23] = vis[K]`. Enter on it emits `activate(23)`; handle it in bar.luau or with a rule (`on activate(v) while v == 23 { … }`).
+4. If it can be pressed, a keyboard stop: make `stop_x`/`stop_on` and `stop_order` one longer (`0..26`), and set `stop_x[25] = mx[K]`, `stop_on[25] = vis[K]`, and `ring_at`'s clamp `0, 25`. Enter on it emits `activate(25)`; handle it in bar.luau or with a rule (`on activate(v) while v == 25 { … }`).
 
 ## 3. The logic
 
