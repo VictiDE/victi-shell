@@ -297,7 +297,7 @@ pub fn command(s: &Session, wrappers: &Wrappers) -> (Vec<String>, Vec<String>) {
 mod tests {
     use super::*;
 
-    const VICTI_ENTRY: &str = "[Desktop Entry]\nName=VictiDE\nComment=The VictiDE Wayland desktop\nExec=victi-session\nTryExec=victi-session\nType=Application\nDesktopNames=victi\n";
+    const VICTI_ENTRY: &str = "[Desktop Entry]\nName=VictiDE\nComment=The VictiDE Wayland desktop\nExec=victi-session\nTryExec=victi-session\nType=Application\nDesktopNames=victi;X-victi;\n";
 
     fn write(dir: &Path, name: &str, text: &str) {
         std::fs::create_dir_all(dir).unwrap();
@@ -328,14 +328,14 @@ mod tests {
         .unwrap();
         assert_eq!(s.name, "VictiDE");
         assert_eq!(s.exec, ["victi-session"]);
-        assert_eq!(s.desktop_names, ["victi"]);
+        assert_eq!(s.desktop_names, ["victi", "X-victi"]);
         let (cmd, env) = command(&s, &Wrappers::default());
         assert_eq!(cmd, ["victi-session"]);
         assert_eq!(
             env,
             [
                 "XDG_SESSION_TYPE=wayland",
-                "XDG_CURRENT_DESKTOP=victi",
+                "XDG_CURRENT_DESKTOP=victi:X-victi",
                 "XDG_SESSION_DESKTOP=victi",
                 "DESKTOP_SESSION=victi"
             ]
