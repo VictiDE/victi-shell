@@ -303,6 +303,8 @@ fn run(cli: Cli) -> ExitCode {
 
     let mut failed = false;
     loop {
+        // Taken before looking: a wake-up while it looks is not missed.
+        let seen = shell.wakes();
         shell.reconcile();
         shell.learn_output_from_bar();
         if !shell.any_alive() {
@@ -318,7 +320,7 @@ fn run(cli: Cli) -> ExitCode {
         } else {
             Duration::from_secs(60)
         };
-        if shell.sleep(next) {
+        if shell.sleep(seen, next) {
             break;
         }
     }

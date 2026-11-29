@@ -274,10 +274,15 @@ impl Shell {
         self.wake.1.notify_all();
     }
 
-    /// Sleeps until woken or `d` has passed; true if stopping.
-    pub fn sleep(&self, d: Duration) -> bool {
+    /// How often the main loop has been woken so far, for [`Shell::sleep`].
+    pub fn wakes(&self) -> u64 {
+        *self.wake.0.lock().unwrap()
+    }
+
+    /// Sleeps until woken after `seen` (what [`Shell::wakes`] said before
+    /// the main loop looked) or `d` has passed; true if stopping.
+    pub fn sleep(&self, seen: u64, d: Duration) -> bool {
         let guard = self.wake.0.lock().unwrap();
-        let seen = *guard;
         let _ = self
             .wake
             .1
@@ -1354,6 +1359,29 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The main loop sleeps for a minute between looks: a wake-up that
+    /// comes while it looks (an output removed during a reconcile) must end
+    /// the next sleep at once, or the plan waits a minute.
+    #[test]
+    fn a_wake_while_the_main_loop_looks_is_not_missed() {
+        let dir = tempfile::tempdir().unwrap();
+        let shell = Shell::new(
+            Paths {
+                scenes: dir.path().into(),
+                scaena: "true".into(),
+                own: dir.path().into(),
+            },
+            Arc::new(Stop::default()),
+            Arc::new(crate::say::SocketSay),
+            Timing::default(),
+        );
+        let seen = shell.wakes();
+        shell.wake();
+        let t = std::time::Instant::now();
+        assert!(!shell.sleep(seen, Duration::from_secs(20)));
+        assert!(t.elapsed() < Duration::from_secs(5));
+    }
 
     fn kb(layouts: &[&str], layout: u32) -> Keyboard {
         Keyboard {
