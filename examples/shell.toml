@@ -1,5 +1,6 @@
-# shell.toml: the shell (bar, notifications, launcher, lock), with every bar
-# module shown. Copy it to ~/.config/victi/shell.toml and change what you
+# shell.toml: the shell (bar, notifications, launcher, lock, wallpaper,
+# on-screen display, session menu, screenshots, clipboard history), with every
+# bar module shown. Copy it to ~/.config/victi/shell.toml and change what you
 # like; every key is optional, and what is missing takes the value shown here.
 # Unknown keys are an error, so a typo is noticed.
 
@@ -53,7 +54,97 @@ pam_service = "victi-lock"
 # Lock before the system suspends or hibernates (victi-lock --daemon).
 lock_before_sleep = true
 
+# What an output shows. `victi-shell msg wallpaper ...` chooses at run time
+# over this (and `msg wallpaper reset` goes back to it); editing this section
+# lets that choice go.
+[wallpaper]
+enabled = true
+# What every output shows: "generated" (the shell's own soft gradient in the
+# accent's colours), "picture" (the file at `path`) or "color" (`color`).
+mode = "generated"
+# The picture, for mode = "picture": a file name; a leading ~ is your home
+# directory. A picture that is missing or cannot be read is reported by the
+# shell when it shows it; the file itself is still accepted.
+path = ""
+# How a picture fills an output: "cover" (the whole output, the picture cut to
+# its shape), "contain" (the whole picture), "center" (its own pixels, in the
+# middle) or "tile" (its own pixels, repeated).
+fit = "cover"
+# The colour of mode = "color".
+color = "#1e2127"
+# What lies round a contained or centred picture, as "#rrggbb"; "" is the
+# picture's own mean colour, a little darker.
+background = ""
+# Lay one picture across every output (those without a choice of their own),
+# each showing its part.
+span = false
+
+# One output's own choice, by its connector name: the same keys, except
+# `enabled` and `span`. Keys it leaves out take the defaults above, not the
+# values of [wallpaper]. None by default.
+#
+# [wallpaper.outputs.DP-1]
+# mode = "picture"
+# path = "~/Pictures/portrait.jpg"
+# fit = "contain"
+
+[osd]
+# The small card that shows the volume, the microphone, the backlight and the
+# keyboard's layout and locks.
+enabled = true
+# Milliseconds it stays after the last change (100 to 60000).
+timeout_ms = 1600
+# Per cent a volume or brightness key moves (1 to 25).
+step = 5
+
+[session]
+# The menu with lock, log out, suspend, hibernate, restart and power off.
+enabled = true
+# Seconds before log out, restart and power off go ahead on their own (1 to 300).
+countdown = 10
+# The program and its arguments that lock the screen.
+lock_command = ["victi-lock"]
+# The actions offered, any of: lock, logout, suspend, hibernate, reboot,
+# poweroff. Those left out are dimmed (hibernate is not shown) and refused by
+# `victi-shell msg session ACTION`.
+actions = ["lock", "logout", "suspend", "hibernate", "reboot", "poweroff"]
+
+[screenshot]
+enabled = true
+# Where pictures are saved; a leading ~ is your home directory, and a name
+# without a leading / lies under it. "" is
+# $XDG_PICTURES_DIR/Screenshots, else the pictures folder of user-dirs.dirs,
+# else ~/Pictures/Screenshots. Created when needed.
+folder = ""
+# The file name: a strftime string in local time, ending in ".png" and with no
+# "/". A number (-2, -3...) is added when the name is taken.
+file_name = "Screenshot_%Y-%m-%d_%H-%M-%S.png"
+# Put the picture on the clipboard.
+copy = true
+# Say with a notification that it is saved (a failure is always said).
+notify = true
+
+[clipboard]
+# The history of what was copied (kept in memory only, never what a password
+# manager marks secret).
+enabled = true
+# Entries kept (1 to 1000); the oldest go first.
+max_entries = 50
+# All entries together, in bytes (1048576 to 1073741824).
+max_bytes = 67108864
+# Forget the history when the session locks.
+clear_on_lock = true
+# Keep pictures too; false keeps text only.
+keep_pictures = true
+
+[shell]
+# Run the scenes in two shared `scaena host` processes. false: a process for
+# each scene (slower to start, a crash takes down one scene only).
+host = true
+
 # Extra scenes the supervisor starts. None by default. `scene` is required.
+# The built-in features above are not components: turn one off with its own
+# `enabled = false`.
 #
 # [components]
 # desktop-widgets = { enabled = true, scene = "/usr/share/victi/widgets.scn" }
