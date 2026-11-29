@@ -10,6 +10,10 @@ publish = false
 name = "victi-greeter"
 path = "src/main.rs"
 
+[[bin]]
+name = "victi-greeter-session"
+path = "src/bin/victi-greeter-session/main.rs"
+
 [dependencies]
 # scaena's library keeps its upstream name.
 pleamar = { package = "scaena", path = "../../scaena" }
