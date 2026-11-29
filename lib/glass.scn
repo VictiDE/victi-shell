@@ -1,0 +1,75 @@
+// glass: the materials of what floats over the desktop: popups that come out
+// of the bar, notification cards and the launcher's panel.
+//
+// The same contract as lib/materials.scn (whose tints and opaque fills these
+// reuse): a scene asks for the name, never writes glass properties itself,
+// and on limen the compositor draws the glass (limen_materials_v1) while the
+// border and the shadow are scaena's.
+//
+// High contrast (`contrast_on`, lib/theme.scn: the settings or the
+// compositor) turns every one into an opaque plate with a full-strength
+// border and no shadow, so nothing relies on what shows through.
+//
+// A scene that uses these imports lib/tokens.scn and lib/materials.scn and
+// includes lib/theme.scn.
+
+language 0.9
+import "materials.scn"
+
+library Glass {
+    // A popup out of the bar: a calendar, a tray menu, a tooltip. Tinted
+    // enough that small text reads over any window, with a short shadow.
+    // The shadow reaches 18 px below and 12 px around: leave that room.
+    component PopupGlass(w: number, h: number, radius: number = 12) {
+        size: w, h
+        body {
+            color: mix(glass_tint, solid_plate, contrast_on)
+            glass: 100% - 100% * contrast_on
+            frost: 100%
+            tint: 80%
+            refraction: 18%
+            dispersion: 0%
+            highlight: 0%
+            shadow: 0, 6, 12, 28% - 28% * contrast_on
+            border: border_w, edge_line
+            box { from: 0, 0; size: w, h; corner: radius }
+        }
+    }
+
+    // A notification card: a little clearer than a popup, as it sits over
+    // windows for seconds, not while it is being read on purpose. `lift` (0
+    // to 1) is how far it stands off them: a card being dragged lifts.
+    component NoteGlass(w: number, h: number, radius: number = 12, lift: number = 0) {
+        size: w, h
+        body {
+            color: mix(glass_tint, solid_plate, contrast_on)
+            glass: 100% - 100% * contrast_on
+            frost: 100%
+            tint: 76%
+            refraction: 22%
+            dispersion: 0%
+            highlight: 0%
+            shadow: 0, 4 + 6 * lift, 12 + 8 * lift, (24% + 12% * lift) * (1 - contrast_on)
+            border: border_w, edge_line
+            box { from: 0, 0; size: w, h; corner: radius }
+        }
+    }
+
+    // The launcher's panel: the most tint of all, since it is read closely
+    // and typed into; the widest shadow (24 px below, 16 around).
+    component PanelGlass(w: number, h: number, radius: number = 16) {
+        size: w, h
+        body {
+            color: mix(glass_tint, solid_plate, contrast_on)
+            glass: 100% - 100% * contrast_on
+            frost: 100%
+            tint: 86%
+            refraction: 25%
+            dispersion: 0%
+            highlight: 0%
+            shadow: 0, 10, 16, 30% - 30% * contrast_on
+            border: border_w, edge_line
+            box { from: 0, 0; size: w, h; corner: radius }
+        }
+    }
+}

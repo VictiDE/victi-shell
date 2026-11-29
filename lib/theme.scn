@@ -40,4 +40,41 @@ part Theme {
     let size_small = font_size * pt * type_small
     let size_body  = font_size * pt * type_body
     let size_title = font_size * pt * type_title
+
+    // ── added: the shared palette of the bar, notifications and launcher ──
+    //
+    // High contrast is on when the settings say so or when the compositor is
+    // in high-contrast mode (`contrast.high`, from limen_materials_v1). In
+    // the second case limen fills every glass with one opaque colour, told
+    // as `contrast.fill.*`, so the text colour is chosen for that fill.
+    let contrast_on = high_contrast or contrast.high > 0.5
+    let fill_luma = 0.2126 * contrast.fill.r + 0.7152 * contrast.fill.g + 0.0722 * contrast.fill.b
+    // Whether what is under the text is dark.
+    let on_dark = if(contrast.high > 0.5, fill_luma < 0.5, scheme == dark)
+    // The opaque colour that stands in for glass in high contrast.
+    let solid_plate = if(contrast.high > 0.5, rgb(contrast.fill.r, contrast.fill.g, contrast.fill.b), if(scheme == light, #ffffff, #000000))
+
+    // Text: strong, secondary, tertiary. In high contrast all three are full strength.
+    let fg   = if(contrast_on, if(on_dark, #ffffff, #000000), if(scheme == light, #16191d, #f1f3f6))
+    let fg_2 = if(contrast_on, if(on_dark, #ffffff, #000000), if(scheme == light, #4e5661, #b2b9c3))
+    let fg_3 = if(contrast_on, if(on_dark, #ffffff, #000000), if(scheme == light, #7c848e, #7d8590))
+    // Hairlines and borders: faint over glass, solid in high contrast.
+    let edge = if(contrast_on, fg, if(scheme == light, #000000, #ffffff))
+    let edge_alpha = if(contrast_on, 100%, line_alpha)
+    let border_w = if(contrast_on, 2, 1)
+    // The same hairline as an opaque colour, for a body's `border:` (which
+    // takes no opacity): close to the glass in each scheme, solid in high contrast.
+    let edge_line = if(contrast_on, fg, if(scheme == light, #c9ced6, #3b4048))
+    // Text on the accent colour: dark on a light accent, white on a dark one.
+    let accent_luma = 0.2126 * accent_r + 0.7152 * accent_g + 0.0722 * accent_b
+    let on_accent = if(accent_luma > 0.6, #101215, #ffffff)
+    // State colours, tuned for each scheme.
+    let tone_danger  = if(contrast_on, if(on_dark, #ff7070, #b00000), if(scheme == light, #c4342d, #ff6b64))
+    let tone_warning = if(contrast_on, if(on_dark, #ffd060, #7a4a00), if(scheme == light, #9a5c00, #f2b84b))
+    let tone_success = if(scheme == light, #1f7a3d, #5fd38a)
+
+    // The scale of things that are not text (icons, rows, cells): 1 at 11 pt.
+    let ui = font_size / 11
+    let size_caption = font_size * pt * type_caption
+    let size_heading = font_size * pt * type_heading
 }

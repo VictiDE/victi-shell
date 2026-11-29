@@ -64,4 +64,42 @@ library Tokens {
     spring motion_fast = 400, 40       // hover, press, focus
     spring motion_base = 150, 24.5     // state changes, things moving a short way
     spring motion_slow = 64, 16        // large things, panels
+
+    // ── added for the bar, notifications and the launcher ────────
+    // Everything below is on the same 4 px grid and the same type scale.
+    let space_half = 2
+    let space_5    = 20
+    let space_8    = 32
+    let radius_xl  = 16    // the launcher's panel: the largest surface the shell draws
+
+    // More steps of the type scale (factors on the user's size).
+    let type_caption = 0.8     // weekday initials, key hints, time stamps
+    let type_heading = 1.4     // a month's name, the launcher's query
+
+    // Icons are drawn at these sizes at the default font size and grow with it.
+    let icon_sm = 16
+    let icon_md = 20
+    let icon_lg = 32
+
+    // Veils laid over glass to show state, as a share of the text colour.
+    let veil_hover    = 8%
+    let veil_press    = 14%
+    let veil_selected = 18%    // of the accent colour
+    let line_alpha    = 10%    // separators and hairlines
+
+    // The bar's insides. Its height comes from shell.toml (`fact bar_h`).
+    let bar_edge_pad  = 8      // from the screen edge to the first item
+    let bar_gap       = 4      // between two items of one side
+    let bar_item_pad  = 8      // inside an item's plate, left and right
+    let popup_gap     = 6      // between the bar and a popup it opens
+
+    // Cards and panels.
+    let note_width     = 360   // a notification card
+    let launcher_width = 640
+    let calendar_cell  = 34
+
+    // The one spring that may overshoot a little: the workspace indicator,
+    // which should feel like it was thrown and caught. Damping ratio 0.68.
+    // Reduced motion turns it, like every other, into a cut.
+    spring motion_lively = 340, 25
 }

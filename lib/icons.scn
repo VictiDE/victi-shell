@@ -1,0 +1,173 @@
+// icons: the shell's own glyphs, drawn with the scene's shapes.
+//
+// Status icons (sound, network, battery, notifications) and the few control
+// glyphs (search, close, chevrons, the window manager's modes) are drawn here
+// instead of taken from the icon theme, for three reasons: they take the text
+// colour exactly (symbolic theme icons only tint), they stay sharp at any size
+// and scale, and they look the same on every machine. Application icons
+// (launcher, tray, notifications) still come from the icon theme
+// (`image … = icon "name"`, or a model field of type `image`).
+//
+// Every icon is drawn in its own `s` × `s` box from its top left corner, on a
+// 16-unit grid (`k` is one unit), with strokes of about 1.5 units, in the
+// colour `tone`.
+//
+//     IconSpeaker(icon_sm * ui, fg, level: 0.7, muted: false)
+
+language 0.9
+
+library Icons {
+    // The speaker: a body and up to two waves for the level; a cross when muted.
+    component IconSpeaker(s: number, tone: color, level: number = 1, muted: bool = false) {
+        size: s, s
+        let k = s / 16
+        path {
+            at: 0, 0
+            color: tone
+            move 1.5 * k, 5.8 * k
+            line 4.6 * k, 5.8 * k
+            line 8.4 * k, 2.4 * k
+            line 8.4 * k, 13.6 * k
+            line 4.6 * k, 10.2 * k
+            line 1.5 * k, 10.2 * k
+            close
+        }
+        // The waves open to the right: an arc is drawn opening upwards, turned.
+        arc { at: 8.6 * k, 8 * k; radius: 3.1 * k; span: 84deg; width: 1.5 * k; rotate: 90deg; color: tone
+              opacity: if(muted, 0, if(level > 0.02, 1, 0.3)) }
+        arc { at: 8.6 * k, 8 * k; radius: 6.1 * k; span: 80deg; width: 1.5 * k; rotate: 90deg; color: tone
+              opacity: if(muted, 0, if(level > 0.5, 1, 0.3)) }
+        line { from: 11.2 * k, 5.6 * k; to: 15 * k, 10.4 * k; width: 1.6 * k; color: tone; opacity: if(muted, 1, 0) }
+        line { from: 15 * k, 5.6 * k; to: 11.2 * k, 10.4 * k; width: 1.6 * k; color: tone; opacity: if(muted, 1, 0) }
+    }
+
+    // Wi-Fi: three arcs over a dot; the ones above the strength are faint.
+    component IconWifi(s: number, tone: color, strength: number = 100) {
+        size: s, s
+        let k = s / 16
+        ellipse { at: 8 * k, 12.6 * k; radius: 1.45 * k; color: tone }
+        arc { at: 8 * k, 12.6 * k; radius: 4.2 * k; span: 92deg; width: 1.6 * k; color: tone; opacity: if(strength > 20, 1, 0.28) }
+        arc { at: 8 * k, 12.6 * k; radius: 7.4 * k; span: 92deg; width: 1.6 * k; color: tone; opacity: if(strength > 50, 1, 0.28) }
+        arc { at: 8 * k, 12.6 * k; radius: 10.6 * k; span: 92deg; width: 1.6 * k; color: tone; opacity: if(strength > 75, 1, 0.28) }
+    }
+
+    // A wired connection: three linked nodes, the usual network glyph.
+    component IconWired(s: number, tone: color) {
+        size: s, s
+        let k = s / 16
+        box { from: 5.5 * k, 1.5 * k; size: 5 * k, 4 * k; corner: 1 * k; stroke: 1.4 * k; color: tone }
+        box { from: 1 * k, 10.5 * k; size: 5 * k, 4 * k; corner: 1 * k; stroke: 1.4 * k; color: tone }
+        box { from: 10 * k, 10.5 * k; size: 5 * k, 4 * k; corner: 1 * k; stroke: 1.4 * k; color: tone }
+        line { from: 8 * k, 5.5 * k; to: 8 * k, 8 * k; width: 1.4 * k; color: tone }
+        line { from: 3.5 * k, 8 * k; to: 12.5 * k, 8 * k; width: 1.4 * k; color: tone }
+        line { from: 3.5 * k, 8 * k; to: 3.5 * k, 10.5 * k; width: 1.4 * k; color: tone }
+        line { from: 12.5 * k, 8 * k; to: 12.5 * k, 10.5 * k; width: 1.4 * k; color: tone }
+    }
+
+    // No network: the Wi-Fi arcs, faint, struck through.
+    component IconOffline(s: number, tone: color) {
+        size: s, s
+        let k = s / 16
+        ellipse { at: 8 * k, 12.6 * k; radius: 1.45 * k; color: tone; opacity: 0.35 }
+        arc { at: 8 * k, 12.6 * k; radius: 4.2 * k; span: 92deg; width: 1.6 * k; color: tone; opacity: 0.35 }
+        arc { at: 8 * k, 12.6 * k; radius: 7.4 * k; span: 92deg; width: 1.6 * k; color: tone; opacity: 0.35 }
+        arc { at: 8 * k, 12.6 * k; radius: 10.6 * k; span: 92deg; width: 1.6 * k; color: tone; opacity: 0.35 }
+        line { from: 2.5 * k, 2.5 * k; to: 13.5 * k, 13.5 * k; width: 1.6 * k; color: tone }
+    }
+
+    // A battery lying down, filled to its charge; `low` colours the fill.
+    component IconBattery(s: number, tone: color, percent: number = 100, charging: bool = false, low: color = tone) {
+        size: s, s
+        let k = s / 16
+        box { from: 1 * k, 4.2 * k; size: 12.6 * k, 7.6 * k; corner: 2 * k; stroke: 1.4 * k; color: tone }
+        box { from: 14 * k, 6.6 * k; size: 1.6 * k, 2.8 * k; corner: 0.6 * k; color: tone }
+        box { from: 2.8 * k, 6 * k; size: max(9 * k * clamp(percent, 0, 100) / 100, 0.01), 4 * k; corner: 0.8 * k
+              color: if(percent < 15 and not charging, low, tone); opacity: if(charging, 0.45, 1) }
+        path {
+            at: 0, 0
+            color: tone
+            opacity: if(charging, 1, 0)
+            move 8.4 * k, 4.6 * k
+            line 5.6 * k, 8.6 * k
+            line 7.6 * k, 8.6 * k
+            line 6.8 * k, 11.4 * k
+            line 9.8 * k, 7.2 * k
+            line 7.8 * k, 7.2 * k
+            close
+        }
+    }
+
+    // A bell; `quiet` strikes it through (do not disturb).
+    component IconBell(s: number, tone: color, quiet: bool = false) {
+        size: s, s
+        let k = s / 16
+        path {
+            at: 0, 0
+            color: tone
+            move 3.2 * k, 11.4 * k
+            line 3.2 * k, 7.4 * k
+            curve 8 * k, 2.2 * k via 3.2 * k, 2.2 * k
+            curve 12.8 * k, 7.4 * k via 12.8 * k, 2.2 * k
+            line 12.8 * k, 11.4 * k
+            line 14.2 * k, 12.6 * k
+            line 1.8 * k, 12.6 * k
+            close
+        }
+        ellipse { at: 8 * k, 14.2 * k; radius: 1.4 * k; color: tone }
+        line { from: 2 * k, 2 * k; to: 14 * k, 14 * k; width: 1.6 * k; color: tone; opacity: if(quiet, 1, 0) }
+    }
+
+    // A magnifying glass.
+    component IconSearch(s: number, tone: color) {
+        size: s, s
+        let k = s / 16
+        ellipse { at: 6.8 * k, 6.8 * k; radius: 4.6 * k; stroke: 1.6 * k; color: tone }
+        line { from: 10.3 * k, 10.3 * k; to: 14.2 * k, 14.2 * k; width: 1.8 * k; color: tone }
+    }
+
+    // A cross, to close or dismiss.
+    component IconClose(s: number, tone: color) {
+        size: s, s
+        let k = s / 16
+        line { from: 4 * k, 4 * k; to: 12 * k, 12 * k; width: 1.5 * k; color: tone }
+        line { from: 12 * k, 4 * k; to: 4 * k, 12 * k; width: 1.5 * k; color: tone }
+    }
+
+    // A chevron: `dir` -1 points left, 1 right.
+    component IconChevron(s: number, tone: color, dir: number = 1) {
+        size: s, s
+        let k = s / 16
+        path {
+            at: 0, 0
+            stroke: 1.6 * k
+            color: tone
+            move (8 - 2.4 * dir) * k, 3.5 * k
+            line (8 + 2.4 * dir) * k, 8 * k
+            line (8 - 2.4 * dir) * k, 12.5 * k
+        }
+    }
+
+    // The tiling mode: windows in columns.
+    component IconColumns(s: number, tone: color) {
+        size: s, s
+        let k = s / 16
+        box { from: 1.8 * k, 2.8 * k; size: 5.4 * k, 10.4 * k; corner: 1.4 * k; stroke: 1.4 * k; color: tone }
+        box { from: 8.8 * k, 2.8 * k; size: 5.4 * k, 10.4 * k; corner: 1.4 * k; stroke: 1.4 * k; color: tone }
+    }
+
+    // The stacking mode: windows over each other.
+    component IconStacked(s: number, tone: color) {
+        size: s, s
+        let k = s / 16
+        box { from: 5.2 * k, 1.8 * k; size: 9 * k, 7.6 * k; corner: 1.4 * k; stroke: 1.4 * k; color: tone }
+        box { from: 1.8 * k, 6.6 * k; size: 9 * k, 7.6 * k; corner: 1.4 * k; color: tone }
+    }
+
+    // Something records or shares the screen.
+    component IconRecord(s: number, tone: color) {
+        size: s, s
+        let k = s / 16
+        ellipse { at: 8 * k, 8 * k; radius: 6 * k; stroke: 1.4 * k; color: tone }
+        ellipse { at: 8 * k, 8 * k; radius: 3.4 * k; color: tone }
+    }
+}

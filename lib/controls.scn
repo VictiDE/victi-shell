@@ -1,0 +1,134 @@
+// controls: the shell's small interactive pieces, shared by the bar, its
+// popups, the notification cards and the launcher.
+//
+// Every piece is drawn from its own top left corner and says its size, so it
+// goes in a `row`, a `column` or a `group`. Colours are the theme's
+// (lib/theme.scn: `fg`, `fg_2`, `accent`, `contrast_on`…) and sizes the
+// tokens' (lib/tokens.scn), scaled by `ui` with the font size. State is
+// shown the same way everywhere:
+//
+//   hover      a veil of the text colour (veil_hover), pressed a stronger one
+//   selected   a veil of the accent colour; solid accent in high contrast
+//   focus      a ring in the accent colour (the text colour in high
+//              contrast), outside the item, the same on every control
+//
+// A scene that uses these imports lib/tokens.scn and includes lib/theme.scn.
+
+language 0.9
+
+library Controls {
+    // The veil behind an item: hover, press and selection, each 0 to 1.
+    component Plate(w: number, h: number, hover: number = 0, press: number = 0, selected: number = 0, radius: number = radius_md) {
+        size: w, h
+        box { from: 0, 0; size: w, h; corner: radius; color: accent
+              opacity: selected * if(contrast_on, 100%, veil_selected) }
+        box { from: 0, 0; size: w, h; corner: radius; color: fg
+              opacity: hover * if(contrast_on, 18%, veil_hover) + press * (veil_press - veil_hover) }
+    }
+
+    // The keyboard focus ring round a `w` × `h` item, `on` 0 to 1.
+    component FocusRing(w: number, h: number, radius: number = radius_md, on: number = 1) {
+        size: w, h
+        box {
+            at: w / 2, h / 2
+            size: w + 2 * focus_ring_gap + focus_ring_width, h + 2 * focus_ring_gap + focus_ring_width
+            corner: radius + focus_ring_gap + focus_ring_width / 2
+            stroke: focus_ring_width
+            color: if(contrast_on, fg, accent)
+            opacity: on
+        }
+    }
+
+    // A push button with a word on it, `press(value)` when pressed. `primary`
+    // fills it with the accent colour; the others are a veil.
+    component Button(label: text, press: event, value: number = 0, primary: bool = false, focus: number = 0) {
+        size: btn.width, btn.height
+        box { from: 0, 0; size: btn.width, btn.height; corner: radius_md
+              color: if(primary, accent, fg)
+              opacity: if(primary, 100% - 12% * hit.pressed, if(contrast_on, 0%, 9%) + 7% * hit.hover + 7% * hit.pressed) }
+        box { from: 0, 0; size: btn.width, btn.height; corner: radius_md; stroke: border_w; color: fg
+              opacity: if(contrast_on and not primary, 100%, 0%) }
+        row btn {
+            at: 0, 0
+            padding: space_1 * ui + 2
+            align: center
+            space space_1 * ui
+            text label { size: size_small; weight: weight_medium; color: if(primary, on_accent, fg); family: font }
+            space space_1 * ui
+        }
+        FocusRing(btn.width, btn.height, radius_md, focus) { }
+        zone box hit { from: 0, 0; size: btn.width, btn.height; corner: radius_md; cursor: pointer; role: button; label: label }
+        on press hit { emit press(value) }
+    }
+
+    // A square button around a glyph (whatever is put inside it, `s` × `s`,
+    // centred), `press(value)` when pressed.
+    component IconButton(s: number, press: event, value: number = 0, name: text = "", focus: number = 0, pad: number = 6) {
+        size: s + 2 * pad, s + 2 * pad
+        Plate(s + 2 * pad, s + 2 * pad, hit.hover, hit.pressed) { }
+        children { move: pad, pad }
+        FocusRing(s + 2 * pad, s + 2 * pad, radius_md, focus) { }
+        zone box hit { from: 0, 0; size: s + 2 * pad, s + 2 * pad; corner: radius_md; cursor: pointer; role: button; label: name }
+        on press hit { emit press(value) }
+    }
+
+    // A row of a menu: a label, a check mark or a radio dot, a chevron for a
+    // submenu, or a separator. Records with `label`, `separator`, `enabled`,
+    // `checked` (-1: not a check · 0: off · 1: on) and `children` (how many).
+    component MenuRow(r: record, chosen: event, width: number = 240, focus: number = 0) {
+        let rh = if(r.separator, 9, 28 * ui + 2)
+        size: width, rh
+        Plate(width, rh, hit.hover * r.enabled * (1 - r.separator), hit.pressed) { }
+        box { from: space_2, 4; size: width - 2 * space_2, 1; color: edge; opacity: r.separator * edge_alpha }
+        text r.label { at: space_3 + 18 * ui, rh / 2; anchor: left center; size: size_small; width: width - space_3 * 2 - 36 * ui; lines: 1
+                       color: fg; family: font; opacity: (1 - r.separator) * if(r.enabled, 100%, opacity_disabled) }
+        // A check: a short tick when on.
+        path { at: space_3, rh / 2; stroke: 1.6 * ui; color: accent; opacity: if(r.checked > 0.5, 1, 0) * (1 - r.separator)
+               move 1 * ui, 0; line 4 * ui, 3 * ui; line 10 * ui, -4 * ui }
+        IconChevronSmall(width - space_3 - 10 * ui, rh / 2, if(r.children > 0, 0.7, 0)) { }
+        FocusRing(width, rh, radius_md, focus * (1 - r.separator)) { }
+        zone box hit { from: 0, 0; size: width, rh; corner: radius_md; cursor: pointer; role: item; label: r.label
+                       active: r.enabled and not r.separator }
+        on press hit { emit chosen(r.index) }
+    }
+
+    // A small chevron at (x, y), for menu rows.
+    component IconChevronSmall(x: number, y: number, on: number = 1) {
+        size: 0, 0
+        path { at: x, y; stroke: 1.4 * ui; color: fg; opacity: on
+               move -2 * ui, -4 * ui; line 2 * ui, 0; line -2 * ui, 4 * ui }
+    }
+
+    // A count in a small plate (unread notifications).
+    component Badge(n: number) {
+        size: max(14 * ui, badge_text.width + 8 * ui), 14 * ui
+        box { from: 0, 0; size: max(14 * ui, badge_text.width + 8 * ui), 14 * ui; corner: 4 * ui; color: accent }
+        text "{n}" { at: max(14 * ui, badge_text.width + 8 * ui) / 2, 7 * ui; anchor: center; size: size_caption * 0.9
+                     weight: weight_strong; color: on_accent; family: font; measure: badge_text }
+        measure badge_text
+    }
+
+    // A switch: a track with a knob that slides to the accent side when on.
+    // Rounded rectangles, like everything else; `press(value)` when pressed.
+    component Switch(on: bool, press: event, value: number = 0, name: text = "", focus: number = 0) {
+        let tw = round(34 * ui)
+        let th = round(20 * ui)
+        let kn = th - 6
+        size: tw, th
+        prop knob = 0 ~motion_fast
+        follow knob = if(on, 1, 0)
+        let k = if(still, if(on, 1, 0), knob)
+        box { from: 0, 0; size: tw, th; corner: radius_sm + 2; color: mix(fg, accent, k)
+              opacity: if(contrast_on, 100%, mix(22%, 100%, k)) }
+        box { from: 3 + k * (tw - th), 3; size: kn, kn; corner: radius_sm; color: if(contrast_on, if(on, on_accent, solid_plate), if(on, on_accent, #ffffff)) }
+        FocusRing(tw, th, radius_sm + 2, focus)
+        zone box hit { from: 0, 0; size: tw, th; corner: radius_sm + 2; cursor: pointer; role: toggle; label: name; checked: on }
+        on press hit { emit press(value) }
+    }
+
+    // A hairline across `w`.
+    component Separator(w: number) {
+        size: w, 1
+        box { from: 0, 0; size: w, border_w; color: edge; opacity: edge_alpha }
+    }
+}
