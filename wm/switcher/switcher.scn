@@ -1,0 +1,129 @@
+// The window switcher (Alt+Tab): a card in the middle of the output listing
+// the windows of the shown workspace, the most recently used first, on a
+// shell surface of metator's as big as the card. metator keeps the list and
+// the selection (src/chrome/switcher.rs): Tab and Shift+Tab move it while
+// Alt is held, releasing Alt picks, Escape cancels, a click picks a row.
+// This scene draws what the facts say:
+//
+//   sw.count, sw.w, sw.row, sw.pad    rows shown, card width, row height, padding
+//   sw.sel                             the selected row (among those shown)
+//   sw.total                           how many windows there are in all
+//   sw.N.title, sw.N.app (texts)       each row: the title, the app id
+//   sw.N.minimized                     the window is minimized
+//
+// Icons come later; each row has a window glyph for now.
+
+language 0.9
+import "../../lib/tokens.scn"
+import "../../lib/materials.scn"
+
+scene Switcher {
+    surface { size: 420, 300 }
+
+    include "../../lib/theme.scn"
+
+    fact sw.count = 4
+    fact sw.total = 4
+    fact sw.sel = 1
+    fact sw.w = 420
+    fact sw.row = 52
+    fact sw.pad = 8
+    repeat i in 0..16 {
+        text sw.$i.title = ""
+        text sw.$i.app = ""
+        fact sw.$i.minimized = false
+    }
+
+    let w = sw.w
+    let h = 2 * sw.pad + sw.count * sw.row
+
+    // The selection glides from row to row; at once with reduced motion.
+    prop sel_y = 0 ~motion_fast
+    follow sel_y = sw.pad + sw.sel * sw.row
+    let sel_now = if(still, sw.pad + sw.sel * sw.row, sel_y)
+
+    prop shown = 0 ~motion_fast
+    follow shown = 1
+    let shown_now = if(still, 1, shown)
+
+    group {
+        opacity: shown_now
+        CardGlass(w, h, radius_lg, 1 - high_contrast)
+        box { from: 0, 0; size: w, h; corner: radius_lg; stroke: 1 + high_contrast; color: ink; opacity: mix(14%, 100%, high_contrast) }
+
+        // The selected row: tinted with the accent, and ringed.
+        box { from: sw.pad, sel_now + 2; size: w - 2 * sw.pad, sw.row - 4; corner: radius_md; color: accent; opacity: 24% }
+        box { from: sw.pad, sel_now + 2; size: w - 2 * sw.pad, sw.row - 4; corner: radius_md; stroke: focus_ring_width; color: accent }
+
+        let mono = sw.row - 20
+        repeat i in 0..16 {
+            let y = sw.pad + i * sw.row
+            let on = i < sw.count
+            let sel = sw.sel == i
+            let dim = if(sw[i].minimized, opacity_muted, 100%)
+
+            // A window glyph where the app's icon will go.
+            box {
+                from: sw.pad + space_2, y + (sw.row - mono) / 2
+                size: mono, mono
+                corner: radius_md
+                color: if(sel, accent, ink)
+                opacity: if(on, if(sel, 90%, 12%), 0) * dim
+            }
+            box {
+                at: sw.pad + space_2 + mono / 2, y + sw.row / 2
+                size: mono * 0.5, mono * 0.4
+                corner: 2
+                stroke: 1.5
+                color: if(sel, #ffffff, ink)
+                opacity: if(on, 85%, 0) * dim
+            }
+            line {
+                from: sw.pad + space_2 + mono * 0.25, y + sw.row / 2 - mono * 0.08
+                to: sw.pad + space_2 + mono * 0.75, y + sw.row / 2 - mono * 0.08
+                width: 1.5
+                color: if(sel, #ffffff, ink)
+                opacity: if(on, 85%, 0) * dim
+            }
+
+            let tx = sw.pad + space_2 + mono + space_3
+            text sw.$i.title {
+                at: tx, y + sw.row / 2 - size_body * 0.62
+                anchor: left center
+                width: w - tx - sw.pad - space_3
+                lines: 1
+                size: size_body
+                weight: if(sel, weight_strong, weight_medium)
+                color: ink
+                family: font
+                opacity: if(on, 100%, 0) * dim
+            }
+            text sw.$i.app {
+                at: tx, y + sw.row / 2 + size_small * 0.72
+                anchor: left center
+                width: w - tx - sw.pad - space_3 - 80
+                lines: 1
+                size: size_small
+                color: ink
+                family: font
+                opacity: if(on, opacity_muted, 0) * dim
+            }
+            text "minimized" {
+                at: w - sw.pad - space_3, y + sw.row / 2 + size_small * 0.72
+                anchor: right center
+                size: size_small
+                color: ink
+                family: font
+                opacity: if(on and sw[i].minimized, opacity_muted, 0)
+            }
+            zone box item.$i {
+                from: sw.pad, y
+                size: w - 2 * sw.pad, sw.row
+                active: on
+                role: item
+                label: sw.$i.title
+                selected: sel
+            }
+        }
+    }
+}

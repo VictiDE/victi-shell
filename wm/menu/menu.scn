@@ -1,0 +1,91 @@
+// The window menu, opened by a right click on a frame's title bar: a card
+// on a shell surface of metator's, as big as the card. metator lays it out
+// (src/chrome/menu.rs), hit tests the pointer and reads the keys (Up, Down,
+// Home, End, Return, Escape) itself; this scene draws what the facts say:
+//
+//   menu.count, menu.w, menu.row, menu.pad    how many rows, the card's width,
+//                                              a row's height, the padding
+//   menu.sel                                   the selected row, -1 for none
+//   menu.N.label (text), menu.N.danger         each row
+//
+// The selected row is the keyboard's place too, so it is always visible: a
+// tinted row with an accent ring.
+
+language 0.9
+import "../../lib/tokens.scn"
+import "../../lib/materials.scn"
+
+scene Menu {
+    surface { size: 220, 260 }
+
+    include "../../lib/theme.scn"
+
+    fact menu.count = 7
+    fact menu.sel = -1
+    fact menu.w = 220
+    fact menu.row = 31
+    fact menu.pad = 6
+    repeat i in 0..12 {
+        text menu.$i.label = ""
+        fact menu.$i.danger = false
+    }
+
+    let w = menu.w
+    let h = 2 * menu.pad + menu.count * menu.row
+    let danger = #e5534b
+
+    // It comes in quickly, or at once when motion is reduced.
+    prop shown = 0 ~motion_fast
+    follow shown = 1
+    let shown_now = if(still, 1, shown)
+
+    group {
+        opacity: shown_now
+        CardGlass(w, h, radius_lg, 0)
+
+        // The outline, as the frames have it.
+        box { from: 0, 0; size: w, h; corner: radius_lg; stroke: 1 + high_contrast; color: ink; opacity: mix(14%, 100%, high_contrast) }
+
+        repeat i in 0..12 {
+            let y = menu.pad + i * menu.row
+            let on = i < menu.count
+            let sel = menu.sel == i
+            // A thin line above the dangerous one (Close).
+            box { from: menu.pad + space_2, y; size: w - 2 * menu.pad - 2 * space_2, 1; color: ink; opacity: if(on and menu[i].danger and i > 0, 14%, 0) }
+            box {
+                from: menu.pad, y + 2
+                size: w - 2 * menu.pad, menu.row - 4
+                corner: radius_md
+                color: if(menu[i].danger, danger, accent)
+                opacity: if(on and sel, 22%, 0)
+            }
+            box {
+                from: menu.pad, y + 2
+                size: w - 2 * menu.pad, menu.row - 4
+                corner: radius_md
+                stroke: focus_ring_width
+                color: if(menu[i].danger, danger, accent)
+                opacity: if(on and sel, 100%, 0)
+            }
+            text menu.$i.label {
+                at: menu.pad + space_3, y + menu.row / 2
+                anchor: left center
+                width: w - 2 * menu.pad - 2 * space_3
+                lines: 1
+                size: size_body
+                weight: weight_regular
+                color: if(menu[i].danger, mix(danger, ink, high_contrast), ink)
+                family: font
+                opacity: if(on, 100%, 0)
+            }
+            zone box row.$i {
+                from: menu.pad, y
+                size: w - 2 * menu.pad, menu.row
+                active: on
+                role: item
+                label: menu.$i.label
+                selected: sel
+            }
+        }
+    }
+}

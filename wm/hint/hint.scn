@@ -1,0 +1,50 @@
+// Where a dragged tiled window will land: a glass bar between two columns
+// (or across a column, between two windows), on a shell surface of metator's
+// as big as the output and stacked just below the dragged window. metator
+// sets where the layout would put the window (src/model/grab.rs,
+// `Grab::hint`); the bar springs there, and fades out when the drag ends.
+//
+//   hint.on                  shown
+//   hint.x/y/w/h             where, in the output's coordinates
+//
+// With reduced motion it jumps instead of sliding and appears at once.
+
+language 0.9
+import "../../lib/tokens.scn"
+import "../../lib/materials.scn"
+
+scene Hint {
+    surface { size: 1280, 720 }
+
+    include "../../lib/theme.scn"
+
+    fact hint.on = false
+    fact hint.x = 0
+    fact hint.y = 0
+    fact hint.w = 16
+    fact hint.h = 100
+
+    prop x = 0 ~motion_fast
+    prop y = 0 ~motion_fast
+    prop w = 16 ~motion_fast
+    prop h = 100 ~motion_fast
+    prop on = 0 ~motion_fast
+    follow x = hint.x
+    follow y = hint.y
+    follow w = hint.w
+    follow h = hint.h
+    follow on = if(hint.on, 1, 0)
+    let x_now = if(still, hint.x, x)
+    let y_now = if(still, hint.y, y)
+    let w_now = if(still, hint.w, w)
+    let h_now = if(still, hint.h, h)
+    let on_now = if(still, if(hint.on, 1, 0), on)
+
+    group {
+        opacity: on_now
+        move: x_now, y_now
+        CardGlass(w_now, h_now, radius_sm, 0)
+        box { from: 0, 0; size: w_now, h_now; corner: radius_sm; color: accent; opacity: 55% }
+        box { from: 0, 0; size: w_now, h_now; corner: radius_sm; stroke: 1.5 + high_contrast; color: accent }
+    }
+}
