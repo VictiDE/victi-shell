@@ -83,7 +83,6 @@ scene Launcher {
     prop seen_t = 0 ~motion_fast
     follow seen_t = if(shown, 1, 0)
     let seen = if(still, if(shown, 1, 0), seen_t)
-    on change seen_t < 0.05 while not shown { launcher.where = "" }
     // The panel's height follows its rows, on a spring.
     prop ph_s = 200 ~motion_base
     follow ph_s = ph

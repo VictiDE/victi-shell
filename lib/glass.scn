@@ -1,5 +1,8 @@
-// glass: the materials of what floats over the desktop: popups that come out
-// of the bar, notification cards and the launcher's panel.
+// glass: the materials of the bar's strip and of what floats over the
+// desktop: popups that come out of the bar, notification cards and the
+// launcher's panel. Over bright windows a glass must be mostly its own
+// colour for small text to read on it (limen mixes in linear light, where
+// a white window behind a 90 % tint still shows): hence the high tints.
 //
 // The same contract as lib/materials.scn (whose tints and opaque fills these
 // reuse): a scene asks for the name, never writes glass properties itself,
@@ -17,6 +20,23 @@ language 0.9
 import "materials.scn"
 
 library Glass {
+    // The bar's strip: lib/materials.scn's bar glass, with the tint each
+    // scheme needs (a light glass over a dark desktop needs more of its own
+    // colour to stay light) and the same lit rim.
+    component StripGlass(w: number, h: number) {
+        size: w, h
+        body {
+            color: mix(glass_tint, solid_plate, contrast_on)
+            glass: 100% - 100% * contrast_on
+            frost: 100%
+            tint: if(scheme == light, 74%, 46%)
+            refraction: 40%
+            dispersion: 0%
+            highlight: 60%
+            box { from: 0, 0; size: w, h }
+        }
+    }
+
     // A popup out of the bar: a calendar, a tray menu, a tooltip. Tinted
     // enough that small text reads over any window, with a short shadow.
     // The shadow reaches 18 px below and 12 px around: leave that room.
@@ -26,7 +46,7 @@ library Glass {
             color: mix(glass_tint, solid_plate, contrast_on)
             glass: 100% - 100% * contrast_on
             frost: 100%
-            tint: 88%
+            tint: 94%
             refraction: 18%
             dispersion: 0%
             highlight: 0%
@@ -45,7 +65,7 @@ library Glass {
             color: mix(glass_tint, solid_plate, contrast_on)
             glass: 100% - 100% * contrast_on
             frost: 100%
-            tint: 86%
+            tint: 93%
             refraction: 22%
             dispersion: 0%
             highlight: 0%
@@ -63,7 +83,7 @@ library Glass {
             color: mix(glass_tint, solid_plate, contrast_on)
             glass: 100% - 100% * contrast_on
             frost: 100%
-            tint: 92%
+            tint: 96%
             refraction: 25%
             dispersion: 0%
             highlight: 0%

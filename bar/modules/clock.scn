@@ -104,6 +104,9 @@ part Clock {
             for day in days {
                 group {
                     move: cal_pad + mod(day.index, 7) * cal_cell, cal_pad + cal_head + cal_wd_h + floor(day.index / 7) * cal_cell
+                    // In high contrast every text is full strength, so the
+                    // days of the months around are left out instead of faint.
+                    show: not (day.out and contrast_on)
                     box { at: cal_cell / 2, cal_cell / 2; size: cal_cell - 4, cal_cell - 4; corner: radius_md; color: accent
                           opacity: if(day.today, 1, 0) }
                     text number(day.n) { at: cal_cell / 2, cal_cell / 2; anchor: center; size: size_small

@@ -63,6 +63,7 @@ scene Notifications {
     fact centre_open = false
     fact leaving_any = false
     fact centre_sel = 0
+    fact centre_kb = false          // the keyboard has been used in the centre: show its ring
     fact centre_side: left | right = right
     // Where the surfaces go (see above).
     text out.focused = ""
@@ -133,7 +134,10 @@ scene Notifications {
 
     // ── a card ───────────────────────────────────────────────────
     // `n` a record of `pops` or `all`; the events are that list's.
-    component NoteCard(n: record, opened: event, closed: event, swiped: event, acted: event, hovered: event, w: number, focus: number = 0, away: number = 1) {
+    // `flat`: a plate instead of glass, for a card inside the centre's panel
+    // (no glass on glass). The keyboard's ring is drawn inside the card, so a
+    // list that clips its rows does not cut it.
+    component NoteCard(n: record, opened: event, closed: event, swiped: event, acted: event, hovered: event, w: number, focus: number = 0, away: number = 1, flat: bool = false) {
         let pad = round(14 * ui)
         let icon_s = round(icon_sm * ui)
         let pic = round(44 * ui)
@@ -157,7 +161,12 @@ scene Notifications {
             move: dx + away * (1 - a) * 48 + away * g * 40, 0
             opacity: a * (1 - g) * clamp(1 - abs(dx) / (w * 0.9), 0, 1)
 
-            NoteGlass(w, card_h, radius_lg, lift)
+            group {
+                show: not flat
+                NoteGlass(w, card_h, radius_lg, lift)
+            }
+            box { from: 0, 0; size: w, card_h; corner: radius_lg; color: fg; opacity: if(flat, if(contrast_on, 0%, 6%), 0%) }
+            box { from: 0, 0; size: w, card_h; corner: radius_lg; stroke: border_w; color: edge; opacity: if(flat, edge_alpha, 0%) }
             // The card itself, under its buttons: pressed, its default action;
             // dragged, it follows.
             zone box card_hit { from: 0, 0; size: w, card_h; corner: radius_lg; cursor: pointer; role: item; label: "{n.app}: {n.title}" }
@@ -205,7 +214,7 @@ scene Notifications {
                     }
                 }
             }
-            FocusRing(w, card_h, radius_lg, focus)
+            box { from: 1, 1; size: w - 2, card_h - 2; corner: radius_lg - 1; stroke: focus_ring_width; color: if(contrast_on, fg, accent); opacity: focus }
 
             // The cross, over the card, on hover.
             group {
@@ -240,7 +249,6 @@ scene Notifications {
     follow centre_t = if(centre_open, 1, 0)
     let centre_in = if(still, if(centre_open, 1, 0), centre_t)
     on change centre_open while centre_open { centre.where = out.focused }
-    on change centre_t < 0.05 while not centre_open { centre.where = "" }
     let panel_w = round(min(400 * max(ui, 1), 560))
 
     surface centre {
@@ -282,7 +290,7 @@ scene Notifications {
                 view: panel_w - 2 * space_4, ph - 4 * space_5 - 24 * ui - 40 * ui
                 gap: space_2
                 for n in all {
-                    NoteCard(n, all_open, all_close, all_close, all_action, all_hover, panel_w - 2 * space_4, if(centre_sel == n.index, 1, 0), if(centre_side == right, 1, -1))
+                    NoteCard(n, all_open, all_close, all_close, all_action, all_hover, panel_w - 2 * space_4, if(centre_kb and centre_sel == n.index, 1, 0), if(centre_side == right, 1, -1), true)
                 }
             }
             text "No notifications" { at: px + panel_w / 2, ph / 2; anchor: center; size: size_body; color: fg_3; family: font; show: all.count == 0 }
@@ -295,8 +303,8 @@ scene Notifications {
             }
         }
         on key Escape { centre_open = false }
-        on key Down { centre_sel = min(centre_sel + 1, max(all.count - 1, 0)) }
-        on key Up { centre_sel = max(centre_sel - 1, 0) }
+        on key Down { centre_sel = min(centre_sel + 1, max(all.count - 1, 0)); centre_kb = true }
+        on key Up { centre_sel = max(centre_sel - 1, 0); centre_kb = true }
         on key Return { emit all_open(centre_sel) }
         on key Delete { emit all_close(centre_sel) }
     }

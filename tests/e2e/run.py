@@ -526,13 +526,14 @@ THEMES = [
 def gallery(s):
     """The final states of every surface, per theme, for people to look at."""
     BAR = "victi-bar-HEADLESS-1"
-    subprocess.run(["notify-send", "-a", "Calendar", "-i", "x-office-calendar", "-u", "critical", "Design review in 5 minutes",
-                    "Room 2 · with the shell team"], env=s.env, timeout=10)
-    subprocess.Popen(["notify-send", "-a", "Firefox", "-i", "firefox", "--action=open=Open", "--action=show=Show in folder",
-                      "Download complete", "report-2026.pdf finished downloading — 4.2 MB"], env=s.env)
     for name, toml in THEMES:
         s.write_config("victi.toml", toml)
         time.sleep(2.5)
+        subprocess.run(["notify-send", "-a", "Calendar", "-i", "x-office-calendar", "-u", "critical", "Design review in 5 minutes",
+                        "Room 2 · with the shell team"], env=s.env, timeout=10)
+        subprocess.Popen(["notify-send", "-a", "Firefox", "-i", "firefox", "--action=open=Open", "--action=show=Show in folder",
+                          "Download complete", "report-2026.pdf finished downloading — 4.2 MB"], env=s.env)
+        time.sleep(0.5)
         clock = s.zone(BAR, name="clock_hit")
         s.click(*centre(clock["box"]))
         s.until(lambda: s.get(BAR, "cal_open") == "true", "the calendar")

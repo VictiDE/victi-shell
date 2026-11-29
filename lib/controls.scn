@@ -17,11 +17,15 @@
 language 0.9
 
 library Controls {
-    // The veil behind an item: hover, press and selection, each 0 to 1.
+    // The veil behind an item: hover, press and selection, each 0 to 1. In
+    // high contrast a selection is a full-strength outline, so the text on
+    // it keeps its colour.
     component Plate(w: number, h: number, hover: number = 0, press: number = 0, selected: number = 0, radius: number = radius_md) {
         size: w, h
         box { from: 0, 0; size: w, h; corner: radius; color: accent
-              opacity: selected * if(contrast_on, 100%, veil_selected) }
+              opacity: selected * if(contrast_on, 0%, veil_selected) }
+        box { from: 1, 1; size: w - 2, h - 2; corner: radius - 1; stroke: 2; color: fg
+              opacity: selected * if(contrast_on, 100%, 0%) }
         box { from: 0, 0; size: w, h; corner: radius; color: fg
               opacity: hover * if(contrast_on, 18%, veil_hover) + press * (veil_press - veil_hover) }
     }

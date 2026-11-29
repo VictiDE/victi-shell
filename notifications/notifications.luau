@@ -333,11 +333,9 @@ end
 on("dnd_toggle", function() set_dnd(not fact["notif.dnd"]) end)
 on("dnd_set", function(v) set_dnd(v == 1) end)
 
-on("centre_toggle", function()
-    fact.centre_open = not fact.centre_open
-end)
-
-on("fact:centre_open", function(open)
+-- The centre opened or closed: by a rule (Escape) or by the logic, which
+-- calls this itself (a fact the logic sets is not heard back).
+function centre_changed(open)
     if open then
         -- Opening the centre is seeing what is in it; the popups give way.
         for _, n in ipairs(list) do
@@ -350,8 +348,22 @@ on("fact:centre_open", function(open)
         end
         queue = {}
         fact.centre_sel = 0
+        fact.centre_kb = false
+    else
+        -- Once it has slid away, the panel leaves the monitor.
+        after(450, function()
+            if not fact.centre_open then
+                text["centre.where"] = ""
+            end
+        end)
     end
     publish()
+end
+on("fact:centre_open", centre_changed)
+
+on("centre_toggle", function()
+    fact.centre_open = not fact.centre_open
+    centre_changed(fact.centre_open)
 end)
 
 on("clear_all", function()

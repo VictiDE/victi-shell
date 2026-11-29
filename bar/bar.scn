@@ -1,6 +1,6 @@
 // The bar: a layer surface across one monitor, at its top or bottom edge,
-// with room reserved so windows stay out from under it. A strip of bar glass
-// (lib/materials.scn) and up to seven modules on three sides, as shell.toml
+// with room reserved so windows stay out from under it. A strip of glass
+// (StripGlass, lib/glass.scn) and up to seven modules on three sides, as shell.toml
 // says: workspaces, title, clock, tray, battery, network, volume. After them,
 // at the far end, the notification bell and the capture indicator.
 //
@@ -233,7 +233,7 @@ scene Bar {
     let ring_at = if(kb, stop_order[clamp(kb_pos, 0, 22)], -1)
 
     // ── the background ───────────────────────────────────────────
-    BarGlass(W, bar_h)
+    StripGlass(W, bar_h)
     // A hairline along the edge that faces the windows; the full border in
     // high contrast, where the glass is an opaque plate.
     box { from: 0, if(top_edge, bar_h - border_w, 0); size: W, border_w; color: edge; opacity: if(contrast_on, 100%, 7%) }
