@@ -47,7 +47,7 @@ done
 # The bar's surface cannot name a token, so its height is written out twice.
 # Keep the two in step. The supervisor writes the configured height into the
 # two lines marked @bar-height (supervisor/src/scenefile.rs): both must be marked.
-marks=$(grep -c '@bar-height' bar/bar.scn)
+marks=$(grep -c '// @bar-height' bar/bar.scn)
 if [ "$marks" = 2 ]; then
     echo "ok    bar height: both surface lines carry @bar-height"
 else
