@@ -28,6 +28,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod a11y;
+
+use a11y::{Buses, bus_dir, remove_bus_dir, told};
+
 const TIMEOUT: Duration = Duration::from_secs(90);
 /// Test data, not anybody's password.
 const PASSWORD: &str = "correct horse";
@@ -176,16 +180,22 @@ fn send_client(channel: &UnixStream, role: u8, fd: RawFd) {
 
 impl Session {
     fn start(name: &str) -> Option<Self> {
-        Self::start_opts(name, false)
+        Self::start_opts(name, false, None)
     }
 
     /// A session whose limen has a launcher channel (`--launcher-fd`): only
     /// lock programs handed in over it may lock ([`Session::lock_handed`]).
     fn start_with_channel(name: &str) -> Option<Self> {
-        Self::start_opts(name, true)
+        Self::start_opts(name, true, None)
     }
 
-    fn start_opts(name: &str, with_channel: bool) -> Option<Self> {
+    /// A session whose limen has this keyboard (`[input.keyboard]` of its
+    /// `limen.toml`, in a directory of the test's).
+    fn start_with_keyboard(name: &str, keyboard: &str) -> Option<Self> {
+        Self::start_opts(name, false, Some(keyboard))
+    }
+
+    fn start_opts(name: &str, with_channel: bool, keyboard: Option<&str>) -> Option<Self> {
         let Some((limen_bin, stub)) = programs() else {
             eprintln!("skipped: set VICTI_LIMEN and VICTI_STUB_CLIENT to limen's binaries");
             return None;
@@ -208,6 +218,16 @@ impl Session {
             .env("XDG_RUNTIME_DIR", &dir)
             .env_remove("WAYLAND_DISPLAY")
             .env_remove("DBUS_SESSION_BUS_ADDRESS");
+        if let Some(keyboard) = keyboard {
+            let config = dir.join("limen-config");
+            std::fs::create_dir_all(&config).unwrap();
+            std::fs::write(
+                config.join("limen.toml"),
+                format!("version = 1\n\n[input.keyboard]\n{keyboard}\n"),
+            )
+            .unwrap();
+            limen.arg("--config-dir").arg(&config);
+        }
         let channel = with_channel.then(|| {
             let (ours, limens) = UnixStream::pair().unwrap();
             let fd = limens.as_raw_fd();
@@ -313,8 +333,9 @@ impl Session {
     }
 
     /// victi-lock with the session's display, and never the machine's
-    /// system bus (logind's LockedHint and signals): a bus that is not
-    /// there unless the test names one.
+    /// buses: the system bus (logind's LockedHint and signals) and the
+    /// session bus (assistive technologies) are ones that are not there
+    /// unless the test names one.
     fn lock_command(&self, extra_env: &[(&str, &str)], args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_victi-lock"));
         command
@@ -329,6 +350,11 @@ impl Session {
                 "DBUS_SYSTEM_BUS_ADDRESS",
                 format!("unix:path={}/no-system-bus", self.dir.display()),
             )
+            .env(
+                "DBUS_SESSION_BUS_ADDRESS",
+                format!("unix:path={}/no-session-bus", self.dir.display()),
+            )
+            .env_remove("AT_SPI_BUS_ADDRESS")
             .env_remove("VICTI_LOCK_TEST_PASSWORD")
             .env_remove("VICTI_SESSION_SOCKET")
             .env_remove("WAYLAND_SOCKET")
@@ -418,6 +444,26 @@ fn keycode(c: char) -> u32 {
 
 const KEY_ENTER: u32 = 28;
 const KEY_ESC: u32 = 1;
+/// The key right of L on a US keyboard: `'`, a dead acute in US international.
+const KEY_APOSTROPHE: u32 = 40;
+const KEY_CAPSLOCK: u32 = 58;
+
+/// limen's keyboard for the composed-text tests: US international (dead
+/// keys), then Russian, Caps Lock going from one to the other.
+const US_INTL_AND_RU: &str = "layout = \"us,ru\"\nvariant = \"intl,\"\noptions = \"grp:caps_toggle\"";
+/// What the keys typed in the order below give (test data, nobody's password):
+/// c a f, a dead acute and e, space, then the Russian layout's q and w.
+const COMPOSED_PASSWORD: &str = "café йц";
+
+/// Types [`COMPOSED_PASSWORD`] on [`US_INTL_AND_RU`] (from the US layout,
+/// ending on the Russian one).
+fn type_composed(session: &Session) {
+    session.type_text("caf");
+    session.key(KEY_APOSTROPHE);
+    session.type_text("e ");
+    session.key(KEY_CAPSLOCK);
+    session.type_text("qw");
+}
 
 fn wait_line(p: &Proc, line: &str) {
     let deadline = Instant::now() + TIMEOUT;
@@ -1077,4 +1123,138 @@ fn the_lock_in_each_scheme() {
             s["lock"]["locked"] == false && s["settled"] == true
         });
     }
+}
+
+/// Composed text reaches the password: on limen's US international layout a
+/// dead acute and an e type one é, and after Caps Lock (the layout switch)
+/// the Russian layout's letters are typed; the password made so unlocks.
+/// Keys turned into text without composing (`cafe` with a stray nothing for
+/// the dead key, or Latin letters for the Russian ones) would be wrong.
+#[test]
+fn a_dead_key_and_a_non_latin_layout_type_into_the_password() {
+    let Some(session) = Session::start_with_keyboard("composed", US_INTL_AND_RU) else {
+        return;
+    };
+    let mut lock = session.lock(&[("VICTI_LOCK_TEST_PASSWORD", COMPOSED_PASSWORD)], &["--lock-now"]);
+    wait_line(&lock, "locked");
+    session.wait("the lock surface drawn", |s| {
+        s["lock"]["surfaces"][0]["size"][0] == SIZE.0
+    });
+    // The same letters without the dead key: wrong.
+    session.type_text("cafe ");
+    session.key(KEY_CAPSLOCK);
+    session.type_text("qw");
+    session.key(KEY_CAPSLOCK);
+    session.key(KEY_ENTER);
+    wait_line(&lock, "failed 1");
+    // Composed: right.
+    type_composed(&session);
+    session.key(KEY_ENTER);
+    wait_line(&lock, "unlocked");
+    assert!(wait_exit(&mut lock).success());
+    assert!(
+        lock.lines()
+            .iter()
+            .chain(lock.errors.lock().unwrap().iter())
+            .all(|l| !l.contains("caf") && !l.contains('й'))
+    );
+}
+
+/// The lock screen is read by a screen reader: one window of victi-lock's,
+/// the dialog "Lock screen", with the password field named, the user, the
+/// hints, the layout in use and what went wrong; never anything typed, not
+/// even how much (the tree is the same before and after typing), and nothing
+/// of the session under the lock (victi-lock has no other window, and its
+/// tree is its own scene). Skipped without AT-SPI's tools.
+#[test]
+fn the_lock_is_read_over_at_spi_and_tells_nothing_typed() {
+    let dir = bus_dir("atspi");
+    let Some(buses) = Buses::start(&dir) else {
+        remove_bus_dir(&dir);
+        eprintln!("{}", a11y::SKIPPED);
+        return;
+    };
+    let Some(session) = Session::start_with_keyboard("atspi", US_INTL_AND_RU) else {
+        drop(buses);
+        remove_bus_dir(&dir);
+        return;
+    };
+    let address = buses.address.clone();
+    let mut lock = session.lock(
+        &[
+            ("VICTI_LOCK_TEST_PASSWORD", PASSWORD),
+            ("DBUS_SESSION_BUS_ADDRESS", &address),
+        ],
+        &["--lock-now"],
+    );
+    wait_line(&lock, "locked");
+    session.wait("the lock surface drawn", |s| {
+        s["lock"]["surfaces"][0]["size"][0] == SIZE.0
+    });
+    session.quiet();
+
+    let deadline = Instant::now() + TIMEOUT;
+    let mut windows = buses.windows(&dir, "victi-lock");
+    while windows.is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "the lock is not on the bus: {:?}",
+            lock.errors.lock().unwrap()
+        );
+        std::thread::sleep(Duration::from_millis(200));
+        windows = buses.windows(&dir, "victi-lock");
+    }
+    assert_eq!(windows, ["Lock screen"], "victi-lock's windows on the bus");
+
+    let has = |nodes: &[serde_json::Value], what: &str| serde_json::to_string(nodes).unwrap().contains(what);
+    let before = buses.tree_until(&dir, "Lock screen", |n| {
+        has(n, "Password") && has(n, "Enter unlocks") && has(n, "English (US")
+    });
+    for n in &before {
+        println!(
+            "{}{} «{}» {}",
+            "  ".repeat(n["depth"].as_u64().unwrap_or(0) as usize),
+            n["role"].as_str().unwrap_or(""),
+            n["name"].as_str().unwrap_or(""),
+            n
+        );
+    }
+    assert_eq!(before[0]["role"], "dialog", "{before:?}");
+    assert!(
+        before.iter().any(|n| n["name"] == "Password"),
+        "the field is not named: {before:?}"
+    );
+    assert!(has(&before, "Enter unlocks"), "the hint is not told: {before:?}");
+    assert!(has(&before, "English (US"), "the layout is not told: {before:?}");
+    let user = Command::new("id").arg("-un").output().unwrap();
+    let user = String::from_utf8_lossy(&user.stdout).trim().to_owned();
+    assert!(has(&before, &format!("\"{user}\"")), "the user is not told: {before:?}");
+
+    // Typed: nothing of it is told, not even that something is.
+    session.type_text("hunter");
+    session.quiet();
+    std::thread::sleep(Duration::from_millis(1500));
+    let after = buses.tree_until(&dir, "Lock screen", |n| has(n, "Password"));
+    assert!(!has(&after, "hunter"), "what was typed is told: {after:?}");
+    assert_eq!(told(&before), told(&after), "typing changed what is told");
+
+    // The other layout, and a wrong password: told.
+    session.key(KEY_CAPSLOCK);
+    buses.tree_until(&dir, "Lock screen", |n| has(n, "Russian"));
+    session.key(KEY_CAPSLOCK);
+    session.key(KEY_ENTER);
+    wait_line(&lock, "failed 1");
+    let wrong = buses.tree_until(&dir, "Lock screen", |n| has(n, "Wrong password"));
+    assert!(has(&wrong, "Wrong password"), "the failure is not told: {wrong:?}");
+    // Still the lock's own window only: nothing of the session under it.
+    assert_eq!(buses.windows(&dir, "victi-lock"), ["Lock screen"]);
+    assert!(!has(&wrong, "hunter"), "{wrong:?}");
+
+    session.type_text(PASSWORD);
+    session.key(KEY_ENTER);
+    wait_line(&lock, "unlocked");
+    assert!(wait_exit(&mut lock).success());
+    drop(session);
+    drop(buses);
+    remove_bus_dir(&dir);
 }
