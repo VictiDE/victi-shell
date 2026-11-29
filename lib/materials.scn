@@ -1,7 +1,7 @@
 // materials: named materials, as reusable pieces.
 //
 // A material is a component that draws one named surface treatment: "bar
-// glass", "frame glass". A scene asks for the name and never writes glass
+// glass", "frame glass", "card glass", "veil glass". A scene asks for the name and never writes glass
 // properties itself, so the look of every glass lives in this one file.
 //
 // On `limen` the compositor draws the material: the surface declares a region
@@ -44,8 +44,10 @@ library Materials {
         }
     }
 
-    // The glass of a window frame: a bit more tint, so a title reads on any window.
-    component FrameGlass(w: number, h: number, radius: number = 0) {
+    // The glass of a window frame: a bit more tint, so a title reads on any
+    // window. `lift` (0 to 1) is how strongly it stands off what is behind:
+    // a soft shadow that stays within 8 px of its edge (a frame's reach).
+    component FrameGlass(w: number, h: number, radius: number = 0, lift: number = 0) {
         size: w, h
         body {
             color: mix(glass_tint, glass_solid, high_contrast)
@@ -55,7 +57,42 @@ library Materials {
             refraction: 30%
             dispersion: 0%
             highlight: 50%
+            shadow: 0, 1, 7, 32% * lift
             box { from: 0, 0; size: w, h; corner: radius }
+        }
+    }
+
+    // The glass of a card that floats over windows: the window menu, the
+    // switcher, the drop hint. The most tint of all, so its text reads over
+    // anything, and a shadow of its own.
+    component CardGlass(w: number, h: number, radius: number = 0, lift: number = 1) {
+        size: w, h
+        body {
+            color: mix(glass_tint, glass_solid, high_contrast)
+            glass: 100% - 100% * high_contrast
+            frost: 100%
+            tint: 70%
+            refraction: 30%
+            dispersion: 0%
+            highlight: 55%
+            shadow: 0, 6, 18, 36% * lift
+            box { from: 0, 0; size: w, h; corner: radius }
+        }
+    }
+
+    // The overview's backdrop: the whole screen behind the windows, frosted
+    // and darkened so the windows stand out; opaque in high contrast.
+    component VeilGlass(w: number, h: number) {
+        size: w, h
+        body {
+            color: mix(#05070a, glass_solid, high_contrast)
+            glass: 100% - 100% * high_contrast
+            frost: 100%
+            tint: 62%
+            refraction: 0%
+            dispersion: 0%
+            highlight: 0%
+            box { from: 0, 0; size: w, h; corner: 0 }
         }
     }
 }
