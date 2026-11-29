@@ -549,7 +549,8 @@ fn a_running_daemon_is_asked_to_lock() {
         ],
         &["--daemon", "--idle-after", "3600"],
     );
-    let socket = session.dir.join("victi-lock.sock");
+    // Named after the session's display (WAYLAND_DISPLAY is `.../wayland`).
+    let socket = session.dir.join("victi-lock-wayland.sock");
     wait_for("the daemon's socket", || socket.exists());
     // Without a system bus the daemon says so, once, and goes on.
     wait_for("the system bus line", || {

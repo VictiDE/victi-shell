@@ -1,7 +1,10 @@
 //! `victi-shell msg COMPONENT EVENT [VALUE]`: the supervisor's own socket,
 //! for key bindings and scripts.
 //!
-//! The socket is `$VICTI_SHELL_SOCKET`, or `$XDG_RUNTIME_DIR/victi-shell.sock`.
+//! The socket is `$VICTI_SHELL_SOCKET`, or
+//! `$XDG_RUNTIME_DIR/victi-shell-DISPLAY.sock`, DISPLAY named as scaena names
+//! it ([`crate::display`]): the supervisor and `victi-shell msg` of one session
+//! meet there, and a second session in the same runtime directory has its own.
 //! One request per connection, one line each way: the words of the order,
 //! and `ok …` or `error …`.
 //!
@@ -85,13 +88,13 @@ pub fn parse(words: &[&str]) -> Result<Order, String> {
     }
 }
 
-/// Where the supervisor listens.
+/// Where the supervisor of this session listens.
 pub fn socket_path() -> PathBuf {
     if let Some(p) = std::env::var_os("VICTI_SHELL_SOCKET").filter(|p| !p.is_empty()) {
         return PathBuf::from(p);
     }
     PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_else(|| std::env::temp_dir().into_os_string()))
-        .join("victi-shell.sock")
+        .join(format!("victi-shell-{}.sock", crate::display::socket_display()))
 }
 
 /// Listens on the socket and answers each order with `answer`. A socket left

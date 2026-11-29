@@ -1,5 +1,6 @@
 //! Talking to a running scene on its control socket, the one `scaena --say`
-//! uses: `$PLEAMAR_SOCKETS/NAME.sock`, or `$XDG_RUNTIME_DIR/scaena/NAME.sock`.
+//! uses: `$PLEAMAR_SOCKETS/NAME.sock`, or
+//! `$XDG_RUNTIME_DIR/scaena/DISPLAY/NAME.sock` (DISPLAY: [`crate::display`]).
 //!
 //! Orders (`fact`, `text`, `emit`) are lines; the scene answers only when
 //! it does not understand one (`? …`). `watch 0 PREFIX…` turns the
@@ -16,13 +17,17 @@ pub trait Say: Send + Sync {
     fn say(&self, scene: &str, lines: &[String]) -> io::Result<()>;
 }
 
-/// Where the scene called `name` listens.
+/// Where the scene called `name` listens: `$PLEAMAR_SOCKETS`, else the
+/// directory of this session's display under `$XDG_RUNTIME_DIR/scaena`, as
+/// scaena names it (the scenes this supervisor starts get its
+/// `WAYLAND_DISPLAY`).
 pub fn socket_path(name: &str) -> PathBuf {
     let dir = match std::env::var_os("PLEAMAR_SOCKETS").filter(|d| !d.is_empty()) {
         Some(d) => PathBuf::from(d),
         None => {
             PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_else(|| std::env::temp_dir().into_os_string()))
                 .join("scaena")
+                .join(crate::display::socket_display())
         }
     };
     dir.join(format!("{name}.sock"))

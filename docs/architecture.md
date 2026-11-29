@@ -76,7 +76,7 @@ One thing follows from a surface staying created: limen arranges layer surfaces 
 
 ## How the scenes are fed
 
-Each process answers on its control socket (`$XDG_RUNTIME_DIR/scaena/NAME.sock`, the one `scaena --say NAME` uses). The supervisor writes to it directly, one connection per batch: **feeds**, sets of lines pushed whole whenever their version moves and again to every new process, and an **inbox**, lines said once (orders from `victi-shell msg`). It answers `? …` only to a line it does not understand, which the supervisor logs.
+Each process answers on its control socket (`$XDG_RUNTIME_DIR/scaena/DISPLAY/NAME.sock`, the one `scaena --say NAME` uses; DISPLAY is `$PLEAMAR_DISPLAY`, else the name of `$WAYLAND_DISPLAY` without a trailing `-wm`, so two sessions in one runtime directory keep their scenes apart; `supervisor/src/display.rs`). The supervisor writes to it directly, one connection per batch: **feeds**, sets of lines pushed whole whenever their version moves and again to every new process, and an **inbox**, lines said once (orders from `victi-shell msg`). It answers `? …` only to a line it does not understand, which the supervisor logs.
 
 | Feed | Lines | Goes to |
 |---|---|---|
@@ -106,7 +106,7 @@ Terminal entries are not: scaena's `apps.launch` opens them with `xdg-terminal-e
 
 ### `victi-shell msg`
 
-`$XDG_RUNTIME_DIR/victi-shell.sock` (or `$VICTI_SHELL_SOCKET`), one line each way:
+`$XDG_RUNTIME_DIR/victi-shell-DISPLAY.sock` (DISPLAY as for the scenes' sockets; or `$VICTI_SHELL_SOCKET`), one line each way, so `victi-shell msg` reaches the supervisor of its own session:
 
 | Order | Does |
 |---|---|

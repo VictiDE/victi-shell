@@ -1,12 +1,17 @@
 //! Telling a running `victi-lock --daemon` to lock now.
 //!
-//! The daemon listens on a Unix socket (`$XDG_RUNTIME_DIR/victi-lock.sock`,
-//! or `$VICTI_LOCK_SOCKET`). A plain `victi-lock` (or `--lock-now`) first
+//! The daemon listens on a Unix socket (`$XDG_RUNTIME_DIR/victi-lock-DISPLAY.sock`,
+//! DISPLAY named as scaena names it, so two sessions in one runtime directory
+//! each have their own daemon; or `$VICTI_LOCK_SOCKET`). A plain `victi-lock` (or `--lock-now`) first
 //! tries it: one line, `lock`, and the daemon answers with one line once the
 //! compositor has confirmed the lock (`locked`), or `refused`. If nobody
 //! listens, the program locks the session itself, as it always did. So a key
 //! binding can run `victi-lock` whether or not the daemon is up, and never
 //! starts a second program that fights the daemon for the session lock.
+
+// The supervisor's rule for the display, compiled in so there is one.
+#[path = "../../supervisor/src/display.rs"]
+mod display;
 
 use std::{
     io::{BufRead, BufReader, Write},
@@ -24,7 +29,7 @@ pub fn socket_path() -> Option<PathBuf> {
         return Some(PathBuf::from(p));
     }
     let dir = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty())?;
-    Some(PathBuf::from(dir).join("victi-lock.sock"))
+    Some(PathBuf::from(dir).join(format!("victi-lock-{}.sock", display::socket_display())))
 }
 
 /// The daemon's end: a socket that is removed when it goes.

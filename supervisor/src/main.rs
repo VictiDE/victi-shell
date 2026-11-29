@@ -11,6 +11,7 @@
 //! running supervisor. SIGTERM and SIGINT stop everything and exit.
 
 mod control;
+mod display;
 mod exec;
 mod facts;
 mod feed;

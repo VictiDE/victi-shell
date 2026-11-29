@@ -52,7 +52,8 @@ const HELP: &str = "victi-lock [options]
   -h, --help            this text
   --version             the version
 
-  The daemon listens at $XDG_RUNTIME_DIR/victi-lock.sock ($VICTI_LOCK_SOCKET).";
+  The daemon listens at $XDG_RUNTIME_DIR/victi-lock-DISPLAY.sock, DISPLAY being
+  WAYLAND_DISPLAY without -wm ($PLEAMAR_DISPLAY, or $VICTI_LOCK_SOCKET outright).";
 
 #[derive(Debug, PartialEq)]
 struct Cli {
