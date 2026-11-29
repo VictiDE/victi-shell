@@ -70,4 +70,4 @@ The module names are victi-config's (`BarModule`): a new one needs its name adde
 
 ## 5. Checks
 
-`sh tests/check.sh` (the part is checked through bar.scn), a look under headless limen (`tests/e2e/run.py OUT --gallery`) in dark, light, high contrast and at 16 pt, and a check in `tests/e2e/run.py` if it acts on something.
+Every zone that can be pressed carries a `role:` and a `label:` (they reach assistive technology; tests/e2e audits what each surface tells), the label saying what the thing is and, when it changes, what it is now (`"Network: {net.tip}"`). `sh tests/check.sh` (the part is checked through bar.scn), a look under headless limen (`tests/e2e/run.py OUT --gallery`) in dark, light, high contrast and at 16 pt, and a check in `tests/e2e/run.py` if it acts on something.

@@ -1,0 +1,59 @@
+# shell.toml: the shell (bar, notifications, launcher, lock), with every bar
+# module shown. Copy it to ~/.config/victi/shell.toml and change what you
+# like; every key is optional, and what is missing takes the value shown here.
+# Unknown keys are an error, so a typo is noticed.
+
+version = 1
+
+[bar]
+enabled = true
+# "top" or "bottom".
+position = "top"
+# Logical pixels (16 to 256); a large font makes the bar taller.
+height = 40
+# "all", or a list of output names: ["DP-1", "eDP-1"].
+outputs = "all"
+# What each side shows, in order. Known modules: workspaces, title, clock,
+# tray, battery, network, volume. A module may appear once. A module whose
+# data source is missing (no battery, no sound server, no tray items, no
+# window manager) takes no room, so this list is safe on any machine. The
+# notification bell and the capture indicator are always at the far end of
+# the right side.
+modules_left = ["workspaces", "title"]
+modules_center = ["clock"]
+modules_right = ["tray", "network", "volume", "battery"]
+
+[bar.clock]
+# A strftime string.
+format = "%H:%M"
+# Show the date next to the time.
+show_date = true
+
+[notifications]
+enabled = true
+# "top-left", "top-right", "bottom-left" or "bottom-right".
+position = "top-right"
+# Milliseconds before a popup goes away (0 to 600000); 0 keeps it until dismissed.
+timeout_ms = 5000
+# Popups shown at once (1 to 20); the rest wait.
+max_visible = 5
+
+[launcher]
+enabled = true
+# The program and its arguments, for entries that run in a terminal.
+terminal = ["foot"]
+
+[lock]
+# Lock the screen after this many seconds without input (0 to 86400); 0 never.
+# victi-lock --daemon reads this.
+idle_after = 300
+# The PAM service the lock screen checks the password with: a file name in
+# /etc/pam.d.
+pam_service = "victi-lock"
+# Lock before the system suspends or hibernates (victi-lock --daemon).
+lock_before_sleep = true
+
+# Extra scenes the supervisor starts. None by default. `scene` is required.
+#
+# [components]
+# desktop-widgets = { enabled = true, scene = "/usr/share/victi/widgets.scn" }

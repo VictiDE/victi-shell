@@ -14,14 +14,14 @@ The VictiDE shell: the scenes for the bar, launcher, notifications and lock scre
 - **The supervisor** (`supervisor/`, binary `victi-shell`): starts and restarts every scene process `shell.toml` asks for, reloads `victi.toml` and `shell.toml` live, sends the theme to every scene, bridges metator's socket to the bars and the bars' clicks back to metator, and answers `victi-shell msg`.
 - **The design system** (`lib/`): tokens, the palette (dark, light, high contrast from the settings or from limen), glass materials, controls and glyphs that all of the above share.
 - **The window manager's scenes** (`wm/`: frame, window menu, switcher, overview, drop hint), which `metator` draws with scaena embedded.
-- **The screen lock** (`lock/`, binary `victi-lock`, see [lock/README.md](lock/README.md)): `ext-session-lock-v1`, PAM, `lock/lock.scn` drawn with scaena's embedding.
+- **The screen lock** (`lock/`, binary `victi-lock`, see [lock/README.md](lock/README.md)): `ext-session-lock-v1`, PAM, `lock/lock.scn` drawn with scaena's embedding; `[lock]` of `shell.toml` (idle time, PAM service, lock before sleep), and a running `--daemon` that a plain `victi-lock` asks to lock.
 
 ## Running
 
 ```
 sh tests/check.sh                     # scaena --check on every scene (SCAENA=path to the binary)
-cd supervisor && cargo test           # plan, feeds, sockets, metator's state, msg, Exec parsing, restarts
-cd lock && cargo test                 # the lock's state machine, password buffer, PAM saying no
+cd supervisor && cargo test           # plan, feeds, sockets, metator's state, msg, Exec parsing, restarts, examples/shell.toml
+cd lock && cargo test                 # the lock's state machine, password buffer, PAM saying no, the daemon's socket, sleep
 tests/e2e/run.py OUT [--gallery]      # the whole shell under headless limen (below)
 victi-shell [--scenes DIR] [--scaena PATH] [--config-dir DIR]
 victi-shell msg launcher toggle       # see victi-shell --help for every order
@@ -42,7 +42,8 @@ command = ["victi-shell", "msg", "launcher", "toggle"]
 
 ## Status and limits
 
-- limen does not honour input regions yet; the shell takes every closed surface off the screen so nothing transparent covers the windows (docs/architecture.md, "Surfaces that are not there").
-- The default `shell.toml` (victi-config) shows only the clock; list the modules in `[bar] modules_left/center/right` for a full bar.
+- limen does not honour input regions yet; scaena unmaps every closed layer surface so nothing transparent covers the windows (docs/architecture.md, "Surfaces that are not there"). limen arranges layer surfaces in the order they were made, so after a bar restart the notification popups are placed over it (same section; the e2e test says `KNOWN ISSUE`).
+- The default `shell.toml` (victi-config) shows only the clock; `examples/shell.toml` lists every module (`[bar] modules_left/center/right`), and it is what victi-config's default should become.
+- Entries that run in a terminal are started by the supervisor, in `[launcher] terminal`, and get no activation token (scaena's `apps.launch` would use `xdg-terminal-exec` and ignore that setting).
 - Battery could not be tested with real data (the build machine has no battery); network was seen only as the kernel's view (no NetworkManager on the test's private system bus).
 - On a multi-monitor setup a click on another output's workspace walks metator's focus there with `focus-output-left/right` first (metator's `focus-workspace` acts on the focused output); tested on one output only.
