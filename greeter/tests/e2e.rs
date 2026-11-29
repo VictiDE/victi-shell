@@ -1,0 +1,1171 @@
+//! victi-greeter end to end, under a headless limen and a fake greetd
+//! (tests/fake_greetd): the list, a wrong password and the right one
+//! (`start_session` with the session's command and environment, the greeter
+//! exiting 0), a conversation of several messages, another user typed in,
+//! the session menu (Wayland and X), the keyboard layouts, the accessibility
+//! menu, the power buttons against a fake logind, two monitors, the user
+//! remembered; and the whole of `victi-greeter-session` (limen started and
+//! ended by it). Everything is done from the keyboard through limen's debug
+//! socket, and pictures of each state go to `target/e2e/`.
+//!
+//!     VICTI_LIMEN=.../limen cargo test --test e2e
+//!
+//! Without `VICTI_LIMEN` the tests say so and pass. Software Vulkan works
+//! (`VK_ICD_FILENAMES=.../lvp_icd.json`).
+
+mod fake_greetd;
+
+use std::{
+    io::{BufRead, BufReader, Write},
+    os::unix::net::UnixStream,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use fake_greetd::{CODE, FakeGreetd, PASSWORD};
+
+const TIMEOUT: Duration = Duration::from_secs(90);
+
+struct Proc {
+    child: Child,
+    lines: Arc<Mutex<Vec<String>>>,
+    errors: Arc<Mutex<Vec<String>>>,
+}
+
+impl Proc {
+    fn spawn(mut command: Command) -> Self {
+        command
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .stdin(Stdio::null());
+        Self::start(command)
+    }
+
+    fn start(mut command: Command) -> Self {
+        let mut child = command.spawn().expect("spawning");
+        let out = child.stdout.take().unwrap();
+        let err = child.stderr.take().unwrap();
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let errors = Arc::new(Mutex::new(Vec::new()));
+        for (stream, sink) in [
+            (Box::new(out) as Box<dyn std::io::Read + Send>, lines.clone()),
+            (Box::new(err), errors.clone()),
+        ] {
+            std::thread::spawn(move || {
+                for line in BufReader::new(stream).lines().map_while(Result::ok) {
+                    sink.lock().unwrap().push(line);
+                }
+            });
+        }
+        Self { child, lines, errors }
+    }
+
+    fn has(&self, line: &str) -> bool {
+        self.lines.lock().unwrap().iter().any(|l| l == line)
+    }
+
+    fn count(&self, line: &str) -> usize {
+        self.lines.lock().unwrap().iter().filter(|l| *l == line).count()
+    }
+
+    fn lines(&self) -> Vec<String> {
+        self.lines.lock().unwrap().clone()
+    }
+
+    fn errors(&self) -> Vec<String> {
+        self.errors.lock().unwrap().clone()
+    }
+
+    fn exited(&mut self) -> Option<std::process::ExitStatus> {
+        self.child.try_wait().ok().flatten()
+    }
+
+    fn wait_exit(&mut self) -> std::process::ExitStatus {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            if let Some(s) = self.exited() {
+                return s;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "it did not exit: {:?} {:?}",
+                self.lines(),
+                self.errors()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for Proc {
+    fn drop(&mut self) {
+        if self.exited().is_none() {
+            // SAFETY: a signal to our own child.
+            unsafe { libc_kill(self.child.id() as i32, 15) };
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while self.exited().is_none() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+unsafe extern "C" {
+    #[link_name = "kill"]
+    fn libc_kill(pid: i32, sig: i32) -> i32;
+}
+
+fn limen_bin() -> Option<PathBuf> {
+    std::env::var_os("VICTI_LIMEN").map(PathBuf::from)
+}
+
+/// A 96 × 96 PNG: a warm orange face, so the list can be told to show it.
+fn face_png() -> Vec<u8> {
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, 96, 96);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut w = enc.write_header().unwrap();
+        let mut px = Vec::new();
+        for y in 0..96u32 {
+            for x in 0..96u32 {
+                px.extend_from_slice(&[240, 140 + (x / 8) as u8, 20 + (y / 8) as u8, 255]);
+            }
+        }
+        w.write_image_data(&px).unwrap();
+    }
+    out
+}
+
+fn is_face(p: [u8; 3]) -> bool {
+    p[0] > 200 && (120..190).contains(&p[1]) && p[2] < 60
+}
+
+/// The dark scheme's danger colour (#ff6b64), loosely.
+fn is_danger(p: [u8; 3]) -> bool {
+    p[0] > 200 && (70..150).contains(&p[1]) && (60..140).contains(&p[2])
+}
+
+fn write_exec(path: &Path, text: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, text).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// A test machine: its accounts, sessions, settings and state, in a
+/// private directory.
+struct World {
+    dir: PathBuf,
+    greetd: FakeGreetd,
+}
+
+impl World {
+    fn new(name: &str) -> Self {
+        let dir = PathBuf::from(format!("/tmp/victi-greeter-e2e-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for d in [
+            "config",
+            "state",
+            "accounts/icons",
+            "accounts/users",
+            "bin",
+            "wayland-sessions",
+            "xsessions",
+        ] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(
+            dir.join("passwd"),
+            "root:x:0:0::/root:/bin/bash\n\
+             greeter:x:964:964:greeter:/var/lib/greeter:/usr/bin/nologin\n\
+             alice:x:1000:1000:Alice Liddell:/nonexistent/alice:/bin/bash\n\
+             bob:x:1001:1001:Bob Builder:/nonexistent/bob:/bin/bash\n\
+             carol:x:1002:1002:Carol:/nonexistent/carol:/bin/zsh\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("login.defs"), "UID_MIN 1000\nUID_MAX 60000\n").unwrap();
+        std::fs::write(dir.join("accounts/icons/alice"), face_png()).unwrap();
+        write_exec(&dir.join("bin/victi-session"), "#!/bin/sh\nexit 0\n");
+        write_exec(&dir.join("bin/startx"), "#!/bin/sh\nexit 0\n");
+        std::fs::write(
+            dir.join("wayland-sessions/victi.desktop"),
+            "[Desktop Entry]\nName=VictiDE\nComment=The VictiDE Wayland desktop\nExec=victi-session\nTryExec=victi-session\nType=Application\nDesktopNames=victi\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("wayland-sessions/plasma.desktop"),
+            "[Desktop Entry]\nName=Plasma (Wayland)\nExec=/usr/lib/plasma-dbus-run-session-if-needed /usr/bin/startplasma-wayland\nDesktopNames=KDE\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("xsessions/i3.desktop"),
+            "[Desktop Entry]\nName=i3\nExec=i3\nType=XSession\n",
+        )
+        .unwrap();
+        let greetd = FakeGreetd::start(&dir.join("greetd.sock"));
+        Self { dir, greetd }
+    }
+
+    fn appearance(&self, toml: &str) {
+        std::fs::write(self.dir.join("config/victi.toml"), toml).unwrap();
+    }
+
+    /// victi-greeter's arguments for this world.
+    fn greeter_args(&self) -> Vec<String> {
+        let d = |p: &str| self.dir.join(p).to_string_lossy().into_owned();
+        vec![
+            "--scene".into(),
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("greeter.scn")
+                .to_string_lossy()
+                .into_owned(),
+            "--config-dir".into(),
+            d("config"),
+            "--state-dir".into(),
+            d("state"),
+            "--passwd".into(),
+            d("passwd"),
+            "--login-defs".into(),
+            d("login.defs"),
+            "--accounts-dir".into(),
+            d("accounts"),
+            "--sessions-dir".into(),
+            d("wayland-sessions"),
+            "--xsessions-dir".into(),
+            d("xsessions"),
+            "--x11-wrapper".into(),
+            format!("{} /usr/bin/env", d("bin/startx")),
+            "--linger".into(),
+            "300".into(),
+        ]
+    }
+
+    fn env(&self, command: &mut Command) {
+        let path = format!(
+            "{}:{}",
+            self.dir.join("bin").display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        command
+            .env("XDG_RUNTIME_DIR", &self.dir)
+            .env("GREETD_SOCK", &self.greetd.path)
+            .env("PATH", path)
+            .env("LANG", "C.UTF-8")
+            .env("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent/bus")
+            .env_remove("DBUS_SESSION_BUS_ADDRESS")
+            .env_remove("VICTI_SCENES");
+    }
+
+    fn wait_greetd(&self, line: &str) {
+        let deadline = Instant::now() + TIMEOUT;
+        while !self.greetd.log.lines().iter().any(|l| l == line) {
+            assert!(
+                Instant::now() < deadline,
+                "greetd never heard {line:?}: {:?}",
+                self.greetd.log.lines()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn wait_greetd_count(&self, line: &str, n: usize) {
+        let deadline = Instant::now() + TIMEOUT;
+        while self.greetd.log.count(line) < n {
+            assert!(
+                Instant::now() < deadline,
+                "greetd heard {line:?} fewer than {n} times: {:?}",
+                self.greetd.log.lines()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn start_line(&self) -> String {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            if let Some(s) = self.greetd.log.has_start() {
+                return s;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no start_session: {:?}",
+                self.greetd.log.lines()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Headless limen with its debug socket, in the world's directory.
+struct Limen {
+    debug: PathBuf,
+    socket: PathBuf,
+    name: String,
+    _proc: Proc,
+}
+
+impl Limen {
+    fn start(world: &World, name: &str, outputs: &str) -> Option<Self> {
+        let Some(bin) = limen_bin() else {
+            eprintln!("skipped: set VICTI_LIMEN to limen's binary");
+            return None;
+        };
+        let socket = world.dir.join("wayland");
+        let debug = world.dir.join("debug");
+        let mut limen = Command::new(bin);
+        limen
+            .args(["--backend", "headless", "--no-config", "--outputs", outputs, "--socket"])
+            .arg(&socket)
+            .arg("--debug-socket")
+            .arg(&debug)
+            .env("XDG_RUNTIME_DIR", &world.dir)
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("DBUS_SESSION_BUS_ADDRESS");
+        let proc = Proc::spawn(limen);
+        let deadline = Instant::now() + TIMEOUT;
+        while !proc.lines().iter().any(|l| l.starts_with("WAYLAND_DISPLAY=")) {
+            assert!(Instant::now() < deadline, "limen did not start: {:?}", proc.errors());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Some(Self {
+            debug,
+            socket,
+            name: name.to_owned(),
+            _proc: proc,
+        })
+    }
+
+    fn greeter(&self, world: &World, extra: &[&str]) -> Proc {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_victi-greeter"));
+        command.args(world.greeter_args()).args(extra);
+        world.env(&mut command);
+        command.env("WAYLAND_DISPLAY", &self.socket);
+        Proc::spawn(command)
+    }
+}
+
+/// limen's debug socket.
+struct Debug<'a> {
+    path: &'a Path,
+    name: &'a str,
+}
+
+impl Debug<'_> {
+    fn of(l: &Limen) -> Debug<'_> {
+        Debug {
+            path: &l.debug,
+            name: &l.name,
+        }
+    }
+
+    fn request(&self, line: &str) -> serde_json::Value {
+        let mut stream = UnixStream::connect(self.path).expect("the debug socket");
+        writeln!(stream, "{line}").unwrap();
+        let mut reply = String::new();
+        BufReader::new(stream).read_line(&mut reply).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&reply).expect("JSON");
+        assert_eq!(value["ok"], true, "{line}: {reply}");
+        value
+    }
+
+    fn state(&self) -> serde_json::Value {
+        self.request("state")
+    }
+
+    fn wait(&self, what: &str, mut done: impl FnMut(&serde_json::Value) -> bool) {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let state = self.state();
+            if done(&state) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for {what}: {state}");
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    /// Waits until nothing changes on screen for a while.
+    fn quiet(&self) {
+        let mut frames = -1;
+        let mut since = Instant::now();
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let state = self.state();
+            let now = state["frames"].as_i64().unwrap_or(0);
+            if now != frames || state["settled"] != true {
+                frames = now;
+                since = Instant::now();
+            } else if since.elapsed() > Duration::from_millis(700) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "the screen never came to rest");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn key(&self, code: u32) {
+        self.request(&format!("key {code} press"));
+        self.request(&format!("key {code} release"));
+    }
+
+    fn chord(&self, held: u32, code: u32) {
+        self.request(&format!("key {held} press"));
+        self.key(code);
+        self.request(&format!("key {held} release"));
+    }
+
+    fn type_text(&self, text: &str) {
+        for c in text.chars() {
+            self.key(keycode(c));
+        }
+    }
+
+    /// The greeter's layer surfaces have been drawn.
+    fn up(&self) {
+        self.wait("the greeter's surfaces", |s| {
+            s["layers"]
+                .as_array()
+                .is_some_and(|l| !l.is_empty() && l.iter().all(|l| l["mapped"] == true))
+        });
+        self.quiet();
+    }
+
+    /// The last frame of an output (the primary one if `output` is None),
+    /// saved as `target/e2e/<name>-<label>.png`.
+    fn picture_of(&self, label: &str, output: Option<&str>) -> Picture {
+        let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/e2e");
+        std::fs::create_dir_all(&out).unwrap();
+        let path = out.join(format!("{}-{label}.png", self.name));
+        match output {
+            Some(o) => self.request(&format!("screenshot {} {o}", path.display())),
+            None => self.request(&format!("screenshot {}", path.display())),
+        };
+        Picture::read(&path)
+    }
+
+    fn picture(&self, label: &str) -> Picture {
+        self.quiet();
+        self.picture_of(label, None)
+    }
+}
+
+struct Picture {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+}
+
+impl Picture {
+    fn read(path: &Path) -> Self {
+        let decoder = png::Decoder::new(BufReader::new(std::fs::File::open(path).unwrap()));
+        let mut reader = decoder.read_info().unwrap();
+        let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut buf).unwrap();
+        assert_eq!(info.color_type, png::ColorType::Rgba);
+        buf.truncate(info.buffer_size());
+        Self {
+            width: info.width,
+            height: info.height,
+            rgba: buf,
+        }
+    }
+
+    fn count(&self, f: impl Fn([u8; 3]) -> bool) -> usize {
+        self.rgba.chunks(4).filter(|p| f([p[0], p[1], p[2]])).count()
+    }
+
+    fn pixel(&self, x: u32, y: u32) -> [u8; 3] {
+        let i = ((y * self.width + x) * 4) as usize;
+        [self.rgba[i], self.rgba[i + 1], self.rgba[i + 2]]
+    }
+
+    /// Pixels in a box that differ sharply from the one to their left: text,
+    /// edges, rings (a smooth backdrop has none).
+    fn edges(&self, x0: u32, y0: u32, x1: u32, y1: u32) -> usize {
+        let mut n = 0;
+        for y in y0..y1.min(self.height) {
+            for x in x0.max(1)..x1.min(self.width) {
+                let (a, b) = (self.pixel(x, y), self.pixel(x - 1, y));
+                if a.iter().zip(b).map(|(a, b)| u32::from(a.abs_diff(b))).sum::<u32>() > 60 {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    /// Pixels in a box that differ from `back` by more than a little.
+    fn busy(&self, x0: u32, y0: u32, x1: u32, y1: u32, back: [u8; 3]) -> usize {
+        let mut n = 0;
+        for y in y0..y1.min(self.height) {
+            for x in x0..x1.min(self.width) {
+                let p = self.pixel(x, y);
+                if p.iter().zip(back).any(|(a, b)| a.abs_diff(b) > 24) {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+}
+
+/// Linux key codes of the US layout.
+fn keycode(c: char) -> u32 {
+    const ROWS: [(&str, u32); 4] = [
+        ("1234567890", 2),
+        ("qwertyuiop", 16),
+        ("asdfghjkl", 30),
+        ("zxcvbnm", 44),
+    ];
+    if c == ' ' {
+        return 57;
+    }
+    for (row, first) in ROWS {
+        if let Some(i) = row.find(c) {
+            return first + i as u32;
+        }
+    }
+    panic!("no key for {c:?}");
+}
+
+const KEY_ENTER: u32 = 28;
+const KEY_ESC: u32 = 1;
+const KEY_TAB: u32 = 15;
+const KEY_UP: u32 = 103;
+const KEY_DOWN: u32 = 108;
+const KEY_LEFT: u32 = 105;
+const KEY_END: u32 = 107;
+const KEY_LEFTSHIFT: u32 = 42;
+const KEY_CAPSLOCK: u32 = 58;
+
+fn wait_line(p: &Proc, line: &str) {
+    let deadline = Instant::now() + TIMEOUT;
+    while !p.has(line) {
+        assert!(
+            Instant::now() < deadline,
+            "victi-greeter never said {line:?}: {:?} (stderr: {:?})",
+            p.lines(),
+            p.errors()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn wait_count(p: &Proc, line: &str, n: usize) {
+    let deadline = Instant::now() + TIMEOUT;
+    while p.count(line) < n {
+        assert!(
+            Instant::now() < deadline,
+            "victi-greeter said {line:?} fewer than {n} times: {:?} (stderr: {:?})",
+            p.lines(),
+            p.errors()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The card's middle on a 1280 × 720 monitor at 11 pt (app.rs card_rect).
+const CARD: (u32, u32, u32, u32) = (440, 223, 840, 583);
+
+/// The list, a wrong password (the error shown, greetd's conversation
+/// cancelled and begun again), the right one: start_session with VictiDE's
+/// command and the session's environment, the greeter exiting 0, and the
+/// user and session remembered. Then, started again, the greeter begins
+/// with that user at once.
+#[test]
+fn wrong_then_right_password_starts_victide() {
+    let world = World::new("password");
+    let Some(limen) = Limen::start(&world, "password", "1280x720") else {
+        return;
+    };
+    let d = Debug::of(&limen);
+    let mut greeter = limen.greeter(&world, &["--linger", "4000"]);
+    wait_line(&greeter, "shown");
+    d.up();
+    let list = d.picture("1-list");
+    assert!(
+        list.edges(CARD.0, CARD.1, CARD.2, CARD.3) > 1500,
+        "no card: {:?} {:?}",
+        greeter.lines(),
+        greeter.errors()
+    );
+    assert!(list.count(is_face) > 400, "alice's picture is not in the list");
+    assert!(
+        greeter.lines().iter().any(|l| l == "users 3 sessions 3"),
+        "{:?}",
+        greeter.lines()
+    );
+    // Which card painted it (scaena says so on its first frame).
+    for l in greeter.lines().iter().filter(|l| l.contains("(Vulkan)")) {
+        eprintln!("the greeter paints with: {l}");
+    }
+    assert!(
+        world.greetd.log.lines().is_empty(),
+        "nothing goes to greetd before a pick"
+    );
+
+    // Alice is first (by name); Enter picks her.
+    d.key(KEY_ENTER);
+    world.wait_greetd("create alice");
+    wait_line(&greeter, "phase prompt");
+    d.picture("2-prompt");
+    d.type_text("wrong");
+    d.key(KEY_ENTER);
+    world.wait_greetd("auth_error");
+    world.wait_greetd("cancel");
+    world.wait_greetd_count("create alice", 2);
+    wait_line(&greeter, "phase failed");
+    let wrong = d.picture("3-wrong");
+    assert!(wrong.count(is_danger) > 150, "the error is not shown");
+    assert!(world.greetd.log.has_start().is_none());
+
+    d.type_text(PASSWORD);
+    d.key(KEY_ENTER);
+    let start = world.start_line();
+    wait_line(&greeter, "started");
+    // The last frame stays while the compositor goes away.
+    d.picture("4-starting");
+    assert_eq!(
+        start,
+        "start victi-session | XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=victi XDG_SESSION_DESKTOP=victi DESKTOP_SESSION=victi"
+    );
+    wait_line(&greeter, "started");
+    let status = greeter.wait_exit();
+    assert!(status.success(), "victi-greeter exited with {status}");
+    // Nothing typed ever reached the output.
+    for line in greeter.lines().iter().chain(&greeter.errors()) {
+        assert!(
+            !line.contains("correct") && !line.contains("horse") && !line.contains("wrong"),
+            "{line}"
+        );
+    }
+    let state = std::fs::read_to_string(world.dir.join("state/state.toml")).unwrap();
+    assert!(state.contains("last_user = \"alice\""), "{state}");
+    assert!(state.contains("alice = \"victi\""), "{state}");
+
+    // Again: alice is picked at once.
+    let mut again = limen.greeter(&world, &[]);
+    world.wait_greetd_count("create alice", 3);
+    wait_line(&again, "shown");
+    d.up();
+    d.picture("5-remembered");
+    d.type_text(PASSWORD);
+    d.key(KEY_ENTER);
+    wait_line(&again, "started");
+    assert!(again.wait_exit().success());
+}
+
+/// bob's PAM says two things before it asks, then asks twice: both
+/// messages are shown and acknowledged with no answer, the code is typed
+/// in the open, and the login goes through.
+#[test]
+fn a_conversation_of_several_messages() {
+    let world = World::new("multi");
+    let Some(limen) = Limen::start(&world, "multi", "1280x720") else {
+        return;
+    };
+    let d = Debug::of(&limen);
+    let mut greeter = limen.greeter(&world, &[]);
+    wait_line(&greeter, "shown");
+    d.up();
+    d.key(KEY_DOWN);
+    d.picture("1-bob-chosen");
+    d.key(KEY_ENTER);
+    world.wait_greetd("create bob");
+    world.wait_greetd_count("ack", 2);
+    wait_line(&greeter, "phase prompt");
+    d.picture("2-notes");
+    d.type_text(PASSWORD);
+    d.key(KEY_ENTER);
+    world.wait_greetd("secret");
+    wait_count(&greeter, "phase prompt", 2);
+    d.picture("3-code-asked");
+    d.type_text("4242");
+    d.picture("4-code-typed");
+    d.type_text("42");
+    d.key(KEY_ENTER);
+    world.wait_greetd(&format!("visible {CODE}"));
+    assert_eq!(
+        world.greetd.log.count("ack with text"),
+        0,
+        "an info message was answered"
+    );
+    let start = world.start_line();
+    assert!(start.starts_with("start victi-session |"), "{start}");
+    assert!(greeter.wait_exit().success());
+}
+
+/// "Other user…": a name typed in (dave, whom PAM does not know: wrong),
+/// then Escape back to the list.
+#[test]
+fn another_user_typed_in() {
+    let world = World::new("other");
+    let Some(limen) = Limen::start(&world, "other", "1280x720") else {
+        return;
+    };
+    let d = Debug::of(&limen);
+    let greeter = limen.greeter(&world, &[]);
+    wait_line(&greeter, "shown");
+    d.up();
+    d.key(KEY_END);
+    d.key(KEY_ENTER);
+    d.picture("1-other");
+    d.type_text("dave");
+    d.picture("2-name-typed");
+    d.key(KEY_ENTER);
+    world.wait_greetd("create dave");
+    wait_line(&greeter, "phase prompt");
+    d.type_text("whatever");
+    d.key(KEY_ENTER);
+    world.wait_greetd("auth_error");
+    world.wait_greetd_count("create dave", 2);
+    wait_line(&greeter, "phase failed");
+    let wrong = d.picture("3-dave-wrong");
+    assert!(wrong.count(is_danger) > 150);
+    d.key(KEY_ESC);
+    world.wait_greetd_count("cancel", 2);
+    d.picture("4-back-to-list");
+    assert!(world.greetd.log.has_start().is_none());
+}
+
+/// The session menu from the keyboard: Plasma, then an X session through
+/// the X wrapper.
+#[test]
+fn choosing_a_session() {
+    let world = World::new("sessions");
+    let Some(limen) = Limen::start(&world, "sessions", "1280x720") else {
+        return;
+    };
+    let d = Debug::of(&limen);
+    let mut greeter = limen.greeter(&world, &[]);
+    wait_line(&greeter, "shown");
+    d.up();
+    d.key(KEY_ENTER);
+    world.wait_greetd("create alice");
+    wait_line(&greeter, "phase prompt");
+    d.key(KEY_TAB);
+    d.picture("1-session-focused");
+    d.key(KEY_ENTER);
+    d.picture("2-session-menu");
+    d.key(KEY_DOWN);
+    d.key(KEY_ENTER);
+    d.key(KEY_ESC);
+    d.picture("3-plasma-chosen");
+    d.type_text(PASSWORD);
+    d.key(KEY_ENTER);
+    let start = world.start_line();
+    assert_eq!(
+        start,
+        "start /usr/lib/plasma-dbus-run-session-if-needed /usr/bin/startplasma-wayland | XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=KDE XDG_SESSION_DESKTOP=plasma DESKTOP_SESSION=plasma"
+    );
+    assert!(greeter.wait_exit().success());
+    let state = std::fs::read_to_string(world.dir.join("state/state.toml")).unwrap();
+    assert!(state.contains("alice = \"plasma\""), "{state}");
+
+    // Next time alice gets Plasma; this time an X session.
+    let mut again = limen.greeter(&world, &[]);
+    world.wait_greetd_count("create alice", 2);
+    wait_line(&again, "shown");
+    wait_line(&again, "phase prompt");
+    d.up();
+    d.chord(KEY_LEFTSHIFT, KEY_TAB);
+    d.chord(KEY_LEFTSHIFT, KEY_TAB);
+    // Shift+Tab from the field goes to the bar's last button (accessibility,
+    // without power buttons), then the session.
+    d.key(KEY_ENTER);
+    wait_line(&again, "menu sessions");
+    d.key(KEY_DOWN);
+    d.key(KEY_ENTER);
+    d.key(KEY_UP);
+    wait_line(&again, "focus main");
+    d.picture("4-x-chosen");
+    d.type_text(PASSWORD);
+    d.key(KEY_ENTER);
+    let deadline = Instant::now() + TIMEOUT;
+    let start = loop {
+        let starts: Vec<String> = world
+            .greetd
+            .log
+            .lines()
+            .into_iter()
+            .filter(|l| l.starts_with("start "))
+            .collect();
+        if starts.len() == 2 {
+            break starts[1].clone();
+        }
+        assert!(Instant::now() < deadline, "{:?}", world.greetd.log.lines());
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let startx = world.dir.join("bin/startx");
+    assert_eq!(
+        start,
+        format!(
+            "start {} /usr/bin/env i3 | XDG_SESSION_TYPE=x11 XDG_CURRENT_DESKTOP=i3 XDG_SESSION_DESKTOP=i3 DESKTOP_SESSION=i3",
+            startx.display()
+        )
+    );
+    assert!(again.wait_exit().success());
+}
+
+/// The accessibility menu from the keyboard: high contrast on (the
+/// backdrop black, at once), large text, remembered for the next start;
+/// Caps Lock said.
+#[test]
+fn accessibility_from_the_keyboard_and_remembered() {
+    let world = World::new("access");
+    let Some(limen) = Limen::start(&world, "access", "1280x720") else {
+        return;
+    };
+    let d = Debug::of(&limen);
+    let mut greeter = limen.greeter(&world, &[]);
+    wait_line(&greeter, "shown");
+    d.up();
+    let before = d.picture("0-dark");
+    assert_ne!(before.pixel(4, 4), [0, 0, 0]);
+    d.key(KEY_TAB);
+    d.key(KEY_TAB);
+    d.key(KEY_ENTER);
+    d.picture("1-access-menu");
+    d.key(KEY_ENTER);
+    let hc = d.picture("2-high-contrast");
+    assert_eq!(hc.pixel(4, 4), [0, 0, 0], "the high-contrast backdrop is not black");
+    d.key(KEY_DOWN);
+    d.key(KEY_ENTER);
+    wait_line(&greeter, "access 1");
+    d.key(KEY_ESC);
+    d.key(KEY_ESC);
+    d.picture("3-large-text");
+    d.key(KEY_ENTER);
+    world.wait_greetd("create alice");
+    wait_line(&greeter, "phase prompt");
+    d.key(KEY_CAPSLOCK);
+    d.picture("4-caps-lock");
+    d.key(KEY_CAPSLOCK);
+    let _ = greeter.child.kill();
+    greeter.wait_exit();
+    let state = std::fs::read_to_string(world.dir.join("state/state.toml")).unwrap();
+    assert!(
+        state.contains("high_contrast = true") && state.contains("large_text = true"),
+        "{state}"
+    );
+    // Remembered: the next start is in high contrast with a bigger card.
+    let again = limen.greeter(&world, &[]);
+    wait_line(&again, "shown");
+    d.up();
+    let next = d.picture("5-remembered");
+    assert_eq!(next.pixel(4, 4), [0, 0, 0]);
+    // The card at 17 pt is 400 * 17 / 11 = 618 wide: its edge is there.
+    let x = (1280 - 618) / 2;
+    assert!(
+        next.busy(x - 2, 300, x + 3, 400, [0, 0, 0]) > 50,
+        "no card edge where a 17 pt card has one"
+    );
+}
+
+fn dbus_tools() -> bool {
+    let ok = |c: &mut Command| {
+        c.stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    ok(Command::new("dbus-daemon").arg("--version")) && ok(Command::new("python3").args(["-c", "import dbus, gi"]))
+}
+
+/// Suspend, restart and power off, against a fake logind on a private bus:
+/// the buttons logind allows, a confirmation first, the call with
+/// `interactive` false.
+#[test]
+fn power_off_asks_first() {
+    if !dbus_tools() {
+        eprintln!("skipped: needs dbus-daemon and python3 with dbus and gi");
+        return;
+    }
+    let world = World::new("power");
+    let Some(limen) = Limen::start(&world, "power", "1280x720") else {
+        return;
+    };
+    let d = Debug::of(&limen);
+    let address = format!("unix:path={}/system-bus", world.dir.display());
+    let mut bus = Command::new("dbus-daemon");
+    bus.args(["--session", "--nofork", "--nopidfile", &format!("--address={address}")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let _bus = Proc::start(bus);
+    let deadline = Instant::now() + TIMEOUT;
+    while !world.dir.join("system-bus").exists() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut logind = Command::new("python3");
+    logind
+        .args([
+            "-I",
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fake_logind.py")
+                .to_str()
+                .unwrap(),
+            &address,
+        ])
+        .env("FAKE_CAN_SUSPEND", "challenge")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let logind = Proc::start(logind);
+    wait_line(&logind, "ready");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_victi-greeter"));
+    command.args(world.greeter_args());
+    world.env(&mut command);
+    command
+        .env("WAYLAND_DISPLAY", &limen.socket)
+        .env("DBUS_SYSTEM_BUS_ADDRESS", &address);
+    let greeter = Proc::spawn(command);
+    wait_line(&greeter, "shown");
+    d.up();
+    // Restart and power off (suspend needs a password: no button).
+    d.chord(KEY_LEFTSHIFT, KEY_TAB);
+    wait_line(&greeter, "focus poweroff");
+    d.picture("1-power-buttons");
+    d.key(KEY_ENTER);
+    d.picture("2-power-off-confirm");
+    d.key(KEY_ESC);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!logind.has("poweroff False"), "it did not ask first");
+    d.key(KEY_LEFT);
+    d.key(KEY_ENTER);
+    d.picture("3-restart-confirm");
+    d.key(KEY_ENTER);
+    wait_line(&logind, "reboot False");
+    wait_line(&greeter, "power reboot done");
+    assert!(!logind.has("suspend False"));
+}
+
+/// Two monitors: the backdrop on both, the form on the first; the pointer
+/// on the second takes the form there.
+#[test]
+fn two_monitors_and_the_form_follows_the_pointer() {
+    let world = World::new("outputs");
+    let Some(limen) = Limen::start(&world, "outputs", "1280x720,1280x720") else {
+        return;
+    };
+    let d = Debug::of(&limen);
+    let greeter = limen.greeter(&world, &[]);
+    wait_line(&greeter, "shown");
+    d.wait("two layer surfaces", |s| {
+        s["layers"]
+            .as_array()
+            .is_some_and(|l| l.len() == 2 && l.iter().all(|l| l["mapped"] == true))
+    });
+    d.quiet();
+    let names: Vec<String> = d.state()["outputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+    let one = d.picture_of("1-first", Some(&names[0]));
+    let two = d.picture_of("1-second", Some(&names[1]));
+    let card = |p: &Picture| p.edges(CARD.0, CARD.1, CARD.2, CARD.3);
+    assert!(card(&one) > 1500, "no card on the first monitor: {}", card(&one));
+    assert!(card(&two) < 50, "a card on the second monitor too: {}", card(&two));
+    assert_ne!(two.pixel(640, 100), [0, 0, 0], "no backdrop on the second monitor");
+    d.request("pointer 1920 360");
+    d.request("pointer 1925 365");
+    wait_line(&greeter, "form 1");
+    d.quiet();
+    let one = d.picture_of("2-first", Some(&names[0]));
+    let two = d.picture_of("2-second", Some(&names[1]));
+    assert!(card(&two) > 1500, "the form did not follow the pointer: {}", card(&two));
+    assert!(card(&one) < 50, "{}", card(&one));
+}
+
+/// The whole wrapper: victi-greeter-session starts limen (headless here),
+/// the system's keyboard layouts (localed's file: us and de), the greeter;
+/// the layout switched on the login screen types a German name; after the
+/// right password limen is stopped and the wrapper exits 0, leaving nothing.
+#[test]
+fn the_wrapper_runs_limen_and_ends_it() {
+    let world = World::new("wrapper");
+    let Some(limen_path) = limen_bin() else {
+        eprintln!("skipped: set VICTI_LIMEN to limen's binary");
+        return;
+    };
+    let kbd = world.dir.join("00-keyboard.conf");
+    std::fs::write(
+        &kbd,
+        "Section \"InputClass\"\n  Identifier \"system-keyboard\"\n  Option \"XkbLayout\" \"us,de\"\nEndSection\n",
+    )
+    .unwrap();
+    let debug = world.dir.join("wrapper-debug");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_victi-greeter-session"));
+    command
+        .arg("--limen")
+        .arg(&limen_path)
+        .arg("--greeter")
+        .arg(env!("CARGO_BIN_EXE_victi-greeter"))
+        .args(["--backend", "headless", "--keyboard-file"])
+        .arg(&kbd)
+        .arg("--config-dir")
+        .arg(world.dir.join("config"))
+        .args([
+            "--limen-arg",
+            "--size",
+            "--limen-arg",
+            "1280x720",
+            "--limen-arg",
+            "--debug-socket",
+            "--limen-arg",
+        ])
+        .arg(&debug)
+        .arg("--")
+        .args(world.greeter_args());
+    world.env(&mut command);
+    command.env_remove("WAYLAND_DISPLAY");
+    let mut wrapper = Proc::spawn(command);
+    wait_line(&wrapper, "compositor up");
+    wait_line(&wrapper, "shown");
+    let d = Debug {
+        path: &debug,
+        name: "wrapper",
+    };
+    d.up();
+    d.picture("1-up");
+    // Other user, with the German layout: the key labelled Y types a z.
+    d.key(KEY_END);
+    d.key(KEY_ENTER);
+    d.type_text("a-rather-long-name-that-does-not-fit".replace('-', "").as_str());
+    d.picture("2-long-name");
+    d.key(KEY_ESC);
+    d.key(KEY_ENTER);
+    d.key(KEY_TAB);
+    d.key(KEY_TAB);
+    wait_line(&wrapper, "focus layout");
+    d.picture("3-layout-focused");
+    d.key(KEY_ENTER);
+    wait_line(&wrapper, "layout German");
+    d.key(KEY_ESC);
+    d.type_text("yed");
+    d.key(KEY_ENTER);
+    world.wait_greetd("create zed");
+    wait_line(&wrapper, "phase prompt");
+    // Back, and alice with the right password.
+    d.key(KEY_ESC);
+    world.wait_greetd("cancel");
+    // The layout back to US (the bar's last two buttons: accessibility,
+    // then the layout), and up the list to alice.
+    d.chord(KEY_LEFTSHIFT, KEY_TAB);
+    d.chord(KEY_LEFTSHIFT, KEY_TAB);
+    d.key(KEY_ENTER);
+    wait_line(&wrapper, "layout English (US)");
+    d.key(KEY_UP);
+    d.key(KEY_UP);
+    d.key(KEY_UP);
+    d.key(KEY_UP);
+    d.key(KEY_ENTER);
+    world.wait_greetd("create alice");
+    wait_count(&wrapper, "phase prompt", 2);
+    d.type_text(PASSWORD);
+    d.key(KEY_ENTER);
+    world.start_line();
+    wait_line(&wrapper, "started");
+    let status = wrapper.wait_exit();
+    assert!(
+        status.success(),
+        "the wrapper exited with {status}: {:?}",
+        wrapper.errors()
+    );
+    assert!(wrapper.has("session next"), "{:?}", wrapper.lines());
+    assert!(UnixStream::connect(&debug).is_err(), "limen is still there");
+    let left: Vec<String> = std::fs::read_dir(&world.dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("victi-greeter"))
+        .collect();
+    assert!(left.is_empty(), "left behind: {left:?}");
+    assert_eq!(wrapper.count("started"), 1);
+}
+
+/// The login screen in each scheme, for people to look at
+/// (`target/e2e/schemes-*.png`): dark, light, high contrast, and a large
+/// font; the list, a prompt with a message from PAM, a wrong password, the
+/// session menu.
+#[test]
+fn the_screen_in_each_scheme() {
+    let world = World::new("schemes");
+    let Some(limen) = Limen::start(&world, "schemes", "1280x720") else {
+        return;
+    };
+    let d = Debug::of(&limen);
+    let cases = [
+        ("dark", "version = 1\n[appearance]\nscheme = \"dark\"\n"),
+        ("light", "version = 1\n[appearance]\nscheme = \"light\"\n"),
+        (
+            "contrast",
+            "version = 1\n[appearance]\nscheme = \"dark\"\nhigh_contrast = true\n",
+        ),
+        (
+            "contrast-light",
+            "version = 1\n[appearance]\nscheme = \"light\"\nhigh_contrast = true\n",
+        ),
+        (
+            "large",
+            "version = 1\n[appearance]\nscheme = \"dark\"\nfont_size = 16\n",
+        ),
+    ];
+    for (name, toml) in cases {
+        world.appearance(toml);
+        let _ = std::fs::remove_file(world.dir.join("state/state.toml"));
+        let greeter = limen.greeter(&world, &[]);
+        wait_line(&greeter, "shown");
+        d.up();
+        let list = d.picture(&format!("{name}-1-list"));
+        let corner = list.pixel(8, 8);
+        match name {
+            "light" => assert!(corner.iter().all(|c| *c > 150), "the light backdrop is {corner:?}"),
+            "contrast" => assert_eq!(corner, [0, 0, 0]),
+            "contrast-light" => assert_eq!(corner, [255, 255, 255]),
+            _ => assert!(corner.iter().all(|c| *c < 60), "the dark backdrop is {corner:?}"),
+        }
+        d.key(KEY_DOWN);
+        d.key(KEY_ENTER);
+        wait_line(&greeter, "phase prompt");
+        d.picture(&format!("{name}-2-prompt"));
+        d.type_text("nope");
+        d.key(KEY_ENTER);
+        wait_count(&greeter, "phase prompt", 2);
+        d.type_text("1");
+        d.key(KEY_ENTER);
+        wait_line(&greeter, "phase failed");
+        d.picture(&format!("{name}-3-wrong"));
+        d.key(KEY_TAB);
+        d.key(KEY_ENTER);
+        wait_line(&greeter, "menu sessions");
+        d.picture(&format!("{name}-4-sessions"));
+        d.key(KEY_ESC);
+        d.key(KEY_TAB);
+        d.key(KEY_ENTER);
+        wait_line(&greeter, "menu access");
+        d.picture(&format!("{name}-5-access"));
+        d.key(KEY_ESC);
+        drop(greeter);
+        d.wait("the greeter gone", |s| {
+            s["layers"].as_array().is_some_and(|l| l.is_empty())
+        });
+    }
+}
