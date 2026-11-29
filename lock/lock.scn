@@ -147,10 +147,11 @@ scene Lock {
                 family: font
             }
 
-            // For assistive technology (when scaena's embedding is bridged):
-            // the field is named and nothing else. The password is not in
-            // this scene at all (typing never reaches it), and the dots are
-            // only drawn: no `input`, no `value:`, not even how many.
+            // For assistive technology (victi-lock tells this scene over
+            // AT-SPI): the field is named and nothing else. The password is
+            // not in this scene at all (typing never reaches it), and the
+            // dots are only drawn: no `input`, no `value:`, and victi-lock
+            // keeps `dots` from the bus, with all that reads it.
             zone box password_field { from: fx, fy; size: fw, fh; role: region; label: "Password"; agent: no }
 
             // The field, its focus ring (red when the password was wrong), the dots.

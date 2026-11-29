@@ -13,6 +13,7 @@ mod app;
 mod auth;
 mod clock;
 mod control;
+mod keys;
 mod logind;
 mod pam;
 mod scene;
