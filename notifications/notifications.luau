@@ -19,6 +19,7 @@ local resume = nil
 -- every 250 ms for nothing kept the shell awake).
 local tick -- the timers' step, below
 local ticking = nil -- its `every` while a popup shows
+local aging = nil -- the cards' "now" → "1 min", while a card shows (below)
 
 
 local function by_id(id)
@@ -119,6 +120,16 @@ function publish()
     elseif #shown == 0 and ticking then
         cancel(ticking)
         ticking = nil
+    end
+    -- "now" becomes "1 min": the times are kept true while a card shows
+    -- them (a popup, or the centre open); with none shown, no timer wakes
+    -- the logic, and the centre's times are made anew as it opens.
+    local seen = #shown > 0 or fact.centre_open == true
+    if seen and not aging then
+        aging = every(30000, publish)
+    elseif not seen and aging then
+        cancel(aging)
+        aging = nil
     end
     -- The popups' surface goes to the primary monitor when there are any;
     -- with none it is closed (and unmapped) where it was.
@@ -260,9 +271,6 @@ end
 
 -- The primary monitor changed: popups shown follow it.
 on("text:out.primary", publish)
-
--- "now" becomes "1 min".
-every(30000, publish)
 
 on("pops_hover", function(v)
     if v == 1 then

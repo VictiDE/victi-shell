@@ -124,9 +124,16 @@ return function(shell)
         if fmt == nil or fmt == "" then
             fmt = "%H:%M"
         end
-        text.clock_text = format(fmt, now)
-        text.date_text = format("%a %-d %b", now)
-        text["cal.today"] = format("%A, %-d %B %Y", now)
+        -- Only what changed is said: each text said wakes the scene's
+        -- render, and the date changes once a day.
+        local function say(name, value)
+            if text[name] ~= value then
+                text[name] = value
+            end
+        end
+        say("clock_text", format(fmt, now))
+        say("date_text", format("%a %-d %b", now))
+        say("cal.today", format("%A, %-d %B %Y", now))
         return now, fmt
     end
 

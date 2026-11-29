@@ -72,6 +72,17 @@ on("text:clip.list", function(list)
     refresh()
 end)
 
+-- Times say "2 min ago": kept true while it is open, by a timer that runs
+-- only then (closed, nothing wakes the logic).
+local aging = nil
+
+local function stop_aging()
+    if aging then
+        cancel(aging)
+        aging = nil
+    end
+end
+
 local function open()
     if not fact.shown then
         text["clip.where"] = text["out.primary"]
@@ -80,11 +91,22 @@ local function open()
     fact.sel = 0
     refresh()
     fact.shown = true
+    if not aging then
+        aging = every(30000, refresh)
+    end
 end
 
 local function close()
     fact.shown = false
+    stop_aging()
 end
+
+-- Closed by the scene's own rule (Escape).
+on("fact:shown", function(v)
+    if not v then
+        stop_aging()
+    end
+end)
 
 on("toggle", function()
     if fact.shown then
@@ -139,9 +161,3 @@ on("key", function(name, typed)
     end
 end)
 
--- Times say "2 min ago": keep them true while it is open.
-every(30000, function()
-    if fact.shown then
-        refresh()
-    end
-end)
