@@ -11,9 +11,8 @@
 //!
 //! Which windows there are comes from the compositor's toplevel list (title,
 //! app id, identifier). Where they are is the window manager's to say: with
-//! metator's `windows` (not in its IPC yet; docs/architecture.md says what
-//! is needed) the scene picks the window under the pointer; without it, it
-//! offers the list.
+//! metator's `windows` the scene picks the window under the pointer (or
+//! with the arrows); without them, it offers the list.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -125,8 +124,27 @@ impl Focused {
     }
 }
 
-/// The windows the scene offers, as JSON: the focused one first; with
-/// geometry, only the ones on `output`, at their place in it.
+/// The toplevel of the compositor's list that is metator's window `g`:
+/// limen's list has identifiers of its own, so by app id and title, and
+/// only when exactly one window has them.
+fn toplevel_of<'a>(windows: &'a [crate::wl::ToplevelInfo], g: &WindowGeom) -> Option<&'a crate::wl::ToplevelInfo> {
+    let mut same = windows
+        .iter()
+        .filter(|w| w.identifier == g.window || (w.app_id == g.app_id && w.title == g.title));
+    let first = same.next()?;
+    same.next().is_none().then_some(first)
+}
+
+/// Whether the window manager placed any window: then windows are picked
+/// where they are; else from the compositor's list.
+pub fn has_geometry(geoms: &[WindowGeom]) -> bool {
+    geoms.iter().any(|g| g.rect.is_some())
+}
+
+/// The windows the scene offers, as JSON: the focused one first. With the
+/// window manager's places, the windows shown on `output` at their place in
+/// it (the window's own surface, inside its frame), the topmost last;
+/// without, the compositor's list.
 pub fn windows_json(
     windows: &[crate::wl::ToplevelInfo],
     geoms: &[WindowGeom],
@@ -134,36 +152,42 @@ pub fn windows_json(
     focused: Option<&Focused>,
 ) -> String {
     let mut rows: Vec<(bool, serde_json::Value)> = Vec::new();
-    for w in windows {
-        let geom = geoms.iter().find(|g| g.window == w.identifier);
-        if let Some(g) = geom
-            && ((!g.output.is_empty() && g.output != output.name) || !g.visible)
-        {
-            continue;
+    if has_geometry(geoms) {
+        for g in geoms {
+            let Some(r) = g.content.or(g.rect) else { continue };
+            if !g.visible || (!g.output.is_empty() && g.output != output.name) {
+                continue;
+            }
+            let is_focus = focused.is_some_and(|f| !f.window.is_empty() && f.window == g.window);
+            rows.push((
+                is_focus,
+                json!({
+                    "id": g.window,
+                    "title": if g.title.is_empty() { &g.app_id } else { &g.title },
+                    "app": g.app_id,
+                    "x": r[0] - output.logical.0 as f64, "y": r[1] - output.logical.1 as f64, "w": r[2], "h": r[3],
+                    "stack": g.stack,
+                    "focused": is_focus,
+                }),
+            ));
         }
-        let (x, y, ww, hh) = match geom {
-            Some(g) => (
-                g.rect[0] - output.logical.0 as f64,
-                g.rect[1] - output.logical.1 as f64,
-                g.rect[2],
-                g.rect[3],
-            ),
-            None => (-1.0, -1.0, 0.0, 0.0),
-        };
-        let is_focus = focused.is_some_and(|f| f.is(w));
-        rows.push((
-            is_focus,
-            json!({
-                "id": w.identifier,
-                "title": if w.title.is_empty() { &w.app_id } else { &w.title },
-                "app": w.app_id,
-                "x": x, "y": y, "w": ww, "h": hh,
-                "stack": geom.map_or(0, |g| g.stack),
-                "focused": is_focus,
-            }),
-        ));
+    } else {
+        for w in windows {
+            let is_focus = focused.is_some_and(|f| f.is(w));
+            rows.push((
+                is_focus,
+                json!({
+                    "id": w.identifier,
+                    "title": if w.title.is_empty() { &w.app_id } else { &w.title },
+                    "app": w.app_id,
+                    "x": -1.0, "y": -1.0, "w": 0.0, "h": 0.0,
+                    "stack": 0,
+                    "focused": is_focus,
+                }),
+            ));
+        }
     }
-    // The focused one first, the rest as the compositor listed them.
+    // The focused one first, the rest as they were listed.
     rows.sort_by_key(|(f, _)| !*f);
     serde_json::Value::Array(rows.into_iter().map(|(_, v)| v).collect()).to_string()
 }
@@ -248,7 +272,7 @@ impl Shots {
             ),
             format!("fact shot.mode {mode}"),
             format!("fact shot.outputs {}", p.snap.outputs.len()),
-            format!("fact shot.geometry {}", !p.geoms.is_empty()),
+            format!("fact shot.geometry {}", has_geometry(&p.geoms)),
             format!(
                 "text shot.windows {}",
                 windows_json(&p.snap.windows, &p.geoms, output, p.focus_window.as_ref())
@@ -273,7 +297,33 @@ impl Shots {
                 Ok(cut(&frame, &output, x, y, w, h))
             }
             ["output"] => Ok(frame),
-            ["window", id] => capture::window(id),
+            ["window", id] => {
+                // A window of the compositor's list: captured alone.
+                if p.snap.windows.iter().any(|w| w.identifier == *id) {
+                    return capture::window(id);
+                }
+                // One of the window manager's: alone if it can be told in the
+                // compositor's list, else cut from the frozen screen.
+                let g = p
+                    .geoms
+                    .iter()
+                    .find(|g| g.window == *id)
+                    .ok_or_else(|| format!("no window {id}"))?;
+                if let Some(t) = toplevel_of(&p.snap.windows, g)
+                    && let Ok(img) = capture::window(&t.identifier)
+                {
+                    return Ok(img);
+                }
+                let r = g.content.or(g.rect).ok_or("the window has no place")?;
+                Ok(cut(
+                    &frame,
+                    &output,
+                    r[0] - output.logical.0 as f64,
+                    r[1] - output.logical.1 as f64,
+                    r[2],
+                    r[3],
+                ))
+            }
             other => Err(format!("cannot read the pick '{}'", other.join(" "))),
         }
     }
@@ -359,31 +409,39 @@ mod tests {
         assert_eq!(j[0]["id"], "a");
         assert_eq!(j[2]["title"], "app", "no title: its app");
         assert_eq!(j[1]["x"], -1.0, "no geometry");
-        // With geometry: placed in the output, and only the ones on it.
+        // With geometry: metator's windows, placed in the output, only the ones on it.
         let geoms = vec![
             WindowGeom {
-                window: "a".into(),
+                window: "limen-window-1".into(),
+                app_id: "app".into(),
+                title: "First".into(),
                 output: "DP-1".into(),
-                rect: [1010.0, 20.0, 50.0, 40.0],
-                visible: true,
+                rect: Some([1008.0, 18.0, 54.0, 44.0]),
+                content: Some([1010.0, 20.0, 50.0, 40.0]),
                 ..WindowGeom::default()
             },
             WindowGeom {
-                window: "b".into(),
+                window: "limen-window-2".into(),
                 output: "HDMI-A-1".into(),
-                rect: [0.0, 0.0, 10.0, 10.0],
-                visible: true,
+                rect: Some([0.0, 0.0, 10.0, 10.0]),
                 ..WindowGeom::default()
             },
         ];
-        let j: serde_json::Value = serde_json::from_str(&windows_json(&list, &geoms, &output, None)).unwrap();
+        let focus = Focused {
+            window: "limen-window-1".into(),
+            ..Focused::default()
+        };
+        let j: serde_json::Value = serde_json::from_str(&windows_json(&list, &geoms, &output, Some(&focus))).unwrap();
         let ids: Vec<&str> = j
             .as_array()
             .unwrap()
             .iter()
             .map(|r| r["id"].as_str().unwrap())
             .collect();
-        assert_eq!(ids, ["a", "c"]);
+        assert_eq!(ids, ["limen-window-1"]);
         assert_eq!((j[0]["x"].as_f64(), j[0]["y"].as_f64()), (Some(10.0), Some(20.0)));
+        assert_eq!(j[0]["focused"], true);
+        // Told in the compositor's list by its app and title, when only one has them.
+        assert_eq!(toplevel_of(&list, &geoms[0]).map(|t| t.identifier.as_str()), Some("a"));
     }
 }

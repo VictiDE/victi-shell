@@ -63,20 +63,29 @@ pub struct Focus {
     pub workspace: u32,
 }
 
-/// Where a window is (`windows`, which metator's IPC does not have yet: the
-/// shape the screenshot tool reads once it does, docs/architecture.md).
+/// A window as metator's `windows` lists it (metator/docs/ipc.md): where it
+/// is, for the screenshot tool to pick it under the pointer.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct WindowGeom {
+    /// limen's identifier (`id` in the state, as `focus.window`).
+    #[serde(alias = "id")]
     pub window: String,
     pub app_id: String,
     pub title: String,
     pub output: String,
-    /// x, y, width, height in global logical pixels, as drawn.
-    pub rect: [f64; 4],
-    /// Shown now (on a shown workspace, not minimized).
+    /// The box drawn on screen, frame included, in global logical pixels
+    /// (`null` while it has no place).
+    pub rect: Option<[f64; 4]>,
+    /// The window's own surface inside its frame.
+    pub content: Option<[f64; 4]>,
+    /// On screen now.
     pub visible: bool,
-    /// Its place in the stack, 0 the bottom.
+    pub floating: bool,
+    pub always_on_top: bool,
+    /// Its place from the bottom: metator lists tiled windows, then free
+    /// ones; the ones kept on top above all. Worked out, not said.
+    #[serde(skip)]
     pub stack: u32,
 }
 
@@ -87,10 +96,20 @@ impl Default for WindowGeom {
             app_id: String::new(),
             title: String::new(),
             output: String::new(),
-            rect: [0.0; 4],
+            rect: None,
+            content: None,
             visible: true,
+            floating: false,
+            always_on_top: false,
             stack: 0,
         }
+    }
+}
+
+/// Numbers the windows from the bottom of the stack.
+fn stack(windows: &mut [WindowGeom]) {
+    for (i, w) in windows.iter_mut().enumerate() {
+        w.stack = i as u32 + if w.floating { 10_000 } else { 0 } + if w.always_on_top { 20_000 } else { 0 };
     }
 }
 
@@ -124,7 +143,10 @@ impl State {
         };
         match v.get("event").and_then(Value::as_str) {
             Some("state") => match serde_json::from_value::<State>(v["state"].clone()) {
-                Ok(s) => *self = s,
+                Ok(s) => {
+                    *self = s;
+                    stack(&mut self.windows);
+                }
                 Err(_) => return false,
             },
             Some("workspaces") => match serde_json::from_value::<Vec<Output>>(v["outputs"].clone()) {
@@ -133,7 +155,10 @@ impl State {
             },
             Some("focus") => self.focus = serde_json::from_value::<Option<Focus>>(v["focus"].clone()).unwrap_or(None),
             Some("windows") => match serde_json::from_value::<Vec<WindowGeom>>(v["windows"].clone()) {
-                Ok(w) => self.windows = w,
+                Ok(w) => {
+                    self.windows = w;
+                    stack(&mut self.windows);
+                }
                 Err(_) => return false,
             },
             Some("keyboard") => match serde_json::from_value::<Keyboard>(v["keyboard"].clone()) {
@@ -352,15 +377,18 @@ mod tests {
     #[test]
     fn windows_and_the_keyboard_are_read_when_metator_says_them() {
         let mut s = state();
-        assert!(
-            s.windows.is_empty() && s.keyboard.is_none(),
-            "today's metator says neither"
-        );
+        assert!(s.windows.is_empty() && s.keyboard.is_none(), "a state without them");
         assert!(s.apply(
-            r#"{"event":"windows","windows":[{"window":"w1","output":"DP-1","rect":[10,20,300,200],"stack":2}]}"#
+            r#"{"event":"windows","windows":[{"id":"limen-window-7","output":"DP-1","rect":[8,48,948,1024],"content":[10,50,944,1020],"visible":true,"floating":true},{"id":"w2","rect":null}]}"#
         ));
-        assert_eq!(s.windows[0].rect, [10.0, 20.0, 300.0, 200.0]);
-        assert!(s.windows[0].visible, "visible unless it says otherwise");
+        assert_eq!(s.windows[0].window, "limen-window-7");
+        assert_eq!(s.windows[0].content, Some([10.0, 50.0, 944.0, 1020.0]));
+        assert_eq!(s.windows[1].rect, None);
+        assert!(s.windows[1].visible, "visible unless it says otherwise");
+        assert!(
+            s.windows[0].stack > s.windows[1].stack,
+            "a free window is above a tiled one"
+        );
         assert!(s.apply(r#"{"event":"keyboard","keyboard":{"layout":"German","caps_lock":true}}"#));
         assert_eq!(
             s.keyboard,

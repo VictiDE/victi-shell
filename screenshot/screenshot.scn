@@ -15,7 +15,8 @@
 // cancels. Window: with the window manager's geometry, the window under the
 // pointer lights up and a press takes it; without it (metator's IPC does
 // not say where windows are yet), a list to choose from. A window is taken
-// alone, without the frame round it. The bar at the top switches the mode,
+// alone, without the frame round it (the arrows go from window to window,
+// Enter takes the lit one; the focused one is lit first). The bar at the top switches the mode,
 // takes the whole output, and goes to the next output (Tab).
 //
 // From the supervisor: `shot.where` (the output), `shot.frame` (the frozen
@@ -150,7 +151,17 @@ scene Screenshot {
                         box { from: r.x, r.y; size: r.w, r.h; corner: 2; color: accent; opacity: if(lit, 18%, 0%) }
                         box { from: r.x, r.y; size: r.w, r.h; corner: 2; stroke: 2; color: if(contrast_on, #ffffff, accent)
                               opacity: if(lit, 100%, 0%) }
-                        zone box win_hit { from: r.x, r.y; size: r.w, r.h; cursor: pointer; role: button; label: "Window: {r.title}" }
+                        // Its name, on a small dark plate at its top left.
+                        row {
+                            at: r.x + 8, r.y + 8
+                            show: lit
+                            padding: 6
+                            fill: #000000 78%
+                            corner: radius_sm + 1
+                            text r.title { size: size_caption; weight: weight_medium; color: #ffffff; family: font
+                                           width: max(r.w - 40, 40); tight: true; lines: 1 }
+                        }
+                        zone box win_hit { from: r.x, r.y; size: r.w, r.h; cursor: pointer; role: button; label: "Window: {r.title}"; selected: lit }
                         on enter win_hit { hov = r.index }
                         on press win_hit { emit take_window(r.index) }
                     }
@@ -357,11 +368,17 @@ scene Screenshot {
     on key Ctrl+Shift+Up while region_on { by = max(by - 10, ay + 4) }
     on key Ctrl+Shift+Down while region_on { by = min(by + 10, H) }
     // The window list.
-    on key Down while shown and shot.mode == window { row = min(row + 1, max(wins.count - 1, 0)) }
-    on key Up while shown and shot.mode == window { row = max(row - 1, 0) }
-    on key Return while shown and shot.mode == window { emit take_window(row) }
+    on key Down while shown and shot.mode == window and not shot.geometry { row = min(row + 1, max(wins.count - 1, 0)) }
+    on key Up while shown and shot.mode == window and not shot.geometry { row = max(row - 1, 0) }
+    on key Return while shown and shot.mode == window and not shot.geometry { emit take_window(row) }
+    // With places: the arrows go from window to window, Enter takes the lit one.
+    on key Down while shown and shot.mode == window and shot.geometry { hov = if(hov + 1 >= wins.count, 0, hov + 1) }
+    on key Right while shown and shot.mode == window and shot.geometry { hov = if(hov + 1 >= wins.count, 0, hov + 1) }
+    on key Up while shown and shot.mode == window and shot.geometry { hov = if(hov <= 0, max(wins.count - 1, 0), hov - 1) }
+    on key Left while shown and shot.mode == window and shot.geometry { hov = if(hov <= 0, max(wins.count - 1, 0), hov - 1) }
+    on key Return while shown and shot.mode == window and shot.geometry and hov >= 0 { emit take_window(hov) }
     on key Return while shown and shot.mode == region { emit take }
-    on key space while shown and shot.mode == window { emit take_window(row) }
+    on key space while shown and shot.mode == window { emit take_window(if(shot.geometry, hov, row)) }
     on key Tab while shown { emit set_mode(if(shot.mode == region, 1, 0)) }
     on key Shift+Tab while shown { emit next_output }
     on key Escape while shown { emit cancel }

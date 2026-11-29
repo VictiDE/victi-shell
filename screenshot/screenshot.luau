@@ -43,7 +43,19 @@ on("begin", function()
     end
     model.wins = rows
     fact.row = 0
-    fact.hov = -1
+    -- With places, the focused window is lit first (the arrows move on from it).
+    local lit = -1
+    if fact["shot.geometry"] then
+        for i, r in ipairs(rows) do
+            if r.focused then
+                lit = i - 1
+            end
+        end
+        if lit < 0 and #rows > 0 then
+            lit = #rows - 1
+        end
+    end
+    fact.hov = lit
     -- A new pick starts with nothing chosen (but the next display keeps the mode).
     if not fact.shown then
         fact.has_sel = false
