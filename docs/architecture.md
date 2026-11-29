@@ -85,7 +85,7 @@ The lock scene declares `kind: lock`, asks PAM through the runtime's `auth.check
 
 ## First milestone
 
-Done: `lib/tokens.scn`, `lib/theme.scn`, two materials, a bar with a clock, one frame scene (`wm/frame/frame.scn`, not wired to metator yet), `tests/check.sh`, and the supervisor starting the bar and pushing the theme. Everything was checked with `scaena --check` and unit tests only; nothing has been drawn yet.
+Done: `lib/tokens.scn`, `lib/theme.scn`, two materials, a bar with a clock, one frame scene (`wm/frame/frame.scn`, not wired to metator yet), `tests/check.sh`, and the supervisor starting the bar and pushing the theme. The bar has been drawn under `limen` headless by `victi-session`'s scenario (`tests/scenarios`), which checks its strip, the reserved 40 px and the clock's place in the picture; the frame scene has not been drawn yet.
 
 Where the scene language fell short, and how this repository works around it:
 
