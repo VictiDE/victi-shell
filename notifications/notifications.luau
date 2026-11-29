@@ -15,6 +15,10 @@ local shown = {} -- ids popped up now, newest first
 local leaving = {} -- id → true while a card leaves
 local hovered = false
 local resume = nil
+-- The timers run only while a popup shows: idle, the logic sleeps (a tick
+-- every 250 ms for nothing kept the shell awake).
+local tick -- the timers' step, below
+local ticking = nil -- its `every` while a popup shows
 
 
 local function by_id(id)
@@ -110,6 +114,12 @@ function publish()
     end
     model.all = all
     fact["notif.count"] = waiting
+    if #shown > 0 and not ticking then
+        ticking = every(TICK, tick)
+    elseif #shown == 0 and ticking then
+        cancel(ticking)
+        ticking = nil
+    end
     -- The popups' surface goes to the primary monitor when there are any;
     -- with none it is closed (and unmapped) where it was.
     local want = text["out.primary"] or ""
@@ -228,8 +238,8 @@ function refresh()
     publish()
 end
 
--- The timers.
-every(TICK, function()
+-- The timers, while a popup shows (`publish` starts and stops them).
+tick = function()
     if hovered then
         return
     end
@@ -246,7 +256,7 @@ every(TICK, function()
     for _, id in ipairs(due) do
         pop_down(id, false)
     end
-end)
+end
 
 -- The primary monitor changed: popups shown follow it.
 on("text:out.primary", publish)
