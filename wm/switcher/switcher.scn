@@ -3,39 +3,74 @@
 // shell surface of metator's as big as the card. metator keeps the list and
 // the selection (src/chrome/switcher.rs): Tab and Shift+Tab move it while
 // Alt is held, releasing Alt picks, Escape cancels, a click picks a row.
+//
+// Each row: a live miniature of the window, the app's icon, the title and
+// the app id. The miniature is not drawn here: metator places a view of the
+// window (limen_view_v1) above the card, fitted with the window's
+// proportions into the box this scene keeps for it, and this scene draws a
+// tile behind it, of the miniature's own size, so it reads on the glass.
 // This scene draws what the facts say:
 //
 //   sw.count, sw.w, sw.row, sw.pad    rows shown, card width, row height, padding
-//   sw.sel                             the selected row (among those shown)
-//   sw.total                           how many windows there are in all
-//   sw.N.title, sw.N.app (texts)       each row: the title, the app id
-//   sw.N.minimized                     the window is minimized
-//
-// Icons come later; each row has a window glyph for now.
+//   sw.tx, sw.tw, sw.th               the thumbnail box: left edge, width, height
+//   sw.sel                            the selected row (among those shown)
+//   sw.total                          how many windows there are in all
+//   sw.N.title, sw.N.app (texts)      each row: the title, the app id
+//   sw.N.icon (text)                  the app's icon: a name for the icon theme,
+//                                     or a file (the window's own pictures)
+//   sw.N.has_icon                     whether there is one
+//   sw.N.letter (text)                shown when there is none
+//   sw.N.fw, sw.N.fh                  the miniature's size in its box (0: none)
+//   sw.N.minimized, sw.N.urgent       the window is minimized / asks for attention
 
 language 0.9
 import "../../lib/tokens.scn"
 import "../../lib/materials.scn"
 
 scene Switcher {
-    surface { size: 420, 300 }
+    surface { size: 520, 320 }
 
     include "../../lib/theme.scn"
+
+    // ── the sizes metator reads before it starts this scene ─────
+    // (Scene::let_value, at the default font size; metator multiplies them
+    // by `ui` with the user's font size, as the facts below come back.)
+    let sw_width = 520
+    let sw_row = 76
+    let sw_pad = 8
+    let sw_thumb_w = 96
+    let sw_thumb_h = 60
+    let sw_thumb_x = space_2
+    let sw_thumb_radius = radius_sm
 
     fact sw.count = 4
     fact sw.total = 4
     fact sw.sel = 1
-    fact sw.w = 420
-    fact sw.row = 52
+    fact sw.w = 520
+    fact sw.row = 76
     fact sw.pad = 8
+    fact sw.tx = 16
+    fact sw.tw = 96
+    fact sw.th = 60
     repeat i in 0..16 {
         text sw.$i.title = ""
         text sw.$i.app = ""
+        text sw.$i.icon = ""
+        text sw.$i.letter = ""
+        fact sw.$i.fw = 0
+        fact sw.$i.fh = 0
+        fact sw.$i.has_icon = false
         fact sw.$i.minimized = false
+        fact sw.$i.urgent = false
+        image sw.$i.picture = from sw.$i.icon, 48, 48
     }
 
     let w = sw.w
     let h = 2 * sw.pad + sw.count * sw.row
+    // The icon beside the miniature, and where the text starts.
+    let icon = round(icon_lg * ui)
+    let ix = sw.tx + sw.tw + space_3
+    let tx = ix + icon + space_3
 
     // The selection glides from row to row; at once with reduced motion.
     prop sel_y = 0 ~motion_fast
@@ -49,46 +84,64 @@ scene Switcher {
     group {
         opacity: shown_now
         FloatGlass(w, h, radius_lg, 1 - high_contrast)
-        box { from: 0, 0; size: w, h; corner: radius_lg; stroke: 1 + high_contrast; color: ink; opacity: mix(14%, 100%, high_contrast) }
+        // The outline, inside the card (a stroke is centred on its edge).
+        let ring = 1 + high_contrast
+        box { from: ring / 2, ring / 2; size: w - ring, h - ring; corner: radius_lg - ring / 2; stroke: ring; color: ink; opacity: mix(14%, 100%, high_contrast) }
 
         // The selected row: tinted with the accent, and ringed.
-        box { from: sw.pad, sel_now + 2; size: w - 2 * sw.pad, sw.row - 4; corner: radius_md; color: accent; opacity: 24% }
-        box { from: sw.pad, sel_now + 2; size: w - 2 * sw.pad, sw.row - 4; corner: radius_md; stroke: focus_ring_width; color: accent }
+        box { from: sw.pad, sel_now + 2; size: w - 2 * sw.pad, sw.row - 4; corner: radius_md; color: accent; opacity: mix(veil_selected, 30%, high_contrast) }
+        box { from: sw.pad + 1, sel_now + 3; size: w - 2 * sw.pad - 2, sw.row - 6; corner: radius_md - 1; stroke: focus_ring_width; color: accent }
 
-        let mono = sw.row - 20
         repeat i in 0..16 {
             let y = sw.pad + i * sw.row
             let on = i < sw.count
             let sel = sw.sel == i
             let dim = if(sw[i].minimized, opacity_muted, 100%)
+            let cy = y + sw.row / 2
+            let has_icon = sw[i].has_icon
 
-            // A window glyph where the app's icon will go.
+            // The tile behind the miniature, its size, one pixel round it.
             box {
-                from: sw.pad + space_2, y + (sw.row - mono) / 2
-                size: mono, mono
+                at: sw.tx + sw.tw / 2, cy
+                size: sw[i].fw + 2, sw[i].fh + 2
+                corner: radius_sm + 1
+                color: ink
+                opacity: if(on and sw[i].fw > 0, mix(18%, 100%, high_contrast), 0)
+            }
+            // No miniature (the window has drawn nothing yet): a placeholder.
+            box {
+                at: sw.tx + sw.tw / 2, cy
+                size: sw.th * 1.4, sw.th
+                corner: radius_sm
+                color: ink
+                opacity: if(on and sw[i].fw == 0, 8%, 0)
+            }
+
+            // The app's icon, or its letter on a plate.
+            image sw.$i.picture {
+                at: ix, cy - icon / 2
+                size: icon, icon
+                opacity: if(on and has_icon, 100%, 0) * dim
+            }
+            box {
+                from: ix, cy - icon / 2
+                size: icon, icon
                 corner: radius_md
                 color: if(sel, accent, ink)
-                opacity: if(on, if(sel, 90%, 12%), 0) * dim
+                opacity: if(on and not has_icon, if(sel, 90%, 16%), 0) * dim
             }
-            box {
-                at: sw.pad + space_2 + mono / 2, y + sw.row / 2
-                size: mono * 0.5, mono * 0.4
-                corner: 2
-                stroke: 1.5
-                color: if(sel, #ffffff, ink)
-                opacity: if(on, 85%, 0) * dim
-            }
-            line {
-                from: sw.pad + space_2 + mono * 0.25, y + sw.row / 2 - mono * 0.08
-                to: sw.pad + space_2 + mono * 0.75, y + sw.row / 2 - mono * 0.08
-                width: 1.5
-                color: if(sel, #ffffff, ink)
-                opacity: if(on, 85%, 0) * dim
+            text sw.$i.letter {
+                at: ix + icon / 2, cy
+                anchor: center
+                size: size_body
+                weight: weight_strong
+                color: if(sel, on_accent, ink)
+                family: font
+                opacity: if(on and not has_icon, 100%, 0) * dim
             }
 
-            let tx = sw.pad + space_2 + mono + space_3
             text sw.$i.title {
-                at: tx, y + sw.row / 2 - size_body * 0.62
+                at: tx, cy - size_body * 0.62
                 anchor: left center
                 width: w - tx - sw.pad - space_3
                 lines: 1
@@ -99,17 +152,25 @@ scene Switcher {
                 opacity: if(on, 100%, 0) * dim
             }
             text sw.$i.app {
-                at: tx, y + sw.row / 2 + size_small * 0.72
+                at: tx, cy + size_small * 0.72
                 anchor: left center
-                width: w - tx - sw.pad - space_3 - 80
+                width: w - tx - sw.pad - space_3 - 88 * ui
                 lines: 1
                 size: size_small
                 color: ink
                 family: font
-                opacity: if(on, opacity_muted, 0) * dim
+                opacity: if(on, mix(opacity_muted, 100%, high_contrast), 0) * dim
+            }
+            // What sets the row apart, at its right: asks for attention, or
+            // minimized.
+            ellipse {
+                at: w - sw.pad - space_3 - dot_radius, cy - size_body * 0.62
+                radius: dot_radius
+                color: tone_warning
+                opacity: if(on and sw[i].urgent, 100%, 0)
             }
             text "minimized" {
-                at: w - sw.pad - space_3, y + sw.row / 2 + size_small * 0.72
+                at: w - sw.pad - space_3, cy + size_small * 0.72
                 anchor: right center
                 size: size_small
                 color: ink

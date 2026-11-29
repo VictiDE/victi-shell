@@ -14,7 +14,10 @@
 //   ov.w, ov.h                             the output's size
 //   ov.count, ov.sel, ov.hover             windows, the selected and hovered one
 //   ov.N.x/y/w/h                           window N's box on screen (frame included)
-//   ov.N.lx/ly/lw, ov.N.title, ov.N.app    its label
+//   ov.N.lx/ly/lw/lh, ov.N.title, ov.N.app its label
+//   ov.N.icon (text), ov.N.has_icon        its app's icon (an icon name, or a
+//   ov.N.letter (text)                     file), or the letter shown without one
+//   ov.N.urgent                            it asks for attention
 //   ws.count, ws.active                    the workspaces of the output
 //   ws.K.x/y/w/h, ws.K.windows             each one's place in the strip
 //
@@ -29,6 +32,16 @@ scene Overview {
     surface { size: 1280, 720 }
 
     include "../../lib/theme.scn"
+
+    // ── the sizes metator reads before it starts this scene ─────
+    // (Scene::let_value, at the default font size; metator grows the
+    // label, the strip and the pills with the font, as `ui` does.)
+    let ov_margin = space_8
+    let ov_gap = space_6
+    let ov_label = 44
+    let ov_strip = 60
+    let ov_pill_w = 48
+    let ov_pill_h = 36
 
     fact ov.layer: backdrop | overlay = overlay
     fact ov.count = 0
@@ -45,8 +58,14 @@ scene Overview {
         fact ov.$i.lx = 0
         fact ov.$i.ly = 0
         fact ov.$i.lw = 0
+        fact ov.$i.lh = 0
         text ov.$i.title = ""
         text ov.$i.app = ""
+        text ov.$i.icon = ""
+        text ov.$i.letter = ""
+        fact ov.$i.has_icon = false
+        fact ov.$i.urgent = false
+        image ov.$i.picture = from ov.$i.icon, 64, 64
     }
     fact ws.count = 1
     fact ws.active = 0
@@ -109,23 +128,56 @@ scene Overview {
             opacity: if(ov.count > 0, 100%, 0)
         }
 
+        let icon = round(icon_lg * ui)
         repeat i in 0..24 {
             let on = i < ov.count
             let hot = ov.hover == i
             let sel = ov.sel == i
-            // Hovered, not selected: a faint ring.
+            // Hovered, not selected: a faint ring; asking for attention: the
+            // warning colour.
             box {
                 from: ov[i].x - gap, ov[i].y - gap
                 size: ov[i].w + 2 * gap, ov[i].h + 2 * gap
                 corner: radius_lg + gap
                 stroke: focus_ring_width
-                color: on_veil
-                opacity: if(on and hot and not sel, 45%, 0)
+                color: if(ov[i].urgent, tone_warning, on_veil)
+                opacity: if(on and not sel and (hot or ov[i].urgent), if(ov[i].urgent, 100%, 45%), 0)
             }
-            // The label under the window: light text with a soft shadow, on
-            // the frosted, darkened desktop.
+            // The app's icon on the window's bottom edge, half over it (or
+            // its letter on a plate).
+            let icx = ov[i].x + ov[i].w / 2
+            let icy = ov[i].y + ov[i].h
+            ellipse {
+                at: icx, icy
+                radius: icon * 0.62
+                color: #000000
+                opacity: if(on and ov[i].has_icon, 28%, 0)
+            }
+            image ov.$i.picture {
+                at: icx - icon / 2, icy - icon / 2
+                size: icon, icon
+                opacity: if(on and ov[i].has_icon, 100%, 0)
+            }
+            box {
+                at: icx, icy
+                size: icon, icon
+                corner: radius_md
+                color: if(sel, accent, #3a3f47)
+                opacity: if(on and not ov[i].has_icon, 100%, 0)
+            }
+            text ov.$i.letter {
+                at: icx, icy
+                anchor: center
+                size: size_body
+                weight: weight_strong
+                color: if(sel, on_accent, on_veil)
+                family: font
+                opacity: if(on and not ov[i].has_icon, 100%, 0)
+            }
+            // The label under it: light text with a soft shadow, on the
+            // frosted, darkened desktop.
             text ov.$i.title {
-                at: ov[i].lx + ov[i].lw / 2, ov[i].ly + size_small
+                at: ov[i].lx + ov[i].lw / 2, ov[i].ly + ov[i].lh - size_small * 0.8
                 anchor: center
                 width: ov[i].lw - 2 * space_2
                 lines: 1

@@ -20,6 +20,13 @@ scene Menu {
 
     include "../../lib/theme.scn"
 
+    // ── the sizes metator reads before it starts this scene ─────
+    // (Scene::let_value, at the default font size; metator grows them with
+    // the font, as `ui` does, and hit-tests the rows with them.)
+    let menu_width = 228
+    let menu_row = 32
+    let menu_pad = 6
+
     fact menu.count = 7
     fact menu.sel = -1
     fact menu.w = 220
@@ -43,8 +50,9 @@ scene Menu {
         opacity: shown_now
         FloatGlass(w, h, radius_lg, 0)
 
-        // The outline, as the frames have it.
-        box { from: 0, 0; size: w, h; corner: radius_lg; stroke: 1 + high_contrast; color: ink; opacity: mix(14%, 100%, high_contrast) }
+        // The outline, inside the card (a stroke is centred on its edge).
+        let ring = 1 + high_contrast
+        box { from: ring / 2, ring / 2; size: w - ring, h - ring; corner: radius_lg - ring / 2; stroke: ring; color: ink; opacity: mix(14%, 100%, high_contrast) }
 
         repeat i in 0..12 {
             let y = menu.pad + i * menu.row

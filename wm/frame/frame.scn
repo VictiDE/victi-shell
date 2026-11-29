@@ -22,6 +22,13 @@
 //   frame.title_x0/title_x1                 where the title may go
 //   frame.title, frame.app_id               texts
 //   frame.focused/maximized/fullscreen/resizing/tiled
+//   frame.urgent     the window asks for attention: the outline in the
+//                    warning colour until it has focus
+//   bell (event)     the window rang the bell: the outline flashes
+//
+// The sizes that make the window's box are this scene's too: metator reads
+// them before it draws anything (the lets `frame_border_width`... below,
+// with Scene::let_value) and sends them back as the facts above.
 //
 // Plus the theme (lib/theme.scn). What the frame asks of metator goes out as
 // the `wm_*` events scaena's embedding turns into typed events.
@@ -41,10 +48,21 @@ scene Frame {
 
     include "../../lib/theme.scn"
 
+    // ── the sizes metator reads before it starts this scene ─────
+    // They do not follow the font size; the title bar does (metator's
+    // `[frames] title_height`, grown so the title fits).
+    let frame_border_width = 2          // the sides and bottom of a titled frame
+    let frame_tiled_border_width = 2    // a tiled window's border (its focus ring)
+    let frame_reach = space_2           // the invisible margin with the edges
+    let frame_radius = radius_lg
+    let frame_button_inset = space_1    // a button from the title bar's top and bottom
+    let frame_button_gap = space_1
+
     text frame.title = "Untitled"
     text frame.app_id = ""
     fact frame.look: full | border | none = full
     fact frame.focused = true
+    fact frame.urgent = false
     fact frame.maximized = false
     fact frame.fullscreen = false
     fact frame.resizing = false
@@ -67,6 +85,7 @@ scene Frame {
     fact frame.title_x0 = 20
     fact frame.title_x1 = 554
 
+    event bell
     event wm_close
     event wm_maximize
     event wm_minimize
@@ -86,6 +105,16 @@ scene Frame {
     prop lit = 1 ~motion_base
     follow lit = if(frame.focused, 1, 0)
     let lit_now = if(still, if(frame.focused, 1, 0), lit)
+
+    // Attention: the warning colour while the window asks for it, and a
+    // flash when it rings the bell (with reduced motion the flash is a
+    // moment of the colour, not a fade).
+    fact flash = false
+    on bell { flash = true }
+    on still flash for 350ms while flash { flash = false }
+    prop heed = 0 ~motion_fast
+    follow heed = if(frame.urgent or flash, 1, 0)
+    let heed_now = if(still, if(frame.urgent or flash, 1, 0), heed)
 
     group {
         show: shown
@@ -123,8 +152,8 @@ scene Frame {
             size: max(ow - ring, 0), max(oh - ring, 0)
             corner: max(rad - ring / 2, 0)
             stroke: ring
-            color: mix(ink, accent, lit_now)
-            opacity: mix(mix(if(titled, 16%, 10%), 100%, lit_now), 100%, high_contrast)
+            color: mix(mix(ink, accent, lit_now), tone_warning, heed_now)
+            opacity: mix(mix(mix(if(titled, 16%, 10%), 100%, lit_now), 100%, high_contrast), 100%, heed_now)
         }
     }
 
