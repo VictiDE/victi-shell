@@ -30,21 +30,37 @@ const SIZE: (u32, u32) = (1280, 720);
 struct Proc {
     child: Child,
     lines: Arc<Mutex<Vec<String>>>,
+    /// What it said on stderr.
+    errors: Arc<Mutex<Vec<String>>>,
 }
 
 impl Proc {
     fn spawn(mut command: Command) -> Self {
-        command.stdout(Stdio::piped()).stdin(Stdio::null());
+        command.stdout(Stdio::piped()).stderr(Stdio::piped()).stdin(Stdio::null());
+        Self::start(command)
+    }
+
+    fn start(mut command: Command) -> Self {
         let mut child = command.spawn().expect("spawning");
         let out = child.stdout.take().unwrap();
+        let err = child.stderr.take().unwrap();
         let lines = Arc::new(Mutex::new(Vec::new()));
-        let sink = lines.clone();
-        std::thread::spawn(move || {
-            for line in BufReader::new(out).lines().map_while(Result::ok) {
-                sink.lock().unwrap().push(line);
-            }
-        });
-        Self { child, lines }
+        let errors = Arc::new(Mutex::new(Vec::new()));
+        for (stream, sink) in [
+            (Box::new(out) as Box<dyn std::io::Read + Send>, lines.clone()),
+            (Box::new(err), errors.clone()),
+        ] {
+            std::thread::spawn(move || {
+                for line in BufReader::new(stream).lines().map_while(Result::ok) {
+                    sink.lock().unwrap().push(line);
+                }
+            });
+        }
+        Self { child, lines, errors }
+    }
+
+    fn errors_have(&self, part: &str) -> bool {
+        self.errors.lock().unwrap().iter().any(|l| l.contains(part))
     }
 
     fn has(&self, line: &str) -> bool {
@@ -296,7 +312,12 @@ const KEY_ESC: u32 = 1;
 fn wait_line(p: &Proc, line: &str) {
     let deadline = Instant::now() + TIMEOUT;
     while !p.has(line) {
-        assert!(Instant::now() < deadline, "victi-lock never said {line:?}: {:?}", p.lines());
+        assert!(
+            Instant::now() < deadline,
+            "victi-lock never said {line:?}: {:?} (stderr: {:?})",
+            p.lines(),
+            p.errors.lock().unwrap()
+        );
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -457,4 +478,158 @@ fn settings_reach_the_lock() {
     session.key(KEY_ENTER);
     wait_line(&lock, "unlocked");
     let _ = lock.exited();
+}
+
+fn wait_exit(p: &mut Proc) -> std::process::ExitStatus {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        if let Some(s) = p.exited() {
+            return s;
+        }
+        assert!(Instant::now() < deadline, "the program did not exit: {:?}", p.lines());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + TIMEOUT;
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn count(p: &Proc, line: &str) -> usize {
+    p.lines().iter().filter(|l| *l == line).count()
+}
+
+/// A plain `victi-lock` asks the running daemon to lock instead of starting
+/// a second program that fights it for the session lock; asked again while
+/// locked it answers at once; the daemon goes on after an unlock.
+#[test]
+fn a_running_daemon_is_asked_to_lock() {
+    let Some(session) = Session::start("daemon") else {
+        return;
+    };
+    let mut daemon = session.lock(
+        &[("VICTI_LOCK_TEST_PASSWORD", PASSWORD), ("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent/bus")],
+        &["--daemon", "--idle-after", "3600"],
+    );
+    let socket = session.dir.join("victi-lock.sock");
+    wait_for("the daemon's socket", || socket.exists());
+    // Without a system bus the daemon says so, once, and goes on.
+    wait_for("the system bus line", || daemon.errors_have("no connection to the system bus"));
+
+    let mut ask = session.lock(&[], &[]);
+    assert!(wait_exit(&mut ask).success(), "asking the daemon failed: {:?}", ask.errors.lock().unwrap());
+    assert!(ask.has("locked (by the daemon)"), "{:?}", ask.lines());
+    assert!(daemon.has("locked"), "the daemon did not lock: {:?}", daemon.lines());
+    assert!(session.state()["lock"]["locked"] == true);
+    session.wait("the lock surface drawn", |s| s["lock"]["surfaces"][0]["size"][0] == SIZE.0);
+
+    // Again, locked: answered at once, and no second lock is taken.
+    let mut again = session.lock(&[], &[]);
+    assert!(wait_exit(&mut again).success());
+    assert_eq!(count(&daemon, "locking"), 1, "a second lock was started: {:?}", daemon.lines());
+
+    session.quiet();
+    session.type_text(PASSWORD);
+    session.key(KEY_ENTER);
+    wait_line(&daemon, "unlocked");
+    assert!(daemon.exited().is_none(), "the daemon went with the unlock");
+    session.wait("the session back", |s| s["lock"]["locked"] == false && s["settled"] == true);
+
+    // And it locks again when asked again.
+    let mut ask = session.lock(&[], &[]);
+    assert!(wait_exit(&mut ask).success());
+    wait_for("the second lock", || count(&daemon, "locked") == 2);
+    session.wait("the lock surface drawn", |s| s["lock"]["surfaces"][0]["size"][0] == SIZE.0);
+    session.quiet();
+    session.type_text(PASSWORD);
+    session.key(KEY_ENTER);
+    wait_line(&daemon, "unlocked");
+}
+
+/// Whether the private system bus the sleep test needs can be made here.
+fn dbus_tools() -> bool {
+    let ok = |c: &mut Command| c.stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    ok(Command::new("dbus-daemon").arg("--version")) && ok(Command::new("python3").args(["-c", "import dbus, gi"]))
+}
+
+/// Locking before sleep: the daemon holds logind's delay inhibitor, locks on
+/// `PrepareForSleep(true)`, lets go of the inhibitor only once the
+/// compositor confirmed the lock, and takes a new one after the resume. A
+/// fake logind on a private bus stands in for the real one.
+#[test]
+fn the_screen_locks_before_sleep_and_the_inhibitor_goes_after() {
+    if !dbus_tools() {
+        eprintln!("skipped: needs dbus-daemon and python3 with dbus and gi");
+        return;
+    }
+    let Some(session) = Session::start("sleep") else {
+        return;
+    };
+    let address = format!("unix:path={}/system-bus", session.dir.display());
+    let mut bus = Command::new("dbus-daemon");
+    bus.args(["--session", "--nofork", "--nopidfile", &format!("--address={address}")])
+        .env("XDG_RUNTIME_DIR", &session.dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let _bus = Proc::start(bus);
+    wait_for("the private bus", || session.dir.join("system-bus").exists());
+    let mut logind = Command::new("python3");
+    logind
+        .args(["-I", Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake_logind.py").to_str().unwrap(), &address])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut logind = Proc::start(logind);
+    wait_line(&logind, "ready");
+
+    let daemon = session.lock(
+        &[("VICTI_LOCK_TEST_PASSWORD", PASSWORD), ("DBUS_SYSTEM_BUS_ADDRESS", &address)],
+        &["--daemon", "--idle-after", "3600", "--lock-before-sleep"],
+    );
+    wait_for("the inhibitor, or a word from the daemon about it", || {
+        logind.has("inhibit") || daemon.errors_have("lock before sleep")
+    });
+    assert!(
+        logind.has("inhibit"),
+        "no inhibitor taken; the daemon said {:?}, logind {:?} {:?}",
+        daemon.errors.lock().unwrap(),
+        logind.lines(),
+        logind.errors.lock().unwrap()
+    );
+    assert!(!logind.has("released") && !daemon.has("locking"));
+
+    let order = |logind: &mut Proc, word: &str| {
+        let stdin = logind.child.stdin.as_mut().unwrap();
+        writeln!(stdin, "{word}").unwrap();
+        stdin.flush().unwrap();
+    };
+    order(&mut logind, "sleep");
+    wait_line(&daemon, "locked");
+    wait_line(&logind, "released");
+    assert!(daemon.errors_have("going to sleep: locking first"));
+    let lines = daemon.lines();
+    assert!(
+        lines.iter().position(|l| l == "locking") < lines.iter().position(|l| l == "locked"),
+        "{lines:?}"
+    );
+    assert!(session.state()["lock"]["locked"] == true);
+
+    // Awake again: a new inhibitor for the next sleep.
+    order(&mut logind, "resume");
+    wait_for("a second inhibitor", || count(&logind, "inhibit") == 2);
+    session.wait("the lock surface drawn", |s| s["lock"]["surfaces"][0]["size"][0] == SIZE.0);
+    session.quiet();
+    session.type_text(PASSWORD);
+    session.key(KEY_ENTER);
+    wait_line(&daemon, "unlocked");
+    // Unlocked and asleep again: the screen locks again, the inhibitor goes again.
+    order(&mut logind, "sleep");
+    wait_for("the second lock", || count(&daemon, "locked") == 2);
+    wait_for("the second release", || count(&logind, "released") == 2);
+    order(&mut logind, "quit");
 }

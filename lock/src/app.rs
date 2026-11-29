@@ -49,6 +49,7 @@ use crate::{
     clock,
     scene::{FALLBACK_CARD, LockScene, SLOTS},
     state::{Action, Key, Lock, Phase},
+    triggers::{Screen as ScreenPhase, Triggers},
 };
 
 /// What the program was asked to do.
@@ -206,22 +207,36 @@ impl Client {
         Ok(())
     }
 
-    /// Daemon mode: waits until the seat has been idle for `after`.
-    pub fn wait_idle(&mut self, after: Duration) -> Result<(), String> {
-        let notifier = self.globals.idle.clone().ok_or("the compositor has no ext-idle-notify-v1")?;
-        let ms = after.as_millis().min(u32::MAX as u128) as u32;
-        let notification = notifier.get_idle_notification(ms, &self.globals.seat, &self.qh, ());
+    /// Daemon mode: waits until the seat has been idle for `after` (never,
+    /// if `None`), or something else asks for the lock (`triggers`).
+    pub fn wait_trigger(&mut self, after: Option<Duration>, triggers: &mut Triggers) -> Result<(), String> {
+        let notification = match after {
+            Some(after) => {
+                let notifier = self.globals.idle.clone().ok_or("the compositor has no ext-idle-notify-v1")?;
+                let ms = after.as_millis().min(u32::MAX as u128) as u32;
+                Some(notifier.get_idle_notification(ms, &self.globals.seat, &self.qh, ()))
+            }
+            None => None,
+        };
         self.wl.inbox.idled = false;
-        while !self.wl.inbox.idled {
-            self.pump(Duration::from_secs(60), &[])?;
+        loop {
+            if triggers.poll(ScreenPhase::Open) {
+                break;
+            }
+            if self.wl.inbox.idled {
+                break;
+            }
+            self.pump(Duration::from_secs(60), &triggers.fds())?;
             self.wl.inbox.keys.clear();
         }
-        notification.destroy();
+        if let Some(n) = notification {
+            n.destroy();
+        }
         Ok(())
     }
 
     /// Locks the session and runs the lock screen until it is unlocked.
-    pub fn lock(&mut self, settings: &Settings, checker: &Checker) -> Result<Ended, String> {
+    pub fn lock(&mut self, settings: &Settings, checker: &Checker, triggers: &mut Triggers) -> Result<Ended, String> {
         self.wl.inbox = Inbox::default();
         let mut scene = match LockScene::open(&self.connection, &settings.scene, &settings.appearance) {
             Ok(s) => Some(s),
@@ -254,7 +269,8 @@ impl Client {
             font_size: settings.appearance.font_size,
             card_base: scene_card,
         };
-        let result = self.run(&mut screen, checker);
+        let result = self.run(&mut screen, checker, triggers);
+        triggers.ended(!matches!(result, Ok(Ended::Unlocked)));
         screen.teardown();
         let _ = self.sync();
         if let Some(scene) = screen.scene.take() {
@@ -263,7 +279,7 @@ impl Client {
         result
     }
 
-    fn run(&mut self, screen: &mut Screen, checker: &Checker) -> Result<Ended, String> {
+    fn run(&mut self, screen: &mut Screen, checker: &Checker, triggers: &mut Triggers) -> Result<Ended, String> {
         loop {
             // New monitors get a lock surface.
             for output in self.wl.outputs.iter().filter(|o| o.ready) {
@@ -283,7 +299,11 @@ impl Client {
             if inbox.locked && !screen.confirmed {
                 screen.confirmed = true;
                 println!("locked");
+                triggers.locked();
             }
+            // A second order to lock, or the system going to sleep, while the
+            // screen is up: answered `locked` at once, or when it is.
+            triggers.poll(if screen.confirmed { ScreenPhase::Locked } else { ScreenPhase::Locking });
             for name in inbox.removed {
                 screen.remove_surface(name);
                 self.wl.outputs.retain(|o| {
@@ -379,6 +399,7 @@ impl Client {
             }
             let timeout = wake.saturating_duration_since(Instant::now()).max(Duration::from_millis(1));
             let mut wake_fds = vec![checker.wake_fd()];
+            wake_fds.extend(triggers.fds());
             if let Some(scene) = &screen.scene {
                 wake_fds.push(scene.events_fd());
             }
