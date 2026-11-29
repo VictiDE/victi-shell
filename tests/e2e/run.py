@@ -1134,8 +1134,15 @@ def session(s):
     BAR = "victi-bar-HEADLESS-1"
     power = s.zone(BAR, name="session_hit")
     check(power is not None, "the bar has a power button")
+    host = host_pid(s, "victi-host")
     s.click(*centre(power["box"]))
     s.keyboard_on(MENU, "the session menu with the keyboard")
+    # The pointer rests on the power button, past the 500 ms of its tooltip:
+    # the keys still go to the menu (a tooltip never grabs, and limen refuses
+    # popup grabs while a layer surface has the keyboard exclusively).
+    time.sleep(1.2)
+    check((s.layer(MENU) or {}).get("focused") is True,
+          f"the menu keeps the keyboard while the pointer rests on the power button (tooltip {s.get(BAR, 'tip_open')})")
     s.until(lambda: s.get(MENU, "can.reboot") == "true", "what logind allows")
     check(s.get(MENU, "can.hibernate") == "false" and s.zone(MENU, label="Hibernate") is None,
           "hibernate is not offered where logind says it cannot be done")
@@ -1155,6 +1162,7 @@ def session(s):
     s.until(lambda: "call Suspend true" in s.logind_lines, "logind asked to suspend (interactive)")
     s.until(lambda: s.layer(MENU) is None, "the menu to close")
     check(True, "Right, Right, Enter suspends through logind, and the menu closes")
+    check(host is None or host_pid(s, "victi-host") == host, "the bar's host lived through the power button's press and tooltip")
 
     # Restart: a block inhibitor stands in the way; the menu says who.
     s.msg("session", "reboot")
