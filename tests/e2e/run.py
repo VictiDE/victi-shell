@@ -835,6 +835,8 @@ def wallpaper(s):
 def osd(s):
     s.pactl("set-sink-volume", "@DEFAULT_SINK@", "62%")
     s.until(lambda: s.layer(OSD) is None, "no on-screen display at rest", timeout=8)
+    # Held while it is looked at and audited (on lavapipe that may take longer than it shows).
+    s.say(OSD, "fact hold_ms 60000")
     s.msg("osd", "volume", "up")
     s.until(lambda: "65%" in s.pactl("get-sink-volume", "@DEFAULT_SINK@"), "the volume key to raise the sink to 65 %")
     s.until(lambda: s.layer(OSD) is not None, "the on-screen display")
@@ -843,6 +845,8 @@ def osd(s):
     s.shot("osd-01-volume")
     s.dump("osd", OSD)
     audit(s, OSD, "the on-screen display")
+    s.say(OSD, "fact hold_ms 1600")
+    s.msg("osd", "caps", "off")
     s.until(lambda: s.layer(OSD) is None, "it to go by itself", timeout=8)
     check(True, "it goes by itself")
     s.pactl("set-sink-volume", "@DEFAULT_SINK@", "40%")
