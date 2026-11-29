@@ -1,13 +1,12 @@
 //! Which scene processes should run, from the settings and the outputs: one
 //! bar per output that gets one, the notifications, the launcher, the
-//! built-in components (a wallpaper per output, the on-screen display, the
+//! built-in features (a wallpaper per output, the on-screen display, the
 //! session menu, the screenshot tool, the clipboard history), and the extra
 //! components of `[components]`. Pure, so it is tested on its own.
 //!
-//! The built-in components run unless `[components]` says otherwise under
-//! their own name: `osd = { enabled = false, scene = "osd/osd.scn" }` turns
-//! the on-screen display off, and another `scene` runs a scene of one's own
-//! in its place (fed and followed as the built-in one is).
+//! The built-in features run unless their own table of shell.toml says
+//! `enabled = false` (`[osd]`, `[wallpaper]`, `[session]`, `[screenshot]`,
+//! `[clipboard]`). `[components]` is for extra scenes only.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -34,7 +33,7 @@ pub enum Kind {
     Host(String),
 }
 
-/// The built-in components: their name in `[components]`, their scene, the
+/// The built-in features: their name (the shell.toml table), their scene, the
 /// name they answer to.
 pub const BUILTIN: [(&str, &str, &str); 5] = [
     ("wallpaper", "wallpaper/wallpaper.scn", "victi-wallpaper"),
@@ -44,15 +43,18 @@ pub const BUILTIN: [(&str, &str, &str); 5] = [
     ("clipboard", "clipboard/clipboard.scn", "victi-clipboard"),
 ];
 
-/// Whether a built-in component runs, and its scene: its default, or what
-/// `[components]` says under its name.
+/// Whether a built-in feature runs (its table says `enabled`), and its scene.
 pub fn builtin_scene(config: &ShellConfig, name: &str, scenes: &Path) -> Option<PathBuf> {
-    let (_, default, _) = BUILTIN.iter().find(|(n, _, _)| *n == name)?;
-    match config.components.get(name) {
-        Some(c) if !c.enabled => None,
-        Some(c) => Some(resolve(scenes, &c.scene)),
-        None => Some(scenes.join(default)),
-    }
+    let (_, scene, _) = BUILTIN.iter().find(|(n, _, _)| *n == name)?;
+    let enabled = match name {
+        "wallpaper" => config.wallpaper.enabled,
+        "osd" => config.osd.enabled,
+        "session" => config.session.enabled,
+        "screenshot" => config.screenshot.enabled,
+        "clipboard" => config.clipboard.enabled,
+        _ => return None,
+    };
+    enabled.then(|| scenes.join(scene))
 }
 
 fn resolve(scenes: &Path, scene: &str) -> PathBuf {
@@ -144,18 +146,18 @@ pub enum Hosting {
     Processes,
 }
 
-/// What the settings say: `$VICTI_SHELL_HOST` (`off` or `on`) first, then
-/// `[components] host = { enabled = false, scene = "host" }` (until shell.toml
-/// has `[shell] host`), else hosts.
+/// What `[shell] host` says, unless `$VICTI_SHELL_HOST` (`off` or `on`)
+/// overrides it (for a test, or a session that is being debugged).
 pub fn hosting(config: &ShellConfig, env: Option<&str>) -> Hosting {
     match env.map(str::trim) {
         Some("off" | "0" | "false" | "processes") => return Hosting::Processes,
         Some("on" | "1" | "true" | "hosts") => return Hosting::Hosts,
         _ => {}
     }
-    match config.components.get("host") {
-        Some(c) if !c.enabled => Hosting::Processes,
-        _ => Hosting::Hosts,
+    if config.shell.host {
+        Hosting::Hosts
+    } else {
+        Hosting::Processes
     }
 }
 
@@ -319,8 +321,7 @@ pub fn plan(config: &ShellConfig, outputs: Option<&[String]>, scenes: &Path, bar
         }
     }
     for (name, component) in &config.components {
-        // `host` is the setting of how scenes run, not a scene (see `hosting`).
-        if !component.enabled || name.as_str() == "host" || BUILTIN.iter().any(|(n, _, _)| *n == name.as_str()) {
+        if !component.enabled {
             continue;
         }
         let scene = resolve(scenes, &component.scene);
@@ -395,17 +396,34 @@ mod tests {
         let mut c = ShellConfig::default();
         c.bar.enabled = false;
         c.launcher.enabled = false;
-        for name in ["wallpaper", "osd", "session", "screenshot", "clipboard"] {
-            c.components.insert(
-                name.parse().unwrap(),
-                ComponentConfig {
-                    enabled: false,
-                    scene: format!("{name}/{name}.scn"),
-                },
-            );
-        }
+        c.wallpaper.enabled = false;
+        c.osd.enabled = false;
+        c.session.enabled = false;
+        c.screenshot.enabled = false;
+        c.clipboard.enabled = false;
         let p = plan(&c, None, Path::new("/s"), Path::new("/b.scn"));
         assert_eq!(keys(&p), ["notifications"]);
+    }
+
+    #[test]
+    fn each_built_in_feature_is_turned_off_by_its_own_table() {
+        let all = ["wallpaper", "osd", "session", "screenshot", "clipboard"];
+        for off in all {
+            let mut c = ShellConfig::default();
+            match off {
+                "wallpaper" => c.wallpaper.enabled = false,
+                "osd" => c.osd.enabled = false,
+                "session" => c.session.enabled = false,
+                "screenshot" => c.screenshot.enabled = false,
+                _ => c.clipboard.enabled = false,
+            }
+            let p = plan(&c, None, Path::new("/s"), Path::new("/b.scn"));
+            for name in all {
+                assert_eq!(p.iter().any(|p| p.key == name), name != off, "{name} with {off} off");
+            }
+            assert_eq!(builtin_scene(&c, off, Path::new("/s")), None);
+        }
+        assert_eq!(builtin_scene(&ShellConfig::default(), "nothing", Path::new("/s")), None);
     }
 
     #[test]
@@ -426,23 +444,6 @@ mod tests {
             p.iter()
                 .any(|p| p.key == "screenshot" && p.scene == Path::new("/s/screenshot/screenshot.scn"))
         );
-    }
-
-    #[test]
-    fn a_built_in_component_can_be_replaced_by_name() {
-        let mut c = ShellConfig::default();
-        c.components.insert(
-            "osd".parse().unwrap(),
-            ComponentConfig {
-                enabled: true,
-                scene: "/home/me/my-osd.scn".into(),
-            },
-        );
-        let p = plan(&c, None, Path::new("/s"), Path::new("/b.scn"));
-        let osd: Vec<&Planned> = p.iter().filter(|p| p.kind == Kind::Osd).collect();
-        assert_eq!(osd.len(), 1, "it runs once, as the built-in one");
-        assert_eq!(osd[0].scene, Path::new("/home/me/my-osd.scn"));
-        assert!(!p.iter().any(|p| p.key == "component:osd"));
     }
 
     #[test]
@@ -526,22 +527,22 @@ mod tests {
     }
 
     #[test]
-    fn hosting_is_on_unless_turned_off() {
+    fn hosting_follows_the_setting_and_the_environment_overrides_it() {
         let mut c = ShellConfig::default();
         assert_eq!(hosting(&c, None), Hosting::Hosts);
+        assert_eq!(hosting(&c, Some("")), Hosting::Hosts);
         assert_eq!(hosting(&c, Some("off")), Hosting::Processes);
-        c.components.insert(
-            "host".parse().unwrap(),
-            ComponentConfig {
-                enabled: false,
-                scene: "host".into(),
-            },
-        );
+        c.shell.host = false;
         assert_eq!(hosting(&c, None), Hosting::Processes);
+        assert_eq!(hosting(&c, Some("garbage")), Hosting::Processes);
         assert_eq!(hosting(&c, Some("on")), Hosting::Hosts);
-        // It is a setting, not a scene to run.
-        let p = plan(&c, None, Path::new("/s"), Path::new("/b.scn"));
-        assert!(!p.iter().any(|p| p.key == "component:host"));
+        c.shell.host = true;
+        for off in ["off", "0", "false", "processes"] {
+            assert_eq!(hosting(&c, Some(off)), Hosting::Processes, "{off}");
+        }
+        for on in ["on", "1", "true", "hosts", " on "] {
+            assert_eq!(hosting(&c, Some(on)), Hosting::Hosts, "{on}");
+        }
     }
 
     #[test]

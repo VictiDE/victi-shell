@@ -12,7 +12,7 @@ use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use victi_config::{Appearance, ShellConfig};
+use victi_config::{Appearance, SessionAction, ShellConfig};
 
 use crate::clipboard::{self, History, Kind as ClipKind};
 use crate::control::{Power, ShotMode, Target};
@@ -30,7 +30,7 @@ use crate::scenefile;
 use crate::screenshot::{self, Shots};
 use crate::wallpaper::Wallpapers;
 use crate::wl::OutputInfo;
-use crate::wl::watch::{Content, Listener, Watch};
+use crate::wl::watch::{Content, Keeps, Listener, Watch};
 
 /// Where things are.
 pub struct Paths {
@@ -91,6 +91,11 @@ pub struct Shell {
     walls: Arc<Wallpapers>,
     /// What the session menu is told: what logind allows, who inhibits.
     session_info: Arc<Feed>,
+    /// What `[osd]` tells the on-screen display (how long it stays).
+    osd_settings: Arc<Feed>,
+    /// The copy of the on-screen display's and the session menu's scenes with
+    /// `[osd] step` and `[session] countdown` in their logic, and what it holds.
+    tuned: Mutex<Option<(scenefile::Tuning, PathBuf)>>,
     /// A screenshot being picked.
     shots: Shots,
     /// The clipboard history, and what its picker is told.
@@ -137,6 +142,22 @@ impl Listener for Heard {
         }
     }
 
+    fn keeps(&self) -> Keeps {
+        match self.0.upgrade() {
+            Some(shell) => {
+                let c = shell.settings.lock().unwrap().0.clone().clipboard;
+                Keeps {
+                    text: c.enabled,
+                    pictures: c.enabled && c.keep_pictures,
+                }
+            }
+            None => Keeps {
+                text: false,
+                pictures: false,
+            },
+        }
+    }
+
     fn emptied(&self) {
         let Some(shell) = self.0.upgrade() else { return };
         // The owner went away: what it had copied stays on the clipboard.
@@ -176,6 +197,8 @@ impl Shell {
                 Some(user_dir("XDG_STATE_HOME", ".local/state").join("victi-shell/wallpaper.json")),
             ),
             session_info: Arc::new(Feed::default()),
+            osd_settings: Arc::new(Feed::new(facts::osd_lines(&victi_config::OsdConfig::default()))),
+            tuned: Mutex::new(None),
             shots: Shots::new(shots_dir),
             history: Mutex::new(History::new(clipboard::Limits::default())),
             clip_feed: Arc::new(Feed::new(vec!["fact clip.count 0".into(), "text clip.list []".into()])),
@@ -188,8 +211,7 @@ impl Shell {
 
     /// Connects to the compositor for the outputs and the clipboard.
     pub fn start_wayland(&self) {
-        let keep = plan::builtin_scene(&self.settings.lock().unwrap().0, "clipboard", &self.paths.scenes).is_some();
-        if let Some(w) = crate::wl::watch::start(Arc::new(Heard(self.me.clone())), keep) {
+        if let Some(w) = crate::wl::watch::start(Arc::new(Heard(self.me.clone()))) {
             *self.watch.lock().unwrap() = Some(Arc::new(w));
         }
     }
@@ -221,8 +243,44 @@ impl Shell {
     }
 
     pub fn set_shell_config(&self, config: ShellConfig) {
-        self.settings.lock().unwrap().0 = config;
+        let before = std::mem::replace(&mut self.settings.lock().unwrap().0, config.clone());
+        self.walls.set_config(config.wallpaper.clone());
+        self.clipboard_settings(&before.clipboard, &config.clipboard);
         self.refresh_settings();
+    }
+
+    /// `[clipboard]` changed: the limits apply to what is kept, and a history
+    /// that is turned off is forgotten.
+    fn clipboard_settings(&self, before: &victi_config::ClipboardConfig, now: &victi_config::ClipboardConfig) {
+        let limits = clipboard::Limits {
+            entries: now.max_entries as usize,
+            bytes: now.max_bytes as usize,
+            clear_on_lock: now.clear_on_lock,
+        };
+        let gone = self.history.lock().unwrap().set_limits(limits);
+        let dir = self.paths.own.join("clipboard");
+        for id in &gone {
+            let _ = std::fs::remove_file(dir.join(format!("{id}.png")));
+        }
+        if (before.enabled && !now.enabled) || (before.keep_pictures && !now.keep_pictures) {
+            // What it no longer keeps goes: all of it, or the pictures.
+            let ids: Vec<u64> = self
+                .history
+                .lock()
+                .unwrap()
+                .entries_where(|e| !now.enabled || matches!(e.kind, ClipKind::Picture(..)));
+            for id in ids {
+                self.history.lock().unwrap().remove(id);
+                let _ = std::fs::remove_file(dir.join(format!("{id}.png")));
+            }
+            let mut current = self.clip_current.lock().unwrap();
+            if current.is_some_and(|id| self.history.lock().unwrap().get(id).is_none()) {
+                *current = None;
+            }
+        }
+        if !gone.is_empty() || before != now {
+            self.clip_changed();
+        }
     }
 
     fn refresh_settings(&self) {
@@ -233,9 +291,57 @@ impl Shell {
         let session = plan::builtin_scene(&config, "session", &self.paths.scenes).is_some();
         bar.push(format!("fact session.button {session}"));
         self.bar_settings.set(bar);
+        self.osd_settings.set(facts::osd_lines(&config.osd));
         self.notification_settings
             .set(facts::notification_lines(&config.notifications));
         self.wake();
+    }
+
+    /// Runs the on-screen display and the session menu from a copy with
+    /// `[osd] step` and `[session] countdown` in their logic when those are
+    /// not the scenes' own values (see `scenefile::prepare_tuned`); a copy that
+    /// cannot be made leaves the scenes as they are, with a word about it.
+    fn use_tuned_scenes(&self, config: &ShellConfig, planned: &mut [Planned]) {
+        let tuning = scenefile::Tuning {
+            osd_step: config.osd.step,
+            countdown: config.session.countdown,
+        };
+        let mut tuned = self.tuned.lock().unwrap();
+        if tuning == scenefile::Tuning::SCENES {
+            if let Some((_, old)) = tuned.take() {
+                let _ = std::fs::remove_dir_all(old);
+            }
+            return;
+        }
+        if tuned.as_ref().is_none_or(|(t, _)| *t != tuning) {
+            // A path of its own for each tuning: the scene's path is part of
+            // what tells a running scene from a changed one.
+            let dir = self
+                .paths
+                .own
+                .join(format!("scenes-tuned-{}-{}", tuning.osd_step, tuning.countdown));
+            match scenefile::prepare_tuned(&self.paths.scenes, &dir, tuning) {
+                Ok(dir) => {
+                    if let Some((_, old)) = tuned.replace((tuning, dir)) {
+                        let _ = std::fs::remove_dir_all(old);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("victi-shell: [osd] step and [session] countdown not applied: {e}");
+                    *tuned = None;
+                    return;
+                }
+            }
+        }
+        if let Some((_, dir)) = &*tuned {
+            for p in planned.iter_mut() {
+                match p.kind {
+                    Kind::Osd => p.scene = dir.join("osd/osd.scn"),
+                    Kind::SessionMenu => p.scene = dir.join("session/session.scn"),
+                    _ => {}
+                }
+            }
+        }
     }
 
     /// The bar scene for the current height, prepared once per height.
@@ -470,12 +576,14 @@ impl Shell {
             },
             crate::control::Order::Wallpaper(order) => self.walls.order(&order),
             crate::control::Order::Screenshot(mode) => self.screenshot(mode),
+            crate::control::Order::Session(action) if !self.session_offers(action) => Err(format!(
+                "{} is not among the actions of [session] in shell.toml",
+                action.word()
+            )),
             crate::control::Order::Session(Power::Lock) => self.lock_now().map(|()| String::new()),
             crate::control::Order::Session(action) => {
                 // What logind allows first: it is said before the order, in the same batch.
-                let (abilities, inhibitors) = power::query();
-                self.session_info
-                    .set(power::lines(&abilities, &inhibitors, power::launcher_pid().is_some()));
+                self.refresh_session_info();
                 match self.deliver(&Target::SessionMenu, &[format!("emit ask {}", action.index())]) {
                     0 => Err("the session menu is not running".into()),
                     _ => Ok(String::new()),
@@ -525,7 +633,31 @@ impl Shell {
 
     fn lock_now(&self) -> Result<(), String> {
         self.session_locked();
-        power::lock("victi-lock")
+        let command = self.settings.lock().unwrap().0.session.lock_command.clone();
+        power::lock(&command)
+    }
+
+    /// Whether `[session] actions` lists the action.
+    fn session_offers(&self, action: Power) -> bool {
+        let what = match action {
+            Power::Lock => SessionAction::Lock,
+            Power::Logout => SessionAction::Logout,
+            Power::Suspend => SessionAction::Suspend,
+            Power::Hibernate => SessionAction::Hibernate,
+            Power::Reboot => SessionAction::Reboot,
+            Power::Poweroff => SessionAction::Poweroff,
+        };
+        self.settings.lock().unwrap().0.session.offers(what)
+    }
+
+    /// What the session menu is told: what logind allows and the settings
+    /// offer, who inhibits.
+    fn refresh_session_info(&self) {
+        let (abilities, inhibitors) = power::query();
+        let (abilities, can_logout) = power::offered(abilities, power::launcher_pid().is_some(), |a| {
+            self.settings.lock().unwrap().0.session.offers(a)
+        });
+        self.session_info.set(power::lines(&abilities, &inhibitors, can_logout));
     }
 
     /// The session is locking: the clipboard history goes, unless told to stay.
@@ -549,11 +681,7 @@ impl Shell {
             self.deliver(&Target::SessionMenu, &lines);
         };
         match w.as_slice() {
-            ["refresh"] => {
-                let (abilities, inhibitors) = power::query();
-                self.session_info
-                    .set(power::lines(&abilities, &inhibitors, power::launcher_pid().is_some()));
-            }
+            ["refresh"] => self.refresh_session_info(),
             ["check", action] => {
                 let Some(action) = Power::parse(action) else { return };
                 let (_, inhibitors) = power::query();
@@ -564,6 +692,16 @@ impl Shell {
             }
             ["do", action, rest @ ..] => {
                 let Some(action) = Power::parse(action) else { return };
+                if !self.session_offers(action) {
+                    tell(vec![
+                        format!(
+                            "text session.error {} is not among the actions of [session] in shell.toml",
+                            action.word()
+                        ),
+                        "emit failed".into(),
+                    ]);
+                    return;
+                }
                 let force = rest == ["force"];
                 if !force
                     && matches!(
@@ -680,23 +818,30 @@ impl Shell {
     /// Saves a screenshot, copies it, and says so with "Open" and "Copy path".
     fn shot_taken(&self, img: Image) -> Result<PathBuf, String> {
         let png = img.encode_png(false)?;
-        let dir = screenshot::folder();
+        let config = self.settings.lock().unwrap().0.screenshot.clone();
+        let dir = screenshot::folder(&config.folder);
         // SAFETY: time(2) with a null pointer only returns the time.
         let now = unsafe { libc::time(std::ptr::null_mut()) };
-        let path = screenshot::free_path(&dir, &screenshot::file_name(now));
+        let path = screenshot::free_path(&dir, &screenshot::file_name(&config.file_name, now));
         crate::picture::write_whole(&path, &png).map_err(|e| format!("{}: {e}", path.display()))?;
-        self.copy(ClipKind::Picture(img.width, img.height), "image/png", png);
+        if config.copy {
+            self.copy(ClipKind::Picture(img.width, img.height), "image/png", png);
+        }
         let shown = path.display().to_string();
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
+        if !config.notify {
+            return Ok(path);
+        }
         if let Some(n) = self.notifier() {
             let me = self.me.clone();
             let p = shown.clone();
+            let copied = if config.copy { " · copied to the clipboard" } else { "" };
             let sent = n.send(
                 "Screenshot saved",
-                &format!("{name} · {} × {} · copied to the clipboard", img.width, img.height),
+                &format!("{name} · {} × {}{copied}", img.width, img.height),
                 "applets-screenshooter",
                 Some(&shown),
                 &[("default", "Open"), ("open", "Open"), ("copy-path", "Copy path")],
@@ -871,7 +1016,11 @@ impl Shell {
             ],
             Kind::Launcher => vec![self.theme.clone(), self.focused_output.clone()],
             Kind::Wallpaper(output) => vec![self.theme.clone(), self.walls.feed(output.as_deref())],
-            Kind::Osd => vec![self.theme.clone(), self.focused_output.clone()],
+            Kind::Osd => vec![
+                self.theme.clone(),
+                self.focused_output.clone(),
+                self.osd_settings.clone(),
+            ],
             Kind::SessionMenu => vec![
                 self.theme.clone(),
                 self.focused_output.clone(),
@@ -957,6 +1106,7 @@ impl Shell {
         if bar_scene.is_none() {
             planned.retain(|p| !matches!(p.kind, Kind::Bar(_)));
         }
+        self.use_tuned_scenes(&config, &mut planned);
         let hosting = plan::hosting(&config, std::env::var("VICTI_SHELL_HOST").ok().as_deref());
         let planned = plan::with_hosts(planned, hosting);
 

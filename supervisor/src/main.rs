@@ -48,8 +48,8 @@ const HELP: &str = "victi-shell [options]
   host` processes (victi-host; victi-host-private for the session menu, the
   screenshot tool and the clipboard), restarted when they fail, kept in step
   with victi.toml and shell.toml, and connected to metator.
-  VICTI_SHELL_HOST=off (or [components] host = { enabled = false,
-  scene = \"host\" }) runs a scaena process per scene instead.
+  [shell] host = false in shell.toml runs a scaena process per scene instead;
+  VICTI_SHELL_HOST=off|on overrides it.
 
   --scenes DIR      where the shell's scenes are (bar/bar.scn, ...). Default:
                     $VICTI_SCENES, PREFIX/share/victi/scenes next to this
@@ -75,7 +75,8 @@ victi-shell msg COMPONENT EVENT [VALUE]
   wallpaper color #RRGGBB [OUTPUT]  a plain colour
   wallpaper default [OUTPUT]        the shell's own gradient
   wallpaper span on|off             one picture across every output
-  wallpaper                         what each output shows
+  wallpaper reset                   back to [wallpaper] of shell.toml
+  wallpaper                         what each output shows (and where it is from)
   osd volume up|down|mute           the volume, shown (bind XF86AudioRaiseVolume…)
   osd mic mute                      the microphone
   osd brightness up|down            the backlight, where there is one
@@ -85,7 +86,7 @@ victi-shell msg COMPONENT EVENT [VALUE]
   session logout|suspend|hibernate|reboot|poweroff
                                     the menu, asking before it does that
   screenshot [region|window|output] pick a region or a window, or the output now;
-                                    saved to ~/Pictures/Screenshots and copied
+                                    saved as [screenshot] of shell.toml says
   clipboard [toggle|open|close]     the clipboard history
   clipboard clear                   forget it
   NAME EVENT [NUMBER]               emit EVENT to that group's scenes
@@ -459,5 +460,39 @@ mod tests {
             );
         }
         assert_eq!((config.lock.idle_after, config.lock.lock_before_sleep), (300, true));
+    }
+
+    #[test]
+    fn the_example_shell_toml_shows_the_shells_own_values_for_every_feature() {
+        use victi_config::ShellConfig;
+        let source = include_str!("../../examples/shell.toml");
+        let config: ShellConfig =
+            victi_config::load_str(std::path::Path::new("shell.toml"), source).expect("examples/shell.toml loads");
+        // Every table is there with the values the shell has without a file.
+        let own = ShellConfig::default();
+        assert_eq!(config.wallpaper, own.wallpaper);
+        assert_eq!(config.osd, own.osd);
+        assert_eq!(config.session, own.session);
+        assert_eq!(config.screenshot, own.screenshot);
+        assert_eq!(config.clipboard, own.clipboard);
+        assert_eq!(config.shell, own.shell);
+        for table in [
+            "[wallpaper]",
+            "[osd]",
+            "[session]",
+            "[screenshot]",
+            "[clipboard]",
+            "[shell]",
+        ] {
+            assert!(source.contains(&format!("\n{table}\n")), "{table}");
+        }
+        // What the scenes have of themselves is what the settings default to.
+        assert_eq!(
+            crate::scenefile::Tuning {
+                osd_step: own.osd.step,
+                countdown: own.session.countdown
+            },
+            crate::scenefile::Tuning::SCENES
+        );
     }
 }
