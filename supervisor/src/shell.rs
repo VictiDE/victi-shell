@@ -442,7 +442,6 @@ impl Shell {
                         .set(lines);
                 }
                 wm.state = Some(s.clone());
-                self.keyboard_changed(s.keyboard.as_ref());
                 if let Some(o) = s.primary_output() {
                     self.primary_output
                         .set(vec![format!("text out.primary {}", say::one_line(&o.name))]);
@@ -453,10 +452,11 @@ impl Shell {
                 for feed in wm.feeds.values() {
                     feed.set(vec!["fact wm.present false".into()]);
                 }
-                self.keyboard_changed(None);
             }
         }
         drop(wm);
+        // Not under the lock: telling the display looks at the state again.
+        self.keyboard_changed(state.and_then(|s| s.keyboard.as_ref()));
         if outputs_changed {
             self.wake();
         }
