@@ -29,12 +29,13 @@ const HELP: &str = "victi-lock [options]
   --lock-now            lock at once (the default without --daemon)
   --daemon              stay running; lock whenever the seat is idle
   --idle-after SECONDS  with --daemon: idle time before locking (default 300)
-  --scene PATH          the lock scene (default: $VICTI_SHELL/lock/lock.scn,
-                        /usr/share/victi-shell/lock/lock.scn, or the one next
-                        to the sources)
+  --scene PATH          the lock scene (default: $VICTI_SCENES/lock/lock.scn,
+                        PREFIX/share/victi/scenes/lock/lock.scn next to this
+                        program, /usr/share/victi/scenes/lock/lock.scn, or
+                        the one next to the sources)
   --config-dir DIR      where victi.toml is (default: ~/.config/victi)
   --pam-service NAME    the PAM service (default: victi-lock, i.e.
-                        /etc/pam.d/victi-lock)
+                        /etc/pam.d/victi-lock; `login` if that is missing)
   -h, --help            this text
   --version             the version";
 
@@ -97,18 +98,48 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
     Ok(Parsed::Run(cli))
 }
 
+/// Where the scene may be, in order: `$VICTI_SCENES` (the shell's scenes,
+/// as the session launcher and the supervisor name them), the install
+/// layout next to this program (`PREFIX/bin/victi-lock` →
+/// `PREFIX/share/victi/scenes`), the system one, the sources.
+fn scene_candidates(scenes_env: Option<std::ffi::OsString>, exe: Option<PathBuf>) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some(dir) = scenes_env.filter(|d| !d.is_empty()) {
+        out.push(PathBuf::from(dir).join("lock/lock.scn"));
+    }
+    if let Some(prefix) = exe.as_deref().and_then(|e| e.parent()).and_then(|bin| bin.parent()) {
+        out.push(prefix.join("share/victi/scenes/lock/lock.scn"));
+    }
+    out.push(PathBuf::from("/usr/share/victi/scenes/lock/lock.scn"));
+    out.push(PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/lock.scn")));
+    out
+}
+
 /// Where the scene is, if none was named.
 fn default_scene() -> PathBuf {
-    let candidates = [
-        std::env::var_os("VICTI_SHELL").map(|d| PathBuf::from(d).join("lock/lock.scn")),
-        Some(PathBuf::from("/usr/share/victi-shell/lock/lock.scn")),
-        Some(PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/lock.scn"))),
-    ];
-    candidates
+    let exe = std::env::current_exe().ok().map(|e| std::fs::canonicalize(&e).unwrap_or(e));
+    scene_candidates(std::env::var_os("VICTI_SCENES"), exe)
         .into_iter()
-        .flatten()
         .find(|p| p.is_file())
         .unwrap_or_else(|| PathBuf::from("lock.scn"))
+}
+
+/// Where PAM looks for a service's file.
+const PAM_DIRS: [&str; 4] = ["/etc/pam.d", "/usr/lib/pam.d", "/usr/etc/pam.d", "/lib/pam.d"];
+
+/// The service to use: the one asked for if PAM has a file for it. Without
+/// one PAM would use `other`, which refuses everything, and the session
+/// could not be unlocked; `login` is then the next best thing, and it is said.
+fn pam_service(asked: &str, dirs: &[&str]) -> String {
+    let exists = |name: &str| dirs.iter().any(|d| std::path::Path::new(d).join(name).is_file());
+    if exists(asked) {
+        return asked.to_owned();
+    }
+    eprintln!(
+        "victi-lock: PAM has no service file for '{asked}' (looked in {}); using 'login' instead. Install lock/pam.d/victi-lock as /etc/pam.d/victi-lock",
+        dirs.join(", ")
+    );
+    "login".to_owned()
 }
 
 /// Nobody may read this process's memory (the password) from outside: no
@@ -129,7 +160,7 @@ fn authenticator(cli: &Cli, user: &str) -> Box<dyn auth::Authenticator> {
         return Box::new(test);
     }
     Box::new(auth::Pam {
-        service: cli.pam_service.clone(),
+        service: pam_service(&cli.pam_service, &PAM_DIRS),
         user: user.to_owned(),
     })
 }
@@ -178,11 +209,9 @@ fn main() -> ExitCode {
     let scene = cli.scene.clone().unwrap_or_else(default_scene);
     let mut first = cli.lock_now;
     loop {
-        if !first {
-            if let Err(e) = client.wait_idle(cli.idle_after) {
-                eprintln!("victi-lock: {e}");
-                return ExitCode::FAILURE;
-            }
+        if !first && let Err(e) = client.wait_idle(cli.idle_after) {
+            eprintln!("victi-lock: {e}");
+            return ExitCode::FAILURE;
         }
         first = false;
         // The settings are read at each lock, so a change applies to the next.
@@ -232,6 +261,25 @@ mod tests {
         assert_eq!(cli.pam_service, "login");
         let Ok(Parsed::Run(cli)) = parse_args(args(&["--daemon", "--lock-now"])) else { panic!() };
         assert!(cli.daemon && cli.lock_now);
+    }
+
+    #[test]
+    fn the_scene_is_looked_for_where_the_session_installs_it() {
+        let c = scene_candidates(Some("/s".into()), Some(PathBuf::from("/opt/victi/bin/victi-lock")));
+        assert_eq!(c[0], PathBuf::from("/s/lock/lock.scn"));
+        assert_eq!(c[1], PathBuf::from("/opt/victi/share/victi/scenes/lock/lock.scn"));
+        assert_eq!(c[2], PathBuf::from("/usr/share/victi/scenes/lock/lock.scn"));
+        let c = scene_candidates(Some("".into()), None);
+        assert_eq!(c[0], PathBuf::from("/usr/share/victi/scenes/lock/lock.scn"));
+    }
+
+    #[test]
+    fn a_missing_pam_service_falls_back_to_login() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("victi-lock"), "auth include login\n").unwrap();
+        let d = dir.path().to_str().unwrap();
+        assert_eq!(pam_service("victi-lock", &[d]), "victi-lock");
+        assert_eq!(pam_service("nothing-here", &[d]), "login");
     }
 
     #[test]

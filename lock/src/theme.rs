@@ -7,6 +7,9 @@ use std::path::Path;
 
 use victi_config::{Appearance, SharedConfig};
 
+// The supervisor's file also has the bar's and the notifications' lines,
+// which the lock does not use.
+#[allow(dead_code)]
 #[path = "../../supervisor/src/facts.rs"]
 mod facts;
 

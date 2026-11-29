@@ -12,7 +12,7 @@ victi-lock --daemon --lock-now      # both: lock now, then on every idle
 |---|---|
 | `--lock-now` | lock at once (the default without `--daemon`) |
 | `--daemon` | stay running and lock whenever the seat has been idle for `--idle-after` seconds (default 300) |
-| `--scene PATH` | the scene; by default `$VICTI_SHELL/lock/lock.scn`, `/usr/share/victi-shell/lock/lock.scn`, or the one next to the sources |
+| `--scene PATH` | the scene; by default `$VICTI_SCENES/lock/lock.scn` (the shell's scenes, as the session launcher names them), `PREFIX/share/victi/scenes/lock/lock.scn` for a victi-lock installed as `PREFIX/bin/victi-lock`, `/usr/share/victi/scenes/lock/lock.scn`, or the one next to the sources |
 | `--config-dir DIR` | where `victi.toml` is (default `~/.config/victi`); read at each lock |
 | `--pam-service NAME` | the PAM service, a file in `/etc/pam.d` (default `victi-lock`, shipped as `pam.d/victi-lock`: `auth include login`) |
 

@@ -301,6 +301,27 @@ fn wait_line(p: &Proc, line: &str) {
     }
 }
 
+/// The password typed the moment the lock is confirmed, before the scene has
+/// drawn a frame, is not lost: victi-lock commits a plain backdrop at once,
+/// so limen gives its lock surface the keyboard (limen drops what is typed
+/// while a lock surface has no buffer).
+#[test]
+fn keys_typed_right_after_locking_are_kept() {
+    let Some(session) = Session::start("early") else {
+        return;
+    };
+    let mut lock = session.lock(&[("VICTI_LOCK_TEST_PASSWORD", PASSWORD)], &["--lock-now"]);
+    wait_line(&lock, "locked");
+    session.type_text(PASSWORD);
+    session.key(KEY_ENTER);
+    wait_line(&lock, "unlocked");
+    let deadline = Instant::now() + TIMEOUT;
+    while lock.exited().is_none() {
+        assert!(Instant::now() < deadline, "victi-lock did not exit after unlocking");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Lock, a wrong password, the right one.
 #[test]
 fn lock_wrong_then_right_password() {

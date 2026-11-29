@@ -621,6 +621,16 @@ impl Screen {
         s.lock_surface.ack_configure(serial);
         s.subsurface.set_position(cx, cy);
         if first && let (Some(scene), Some(k)) = (&self.scene, s.slot) {
+            // A plain backdrop at once, before the scene's first frame (which
+            // takes a while to come): limen gives the keyboard to a lock
+            // surface only once it has a buffer, and drops what is typed
+            // before that. With this, keys typed right after locking reach
+            // us; the scene's frames replace it.
+            let buffer = plain_buffer(g, qh, size, PLAIN_ENTRY);
+            s.surface.attach(Some(&buffer), 0, 0);
+            s.surface.damage_buffer(0, 0, size.0 as i32, size.1 as i32);
+            s.surface.commit();
+            s.plain = Some(buffer);
             let backdrop = scene.attach_backdrop(k, &s.surface, size, scale);
             let card = scene.attach_card(k, &s.card, (cw, ch), scale);
             match (backdrop, card) {
@@ -729,10 +739,8 @@ impl Dispatch<WlRegistry, GlobalListContents> for Wl {
             wl_registry::Event::Global { name, interface, version } if interface == "wl_output" => {
                 state.add_output(registry, name, version, qh);
             }
-            wl_registry::Event::GlobalRemove { name } => {
-                if state.outputs.iter().any(|o| o.name == name) {
-                    state.inbox.removed.push(name);
-                }
+            wl_registry::Event::GlobalRemove { name } if state.outputs.iter().any(|o| o.name == name) => {
+                state.inbox.removed.push(name);
             }
             _ => {}
         }
