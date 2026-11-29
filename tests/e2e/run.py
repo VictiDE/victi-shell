@@ -7,6 +7,10 @@ driven through limen's debug socket like a person would, and photographed.
     tests/e2e/run.py OUTDIR --gallery  the checks, then pictures of every
                                        surface in dark, light, high contrast
                                        and a large font
+    tests/e2e/run.py OUTDIR --measure  only the memory of the shell's scene
+                                       processes, at rest and after each
+                                       overlay was shown once
+                                       (VICTI_SHELL_HOST=off: a process each)
 
 The programs come from the environment (defaults: the side-by-side
 checkouts' release builds under ../):
@@ -154,6 +158,9 @@ class Session:
             "PIPEWIRE_RUNTIME_DIR": self.rt,
             "PULSE_RUNTIME_PATH": os.path.join(self.rt, "pulse"),
             "PLEAMAR_NO_PORTAL": "1",
+            # The hosts take `fault render|logic|wayland` from a scene's
+            # socket, for the restart checks.
+            "PLEAMAR_HOST_FAULTS": "1",
             "RUST_LOG": "info",
         })
         if os.environ.get("VICTI_E2E_GPU") != "hardware":
@@ -497,6 +504,7 @@ def checks(s):
     BAR = "victi-bar-HEADLESS-1"
     bar = s.bar_layer()
     check(bar["exclusive_zone"] == 40 and round(bar["rect"][3]) == 40, "the bar is a 40 px top layer that reserves its height")
+    s.until(lambda: s.layer(WALL) is not None, "the wallpaper")
     names = s.mapped_layers()
     check(sorted(names) == AT_REST, f"nothing but the bar and the wallpaper is mapped while closed ({names})")
 
@@ -1012,7 +1020,7 @@ def screenshot(s):
     time.sleep(0.5)
     check(len(os.listdir(folder)) == count, "Escape cancels: nothing saved")
 
-    # A window, from the list (metator does not say where windows are yet).
+    # A window: picked where metator says it is (or from the list, without that).
     s.msg("notifications", "clear")
     s.until(lambda: s.layer("victi-notifications") is None, "no notification")
     count = len(os.listdir(folder))
@@ -1028,6 +1036,24 @@ def screenshot(s):
     editor = next(w for w in s.windows() if w["app_id"] == "editor")
     w, h = png_size(newest)
     check(near(s.pixel(newest, w // 2, h // 2), (0x1e, 0x21, 0x27), 3), f"the window alone, as its client drew it ({w} × {h}, {editor.get('content')})")
+    if s.get(SHOT, "shot.geometry") == "true":
+        # From the keyboard: the focused window is lit first, Enter takes it.
+        s.until(lambda: s.layer(SHOT) is None, "the tool closed")
+        count = len(os.listdir(folder))
+        focused = s.metator_state()["focus"]["app_id"]
+        # The pointer off every window: a window under it would be lit instead.
+        s.pointer(640, 20)
+        s.msg("screenshot", "window")
+        s.keyboard_on(SHOT, "the tool with the keyboard")
+        s.key("Return")
+        s.until(lambda: len(os.listdir(folder)) == count + 1, "the focused window saved")
+        newest = max((os.path.join(folder, f) for f in os.listdir(folder)), key=os.path.getmtime)
+        w, h = png_size(newest)
+        want = {"paper": (0xf3, 0xf1, 0xec), "editor": (0x1e, 0x21, 0x27)}.get(focused)
+        check(want is None or near(s.pixel(newest, w // 2, h // 2), want, 3),
+              f"with metator's window places, Enter takes the focused window ({focused}, {w} × {h})")
+    else:
+        print("  NOT TESTED: picking a window where it is (metator gave no window places)", flush=True)
 
     # Open, from a notification: xdg-open is run with the file.
     s.until(lambda: s.zone("victi-notifications", label="Open") is not None, "a notification to open")
@@ -1270,12 +1296,87 @@ def restart(s):
     were made, so a popup made before it is no longer placed below the bar's
     reserved strip (see the note at the end)."""
     BAR = "victi-bar-HEADLESS-1"
-    pid = int(s.msg("status").split("bar:HEADLESS-1: pid ")[1].split()[0])
-    os.kill(pid, signal.SIGKILL)
-    s.until(lambda: "pid" in s.msg("status") and f"pid {pid}" not in s.msg("status"), "the bar to be started again")
+    status = s.msg("status")
+    if "(in victi-host," not in status:
+        # A process per scene (VICTI_SHELL_HOST=off): the bar's process killed.
+        pid = int(status.split("bar:HEADLESS-1: pid ")[1].split()[0])
+        os.kill(pid, signal.SIGKILL)
+        s.until(lambda: "pid" in s.msg("status") and f"pid {pid}" not in s.msg("status"), "the bar to be started again")
+        s.until(lambda: s.zone(BAR, label="Workspace 1") is not None, "the new bar to show the workspaces again")
+        s.until(lambda: s.zone(BAR, label="Test item") is not None, "the tray item in the new bar")
+        check(True, "a bar that dies is started again, told the state, and its tray filled again")
+    else:
+        hosted(s)
+
+
+def ids(s):
+    """Each mapped layer surface's id, by namespace."""
+    return {l["namespace"]: l["id"] for l in s.state()["layers"] if l.get("mapped")}
+
+
+def gen_of(s, key):
+    """The run a hosted scene is at, as its host says (`running gen N …`)."""
+    for line in s.msg("status").splitlines():
+        if line.startswith(key + ":") and " gen " in line:
+            return line.split(" gen ")[1].split()[0]
+    return None
+
+
+def host_pid(s, host):
+    for line in s.msg("status").splitlines():
+        if f"(in {host}, pid " in line:
+            return int(line.split(f"(in {host}, pid ")[1].split(")")[0])
+    return None
+
+
+def hosted(s):
+    """The scenes run in two hosts: a scene that fails starts again alone;
+    a host that dies comes back with its scenes; the other host goes on."""
+    BAR = "victi-bar-HEADLESS-1"
+    status = s.msg("status")
+    check(all(f"(in victi-host-private, pid " in l for l in status.splitlines()
+              if l.startswith(("session:", "screenshot:", "clipboard:"))),
+          "the session menu, the screenshot tool and the clipboard run in the private host")
+    check(all("(in victi-host, pid " in l for l in status.splitlines() if l.startswith(("bar:", "osd:", "wallpaper:", "launcher:"))),
+          "the bars, the wallpaper, the launcher and the on-screen display in the other")
+    main, private = host_pid(s, "victi-host"), host_pid(s, "victi-host-private")
+    check(main and private and main != private, f"two host processes ({main}, {private})")
+
+    # The bar's render fails: only the bar gets a new surface.
+    before = ids(s)
+    bar_gen, osd_gen = gen_of(s, "bar:HEADLESS-1"), gen_of(s, "osd")
+    r = s.say(BAR, "fault render")
+    check(r.strip().startswith("ok render"), f"a deliberate failure of the bar's render ({r.strip()})")
+    s.until(lambda: ids(s).get(BAR) not in (None, before[BAR]), "a new bar surface", timeout=60)
+    after = ids(s)
+    kept = [n for n in before if n != BAR]
+    check(all(after.get(n) == before[n] for n in kept), f"the other scenes keep their surfaces ({kept})")
     s.until(lambda: s.zone(BAR, label="Workspace 1") is not None, "the new bar to show the workspaces again")
     s.until(lambda: s.zone(BAR, label="Test item") is not None, "the tray item in the new bar")
-    check(True, "a bar that dies is started again, told the state, and its tray filled again")
+    s.until(lambda: gen_of(s, "bar:HEADLESS-1") not in (None, bar_gen), "the host to say the bar runs again")
+    check(host_pid(s, "victi-host") == main, "a bar whose render fails is started again alone, in the same host, told the state")
+
+    # The on-screen display's logic fails: it starts again and works.
+    r = s.say(OSD, "fault logic")
+    check(r.strip().startswith("ok logic"), f"a deliberate failure of the on-screen display's logic ({r.strip()})")
+    s.until(lambda: gen_of(s, "osd") not in (None, osd_gen), "the display started again")
+    s.msg("osd", "volume", "down")
+    s.until(lambda: s.layer(OSD) is not None and text_of(s, OSD, "osd.value") == "55%", "the display working again")
+    check(True, "a scene whose logic fails is started again alone and works")
+    s.until(lambda: s.layer(OSD) is None, "it to go", timeout=8)
+
+    # The main host dies: the supervisor starts it again and adds every scene again.
+    os.kill(main, signal.SIGKILL)
+    s.until(lambda: host_pid(s, "victi-host") not in (None, main), "a new main host", timeout=60)
+    s.until(lambda: s.zone(BAR, label="Workspace 1") is not None, "the bar back with its workspaces", timeout=60)
+    s.until(lambda: s.zone(BAR, label="Test item") is not None, "the tray item back")
+    s.until(lambda: s.layer(WALL) is not None, "the wallpaper back")
+    check(host_pid(s, "victi-host-private") == private, "the private host goes on untouched")
+    s.msg("session")
+    s.keyboard_on(MENU, "the session menu, in the host that did not die")
+    s.key("Escape")
+    s.until(lambda: s.layer(MENU) is None, "the menu closed")
+    check(True, "a host that dies comes back with every scene, told the state again")
 
     # What limen does with it: a surface made before the bar (the notifications,
     # here, which have shown a popup already) is no longer put below its strip.
@@ -1291,6 +1392,58 @@ def restart(s):
         print(f"  ok  the popups are still placed below the bar after it restarted (y={top:.0f})", flush=True)
 
 
+def shell_memory(s):
+    """The shell's scene processes (scaena hosts or scaena processes): how
+    many, their resident memory and, on the card, their video memory."""
+    pids = [pid for pid, comm in s.leftovers() if comm == "scaena"]
+    rss = 0
+    for pid in pids:
+        try:
+            with open(f"/proc/{pid}/status") as f:
+                rss += next(int(l.split()[1]) for l in f if l.startswith("VmRSS:"))
+        except (OSError, StopIteration):
+            pass
+    vram = None
+    if os.environ.get("VICTI_E2E_GPU") == "hardware":
+        r = subprocess.run(["nvidia-smi", "-q", "-d", "PIDS"], capture_output=True, text=True)
+        vram, current = 0, None
+        for line in r.stdout.splitlines():
+            if "Process ID" in line:
+                current = int(line.split(":")[1])
+            elif "Used GPU Memory" in line and current in pids:
+                vram += int(line.split(":")[1].split()[0])
+    return len(pids), rss // 1024, vram
+
+
+def measure(s):
+    """Memory of every scene at rest, then after each overlay has been shown once."""
+    s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=90)
+    s.until(lambda: s.layer(WALL) is not None, "the wallpaper")
+    time.sleep(8)
+    n, rss, vram = shell_memory(s)
+    print(f"MEASURE at rest: {n} scaena processes, {rss} MB resident" + (f", {vram} MiB video" if vram is not None else ""), flush=True)
+    s.msg("osd", "volume", "up")
+    s.until(lambda: s.layer(OSD) is not None, "the display")
+    s.msg("launcher", "open")
+    s.keyboard_on("victi-launcher", "the launcher")
+    s.key("Escape")
+    s.msg("session")
+    s.keyboard_on(MENU, "the session menu")
+    s.key("Escape")
+    s.msg("screenshot", "region")
+    s.keyboard_on(SHOT, "the screenshot tool")
+    s.key("Escape")
+    s.msg("clipboard")
+    s.keyboard_on(CLIP, "the clipboard")
+    s.key("Escape")
+    s.msg("notifications", "centre")
+    time.sleep(1.5)
+    s.msg("notifications", "centre")
+    time.sleep(6)
+    n, rss, vram = shell_memory(s)
+    print(f"MEASURE after each was shown: {n} scaena processes, {rss} MB resident" + (f", {vram} MiB video" if vram is not None else ""), flush=True)
+
+
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
@@ -1299,6 +1452,9 @@ def main():
     failed = None
     try:
         s.start()
+        if "--measure" in sys.argv:
+            measure(s)
+            return
         print("checks:", flush=True)
         checks(s)
         features(s)
