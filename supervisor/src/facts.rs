@@ -5,7 +5,7 @@
 //! lib/theme.scn for the theme, bar/bar.scn for the bar,
 //! notifications/notifications.scn for the notifications.
 
-use victi_config::{Appearance, BarConfig, BarModule, BarPosition, Corner, NotificationsConfig, Scheme};
+use victi_config::{Appearance, BarConfig, BarModule, BarPosition, Corner, NotificationsConfig, OsdConfig, Scheme};
 
 /// The command lines that set every theme value in a scene, in a fixed order.
 pub fn theme_lines(a: &Appearance) -> Vec<String> {
@@ -61,6 +61,13 @@ pub fn bar_lines(bar: &BarConfig, height: u32, notifications_enabled: bool) -> V
     lines
 }
 
+/// What `[osd]` tells the on-screen display: how long it stays after the last
+/// change (the scene's own `hold_ms`; its step is in the scene's logic, see
+/// `scenefile::prepare_tuned`).
+pub fn osd_lines(o: &OsdConfig) -> Vec<String> {
+    vec![format!("fact hold_ms {}", o.timeout_ms)]
+}
+
 /// The notifications' settings.
 pub fn notification_lines(n: &NotificationsConfig) -> Vec<String> {
     let corner = match n.position {
@@ -103,6 +110,16 @@ mod tests {
                 "text font Inter",
             ]
         );
+    }
+
+    #[test]
+    fn the_osd_is_told_how_long_to_stay() {
+        assert_eq!(osd_lines(&OsdConfig::default()), ["fact hold_ms 1600"]);
+        let o = OsdConfig {
+            timeout_ms: 4000,
+            ..OsdConfig::default()
+        };
+        assert_eq!(osd_lines(&o), ["fact hold_ms 4000"]);
     }
 
     #[test]

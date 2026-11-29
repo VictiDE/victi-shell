@@ -78,6 +78,75 @@ pub fn prepare_bar(scenes: &Path, dir: &Path, height: u32) -> Result<PathBuf, St
     Ok(path)
 }
 
+/// Sets a numeric constant a scene's logic declares as `local NAME = VALUE`
+/// (a comment after the value stays). The scene language has no way to hand
+/// a number to a `local`, so the settings that are one (the on-screen
+/// display's step, the session menu's countdown) go into a copy of the logic.
+/// Exactly one such line must be there.
+pub fn with_constant(source: &str, name: &str, value: &str) -> Result<String, String> {
+    let head = format!("local {name} =");
+    let mut out = String::with_capacity(source.len());
+    let mut found = 0;
+    for line in source.split_inclusive('\n') {
+        let body = line.trim_start();
+        if let Some(rest) = body.strip_prefix(&head) {
+            found += 1;
+            let indent = &line[..line.len() - body.len()];
+            let rest = rest.trim_start();
+            let after = rest.find(char::is_whitespace).map_or("", |i| &rest[i..]);
+            out.push_str(&format!("{indent}{head} {value}{after}"));
+            if !after.ends_with('\n') && line.ends_with('\n') {
+                out.push('\n');
+            }
+        } else {
+            out.push_str(line);
+        }
+    }
+    match found {
+        1 => Ok(out),
+        0 => Err(format!("no line `{head} …` to set")),
+        n => Err(format!("{n} lines `{head} …`, one expected")),
+    }
+}
+
+/// What the settings put into the logic of the overlays: the on-screen
+/// display's step, in per cent, and the session menu's countdown, in seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Tuning {
+    pub osd_step: u32,
+    pub countdown: u32,
+}
+
+impl Tuning {
+    /// The values the scenes have of themselves.
+    pub const SCENES: Tuning = Tuning {
+        osd_step: 5,
+        countdown: 10,
+    };
+}
+
+/// Copies `lib/`, `osd/` and `session/` of `scenes` into `dir` (replacing
+/// what was there) with the tuning written into their logic, and returns
+/// `dir`: the scenes are at `dir/osd/osd.scn` and `dir/session/session.scn`.
+pub fn prepare_tuned(scenes: &Path, dir: &Path, tuning: Tuning) -> Result<PathBuf, String> {
+    let _ = fs::remove_dir_all(dir);
+    for part in ["lib", "osd", "session"] {
+        copy_dir(&scenes.join(part), &dir.join(part))
+            .map_err(|e| format!("copying {part}/ to {}: {e}", dir.display()))?;
+    }
+    let step = format!("{}", f64::from(tuning.osd_step) / 100.0);
+    for (file, name, value) in [
+        ("osd/osd.luau", "STEP", step),
+        ("session/session.luau", "COUNTDOWN", tuning.countdown.to_string()),
+    ] {
+        let path = dir.join(file);
+        let source = fs::read_to_string(&path).map_err(|e| format!("reading {}: {e}", path.display()))?;
+        let tuned = with_constant(&source, name, &value).map_err(|e| format!("{file}: {e}"))?;
+        fs::write(&path, tuned).map_err(|e| format!("writing {}: {e}", path.display()))?;
+    }
+    Ok(dir.to_path_buf())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -118,5 +187,83 @@ mod tests {
         // Again, with another height: replaced, not added to.
         prepare_bar(src.path(), &dir, 44).unwrap();
         assert!(fs::read_to_string(&path).unwrap().contains("reserve: 44"));
+    }
+
+    #[test]
+    fn a_constant_of_the_logic_is_set_and_keeps_its_comment() {
+        let src = "-- a\nlocal STEP = 0.05\nlocal COUNTDOWN = 10 -- seconds before it goes ahead\nlocal seq = 0\n";
+        assert_eq!(
+            with_constant(src, "COUNTDOWN", "25").unwrap(),
+            "-- a\nlocal STEP = 0.05\nlocal COUNTDOWN = 25 -- seconds before it goes ahead\nlocal seq = 0\n"
+        );
+        assert!(
+            with_constant(src, "STEP", "0.1")
+                .unwrap()
+                .contains("local STEP = 0.1\n")
+        );
+        // At the end of a file with no newline, and indented.
+        assert_eq!(with_constant("  local X = 1", "X", "2").unwrap(), "  local X = 2");
+        assert!(with_constant(src, "MISSING", "1").is_err());
+        assert!(with_constant("local X = 1\nlocal X = 2\n", "X", "3").is_err());
+        // Writing it again gives the same.
+        let once = with_constant(src, "COUNTDOWN", "25").unwrap();
+        assert_eq!(with_constant(&once, "COUNTDOWN", "25").unwrap(), once);
+    }
+
+    #[test]
+    fn the_tuned_scenes_are_copies_with_the_values_written() {
+        let src = tempfile::tempdir().unwrap();
+        for (path, text) in [
+            ("lib/tokens.scn", "library Tokens {}"),
+            ("osd/osd.scn", "scene Osd {}"),
+            ("osd/osd.luau", "local STEP = 0.05\nlocal x = STEP\n"),
+            ("session/session.scn", "scene Session {}"),
+            ("session/session.luau", "local COUNTDOWN = 10 -- s\n"),
+        ] {
+            fs::create_dir_all(src.path().join(path).parent().unwrap()).unwrap();
+            fs::write(src.path().join(path), text).unwrap();
+        }
+        let out = tempfile::tempdir().unwrap();
+        let dir = out.path().join("tuned");
+        let tuning = Tuning {
+            osd_step: 10,
+            countdown: 30,
+        };
+        assert_eq!(prepare_tuned(src.path(), &dir, tuning).unwrap(), dir);
+        assert_eq!(
+            fs::read_to_string(dir.join("osd/osd.luau")).unwrap(),
+            "local STEP = 0.1\nlocal x = STEP\n"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("session/session.luau")).unwrap(),
+            "local COUNTDOWN = 30 -- s\n"
+        );
+        assert!(dir.join("lib/tokens.scn").is_file() && dir.join("osd/osd.scn").is_file());
+        // The source is not touched.
+        assert!(
+            fs::read_to_string(src.path().join("osd/osd.luau"))
+                .unwrap()
+                .contains("0.05")
+        );
+        // A scene whose logic has lost its constant is an error, not a silent default.
+        fs::write(src.path().join("osd/osd.luau"), "local x = 1\n").unwrap();
+        assert!(
+            prepare_tuned(src.path(), &dir, tuning)
+                .unwrap_err()
+                .contains("osd/osd.luau")
+        );
+    }
+
+    #[test]
+    fn the_scenes_have_the_values_the_settings_default_to() {
+        // If a scene's constant moves, this is where it is noticed: the
+        // tuning writes the settings' value over it, and the settings'
+        // defaults are documented as the scene's own.
+        let osd = include_str!("../../osd/osd.luau");
+        let session = include_str!("../../session/session.luau");
+        assert_eq!(with_constant(osd, "STEP", "0.05").unwrap(), osd);
+        assert_eq!(with_constant(session, "COUNTDOWN", "10").unwrap(), session);
+        assert_eq!(Tuning::SCENES.osd_step, 5);
+        assert_eq!(Tuning::SCENES.countdown, 10);
     }
 }
