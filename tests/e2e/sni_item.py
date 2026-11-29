@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""A StatusNotifierItem with a small dbusmenu, for the end-to-end test.
+
+Registers with org.kde.StatusNotifierWatcher on the session bus it is given
+(the test's private one, never the user's), shows an icon from the icon
+theme, and writes what is done to it (activate, menu clicks) to stdout, one
+line each, so the test can check that the bar's clicks reached it.
+
+    sni_item.py ICON_NAME TITLE
+
+Needs dbus-python and PyGObject.
+"""
+
+import os
+import sys
+
+import dbus
+import dbus.service
+from dbus.mainloop.glib import DBusGMainLoop
+from gi.repository import GLib
+
+ITEM = "org.kde.StatusNotifierItem"
+MENU = "com.canonical.dbusmenu"
+
+# id, label, enabled, kind ("" | "separator" | "checkmark"), toggled, children
+MENU_TREE = [
+    (1, "Open window", True, "", False, []),
+    (2, "Mute alerts", True, "checkmark", True, []),
+    (3, "", True, "separator", False, []),
+    (4, "More", True, "", False, [(5, "About", True, "", False, [])]),
+    (6, "Quit", True, "", False, []),
+]
+
+
+def say(*words):
+    print(*words, flush=True)
+
+
+class Item(dbus.service.Object):
+    def __init__(self, bus, icon, title):
+        super().__init__(bus, "/StatusNotifierItem")
+        self.icon = icon
+        self.title = title
+
+    def props(self):
+        return {
+            "Category": "ApplicationStatus",
+            "Id": "victi-test-item",
+            "Title": self.title,
+            "Status": "Active",
+            "IconName": self.icon,
+            "IconThemePath": "",
+            "Menu": dbus.ObjectPath("/MenuBar"),
+            "ItemIsMenu": False,
+            "ToolTip": dbus.Struct(("", dbus.Array([], signature="(iiay)"), self.title, "A test item"), signature=None),
+        }
+
+    @dbus.service.method(dbus.PROPERTIES_IFACE, in_signature="ss", out_signature="v")
+    def Get(self, iface, name):
+        return self.props()[name]
+
+    @dbus.service.method(dbus.PROPERTIES_IFACE, in_signature="s", out_signature="a{sv}")
+    def GetAll(self, iface):
+        return self.props()
+
+    @dbus.service.method(ITEM, in_signature="ii")
+    def Activate(self, x, y):
+        say("activate")
+
+    @dbus.service.method(ITEM, in_signature="ii")
+    def SecondaryActivate(self, x, y):
+        say("secondary")
+
+    @dbus.service.method(ITEM, in_signature="ii")
+    def ContextMenu(self, x, y):
+        say("context")
+
+    @dbus.service.method(ITEM, in_signature="is")
+    def Scroll(self, delta, orientation):
+        say("scroll", delta, orientation)
+
+
+class Menu(dbus.service.Object):
+    def __init__(self, bus):
+        super().__init__(bus, "/MenuBar")
+        self.revision = 1
+
+    def node(self, entry, depth):
+        ident, label, enabled, kind, toggled, children = entry
+        props = {"label": label, "enabled": enabled, "visible": True}
+        if kind == "separator":
+            props = {"type": "separator", "visible": True}
+        elif kind == "checkmark":
+            props["toggle-type"] = "checkmark"
+            props["toggle-state"] = dbus.Int32(1 if toggled else 0)
+        if children:
+            props["children-display"] = "submenu"
+        kids = [self.node(c, depth - 1) for c in children] if depth != 0 else []
+        return dbus.Struct((dbus.Int32(ident), dbus.Dictionary(props, signature="sv"), dbus.Array(kids, signature="v")), signature=None)
+
+    def find(self, ident, entries=None):
+        for e in entries if entries is not None else MENU_TREE:
+            if e[0] == ident:
+                return e
+            found = self.find(ident, e[5])
+            if found:
+                return found
+        return None
+
+    @dbus.service.method(MENU, in_signature="iias", out_signature="u(ia{sv}av)")
+    def GetLayout(self, parent, depth, names):
+        if parent == 0:
+            kids = [self.node(e, depth - 1 if depth > 0 else -1) for e in MENU_TREE]
+            root = dbus.Struct((dbus.Int32(0), dbus.Dictionary({"children-display": "submenu"}, signature="sv"), dbus.Array(kids, signature="v")), signature=None)
+        else:
+            root = self.node(self.find(parent), depth)
+        return dbus.UInt32(self.revision), root
+
+    @dbus.service.method(MENU, in_signature="aias", out_signature="a(ia{sv})")
+    def GetGroupProperties(self, ids, names):
+        out = []
+        for i in ids:
+            e = self.find(i)
+            if e:
+                out.append(dbus.Struct((dbus.Int32(i), self.node(e, 0)[1]), signature=None))
+        return dbus.Array(out, signature="(ia{sv})")
+
+    @dbus.service.method(MENU, in_signature="isvu")
+    def Event(self, ident, event, data, timestamp):
+        if event == "clicked":
+            e = self.find(ident)
+            say("menu", ident, e[1] if e else "?")
+
+    @dbus.service.method(MENU, in_signature="i", out_signature="b")
+    def AboutToShow(self, ident):
+        return False
+
+    @dbus.service.method(dbus.PROPERTIES_IFACE, in_signature="ss", out_signature="v")
+    def Get(self, iface, name):
+        return {"Version": dbus.UInt32(3), "Status": "normal", "TextDirection": "ltr"}[name]
+
+    @dbus.service.method(dbus.PROPERTIES_IFACE, in_signature="s", out_signature="a{sv}")
+    def GetAll(self, iface):
+        return {"Version": dbus.UInt32(3), "Status": "normal", "TextDirection": "ltr"}
+
+
+def main():
+    icon = sys.argv[1] if len(sys.argv) > 1 else "audio-card"
+    title = sys.argv[2] if len(sys.argv) > 2 else "Test item"
+    DBusGMainLoop(set_as_default=True)
+    bus = dbus.SessionBus()
+    name = f"org.kde.StatusNotifierItem-{os.getpid()}-1"
+    held = dbus.service.BusName(name, bus)
+    Item(bus, icon, title)
+    Menu(bus)
+    loop = GLib.MainLoop()
+
+    def register():
+        try:
+            watcher = bus.get_object("org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher")
+            watcher.RegisterStatusNotifierItem(name, dbus_interface="org.kde.StatusNotifierWatcher")
+            say("registered", name)
+            return False
+        except dbus.DBusException:
+            return True  # no watcher yet: try again
+
+    GLib.timeout_add(200, register)
+    _ = held
+    loop.run()
+
+
+if __name__ == "__main__":
+    main()
