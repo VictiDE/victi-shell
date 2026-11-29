@@ -47,7 +47,15 @@ impl Planned {
 
 /// An output name as part of a socket name: letters, digits, `-`, `_` and `.`.
 pub fn tidy(name: &str) -> String {
-    name.chars().map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { '_' }).collect()
+    name.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || "-_.".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 
 /// Which bar gets the keyboard (`msg bar focus`): exactly one. The bar of the
@@ -57,7 +65,9 @@ pub fn tidy(name: &str) -> String {
 /// (key, output) of the running bars.
 pub fn keyboard_bar<'a>(bars: &[(&'a str, Option<&str>)], focused: Option<&str>) -> Option<&'a str> {
     let on_focused = focused.and_then(|f| bars.iter().find(|(_, o)| *o == Some(f)));
-    on_focused.or_else(|| bars.iter().min_by_key(|(k, _)| *k)).map(|(k, _)| *k)
+    on_focused
+        .or_else(|| bars.iter().min_by_key(|(k, _)| *k))
+        .map(|(k, _)| *k)
 }
 
 /// What should run. `outputs` is `None` while no window manager has named
@@ -76,7 +86,12 @@ pub fn plan(config: &ShellConfig, outputs: Option<&[String]>, scenes: &Path, bar
                     });
                 }
             }
-            _ => out.push(Planned { key: "bar".into(), kind: Kind::Bar(None), say_name: "victi-bar".into(), scene: bar_scene.to_path_buf() }),
+            _ => out.push(Planned {
+                key: "bar".into(),
+                kind: Kind::Bar(None),
+                say_name: "victi-bar".into(),
+                scene: bar_scene.to_path_buf(),
+            }),
         }
     }
     if config.notifications.enabled {
@@ -88,14 +103,23 @@ pub fn plan(config: &ShellConfig, outputs: Option<&[String]>, scenes: &Path, bar
         });
     }
     if config.launcher.enabled {
-        out.push(Planned { key: "launcher".into(), kind: Kind::Launcher, say_name: "victi-launcher".into(), scene: scenes.join("launcher/launcher.scn") });
+        out.push(Planned {
+            key: "launcher".into(),
+            kind: Kind::Launcher,
+            say_name: "victi-launcher".into(),
+            scene: scenes.join("launcher/launcher.scn"),
+        });
     }
     for (name, component) in &config.components {
         if !component.enabled {
             continue;
         }
         let path = Path::new(&component.scene);
-        let scene = if path.is_absolute() { path.to_path_buf() } else { scenes.join(path) };
+        let scene = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            scenes.join(path)
+        };
         out.push(Planned {
             key: format!("component:{name}"),
             kind: Kind::Component(name.as_str().to_owned()),
@@ -117,7 +141,12 @@ mod tests {
 
     #[test]
     fn by_default_a_bar_notifications_and_the_launcher() {
-        let p = plan(&ShellConfig::default(), None, Path::new("/s"), Path::new("/run/bar/bar.scn"));
+        let p = plan(
+            &ShellConfig::default(),
+            None,
+            Path::new("/s"),
+            Path::new("/run/bar/bar.scn"),
+        );
         assert_eq!(keys(&p), ["bar", "notifications", "launcher"]);
         assert_eq!(p[0].say_name, "victi-bar");
         assert_eq!(p[1].scene, Path::new("/s/notifications/notifications.scn"));
@@ -152,9 +181,27 @@ mod tests {
     #[test]
     fn components_run_by_name() {
         let mut c = ShellConfig::default();
-        c.components.insert("widgets".parse().unwrap(), ComponentConfig { enabled: true, scene: "widgets/w.scn".into() });
-        c.components.insert("off".parse().unwrap(), ComponentConfig { enabled: false, scene: "/x.scn".into() });
-        c.components.insert("abs".parse().unwrap(), ComponentConfig { enabled: true, scene: "/opt/a.scn".into() });
+        c.components.insert(
+            "widgets".parse().unwrap(),
+            ComponentConfig {
+                enabled: true,
+                scene: "widgets/w.scn".into(),
+            },
+        );
+        c.components.insert(
+            "off".parse().unwrap(),
+            ComponentConfig {
+                enabled: false,
+                scene: "/x.scn".into(),
+            },
+        );
+        c.components.insert(
+            "abs".parse().unwrap(),
+            ComponentConfig {
+                enabled: true,
+                scene: "/opt/a.scn".into(),
+            },
+        );
         let p = plan(&c, None, Path::new("/s"), Path::new("/b.scn"));
         let abs = p.iter().find(|p| p.key == "component:abs").unwrap();
         assert_eq!(abs.scene, Path::new("/opt/a.scn"));
@@ -166,7 +213,11 @@ mod tests {
 
     #[test]
     fn the_keyboard_goes_to_one_bar() {
-        let bars = [("bar:HDMI-A-1", Some("HDMI-A-1")), ("bar:DP-1", Some("DP-1")), ("bar:eDP-1", Some("eDP-1"))];
+        let bars = [
+            ("bar:HDMI-A-1", Some("HDMI-A-1")),
+            ("bar:DP-1", Some("DP-1")),
+            ("bar:eDP-1", Some("eDP-1")),
+        ];
         assert_eq!(keyboard_bar(&bars, Some("eDP-1")), Some("bar:eDP-1"));
         assert_eq!(keyboard_bar(&bars, Some("DP-1")), Some("bar:DP-1"));
         // The focused output has no bar, or nobody says which has the focus:

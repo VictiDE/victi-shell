@@ -114,7 +114,11 @@ impl Shell {
     pub fn sleep(&self, d: Duration) -> bool {
         let guard = self.wake.0.lock().unwrap();
         let seen = *guard;
-        let _ = self.wake.1.wait_timeout_while(guard, d, |n| *n == seen && !self.stop.is_set()).unwrap();
+        let _ = self
+            .wake
+            .1
+            .wait_timeout_while(guard, d, |n| *n == seen && !self.stop.is_set())
+            .unwrap();
         self.stop.is_set()
     }
 
@@ -134,8 +138,10 @@ impl Shell {
     fn refresh_settings(&self) {
         let (config, appearance) = self.settings.lock().unwrap().clone();
         let height = facts::bar_height(config.bar.height, appearance.font_size);
-        self.bar_settings.set(facts::bar_lines(&config.bar, height, config.notifications.enabled));
-        self.notification_settings.set(facts::notification_lines(&config.notifications));
+        self.bar_settings
+            .set(facts::bar_lines(&config.bar, height, config.notifications.enabled));
+        self.notification_settings
+            .set(facts::notification_lines(&config.notifications));
         self.wake();
     }
 
@@ -182,12 +188,23 @@ impl Shell {
                     outputs_changed = true;
                 }
                 for name in &names {
-                    let lines = vec!["fact wm.present true".to_owned(), format!("text wm.state {}", s.share(name))];
-                    wm.feeds.entry(name.clone()).or_insert_with(|| Arc::new(Feed::default())).set(lines);
+                    let lines = vec![
+                        "fact wm.present true".to_owned(),
+                        format!("text wm.state {}", s.share(name)),
+                    ];
+                    wm.feeds
+                        .entry(name.clone())
+                        .or_insert_with(|| Arc::new(Feed::default()))
+                        .set(lines);
                 }
                 wm.state = Some(s.clone());
-                if let Some(name) = s.focused_output().map(|o| o.name.clone()).or_else(|| names.first().cloned()) {
-                    self.focused_output.set(vec![format!("text out.focused {}", say::one_line(&name))]);
+                if let Some(name) = s
+                    .focused_output()
+                    .map(|o| o.name.clone())
+                    .or_else(|| names.first().cloned())
+                {
+                    self.focused_output
+                        .set(vec![format!("text out.focused {}", say::one_line(&name))]);
                 }
             }
             None => {
@@ -209,7 +226,13 @@ impl Shell {
     }
 
     fn wm_feed(&self, output: &str) -> Arc<Feed> {
-        self.wm.lock().unwrap().feeds.entry(output.to_owned()).or_insert_with(|| Arc::new(Feed::new(vec!["fact wm.present false".into()]))).clone()
+        self.wm
+            .lock()
+            .unwrap()
+            .feeds
+            .entry(output.to_owned())
+            .or_insert_with(|| Arc::new(Feed::new(vec!["fact wm.present false".into()])))
+            .clone()
     }
 
     // ── what scenes ask ─────────────────────────────────────────
@@ -217,7 +240,9 @@ impl Shell {
     /// A bar's request, "SEQ TARGET WORDS…" (bar/bar.luau).
     pub fn bar_request(&self, output: Option<&str>, request: &str) {
         let words: Vec<&str> = request.split_whitespace().collect();
-        let [_seq, target, rest @ ..] = words.as_slice() else { return };
+        let [_seq, target, rest @ ..] = words.as_slice() else {
+            return;
+        };
         match (*target, rest) {
             ("wm", [action, args @ ..]) => {
                 if !metator::BAR_ACTIONS.contains(action) {
@@ -260,7 +285,9 @@ impl Shell {
             return;
         }
         let terminal = self.settings.lock().unwrap().0.launcher.terminal.clone();
-        match exec::in_terminal(&terminal, exec).and_then(|w| exec::spawn_detached(&w).map_err(|e| format!("{}: {e}", w[0]))) {
+        match exec::in_terminal(&terminal, exec)
+            .and_then(|w| exec::spawn_detached(&w).map_err(|e| format!("{}: {e}", w[0])))
+        {
             Ok(pid) => eprintln!("victi-shell: launched {exec:?} in {} (pid {pid})", terminal.join(" ")),
             Err(e) => eprintln!("victi-shell: cannot launch {exec:?}: {e}"),
         }
@@ -276,7 +303,10 @@ impl Shell {
         } else {
             return;
         }
-        self.relay.set(vec![format!("fact notif.count {}", v.0), format!("fact notif.dnd {}", v.1)]);
+        self.relay.set(vec![
+            format!("fact notif.count {}", v.0),
+            format!("fact notif.dnd {}", v.1),
+        ]);
     }
 
     // ── orders ──────────────────────────────────────────────────
@@ -285,7 +315,13 @@ impl Shell {
     pub fn deliver(&self, target: &crate::control::Target, lines: &[String]) -> usize {
         use crate::control::Target;
         let groups = self.groups.lock().unwrap();
-        let focused = self.wm.lock().unwrap().state.as_ref().and_then(|s| s.focused_output().map(|o| o.name.clone()));
+        let focused = self
+            .wm
+            .lock()
+            .unwrap()
+            .state
+            .as_ref()
+            .and_then(|s| s.focused_output().map(|o| o.name.clone()));
         let bars: Vec<&Running> = groups.values().filter(|r| matches!(r.kind, Kind::Bar(_))).collect();
         let chosen: Vec<&Running> = match target {
             Target::Bars => bars,
@@ -298,11 +334,17 @@ impl Shell {
                         _ => None,
                     })
                     .collect();
-                plan::keyboard_bar(&named, focused.as_deref()).and_then(|k| groups.get(k)).into_iter().collect()
+                plan::keyboard_bar(&named, focused.as_deref())
+                    .and_then(|k| groups.get(k))
+                    .into_iter()
+                    .collect()
             }
             Target::Notifications => groups.values().filter(|r| r.kind == Kind::Notifications).collect(),
             Target::Launcher => groups.values().filter(|r| r.kind == Kind::Launcher).collect(),
-            Target::Named(n) => groups.values().filter(|r| r.kind == Kind::Component(n.clone())).collect(),
+            Target::Named(n) => groups
+                .values()
+                .filter(|r| r.kind == Kind::Component(n.clone()))
+                .collect(),
         };
         for r in &chosen {
             for line in lines {
@@ -323,7 +365,13 @@ impl Shell {
                     .into_iter()
                     .map(|k| {
                         let r = &groups[k];
-                        let state = if r.gave_up { "given up".to_owned() } else if r.pid.get() == 0 { "starting".to_owned() } else { format!("pid {}", r.pid.get()) };
+                        let state = if r.gave_up {
+                            "given up".to_owned()
+                        } else if r.pid.get() == 0 {
+                            "starting".to_owned()
+                        } else {
+                            format!("pid {}", r.pid.get())
+                        };
                         format!("{k}: {state}")
                     })
                     .collect::<Vec<_>>()
@@ -340,9 +388,23 @@ impl Shell {
 
     fn feeds_for(&self, kind: &Kind) -> Vec<Arc<Feed>> {
         match kind {
-            Kind::Bar(Some(output)) => vec![self.theme.clone(), self.bar_settings.clone(), self.relay.clone(), self.wm_feed(output)],
-            Kind::Bar(None) => vec![self.theme.clone(), self.bar_settings.clone(), self.relay.clone(), self.no_wm.clone()],
-            Kind::Notifications => vec![self.theme.clone(), self.notification_settings.clone(), self.focused_output.clone()],
+            Kind::Bar(Some(output)) => vec![
+                self.theme.clone(),
+                self.bar_settings.clone(),
+                self.relay.clone(),
+                self.wm_feed(output),
+            ],
+            Kind::Bar(None) => vec![
+                self.theme.clone(),
+                self.bar_settings.clone(),
+                self.relay.clone(),
+                self.no_wm.clone(),
+            ],
+            Kind::Notifications => vec![
+                self.theme.clone(),
+                self.notification_settings.clone(),
+                self.focused_output.clone(),
+            ],
             Kind::Launcher => vec![self.theme.clone(), self.focused_output.clone()],
             Kind::Component(_) => vec![self.theme.clone()],
         }
@@ -429,7 +491,11 @@ impl Shell {
         let wanted: HashMap<&str, &Planned> = planned.iter().map(|p| (p.key.as_str(), p)).collect();
         let stale: Vec<String> = groups
             .iter()
-            .filter(|(k, r)| wanted.get(k.as_str()).is_none_or(|p| (self.paths.scaena.clone(), p.args()) != r.signature))
+            .filter(|(k, r)| {
+                wanted
+                    .get(k.as_str())
+                    .is_none_or(|p| (self.paths.scaena.clone(), p.args()) != r.signature)
+            })
             .map(|(k, _)| k.clone())
             .collect();
         for key in stale {
@@ -482,13 +548,20 @@ impl Shell {
         if self.wm.lock().unwrap().state.is_some() || self.focused_output.snapshot().0 > 0 {
             return;
         }
-        let bar = self.groups.lock().unwrap().iter().find(|(_, r)| r.kind == Kind::Bar(None) && r.pid.get() != 0).map(|_| "victi-bar".to_owned());
+        let bar = self
+            .groups
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(_, r)| r.kind == Kind::Bar(None) && r.pid.get() != 0)
+            .map(|_| "victi-bar".to_owned());
         if let Some(bar) = bar
             && let Ok(name) = say::ask(&bar, "get screen.name")
         {
             let name = name.trim_matches('"').trim();
             if !name.is_empty() && !name.starts_with('?') {
-                self.focused_output.set(vec![format!("text out.focused {}", say::one_line(name))]);
+                self.focused_output
+                    .set(vec![format!("text out.focused {}", say::one_line(name))]);
             }
         }
     }

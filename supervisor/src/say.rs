@@ -20,7 +20,10 @@ pub trait Say: Send + Sync {
 pub fn socket_path(name: &str) -> PathBuf {
     let dir = match std::env::var_os("PLEAMAR_SOCKETS").filter(|d| !d.is_empty()) {
         Some(d) => PathBuf::from(d),
-        None => PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_else(|| std::env::temp_dir().into_os_string())).join("scaena"),
+        None => {
+            PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_else(|| std::env::temp_dir().into_os_string()))
+                .join("scaena")
+        }
     };
     dir.join(format!("{name}.sock"))
 }
@@ -45,7 +48,11 @@ impl Say for SocketSay {
         let mut answer = String::new();
         let _ = stream.read_to_string(&mut answer);
         let complaints: Vec<&str> = answer.lines().filter(|l| l.starts_with('?')).collect();
-        if complaints.is_empty() { Ok(()) } else { Err(io::Error::other(complaints.join("; "))) }
+        if complaints.is_empty() {
+            Ok(())
+        } else {
+            Err(io::Error::other(complaints.join("; ")))
+        }
     }
 }
 
@@ -63,7 +70,10 @@ pub fn ask(scene: &str, question: &str) -> io::Result<String> {
 /// A line of a control order must stay one line: whatever follows a newline
 /// would be read as another order.
 pub fn one_line(s: &str) -> String {
-    s.chars().map(|c| if c == '\n' || c == '\r' { ' ' } else { c }).filter(|c| !c.is_control()).collect()
+    s.chars()
+        .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+        .filter(|c| !c.is_control())
+        .collect()
 }
 
 /// Follows the facts and texts whose names start with `prefixes`: calls
@@ -130,10 +140,16 @@ mod tests {
 
     #[test]
     fn values_are_read_from_followed_lines() {
-        assert_eq!(text_value("text shell.req 3 wm toggle-mode", "shell.req").as_deref(), Some("3 wm toggle-mode"));
+        assert_eq!(
+            text_value("text shell.req 3 wm toggle-mode", "shell.req").as_deref(),
+            Some("3 wm toggle-mode")
+        );
         assert_eq!(text_value("text shell.req", "shell.req").as_deref(), Some(""));
         assert_eq!(text_value("text shell.request 3", "shell.req"), None);
-        assert_eq!(text_value("text a.b two\\nlines \\\\ end", "a.b").as_deref(), Some("two\nlines \\ end"));
+        assert_eq!(
+            text_value("text a.b two\\nlines \\\\ end", "a.b").as_deref(),
+            Some("two\nlines \\ end")
+        );
         assert_eq!(fact_value("fact notif.count 3", "notif.count"), Some("3"));
         assert_eq!(fact_value("fact notif.counter 3", "notif.count"), None);
     }
@@ -165,7 +181,9 @@ mod tests {
             }
             got
         });
-        SocketSay.say("scene", &["fact a 1".into(), "text b two words".into()]).unwrap();
+        SocketSay
+            .say("scene", &["fact a 1".into(), "text b two words".into()])
+            .unwrap();
         let err = SocketSay.say("scene", &["nope".into()]).unwrap_err();
         assert!(err.to_string().contains("don't understand"));
         let got = server.join().unwrap();

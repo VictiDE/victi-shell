@@ -128,8 +128,8 @@ pub struct Client {
 impl Client {
     pub fn connect() -> Result<Self, String> {
         let connection = Connection::connect_to_env().map_err(|e| format!("no Wayland session: {e}"))?;
-        let (list, mut queue) = registry_queue_init::<Wl>(&connection)
-            .map_err(|e| format!("reading the compositor's globals: {e}"))?;
+        let (list, mut queue) =
+            registry_queue_init::<Wl>(&connection).map_err(|e| format!("reading the compositor's globals: {e}"))?;
         let qh = queue.handle();
         let mut wl = Wl {
             outputs: Vec::new(),
@@ -170,9 +170,17 @@ impl Client {
         let _ = self.connection.flush();
         if let Some(guard) = self.queue.prepare_read() {
             let fd = guard.connection_fd().as_raw_fd();
-            let mut fds = vec![libc::pollfd { fd, events: libc::POLLIN, revents: 0 }];
+            let mut fds = vec![libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            }];
             for e in extra {
-                fds.push(libc::pollfd { fd: *e, events: libc::POLLIN, revents: 0 });
+                fds.push(libc::pollfd {
+                    fd: *e,
+                    events: libc::POLLIN,
+                    revents: 0,
+                });
             }
             let ms = timeout.as_millis().min(i32::MAX as u128) as i32;
             // SAFETY: an array of pollfds of the given length.
@@ -212,7 +220,11 @@ impl Client {
     pub fn wait_trigger(&mut self, after: Option<Duration>, triggers: &mut Triggers) -> Result<(), String> {
         let notification = match after {
             Some(after) => {
-                let notifier = self.globals.idle.clone().ok_or("the compositor has no ext-idle-notify-v1")?;
+                let notifier = self
+                    .globals
+                    .idle
+                    .clone()
+                    .ok_or("the compositor has no ext-idle-notify-v1")?;
                 let ms = after.as_millis().min(u32::MAX as u128) as u32;
                 Some(notifier.get_idle_notification(ms, &self.globals.seat, &self.qh, ()))
             }
@@ -253,9 +265,10 @@ impl Client {
                 eprintln!("victi-lock: the compositor has no limen_materials_v1: scaena draws the card's glass");
             }
         }
-        let scene_card = scene
-            .as_ref()
-            .map_or((f64::from(FALLBACK_CARD.0), f64::from(FALLBACK_CARD.1)), LockScene::card_size);
+        let scene_card = scene.as_ref().map_or(
+            (f64::from(FALLBACK_CARD.0), f64::from(FALLBACK_CARD.1)),
+            LockScene::card_size,
+        );
         let lock = self.globals.manager.lock(&self.qh, ());
         println!("locking");
         let mut screen = Screen {
@@ -303,7 +316,11 @@ impl Client {
             }
             // A second order to lock, or the system going to sleep, while the
             // screen is up: answered `locked` at once, or when it is.
-            triggers.poll(if screen.confirmed { ScreenPhase::Locked } else { ScreenPhase::Locking });
+            triggers.poll(if screen.confirmed {
+                ScreenPhase::Locked
+            } else {
+                ScreenPhase::Locking
+            });
             for name in inbox.removed {
                 screen.remove_surface(name);
                 self.wl.outputs.retain(|o| {
@@ -397,7 +414,9 @@ impl Client {
             if let Some(h) = &screen.held {
                 wake = wake.min(h.next);
             }
-            let timeout = wake.saturating_duration_since(Instant::now()).max(Duration::from_millis(1));
+            let timeout = wake
+                .saturating_duration_since(Instant::now())
+                .max(Duration::from_millis(1));
             let mut wake_fds = vec![checker.wake_fd()];
             wake_fds.extend(triggers.fds());
             if let Some(scene) = &screen.scene {
@@ -419,8 +438,7 @@ fn bind(list: &GlobalList, qh: &QueueHandle<Wl>) -> Result<Globals, String> {
     let compositor: WlCompositor = list.bind(qh, 4..=6, ()).map_err(|_| need("wl_compositor"))?;
     let subcompositor: WlSubcompositor = list.bind(qh, 1..=1, ()).map_err(|_| need("wl_subcompositor"))?;
     let shm: WlShm = list.bind(qh, 1..=1, ()).map_err(|_| need("wl_shm"))?;
-    let manager: ExtSessionLockManagerV1 =
-        list.bind(qh, 1..=1, ()).map_err(|_| need("ext-session-lock-v1"))?;
+    let manager: ExtSessionLockManagerV1 = list.bind(qh, 1..=1, ()).map_err(|_| need("ext-session-lock-v1"))?;
     let seat: WlSeat = list.bind(qh, 1..=7, ()).map_err(|_| need("wl_seat"))?;
     let keyboard = seat.get_keyboard(qh, ());
     let idle: Option<ExtIdleNotifierV1> = list.bind(qh, 1..=1, ()).ok();
@@ -764,7 +782,11 @@ impl Dispatch<WlRegistry, GlobalListContents> for Wl {
         qh: &QueueHandle<Self>,
     ) {
         match event {
-            wl_registry::Event::Global { name, interface, version } if interface == "wl_output" => {
+            wl_registry::Event::Global {
+                name,
+                interface,
+                version,
+            } if interface == "wl_output" => {
                 state.add_output(registry, name, version, qh);
             }
             wl_registry::Event::GlobalRemove { name } if state.outputs.iter().any(|o| o.name == name) => {
@@ -788,9 +810,12 @@ impl Dispatch<WlOutput, u32> for Wl {
             return;
         };
         match event {
-            wl_output::Event::Mode { flags: WEnum::Value(flags), width, height, .. }
-                if flags.contains(wl_output::Mode::Current) =>
-            {
+            wl_output::Event::Mode {
+                flags: WEnum::Value(flags),
+                width,
+                height,
+                ..
+            } if flags.contains(wl_output::Mode::Current) => {
                 output.mode = Some((width, height));
             }
             wl_output::Event::Scale { factor } => output.scale = factor,
@@ -842,7 +867,11 @@ impl Dispatch<WlKeyboard, ()> for Wl {
         _: &QueueHandle<Self>,
     ) {
         match event {
-            wl_keyboard::Event::Keymap { format: WEnum::Value(wl_keyboard::KeymapFormat::XkbV1), fd, size } => {
+            wl_keyboard::Event::Keymap {
+                format: WEnum::Value(wl_keyboard::KeymapFormat::XkbV1),
+                fd,
+                size,
+            } => {
                 // SAFETY: the compositor's keymap, mapped read-only by xkbcommon.
                 let keymap = unsafe {
                     xkb::Keymap::new_from_fd(
@@ -862,10 +891,20 @@ impl Dispatch<WlKeyboard, ()> for Wl {
                 }
                 state.inbox.keyboard_changed = true;
             }
-            wl_keyboard::Event::Key { key, state: WEnum::Value(s), .. } => {
+            wl_keyboard::Event::Key {
+                key,
+                state: WEnum::Value(s),
+                ..
+            } => {
                 state.inbox.keys.push((key, s == wl_keyboard::KeyState::Pressed));
             }
-            wl_keyboard::Event::Modifiers { mods_depressed, mods_latched, mods_locked, group, .. } => {
+            wl_keyboard::Event::Modifiers {
+                mods_depressed,
+                mods_latched,
+                mods_locked,
+                group,
+                ..
+            } => {
                 if let Some(x) = &mut state.xkb {
                     x.update_mask(mods_depressed, mods_latched, mods_locked, 0, 0, group);
                 }

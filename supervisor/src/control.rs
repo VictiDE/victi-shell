@@ -66,7 +66,8 @@ pub fn parse(words: &[&str]) -> Result<Order, String> {
             }
             let value = match rest {
                 [v] => {
-                    v.parse::<f64>().map_err(|_| format!("the value of an event is a number, not '{v}'"))?;
+                    v.parse::<f64>()
+                        .map_err(|_| format!("the value of an event is a number, not '{v}'"))?;
                     format!(" {v}")
                 }
                 _ => String::new(),
@@ -89,7 +90,8 @@ pub fn socket_path() -> PathBuf {
     if let Some(p) = std::env::var_os("VICTI_SHELL_SOCKET").filter(|p| !p.is_empty()) {
         return PathBuf::from(p);
     }
-    PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_else(|| std::env::temp_dir().into_os_string())).join("victi-shell.sock")
+    PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_else(|| std::env::temp_dir().into_os_string()))
+        .join("victi-shell.sock")
 }
 
 /// Listens on the socket and answers each order with `answer`. A socket left
@@ -97,7 +99,10 @@ pub fn socket_path() -> PathBuf {
 pub fn listen(answer: impl Fn(&[&str]) -> Result<String, String> + Send + Sync + 'static) -> io::Result<PathBuf> {
     let path = socket_path();
     if UnixStream::connect(&path).is_ok() {
-        return Err(io::Error::other(format!("another victi-shell answers on {}", path.display())));
+        return Err(io::Error::other(format!(
+            "another victi-shell answers on {}",
+            path.display()
+        )));
     }
     let _ = std::fs::remove_file(&path);
     let listener = UnixListener::bind(&path)?;
@@ -129,11 +134,16 @@ pub fn listen(answer: impl Fn(&[&str]) -> Result<String, String> + Send + Sync +
 /// or the error.
 pub fn send(words: &[String]) -> Result<String, String> {
     let path = socket_path();
-    let mut stream = UnixStream::connect(&path).map_err(|e| format!("no victi-shell answers on {}: {e}", path.display()))?;
-    stream.set_read_timeout(Some(Duration::from_secs(5))).map_err(|e| e.to_string())?;
+    let mut stream =
+        UnixStream::connect(&path).map_err(|e| format!("no victi-shell answers on {}: {e}", path.display()))?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .map_err(|e| e.to_string())?;
     writeln!(stream, "{}", words.join(" ")).map_err(|e| e.to_string())?;
     let mut reply = String::new();
-    BufReader::new(stream).read_line(&mut reply).map_err(|e| e.to_string())?;
+    BufReader::new(stream)
+        .read_line(&mut reply)
+        .map_err(|e| e.to_string())?;
     let reply = reply.trim_end().replace("\\n", "\n");
     match reply.strip_prefix("error ") {
         Some(e) => Err(e.to_owned()),
@@ -153,17 +163,32 @@ mod tests {
     fn the_named_orders() {
         assert_eq!(parse(&["launcher", "toggle"]), say(Target::Launcher, "emit toggle"));
         assert_eq!(parse(&["bar", "focus"]), say(Target::FocusedBar, "emit kb_enter"));
-        assert_eq!(parse(&["bar", "capture", "on"]), say(Target::Bars, "fact capture.active true"));
-        assert_eq!(parse(&["notifications", "dnd"]), say(Target::Notifications, "emit dnd_toggle"));
-        assert_eq!(parse(&["notifications", "dnd", "on"]), say(Target::Notifications, "emit dnd_set 1"));
-        assert_eq!(parse(&["notifications", "center"]), say(Target::Notifications, "emit centre_toggle"));
+        assert_eq!(
+            parse(&["bar", "capture", "on"]),
+            say(Target::Bars, "fact capture.active true")
+        );
+        assert_eq!(
+            parse(&["notifications", "dnd"]),
+            say(Target::Notifications, "emit dnd_toggle")
+        );
+        assert_eq!(
+            parse(&["notifications", "dnd", "on"]),
+            say(Target::Notifications, "emit dnd_set 1")
+        );
+        assert_eq!(
+            parse(&["notifications", "center"]),
+            say(Target::Notifications, "emit centre_toggle")
+        );
         assert_eq!(parse(&["status"]), Ok(Order::Status));
     }
 
     #[test]
     fn any_event_to_any_group() {
         assert_eq!(parse(&["bar", "kb_enter"]), say(Target::Bars, "emit kb_enter"));
-        assert_eq!(parse(&["widgets", "pulse", "3"]), say(Target::Named("widgets".into()), "emit pulse 3"));
+        assert_eq!(
+            parse(&["widgets", "pulse", "3"]),
+            say(Target::Named("widgets".into()), "emit pulse 3")
+        );
         assert!(parse(&["widgets", "pulse", "x"]).is_err());
         assert!(parse(&["widgets", "bad;name"]).is_err());
         assert!(parse(&[]).is_err());
@@ -175,7 +200,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         // SAFETY: only this test reads VICTI_SHELL_SOCKET.
         unsafe { std::env::set_var("VICTI_SHELL_SOCKET", dir.path().join("s.sock")) };
-        listen(|w| if w == ["ping"] { Ok("pong".into()) } else { Err(format!("no {}", w.join(" "))) }).unwrap();
+        listen(|w| {
+            if w == ["ping"] {
+                Ok("pong".into())
+            } else {
+                Err(format!("no {}", w.join(" ")))
+            }
+        })
+        .unwrap();
         assert_eq!(send(&["ping".into()]), Ok("pong".into()));
         assert_eq!(send(&["pang".into()]), Err("no pang".into()));
         // A second supervisor does not take the socket.

@@ -32,13 +32,18 @@ pub fn with_height(source: &str, height: u32) -> Result<String, String> {
             reserve = true;
             format!("reserve: {height}")
         } else {
-            return Err(format!("a line marked {MARK} is neither `size:` nor `reserve:`: {}", body.trim_end()));
+            return Err(format!(
+                "a line marked {MARK} is neither `size:` nor `reserve:`: {}",
+                body.trim_end()
+            ));
         };
         out.push_str(&format!("{indent}{rewritten:<28}{MARK}\n"));
     }
     match (size, reserve) {
         (true, true) => Ok(out),
-        _ => Err(format!("the bar scene must mark its `size:` and `reserve:` lines with {MARK}")),
+        _ => Err(format!(
+            "the bar scene must mark its `size:` and `reserve:` lines with {MARK}"
+        )),
     }
 }
 
@@ -60,11 +65,13 @@ fn copy_dir(from: &Path, to: &Path) -> io::Result<()> {
 /// Copies `scenes/bar` and `scenes/lib` into `dir` (replacing what was
 /// there), writes the height into the copy of bar.scn and returns its path.
 pub fn prepare_bar(scenes: &Path, dir: &Path, height: u32) -> Result<PathBuf, String> {
-    let source = fs::read_to_string(scenes.join("bar/bar.scn")).map_err(|e| format!("reading {}: {e}", scenes.join("bar/bar.scn").display()))?;
+    let source = fs::read_to_string(scenes.join("bar/bar.scn"))
+        .map_err(|e| format!("reading {}: {e}", scenes.join("bar/bar.scn").display()))?;
     let scene = with_height(&source, height)?;
     let _ = fs::remove_dir_all(dir);
     for part in ["bar", "lib"] {
-        copy_dir(&scenes.join(part), &dir.join(part)).map_err(|e| format!("copying {part}/ to {}: {e}", dir.display()))?;
+        copy_dir(&scenes.join(part), &dir.join(part))
+            .map_err(|e| format!("copying {part}/ to {}: {e}", dir.display()))?;
     }
     let path = dir.join("bar/bar.scn");
     fs::write(&path, scene).map_err(|e| format!("writing {}: {e}", path.display()))?;

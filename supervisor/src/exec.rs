@@ -77,9 +77,15 @@ pub fn in_terminal(terminal: &[String], exec: &str) -> Result<Vec<String>, Strin
 /// Starts a program loose from the shell: in a session of its own, with no
 /// input or output, and reaped on a thread so it leaves no zombie.
 pub fn spawn_detached(words: &[String]) -> std::io::Result<u32> {
-    let (program, args) = words.split_first().ok_or_else(|| std::io::Error::other("nothing to run"))?;
+    let (program, args) = words
+        .split_first()
+        .ok_or_else(|| std::io::Error::other("nothing to run"))?;
     let mut command = Command::new(program);
-    command.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     // SAFETY: setsid is async-signal-safe and touches nothing of ours.
     unsafe {
         use std::os::unix::process::CommandExt;
@@ -109,8 +115,14 @@ mod tests {
 
     #[test]
     fn quotes_group_words() {
-        assert_eq!(parse_exec(r#"sh -c "echo \"hi there\" \$HOME""#).unwrap(), ["sh", "-c", r#"echo "hi there" $HOME"#]);
-        assert_eq!(parse_exec(r#""/opt/My App/run" --x"#).unwrap(), ["/opt/My App/run", "--x"]);
+        assert_eq!(
+            parse_exec(r#"sh -c "echo \"hi there\" \$HOME""#).unwrap(),
+            ["sh", "-c", r#"echo "hi there" $HOME"#]
+        );
+        assert_eq!(
+            parse_exec(r#""/opt/My App/run" --x"#).unwrap(),
+            ["/opt/My App/run", "--x"]
+        );
         assert_eq!(parse_exec(r#"echo """#).unwrap(), ["echo", ""]);
         assert!(parse_exec(r#"echo "open"#).is_err());
         assert!(parse_exec("  ").is_err());

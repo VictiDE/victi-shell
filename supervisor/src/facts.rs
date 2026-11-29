@@ -43,7 +43,11 @@ pub fn bar_lines(bar: &BarConfig, height: u32, notifications_enabled: bool) -> V
     };
     let mut lines = vec![format!("fact bar_edge {edge}"), format!("fact bar_h {height}")];
     for module in BarModule::ALL {
-        let sides = [("left", &bar.modules_left), ("center", &bar.modules_center), ("right", &bar.modules_right)];
+        let sides = [
+            ("left", &bar.modules_left),
+            ("center", &bar.modules_center),
+            ("right", &bar.modules_right),
+        ];
         let (side, order) = sides
             .iter()
             .find_map(|(side, list)| list.iter().position(|m| *m == module).map(|i| (*side, i)))
@@ -129,7 +133,10 @@ mod tests {
             modules_left: vec![BarModule::Workspaces, BarModule::Title],
             modules_center: vec![BarModule::Clock],
             modules_right: vec![BarModule::Volume, BarModule::Battery],
-            clock: victi_config::ClockConfig { format: "%H:%M".into(), show_date: false },
+            clock: victi_config::ClockConfig {
+                format: "%H:%M".into(),
+                show_date: false,
+            },
             ..BarConfig::default()
         };
         let lines = bar_lines(&bar, 44, true);
@@ -165,13 +172,24 @@ mod tests {
 
     #[test]
     fn notification_settings_are_facts() {
-        let n = NotificationsConfig { position: Corner::BottomLeft, timeout_ms: 0, max_visible: 3, ..NotificationsConfig::default() };
-        assert_eq!(notification_lines(&n), ["fact corner bottom_left", "fact timeout_ms 0", "fact max_visible 3"]);
+        let n = NotificationsConfig {
+            position: Corner::BottomLeft,
+            timeout_ms: 0,
+            max_visible: 3,
+            ..NotificationsConfig::default()
+        };
+        assert_eq!(
+            notification_lines(&n),
+            ["fact corner bottom_left", "fact timeout_ms 0", "fact max_visible 3"]
+        );
     }
 
     #[test]
     fn a_font_name_cannot_inject_a_command() {
-        let a = Appearance { font: "Evil\nquit".to_owned(), ..Appearance::default() };
+        let a = Appearance {
+            font: "Evil\nquit".to_owned(),
+            ..Appearance::default()
+        };
         let lines = theme_lines(&a);
         assert_eq!(lines.last().unwrap(), "text font Evilquit");
         assert!(lines.iter().all(|l| !l.contains('\n')));

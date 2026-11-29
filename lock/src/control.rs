@@ -10,7 +10,10 @@
 
 use std::{
     io::{BufRead, BufReader, Write},
-    os::{fd::{AsRawFd, RawFd}, unix::net::{UnixListener, UnixStream}},
+    os::{
+        fd::{AsRawFd, RawFd},
+        unix::net::{UnixListener, UnixStream},
+    },
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -48,7 +51,10 @@ impl Control {
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-        Ok(Control { listener, path: path.to_owned() })
+        Ok(Control {
+            listener,
+            path: path.to_owned(),
+        })
     }
 
     /// Readable when somebody connected.
@@ -105,7 +111,12 @@ pub enum Asked {
 pub fn ask(path: &Path, wait: Duration) -> Asked {
     let stream = match UnixStream::connect(path) {
         Ok(s) => s,
-        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused) => {
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+            ) =>
+        {
             return Asked::NoDaemon;
         }
         Err(e) => return Asked::Failed(e.to_string()),

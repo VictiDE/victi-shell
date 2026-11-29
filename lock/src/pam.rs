@@ -55,12 +55,7 @@ struct PamConv {
 
 #[link(name = "pam")]
 unsafe extern "C" {
-    fn pam_start(
-        service: *const c_char,
-        user: *const c_char,
-        conv: *const PamConv,
-        pamh: *mut *mut c_void,
-    ) -> c_int;
+    fn pam_start(service: *const c_char, user: *const c_char, conv: *const PamConv, pamh: *mut *mut c_void) -> c_int;
     fn pam_authenticate(pamh: *mut c_void, flags: c_int) -> c_int;
     fn pam_end(pamh: *mut c_void, status: c_int) -> c_int;
     fn pam_strerror(pamh: *mut c_void, errnum: c_int) -> *const c_char;
@@ -179,8 +174,7 @@ pub fn check(service: &str, user: &str, password: &Secret) -> Verdict {
     unsafe { pam_end(handle, status) };
     match status {
         PAM_SUCCESS => Verdict::Right,
-        PAM_AUTH_ERR | PAM_USER_UNKNOWN | PAM_MAXTRIES | PAM_PERM_DENIED
-        | PAM_CRED_INSUFFICIENT => Verdict::Wrong,
+        PAM_AUTH_ERR | PAM_USER_UNKNOWN | PAM_MAXTRIES | PAM_PERM_DENIED | PAM_CRED_INSUFFICIENT => Verdict::Wrong,
         PAM_AUTHINFO_UNAVAIL => Verdict::Error(reason),
         _ => Verdict::Error(reason),
     }

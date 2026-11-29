@@ -57,7 +57,10 @@ impl Inbox {
     /// Everything waiting that is still fresh, oldest first.
     pub fn take(&self) -> Vec<String> {
         let mut q = self.queue.lock().unwrap();
-        q.drain(..).filter(|(at, _)| at.elapsed() <= INBOX_PATIENCE).map(|(_, l)| l).collect()
+        q.drain(..)
+            .filter(|(at, _)| at.elapsed() <= INBOX_PATIENCE)
+            .map(|(_, l)| l)
+            .collect()
     }
 
     /// Puts lines back at the front, when they could not be said.

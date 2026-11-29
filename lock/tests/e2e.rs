@@ -36,7 +36,10 @@ struct Proc {
 
 impl Proc {
     fn spawn(mut command: Command) -> Self {
-        command.stdout(Stdio::piped()).stderr(Stdio::piped()).stdin(Stdio::null());
+        command
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .stdin(Stdio::null());
         Self::start(command)
     }
 
@@ -269,7 +272,10 @@ impl Picture {
         let info = reader.next_frame(&mut buf).unwrap();
         assert_eq!(info.color_type, png::ColorType::Rgba);
         buf.truncate(info.buffer_size());
-        Self { width: info.width, rgba: buf }
+        Self {
+            width: info.width,
+            rgba: buf,
+        }
     }
 
     fn count(&self, f: impl Fn([u8; 3]) -> bool) -> usize {
@@ -396,12 +402,18 @@ fn lock_wrong_then_right_password() {
         std::thread::sleep(Duration::from_millis(20));
     };
     assert!(status.success(), "victi-lock exited with {status}");
-    session.wait("the session back", |s| s["lock"]["locked"] == false && s["settled"] == true);
+    session.wait("the session back", |s| {
+        s["lock"]["locked"] == false && s["settled"] == true
+    });
     let after = session.picture("5-unlocked");
     assert!(after.count(is_session_red) > 100_000, "the window did not come back");
     assert_eq!(after.pixel(640, 360), before.pixel(640, 360));
     // The password never reached the output.
-    assert!(lock.lines().iter().all(|l| !l.contains(PASSWORD) && !l.contains("wrong")));
+    assert!(
+        lock.lines()
+            .iter()
+            .all(|l| !l.contains(PASSWORD) && !l.contains("wrong"))
+    );
 }
 
 /// The real PAM (service `vlock`, pam_unix alone, or `VICTI_LOCK_PAM_SERVICE`)
@@ -419,7 +431,9 @@ fn real_pam_says_no_and_a_dead_lock_stays_locked() {
     };
     let mut lock = session.lock(&[], &["--pam-service", &service]);
     wait_line(&lock, "locked");
-    session.wait("the lock surface drawn", |s| s["lock"]["surfaces"][0]["size"][0] == SIZE.0);
+    session.wait("the lock surface drawn", |s| {
+        s["lock"]["surfaces"][0]["size"][0] == SIZE.0
+    });
     session.quiet();
     session.type_text("not the password");
     session.key(KEY_ENTER);
@@ -433,10 +447,15 @@ fn real_pam_says_no_and_a_dead_lock_stays_locked() {
     assert!(wrong.count(is_danger) > 200, "the error is not shown");
 
     lock.kill();
-    session.wait("the lock client gone", |s| s["lock"]["client"] == false && s["settled"] == true);
+    session.wait("the lock client gone", |s| {
+        s["lock"]["client"] == false && s["settled"] == true
+    });
     session.quiet();
     let dead = session.picture("2-lock-killed");
-    assert!(session.state()["lock"]["locked"] == true, "killing the lock unlocked the session");
+    assert!(
+        session.state()["lock"]["locked"] == true,
+        "killing the lock unlocked the session"
+    );
     assert_eq!(dead.count(|p| p != [0, 0, 0]), 0, "not black after the lock died");
 
     // A new victi-lock takes over and is told `locked`.
@@ -460,20 +479,32 @@ fn settings_reach_the_lock() {
     .unwrap();
     let mut lock = session.lock(&[("VICTI_LOCK_TEST_PASSWORD", PASSWORD)], &[]);
     wait_line(&lock, "locked");
-    session.wait("the lock surface drawn", |s| s["lock"]["surfaces"][0]["size"][0] == SIZE.0);
+    session.wait("the lock surface drawn", |s| {
+        s["lock"]["surfaces"][0]["size"][0] == SIZE.0
+    });
     session.quiet();
     session.type_text("x");
     session.key(KEY_ENTER);
     wait_line(&lock, "failed 1");
     session.quiet();
     let picture = session.picture("1-high-contrast");
-    assert_eq!(picture.pixel(4, 4), [255, 255, 255], "the high-contrast backdrop is not white");
+    assert_eq!(
+        picture.pixel(4, 4),
+        [255, 255, 255],
+        "the high-contrast backdrop is not white"
+    );
     assert_eq!(picture.pixel(1270, 710), [255, 255, 255]);
     // The card (opaque, white in the light scheme) is wider than at 11 pt:
     // 360 * 16 / 11 = 524 px, centred.
     let border = |x: u32| picture.pixel(x, 400) != [255, 255, 255];
-    assert!(border(640 - 524 / 2) || border(640 - 524 / 2 + 1), "no card edge where a 16 pt card has one");
-    assert!(picture.count(|p| p[0] > 120 && p[1] < 30 && p[2] < 30) > 100, "the error is not shown");
+    assert!(
+        border(640 - 524 / 2) || border(640 - 524 / 2 + 1),
+        "no card edge where a 16 pt card has one"
+    );
+    assert!(
+        picture.count(|p| p[0] > 120 && p[1] < 30 && p[2] < 30) > 100,
+        "the error is not shown"
+    );
     session.type_text(PASSWORD);
     session.key(KEY_ENTER);
     wait_line(&lock, "unlocked");
@@ -512,38 +543,58 @@ fn a_running_daemon_is_asked_to_lock() {
         return;
     };
     let mut daemon = session.lock(
-        &[("VICTI_LOCK_TEST_PASSWORD", PASSWORD), ("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent/bus")],
+        &[
+            ("VICTI_LOCK_TEST_PASSWORD", PASSWORD),
+            ("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent/bus"),
+        ],
         &["--daemon", "--idle-after", "3600"],
     );
     let socket = session.dir.join("victi-lock.sock");
     wait_for("the daemon's socket", || socket.exists());
     // Without a system bus the daemon says so, once, and goes on.
-    wait_for("the system bus line", || daemon.errors_have("no connection to the system bus"));
+    wait_for("the system bus line", || {
+        daemon.errors_have("no connection to the system bus")
+    });
 
     let mut ask = session.lock(&[], &[]);
-    assert!(wait_exit(&mut ask).success(), "asking the daemon failed: {:?}", ask.errors.lock().unwrap());
+    assert!(
+        wait_exit(&mut ask).success(),
+        "asking the daemon failed: {:?}",
+        ask.errors.lock().unwrap()
+    );
     assert!(ask.has("locked (by the daemon)"), "{:?}", ask.lines());
     assert!(daemon.has("locked"), "the daemon did not lock: {:?}", daemon.lines());
     assert!(session.state()["lock"]["locked"] == true);
-    session.wait("the lock surface drawn", |s| s["lock"]["surfaces"][0]["size"][0] == SIZE.0);
+    session.wait("the lock surface drawn", |s| {
+        s["lock"]["surfaces"][0]["size"][0] == SIZE.0
+    });
 
     // Again, locked: answered at once, and no second lock is taken.
     let mut again = session.lock(&[], &[]);
     assert!(wait_exit(&mut again).success());
-    assert_eq!(count(&daemon, "locking"), 1, "a second lock was started: {:?}", daemon.lines());
+    assert_eq!(
+        count(&daemon, "locking"),
+        1,
+        "a second lock was started: {:?}",
+        daemon.lines()
+    );
 
     session.quiet();
     session.type_text(PASSWORD);
     session.key(KEY_ENTER);
     wait_line(&daemon, "unlocked");
     assert!(daemon.exited().is_none(), "the daemon went with the unlock");
-    session.wait("the session back", |s| s["lock"]["locked"] == false && s["settled"] == true);
+    session.wait("the session back", |s| {
+        s["lock"]["locked"] == false && s["settled"] == true
+    });
 
     // And it locks again when asked again.
     let mut ask = session.lock(&[], &[]);
     assert!(wait_exit(&mut ask).success());
     wait_for("the second lock", || count(&daemon, "locked") == 2);
-    session.wait("the lock surface drawn", |s| s["lock"]["surfaces"][0]["size"][0] == SIZE.0);
+    session.wait("the lock surface drawn", |s| {
+        s["lock"]["surfaces"][0]["size"][0] == SIZE.0
+    });
     session.quiet();
     session.type_text(PASSWORD);
     session.key(KEY_ENTER);
@@ -552,7 +603,12 @@ fn a_running_daemon_is_asked_to_lock() {
 
 /// Whether the private system bus the sleep test needs can be made here.
 fn dbus_tools() -> bool {
-    let ok = |c: &mut Command| c.stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    let ok = |c: &mut Command| {
+        c.stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
     ok(Command::new("dbus-daemon").arg("--version")) && ok(Command::new("python3").args(["-c", "import dbus, gi"]))
 }
 
@@ -580,7 +636,14 @@ fn the_screen_locks_before_sleep_and_the_inhibitor_goes_after() {
     wait_for("the private bus", || session.dir.join("system-bus").exists());
     let mut logind = Command::new("python3");
     logind
-        .args(["-I", Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake_logind.py").to_str().unwrap(), &address])
+        .args([
+            "-I",
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fake_logind.py")
+                .to_str()
+                .unwrap(),
+            &address,
+        ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -588,7 +651,10 @@ fn the_screen_locks_before_sleep_and_the_inhibitor_goes_after() {
     wait_line(&logind, "ready");
 
     let daemon = session.lock(
-        &[("VICTI_LOCK_TEST_PASSWORD", PASSWORD), ("DBUS_SYSTEM_BUS_ADDRESS", &address)],
+        &[
+            ("VICTI_LOCK_TEST_PASSWORD", PASSWORD),
+            ("DBUS_SYSTEM_BUS_ADDRESS", &address),
+        ],
         &["--daemon", "--idle-after", "3600", "--lock-before-sleep"],
     );
     wait_for("the inhibitor, or a word from the daemon about it", || {
@@ -622,7 +688,9 @@ fn the_screen_locks_before_sleep_and_the_inhibitor_goes_after() {
     // Awake again: a new inhibitor for the next sleep.
     order(&mut logind, "resume");
     wait_for("a second inhibitor", || count(&logind, "inhibit") == 2);
-    session.wait("the lock surface drawn", |s| s["lock"]["surfaces"][0]["size"][0] == SIZE.0);
+    session.wait("the lock surface drawn", |s| {
+        s["lock"]["surfaces"][0]["size"][0] == SIZE.0
+    });
     session.quiet();
     session.type_text(PASSWORD);
     session.key(KEY_ENTER);
@@ -645,13 +713,18 @@ fn the_lock_in_each_scheme() {
     let cases = [
         ("dark", "version = 1\n[appearance]\nscheme = \"dark\"\n"),
         ("light", "version = 1\n[appearance]\nscheme = \"light\"\n"),
-        ("contrast", "version = 1\n[appearance]\nscheme = \"dark\"\nhigh_contrast = true\n"),
+        (
+            "contrast",
+            "version = 1\n[appearance]\nscheme = \"dark\"\nhigh_contrast = true\n",
+        ),
     ];
     for (name, toml) in cases {
         std::fs::write(session.dir.join("config/victi.toml"), toml).unwrap();
         let mut lock = session.lock(&[("VICTI_LOCK_TEST_PASSWORD", PASSWORD)], &[]);
         wait_line(&lock, "locked");
-        session.wait("the lock surface drawn", |s| s["lock"]["surfaces"][0]["size"][0] == SIZE.0);
+        session.wait("the lock surface drawn", |s| {
+            s["lock"]["surfaces"][0]["size"][0] == SIZE.0
+        });
         session.quiet();
         let picture = session.picture(name);
         let corner = picture.pixel(8, 8);
@@ -664,6 +737,8 @@ fn the_lock_in_each_scheme() {
         session.key(KEY_ENTER);
         wait_line(&lock, "unlocked");
         assert!(wait_exit(&mut lock).success());
-        session.wait("the session back", |s| s["lock"]["locked"] == false && s["settled"] == true);
+        session.wait("the session back", |s| {
+            s["lock"]["locked"] == false && s["settled"] == true
+        });
     }
 }

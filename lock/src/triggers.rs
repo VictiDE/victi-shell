@@ -6,7 +6,10 @@
 
 use std::{os::fd::RawFd, os::unix::net::UnixStream};
 
-use crate::{control::{self, Control}, sleep::Sleeper};
+use crate::{
+    control::{self, Control},
+    sleep::Sleeper,
+};
 
 /// Where the screen is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,7 +37,11 @@ impl Triggers {
     }
 
     pub fn new(control: Option<Control>, sleep: Option<Sleeper>) -> Self {
-        Self { control, sleep, waiting: Vec::new() }
+        Self {
+            control,
+            sleep,
+            waiting: Vec::new(),
+        }
     }
 
     /// Descriptors that wake the loop.

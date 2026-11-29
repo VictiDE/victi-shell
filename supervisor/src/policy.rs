@@ -42,7 +42,10 @@ pub struct Backoff {
 
 impl Backoff {
     pub fn new(policy: Policy) -> Self {
-        Backoff { policy, quick_failures: 0 }
+        Backoff {
+            policy,
+            quick_failures: 0,
+        }
     }
 
     /// Records that the group exited after running for `ran_for`.
@@ -55,15 +58,21 @@ impl Backoff {
         let p = &self.policy;
         if ran_for >= p.stable_after {
             self.quick_failures = 0;
-            return Decision::Restart { after: p.initial_backoff };
+            return Decision::Restart {
+                after: p.initial_backoff,
+            };
         }
         self.quick_failures += 1;
         if self.quick_failures >= p.max_quick_failures {
-            return Decision::GiveUp { failures: self.quick_failures };
+            return Decision::GiveUp {
+                failures: self.quick_failures,
+            };
         }
         let doublings = (self.quick_failures - 1).min(30);
         let wait = p.initial_backoff.saturating_mul(1u32 << doublings);
-        Decision::Restart { after: wait.min(p.max_backoff) }
+        Decision::Restart {
+            after: wait.min(p.max_backoff),
+        }
     }
 }
 
@@ -97,7 +106,10 @@ mod tests {
 
     #[test]
     fn the_wait_is_capped() {
-        let policy = Policy { max_quick_failures: 100, ..Policy::default() };
+        let policy = Policy {
+            max_quick_failures: 100,
+            ..Policy::default()
+        };
         let mut b = Backoff::new(policy);
         let mut last = Duration::ZERO;
         for _ in 0..40 {
@@ -124,8 +136,17 @@ mod tests {
 
     #[test]
     fn a_run_just_under_the_limit_is_still_quick() {
-        let mut b = Backoff::new(Policy { max_quick_failures: 2, ..Policy::default() });
-        assert!(matches!(b.on_exit(Duration::from_millis(9_999)), Decision::Restart { .. }));
-        assert!(matches!(b.on_exit(Duration::from_millis(9_999)), Decision::GiveUp { .. }));
+        let mut b = Backoff::new(Policy {
+            max_quick_failures: 2,
+            ..Policy::default()
+        });
+        assert!(matches!(
+            b.on_exit(Duration::from_millis(9_999)),
+            Decision::Restart { .. }
+        ));
+        assert!(matches!(
+            b.on_exit(Duration::from_millis(9_999)),
+            Decision::GiveUp { .. }
+        ));
     }
 }

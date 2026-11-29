@@ -90,7 +90,9 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
             "--daemon" => cli.daemon = true,
             "--idle-after" => {
                 let v = value("--idle-after")?;
-                let secs: u64 = v.parse().map_err(|_| format!("--idle-after takes seconds, not '{v}'"))?;
+                let secs: u64 = v
+                    .parse()
+                    .map_err(|_| format!("--idle-after takes seconds, not '{v}'"))?;
                 if secs == 0 {
                     return Err("--idle-after must be at least 1".into());
                 }
@@ -137,7 +139,9 @@ fn scene_candidates(scenes_env: Option<std::ffi::OsString>, exe: Option<PathBuf>
 
 /// Where the scene is, if none was named.
 fn default_scene() -> PathBuf {
-    let exe = std::env::current_exe().ok().map(|e| std::fs::canonicalize(&e).unwrap_or(e));
+    let exe = std::env::current_exe()
+        .ok()
+        .map(|e| std::fs::canonicalize(&e).unwrap_or(e));
     scene_candidates(std::env::var_os("VICTI_SCENES"), exe)
         .into_iter()
         .find(|p| p.is_file())
@@ -167,7 +171,10 @@ fn pam_service(asked: &str, dirs: &[&str]) -> String {
 fn harden() {
     // SAFETY: plain system calls with valid arguments.
     unsafe {
-        let none = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        let none = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
         libc::setrlimit(libc::RLIMIT_CORE, &none);
         libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0);
     }
@@ -236,7 +243,10 @@ fn ask_the_daemon() -> Option<ExitCode> {
             Some(ExitCode::FAILURE)
         }
         control::Asked::Failed(e) => {
-            eprintln!("victi-lock: the daemon at {} did not answer ({e}); locking here", path.display());
+            eprintln!(
+                "victi-lock: the daemon at {} did not answer ({e}); locking here",
+                path.display()
+            );
             None
         }
     }
@@ -258,7 +268,9 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    if !cli.daemon && let Some(status) = ask_the_daemon() {
+    if !cli.daemon
+        && let Some(status) = ask_the_daemon()
+    {
         return status;
     }
     harden();
@@ -298,7 +310,9 @@ fn main() -> ExitCode {
         if !first {
             // [lock] idle_after is read again each time, so a change applies
             // to the next wait; the command line, when it said, wins.
-            let idle = cli.idle_after.or_else(|| lock_config(config_dir.as_deref()).idle_timeout());
+            let idle = cli
+                .idle_after
+                .or_else(|| lock_config(config_dir.as_deref()).idle_timeout());
             if let Err(e) = client.wait_trigger(idle, &mut triggers) {
                 eprintln!("victi-lock: {e}");
                 return ExitCode::FAILURE;
@@ -355,17 +369,22 @@ mod tests {
 
     #[test]
     fn arguments_are_read() {
-        let Ok(Parsed::Run(cli)) = parse_args(args(&[])) else { panic!() };
+        let Ok(Parsed::Run(cli)) = parse_args(args(&[])) else {
+            panic!()
+        };
         assert!(cli.lock_now && !cli.daemon);
         assert_eq!(cli.pam_service, None);
         assert_eq!(cli.idle_after, None);
-        let Ok(Parsed::Run(cli)) = parse_args(args(&["--daemon", "--idle-after", "120", "--pam-service", "login"])) else {
+        let Ok(Parsed::Run(cli)) = parse_args(args(&["--daemon", "--idle-after", "120", "--pam-service", "login"]))
+        else {
             panic!()
         };
         assert!(cli.daemon && !cli.lock_now);
         assert_eq!(cli.idle_after, Some(Duration::from_secs(120)));
         assert_eq!(cli.pam_service.as_deref(), Some("login"));
-        let Ok(Parsed::Run(cli)) = parse_args(args(&["--daemon", "--lock-now"])) else { panic!() };
+        let Ok(Parsed::Run(cli)) = parse_args(args(&["--daemon", "--lock-now"])) else {
+            panic!()
+        };
         assert!(cli.daemon && cli.lock_now);
     }
 
@@ -378,19 +397,34 @@ mod tests {
         )
         .unwrap();
         let config = lock_config(Some(dir.path()));
-        let Ok(Parsed::Run(none)) = parse_args(args(&["--daemon"])) else { panic!() };
+        let Ok(Parsed::Run(none)) = parse_args(args(&["--daemon"])) else {
+            panic!()
+        };
         assert_eq!(
             resolve(&none, &config),
-            Resolved { idle: Some(Duration::from_secs(90)), pam_service: "mine".into(), lock_before_sleep: false }
+            Resolved {
+                idle: Some(Duration::from_secs(90)),
+                pam_service: "mine".into(),
+                lock_before_sleep: false
+            }
         );
-        let Ok(Parsed::Run(flags)) =
-            parse_args(args(&["--daemon", "--idle-after", "30", "--pam-service", "login", "--lock-before-sleep"]))
-        else {
+        let Ok(Parsed::Run(flags)) = parse_args(args(&[
+            "--daemon",
+            "--idle-after",
+            "30",
+            "--pam-service",
+            "login",
+            "--lock-before-sleep",
+        ])) else {
             panic!()
         };
         assert_eq!(
             resolve(&flags, &config),
-            Resolved { idle: Some(Duration::from_secs(30)), pam_service: "login".into(), lock_before_sleep: true }
+            Resolved {
+                idle: Some(Duration::from_secs(30)),
+                pam_service: "login".into(),
+                lock_before_sleep: true
+            }
         );
         // idle_after = 0 in the file: never lock when idle (only the flag can).
         std::fs::write(dir.path().join("shell.toml"), "version = 1\n[lock]\nidle_after = 0\n").unwrap();
@@ -399,8 +433,14 @@ mod tests {
         assert_eq!(resolve(&flags, &config).idle, Some(Duration::from_secs(30)));
         // Nothing in the file, or no file, or a wrong one: the defaults.
         let empty = tempfile::tempdir().unwrap();
-        assert_eq!(resolve(&none, &lock_config(Some(empty.path()))).idle, Some(Duration::from_secs(300)));
-        assert_eq!(resolve(&none, &lock_config(Some(empty.path()))).pam_service, "victi-lock");
+        assert_eq!(
+            resolve(&none, &lock_config(Some(empty.path()))).idle,
+            Some(Duration::from_secs(300))
+        );
+        assert_eq!(
+            resolve(&none, &lock_config(Some(empty.path()))).pam_service,
+            "victi-lock"
+        );
         std::fs::write(empty.path().join("shell.toml"), "version = \n").unwrap();
         assert_eq!(lock_config(Some(empty.path())), victi_config::LockConfig::default());
     }

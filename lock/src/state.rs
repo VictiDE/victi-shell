@@ -254,7 +254,13 @@ impl Lock {
         let left = until.saturating_duration_since(now);
         // On the next whole second of the countdown, or the end.
         let fraction = Duration::from_nanos((left.as_nanos() % 1_000_000_000) as u64);
-        Some(now + if fraction.is_zero() { Duration::from_secs(1).min(left) } else { fraction })
+        Some(
+            now + if fraction.is_zero() {
+                Duration::from_secs(1).min(left)
+            } else {
+                fraction
+            },
+        )
     }
 
     /// Seconds left to wait, rounded up.

@@ -29,11 +29,7 @@ impl Secret {
         // SAFETY: the pointer and length describe the box's memory, which
         // lives until `drop` unlocks it.
         let locked = unsafe { libc::mlock(buf.as_ptr().cast(), CAPACITY) } == 0;
-        Self {
-            buf,
-            len: 0,
-            locked,
-        }
+        Self { buf, len: 0, locked }
     }
 
     /// Appends a character's UTF-8 bytes; false if there is no room.

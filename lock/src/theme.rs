@@ -57,7 +57,11 @@ mod tests {
 
     #[test]
     fn the_supervisor_lines_become_facts_and_texts() {
-        let a = Appearance { high_contrast: true, font: "Noto Sans".into(), ..Appearance::default() };
+        let a = Appearance {
+            high_contrast: true,
+            font: "Noto Sans".into(),
+            ..Appearance::default()
+        };
         let lines = lines(&a);
         assert!(lines.contains(&Line::Fact("high_contrast".into(), "true".into())));
         assert!(lines.contains(&Line::Fact("font_size".into(), "11".into())));
@@ -69,7 +73,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("victi-lock-theme-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(load(Some(&dir)), Appearance::default());
-        std::fs::write(dir.join("victi.toml"), "version = 1\n[appearance]\nreduced_motion = true\nfont_size = 14\n").unwrap();
+        std::fs::write(
+            dir.join("victi.toml"),
+            "version = 1\n[appearance]\nreduced_motion = true\nfont_size = 14\n",
+        )
+        .unwrap();
         let a = load(Some(&dir));
         assert!(a.reduced_motion);
         assert_eq!(a.font_size, 14.0);

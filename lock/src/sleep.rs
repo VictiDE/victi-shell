@@ -74,7 +74,10 @@ impl Default for Machine {
 
 impl Machine {
     pub fn new() -> Self {
-        Self { stage: Stage::Unarmed, locked: false }
+        Self {
+            stage: Stage::Unarmed,
+            locked: false,
+        }
     }
 
     #[cfg(test)]
@@ -196,8 +199,7 @@ impl Sleeper {
 
     fn connect() -> Result<Sleeper, String> {
         let connection = zbus::blocking::Connection::system().map_err(|e| e.to_string())?;
-        let proxy = zbus::blocking::Proxy::new(&connection, LOGIND, PATH, MANAGER)
-            .map_err(|e| e.to_string())?;
+        let proxy = zbus::blocking::Proxy::new(&connection, LOGIND, PATH, MANAGER).map_err(|e| e.to_string())?;
         // Subscribed before the first inhibitor is taken, so no signal is lost.
         let mut iterator = proxy.receive_signal("PrepareForSleep").map_err(|e| e.to_string())?;
         let mut fds = [0 as RawFd; 2];
@@ -206,8 +208,7 @@ impl Sleeper {
             return Err(std::io::Error::last_os_error().to_string());
         }
         // SAFETY: fresh descriptors from pipe2, owned here.
-        let (wake_read, wake_write) =
-            unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+        let (wake_read, wake_write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
         let (tx, signals) = channel();
         std::thread::Builder::new()
             .name("victi-lock sleep".into())
@@ -299,7 +300,12 @@ impl Sleeper {
             .proxy
             .call(
                 "Inhibit",
-                &("sleep", "victi-lock", "Lock the screen before the system sleeps", "delay"),
+                &(
+                    "sleep",
+                    "victi-lock",
+                    "Lock the screen before the system sleeps",
+                    "delay",
+                ),
             )
             .map_err(|e| e.to_string())?;
         Ok(fd.into())

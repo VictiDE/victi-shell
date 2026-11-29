@@ -73,8 +73,7 @@ impl Checker {
             return Err(std::io::Error::last_os_error());
         }
         // SAFETY: fresh descriptors from pipe2, owned here.
-        let (wake_read, wake_write) =
-            unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+        let (wake_read, wake_write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
         let (to_worker, passwords) = channel::<Secret>();
         let (to_ui, verdicts) = channel();
         std::thread::Builder::new()
@@ -124,7 +123,11 @@ mod tests {
     impl Authenticator for Fixed {
         fn check(&mut self, password: &Secret) -> Verdict {
             std::thread::sleep(Duration::from_millis(50));
-            if password.bytes() == self.0 { Verdict::Right } else { Verdict::Wrong }
+            if password.bytes() == self.0 {
+                Verdict::Right
+            } else {
+                Verdict::Wrong
+            }
         }
     }
 
@@ -161,8 +164,7 @@ mod tests {
     /// that service does not exist.
     #[test]
     fn pam_says_a_wrong_password_is_wrong() {
-        let service =
-            std::env::var("VICTI_LOCK_PAM_SERVICE").unwrap_or_else(|_| "vlock".to_owned());
+        let service = std::env::var("VICTI_LOCK_PAM_SERVICE").unwrap_or_else(|_| "vlock".to_owned());
         if !std::path::Path::new("/etc/pam.d").join(&service).exists() {
             eprintln!("skipped: no /etc/pam.d/{service}");
             return;

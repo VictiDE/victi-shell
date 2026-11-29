@@ -75,7 +75,9 @@ pub struct State {
 impl State {
     /// Applies one event line of `subscribe`; false if it was not one.
     pub fn apply(&mut self, line: &str) -> bool {
-        let Ok(v) = serde_json::from_str::<Value>(line) else { return false };
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            return false;
+        };
         match v.get("event").and_then(Value::as_str) {
             Some("state") => match serde_json::from_value::<State>(v["state"].clone()) {
                 Ok(s) => *self = s,
@@ -136,26 +138,46 @@ impl State {
     /// metator moves the focus one output left or right at a time, so this
     /// counts the outputs in between, by their left edges.
     pub fn focus_moves_to(&self, output: &str) -> Vec<&'static str> {
-        let Some(from) = self.focused_output() else { return Vec::new() };
-        let Some(to) = self.outputs.iter().find(|o| o.name == output) else { return Vec::new() };
+        let Some(from) = self.focused_output() else {
+            return Vec::new();
+        };
+        let Some(to) = self.outputs.iter().find(|o| o.name == output) else {
+            return Vec::new();
+        };
         if from.name == to.name {
             return Vec::new();
         }
         let (a, b) = (from.rect[0], to.rect[0]);
-        let between = self.outputs.iter().filter(|o| o.rect[0] > a.min(b) && o.rect[0] < a.max(b)).count();
-        let step = if b < a { "focus-output-left" } else { "focus-output-right" };
+        let between = self
+            .outputs
+            .iter()
+            .filter(|o| o.rect[0] > a.min(b) && o.rect[0] < a.max(b))
+            .count();
+        let step = if b < a {
+            "focus-output-left"
+        } else {
+            "focus-output-right"
+        };
         vec![step; between + 1]
     }
 }
 
 /// The actions a bar may ask for. Anything else from a scene is refused: a
 /// bar has no business spawning programs or closing windows.
-pub const BAR_ACTIONS: [&str; 4] = ["focus-workspace", "switch-workspace-up", "switch-workspace-down", "toggle-mode"];
+pub const BAR_ACTIONS: [&str; 4] = [
+    "focus-workspace",
+    "switch-workspace-up",
+    "switch-workspace-down",
+    "toggle-mode",
+];
 
 /// Whether an action is about the focused output's workspaces (and so needs
 /// that output focused first).
 pub fn acts_on_output(action: &str) -> bool {
-    matches!(action, "focus-workspace" | "switch-workspace-up" | "switch-workspace-down")
+    matches!(
+        action,
+        "focus-workspace" | "switch-workspace-up" | "switch-workspace-down"
+    )
 }
 
 /// Sends `action WORDS…` and reads the reply.
@@ -166,11 +188,14 @@ pub fn send_action(path: &Path, words: &[String]) -> io::Result<()> {
     stream.write_all(format!("action {}\n", quoted.join(" ")).as_bytes())?;
     let mut reply = String::new();
     BufReader::new(stream).read_line(&mut reply)?;
-    let v: Value = serde_json::from_str(&reply).map_err(|e| io::Error::other(format!("metator's reply is not JSON: {e}")))?;
+    let v: Value =
+        serde_json::from_str(&reply).map_err(|e| io::Error::other(format!("metator's reply is not JSON: {e}")))?;
     if v["ok"] == true {
         Ok(())
     } else {
-        Err(io::Error::other(v["error"].as_str().unwrap_or("metator said no").to_owned()))
+        Err(io::Error::other(
+            v["error"].as_str().unwrap_or("metator said no").to_owned(),
+        ))
     }
 }
 
@@ -266,7 +291,10 @@ mod tests {
     fn the_socket_is_named_after_the_display() {
         assert_eq!(socket_name(Path::new("limen-0")).unwrap(), "metator-limen-0.sock");
         assert_eq!(socket_name(Path::new("limen-0-wm")).unwrap(), "metator-limen-0.sock");
-        assert_eq!(socket_name(Path::new("/run/user/1000/limen-0")).unwrap(), "metator-limen-0.sock");
+        assert_eq!(
+            socket_name(Path::new("/run/user/1000/limen-0")).unwrap(),
+            "metator-limen-0.sock"
+        );
     }
 
     #[test]
@@ -291,7 +319,10 @@ mod tests {
         let s = state();
         let dp: Value = serde_json::from_str(&s.share("DP-1")).unwrap();
         assert_eq!(dp["workspaces"].as_array().unwrap().len(), 2);
-        assert_eq!(dp["workspaces"][0], json!({ "n": 1, "active": true, "occupied": true, "urgent": false }));
+        assert_eq!(
+            dp["workspaces"][0],
+            json!({ "n": 1, "active": true, "occupied": true, "urgent": false })
+        );
         assert_eq!(dp["focus"]["app_id"], "foot");
         assert_eq!(dp["mode"], "tiling");
         let hdmi: Value = serde_json::from_str(&s.share("HDMI-A-1")).unwrap();
@@ -305,7 +336,11 @@ mod tests {
         let mut s = state();
         assert!(s.focus_moves_to("DP-1").is_empty());
         assert_eq!(s.focus_moves_to("HDMI-A-1"), ["focus-output-right"]);
-        s.outputs.push(Output { name: "DP-2".into(), rect: [3200.0, 0.0, 1920.0, 1080.0], ..Output::default() });
+        s.outputs.push(Output {
+            name: "DP-2".into(),
+            rect: [3200.0, 0.0, 1920.0, 1080.0],
+            ..Output::default()
+        });
         assert_eq!(s.focus_moves_to("DP-2"), ["focus-output-right", "focus-output-right"]);
         s.outputs[0].focused = false;
         s.outputs[2].focused = true;

@@ -144,7 +144,10 @@ pub fn run_group(spec: &GroupSpec, timing: &Timing, stop: &Stop, say: &Arc<dyn S
                 }
             }
             Decision::GiveUp { failures } => {
-                eprintln!("victi-shell: {}: giving up after {failures} quick failures in a row", spec.name);
+                eprintln!(
+                    "victi-shell: {}: giving up after {failures} quick failures in a row",
+                    spec.name
+                );
                 return Outcome::GaveUp;
             }
         }
@@ -176,7 +179,10 @@ fn watch_child(child: &mut Child, spec: &GroupSpec, timing: &Timing, stop: &Stop
 
         let due = last_attempt.is_none_or(|t| t.elapsed() >= timing.push_retry);
         let snapshots: Vec<(u64, Vec<String>)> = spec.feeds.iter().map(|f| f.snapshot()).collect();
-        let stale = snapshots.iter().zip(&pushed).any(|((v, _), p)| *v > 0 && *p != Some(*v));
+        let stale = snapshots
+            .iter()
+            .zip(&pushed)
+            .any(|((v, _), p)| *v > 0 && *p != Some(*v));
         let waiting = !spec.inbox.is_empty();
         if due && (stale || waiting || !answered) {
             last_attempt = Some(Instant::now());
@@ -271,7 +277,13 @@ fn terminate(child: &mut Child, grace: Duration) {
 }
 
 /// Starts a group on its own thread.
-pub fn spawn_group(spec: GroupSpec, timing: Timing, stop: Arc<Stop>, say: Arc<dyn Say>, pid: Arc<Pid>) -> std::thread::JoinHandle<Outcome> {
+pub fn spawn_group(
+    spec: GroupSpec,
+    timing: Timing,
+    stop: Arc<Stop>,
+    say: Arc<dyn Say>,
+    pid: Arc<Pid>,
+) -> std::thread::JoinHandle<Outcome> {
     std::thread::Builder::new()
         .name(format!("group-{}", spec.name))
         .spawn(move || run_group(&spec, &timing, &stop, &say, &pid))
@@ -371,10 +383,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("runs");
         // Each run lasts longer than stable_after, so none counts as a quick failure.
-        let spec = sh("steady", &format!("echo run >> {}; sleep 0.5; exit 1", log.display()), vec![]);
+        let spec = sh(
+            "steady",
+            &format!("echo run >> {}; sleep 0.5; exit 1", log.display()),
+            vec![],
+        );
         let stop = Arc::new(Stop::default());
         let handle = spawn(spec, fast(), stop.clone(), Arc::new(Recorder::default()));
-        wait_until("four runs", || std::fs::read_to_string(&log).map_or(0, |s| s.lines().count()) >= 4);
+        wait_until("four runs", || {
+            std::fs::read_to_string(&log).map_or(0, |s| s.lines().count()) >= 4
+        });
         stop.trigger();
         assert_eq!(handle.join().unwrap(), Outcome::Stopped);
     }
@@ -383,10 +401,16 @@ mod tests {
     fn stopping_ends_the_child() {
         let dir = tempfile::tempdir().unwrap();
         let pid_file = dir.path().join("pid");
-        let spec = sh("sleeper", &format!("echo $$ > {}; exec sleep 30", pid_file.display()), vec![]);
+        let spec = sh(
+            "sleeper",
+            &format!("echo $$ > {}; exec sleep 30", pid_file.display()),
+            vec![],
+        );
         let stop = Arc::new(Stop::default());
         let handle = spawn(spec, fast(), stop.clone(), Arc::new(Recorder::default()));
-        wait_until("the child to start", || std::fs::read_to_string(&pid_file).is_ok_and(|s| !s.trim().is_empty()));
+        wait_until("the child to start", || {
+            std::fs::read_to_string(&pid_file).is_ok_and(|s| !s.trim().is_empty())
+        });
         let pid: i32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
         let before = Instant::now();
         stop.trigger();
@@ -401,7 +425,11 @@ mod tests {
     fn a_child_that_ignores_sigterm_is_killed() {
         let dir = tempfile::tempdir().unwrap();
         let ready = dir.path().join("ready");
-        let spec = sh("stubborn", &format!("trap '' TERM; touch {}; while :; do sleep 0.05; done", ready.display()), vec![]);
+        let spec = sh(
+            "stubborn",
+            &format!("trap '' TERM; touch {}; while :; do sleep 0.05; done", ready.display()),
+            vec![],
+        );
         let mut timing = fast();
         timing.grace = Duration::from_millis(200);
         let stop = Arc::new(Stop::default());
@@ -417,10 +445,18 @@ mod tests {
         let state = Arc::new(Feed::default());
         let say = Arc::new(Recorder::default());
         let stop = Arc::new(Stop::default());
-        let handle = spawn(sh("themed", "exec sleep 30", vec![theme.clone(), state.clone()]), fast(), stop.clone(), say.clone());
+        let handle = spawn(
+            sh("themed", "exec sleep 30", vec![theme.clone(), state.clone()]),
+            fast(),
+            stop.clone(),
+            say.clone(),
+        );
 
         wait_until("the first push", || say.told.lock().unwrap().len() == 1);
-        assert_eq!(say.told.lock().unwrap()[0], ("test-themed".to_owned(), vec!["fact scheme dark".to_owned()]));
+        assert_eq!(
+            say.told.lock().unwrap()[0],
+            ("test-themed".to_owned(), vec!["fact scheme dark".to_owned()])
+        );
 
         // The same lines again change nothing; new ones are pushed, and only
         // the feed that changed.
@@ -462,7 +498,12 @@ mod tests {
         let say = Arc::new(Recorder::default());
         say.fail_first.store(3, Ordering::SeqCst);
         let stop = Arc::new(Stop::default());
-        let handle = spawn(sh("late", "exec sleep 30", vec![theme]), fast(), stop.clone(), say.clone());
+        let handle = spawn(
+            sh("late", "exec sleep 30", vec![theme]),
+            fast(),
+            stop.clone(),
+            say.clone(),
+        );
         wait_until("a successful push", || !say.told.lock().unwrap().is_empty());
         assert_eq!(say.attempts.load(Ordering::SeqCst), 4);
         stop.trigger();
@@ -475,7 +516,11 @@ mod tests {
         let log = dir.path().join("runs");
         // Lives long enough to be pushed to, then exits: it will be started again.
         let theme = Arc::new(Feed::new(vec!["fact scheme dark".into()]));
-        let spec = sh("again", &format!("echo run >> {}; sleep 0.3", log.display()), vec![theme]);
+        let spec = sh(
+            "again",
+            &format!("echo run >> {}; sleep 0.3", log.display()),
+            vec![theme],
+        );
         let say = Arc::new(Recorder::default());
         let stop = Arc::new(Stop::default());
         let mut timing = fast();

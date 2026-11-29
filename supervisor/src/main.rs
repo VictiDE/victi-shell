@@ -28,7 +28,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use victi_config::{ConfigEvent, ShellConfig, SharedConfig};
+use victi_config::{ConfigEvent, SharedConfig, ShellConfig};
 
 use group::{Stop, Timing};
 use shell::{Paths, Shell};
@@ -80,7 +80,11 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
     if args.first().is_some_and(|a| a == "msg") {
         return Ok(Parsed::Msg(args[1..].to_vec()));
     }
-    let mut cli = Cli { scenes: None, scaena: OsString::from("scaena"), config_dir: None };
+    let mut cli = Cli {
+        scenes: None,
+        scaena: OsString::from("scaena"),
+        config_dir: None,
+    };
     let mut it = args.into_iter();
     while let Some(arg) = it.next() {
         let mut value = |name: &str| it.next().ok_or_else(|| format!("{name} needs a value"));
@@ -114,12 +118,20 @@ fn scene_dirs(env: Option<OsString>, exe: Option<PathBuf>) -> Vec<PathBuf> {
 }
 
 fn default_scenes() -> PathBuf {
-    let exe = std::env::current_exe().ok().map(|e| std::fs::canonicalize(&e).unwrap_or(e));
-    scene_dirs(std::env::var_os("VICTI_SCENES"), exe).into_iter().find(|d| d.join("bar/bar.scn").is_file()).unwrap_or_else(|| PathBuf::from("."))
+    let exe = std::env::current_exe()
+        .ok()
+        .map(|e| std::fs::canonicalize(&e).unwrap_or(e));
+    scene_dirs(std::env::var_os("VICTI_SCENES"), exe)
+        .into_iter()
+        .find(|d| d.join("bar/bar.scn").is_file())
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 /// Watches one settings file and hands each good value to `apply`.
-fn watch_settings<T: victi_config::ConfigFile>(dir: Option<&std::path::Path>, apply: impl Fn(T) + Send + 'static) -> Option<victi_config::WatchHandle> {
+fn watch_settings<T: victi_config::ConfigFile>(
+    dir: Option<&std::path::Path>,
+    apply: impl Fn(T) + Send + 'static,
+) -> Option<victi_config::WatchHandle> {
     let name = T::FILE_NAME;
     let Some(dir) = dir else {
         eprintln!("victi-shell: no settings directory: {name} has its defaults");
@@ -156,21 +168,33 @@ fn run(cli: Cli) -> ExitCode {
         return ExitCode::from(2);
     }
     let scenes = std::fs::canonicalize(&scenes).unwrap_or(scenes);
-    let own = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_else(|| std::env::temp_dir().into_os_string())).join(format!("victi-shell-{}", std::process::id()));
+    let own =
+        PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_else(|| std::env::temp_dir().into_os_string()))
+            .join(format!("victi-shell-{}", std::process::id()));
     if let Err(e) = std::fs::create_dir_all(&own) {
         eprintln!("victi-shell: cannot make {}: {e}", own.display());
         return ExitCode::FAILURE;
     }
 
     let stop = Arc::new(Stop::default());
-    let mut signals = match signal_hook::iterator::Signals::new([signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT]) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("victi-shell: cannot listen for signals: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let shell = Shell::new(Paths { scenes, scaena: cli.scaena.clone(), own: own.clone() }, stop.clone(), Arc::new(say::SocketSay), Timing::default());
+    let mut signals =
+        match signal_hook::iterator::Signals::new([signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT]) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("victi-shell: cannot listen for signals: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+    let shell = Shell::new(
+        Paths {
+            scenes,
+            scaena: cli.scaena.clone(),
+            own: own.clone(),
+        },
+        stop.clone(),
+        Arc::new(say::SocketSay),
+        Timing::default(),
+    );
     {
         let shell = shell.clone();
         std::thread::spawn(move || {
@@ -251,7 +275,8 @@ fn run(cli: Cli) -> ExitCode {
 /// shell.toml as it is now (the watcher's first value comes the same way;
 /// this covers a directory that cannot be watched).
 fn shell_config_now(dir: Option<&std::path::Path>) -> ShellConfig {
-    dir.and_then(|d| victi_config::load_dir::<ShellConfig>(d).ok()).unwrap_or_default()
+    dir.and_then(|d| victi_config::load_dir::<ShellConfig>(d).ok())
+        .unwrap_or_default()
 }
 
 fn main() -> ExitCode {
@@ -294,22 +319,47 @@ mod tests {
 
     #[test]
     fn arguments_are_read() {
-        let Ok(Parsed::Run(cli)) = parse_args(args(&["--scenes", "/s", "--scaena", "/bin/sc", "--config-dir", "/c"])) else {
+        let Ok(Parsed::Run(cli)) = parse_args(args(&["--scenes", "/s", "--scaena", "/bin/sc", "--config-dir", "/c"]))
+        else {
             panic!("did not parse");
         };
-        assert_eq!(cli, Cli { scenes: Some("/s".into()), scaena: "/bin/sc".into(), config_dir: Some("/c".into()) });
+        assert_eq!(
+            cli,
+            Cli {
+                scenes: Some("/s".into()),
+                scaena: "/bin/sc".into(),
+                config_dir: Some("/c".into())
+            }
+        );
     }
 
     #[test]
     fn defaults_apply() {
-        let Ok(Parsed::Run(cli)) = parse_args(args(&[])) else { panic!("did not parse") };
-        assert_eq!(cli, Cli { scenes: None, scaena: "scaena".into(), config_dir: None });
+        let Ok(Parsed::Run(cli)) = parse_args(args(&[])) else {
+            panic!("did not parse")
+        };
+        assert_eq!(
+            cli,
+            Cli {
+                scenes: None,
+                scaena: "scaena".into(),
+                config_dir: None
+            }
+        );
     }
 
     #[test]
     fn scenes_are_looked_for_where_the_session_installs_them() {
         let d = scene_dirs(Some("/s".into()), Some(PathBuf::from("/opt/victi/bin/victi-shell")));
-        assert_eq!(d, [PathBuf::from("/s"), "/opt/victi/share/victi/scenes".into(), "/usr/share/victi/scenes".into(), ".".into()]);
+        assert_eq!(
+            d,
+            [
+                PathBuf::from("/s"),
+                "/opt/victi/share/victi/scenes".into(),
+                "/usr/share/victi/scenes".into(),
+                ".".into()
+            ]
+        );
         assert_eq!(scene_dirs(None, None)[0], PathBuf::from("/usr/share/victi/scenes"));
     }
 
@@ -322,19 +372,27 @@ mod tests {
 
     #[test]
     fn msg_takes_the_rest_as_words() {
-        assert_eq!(parse_args(args(&["msg", "launcher", "toggle"])), Ok(Parsed::Msg(args(&["launcher", "toggle"]))));
+        assert_eq!(
+            parse_args(args(&["msg", "launcher", "toggle"])),
+            Ok(Parsed::Msg(args(&["launcher", "toggle"])))
+        );
     }
 
     #[test]
     fn the_example_shell_toml_is_valid_and_shows_every_module() {
         use victi_config::{BarModule, ShellConfig};
         let source = include_str!("../../examples/shell.toml");
-        let config: ShellConfig = victi_config::load_str(std::path::Path::new("shell.toml"), source).expect("examples/shell.toml loads");
-        let mut shown: Vec<String> = [&config.bar.modules_left, &config.bar.modules_center, &config.bar.modules_right]
-            .into_iter()
-            .flatten()
-            .map(|m| m.to_string())
-            .collect();
+        let config: ShellConfig =
+            victi_config::load_str(std::path::Path::new("shell.toml"), source).expect("examples/shell.toml loads");
+        let mut shown: Vec<String> = [
+            &config.bar.modules_left,
+            &config.bar.modules_center,
+            &config.bar.modules_right,
+        ]
+        .into_iter()
+        .flatten()
+        .map(|m| m.to_string())
+        .collect();
         shown.sort();
         let mut all: Vec<String> = BarModule::ALL.iter().map(|m| m.to_string()).collect();
         all.sort();
@@ -342,7 +400,11 @@ mod tests {
         // The bar is told to put each of them somewhere.
         let lines = crate::facts::bar_lines(&config.bar, 40, true);
         for m in BarModule::ALL {
-            assert!(!lines.contains(&format!("fact place.{} off", m.name())), "{} is off in the example", m.name());
+            assert!(
+                !lines.contains(&format!("fact place.{} off", m.name())),
+                "{} is off in the example",
+                m.name()
+            );
         }
         assert_eq!((config.lock.idle_after, config.lock.lock_before_sleep), (300, true));
     }
