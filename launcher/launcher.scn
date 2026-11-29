@@ -9,11 +9,10 @@
 // choose, Enter opens the chosen one, Escape closes. The pointer works too:
 // a row under it is chosen, a press opens it.
 //
-// Ordinary entries are started by scaena (`apps.launch`: detached, field
-// codes dropped, with an xdg-activation token). Entries that run in a
-// terminal go to the supervisor (`text launch.req`), which starts them in
-// [launcher] terminal (scaena's `apps.launch` would use xdg-terminal-exec,
-// which does not know shell.toml's setting: see docs/architecture.md).
+// Every entry is started by scaena (`apps.launch`: detached, field codes
+// dropped, with an xdg-activation token); one that runs in a terminal opens
+// in [launcher] terminal, which the supervisor gives this scene as
+// `--terminal`.
 //
 // Closed, scaena unmaps the layer surface (its `open:` is false), so it costs
 // nothing on screen and takes no clicks.
@@ -56,7 +55,6 @@ scene Launcher {
     fact total = 0                  // how many entries there are
     fact matched = 0                // how many match the query
     fact searching = false          // something is typed
-    text launch.req = ""            // "SEQ term EXEC" for the supervisor
     event launch ->                 // (i): open the i-th hit
 
     on toggle { toggle shown }

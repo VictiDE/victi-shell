@@ -30,6 +30,8 @@ pub enum Kind {
     Screenshot,
     Clipboard,
     Component(String),
+    /// A `scaena host` that runs scenes (its say name).
+    Host(String),
 }
 
 /// The built-in components: their name in `[components]`, their scene, the
@@ -71,11 +73,19 @@ pub struct Planned {
     /// The name it answers to: `victi-bar-DP-1`, `victi-launcher`.
     pub say_name: String,
     pub scene: PathBuf,
+    /// The `scaena host` it runs in (its say name), or `None`: a process of its own.
+    pub host: Option<String>,
+    /// For the launcher: `[launcher] terminal`, its words as a shell writes them.
+    pub terminal: Option<String>,
 }
 
 impl Planned {
-    /// scaena's arguments for it.
+    /// scaena's arguments for it: a process's, or what `add` gives a host
+    /// for it (the same options); a host's own.
     pub fn args(&self) -> Vec<OsString> {
+        if let Kind::Host(name) = &self.kind {
+            return vec!["host".into(), "--answer-as".into(), name.into()];
+        }
         let mut args: Vec<OsString> = vec!["--scene".into(), self.scene.clone().into()];
         if let Kind::Bar(Some(output)) | Kind::Wallpaper(Some(output)) = &self.kind {
             args.push("--screen".into());
@@ -85,8 +95,108 @@ impl Planned {
         // scaena's default makes the logic stall after every decision, to show
         // that the renderer does not wait for it; a shell wants none of that.
         args.extend(["--stall".into(), "0".into()]);
+        if let Some(t) = &self.terminal {
+            args.extend(["--terminal".into(), t.into()]);
+        }
         args
     }
+}
+
+impl Planned {
+    /// What tells two plans of it apart: its arguments, and the host it runs
+    /// in (the same as [`crate::group::GroupSpec::signature`]).
+    pub fn signature_args(&self) -> Vec<OsString> {
+        let mut args = self.args();
+        if let Some(h) = &self.host {
+            args.insert(0, format!("@{h}").into());
+        }
+        args
+    }
+}
+
+/// Words as a shell writes them: in single quotes where they need it.
+pub fn shell_words(words: &[String]) -> String {
+    words
+        .iter()
+        .map(|w| {
+            if !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:,+@%".contains(c)) {
+                w.clone()
+            } else {
+                format!("'{}'", w.replace('\'', "'\\''"))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The host of the scenes that act on the session or show what is
+/// sensitive (the session menu, the screenshot tool with its frozen screen,
+/// the clipboard's contents), and take nothing from other programs.
+pub const PRIVATE_HOST: &str = "victi-host-private";
+/// The host of everything else: the bars, the notifications, the launcher,
+/// the wallpapers, the on-screen display, the components of `[components]`.
+pub const HOST: &str = "victi-host";
+
+/// How the scenes run: in hosts (`scaena host`, the default), or a process each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hosting {
+    Hosts,
+    Processes,
+}
+
+/// What the settings say: `$VICTI_SHELL_HOST` (`off` or `on`) first, then
+/// `[components] host = { enabled = false, scene = "host" }` (until shell.toml
+/// has `[shell] host`), else hosts.
+pub fn hosting(config: &ShellConfig, env: Option<&str>) -> Hosting {
+    match env.map(str::trim) {
+        Some("off" | "0" | "false" | "processes") => return Hosting::Processes,
+        Some("on" | "1" | "true" | "hosts") => return Hosting::Hosts,
+        _ => {}
+    }
+    match config.components.get("host") {
+        Some(c) if !c.enabled => Hosting::Processes,
+        _ => Hosting::Hosts,
+    }
+}
+
+/// Which host a scene goes in.
+pub fn host_of(kind: &Kind) -> &'static str {
+    match kind {
+        Kind::SessionMenu | Kind::Screenshot | Kind::Clipboard => PRIVATE_HOST,
+        _ => HOST,
+    }
+}
+
+/// The plan with its hosts: each scene told the host it runs in, and the
+/// hosts that are needed first (they are groups of their own, kept running
+/// like any process).
+pub fn with_hosts(planned: Vec<Planned>, hosting: Hosting) -> Vec<Planned> {
+    if hosting == Hosting::Processes {
+        return planned;
+    }
+    let mut hosts: Vec<&'static str> = Vec::new();
+    let mut scenes = Vec::new();
+    for mut p in planned {
+        let h = host_of(&p.kind);
+        if !hosts.contains(&h) {
+            hosts.push(h);
+        }
+        p.host = Some(h.to_owned());
+        scenes.push(p);
+    }
+    let mut out: Vec<Planned> = hosts
+        .into_iter()
+        .map(|h| Planned {
+            key: format!("host:{h}"),
+            kind: Kind::Host(h.to_owned()),
+            say_name: h.to_owned(),
+            scene: PathBuf::new(),
+            host: None,
+            terminal: None,
+        })
+        .collect();
+    out.extend(scenes);
+    out
 }
 
 /// An output name as part of a socket name: letters, digits, `-`, `_` and `.`.
@@ -123,6 +233,8 @@ pub fn plan(config: &ShellConfig, outputs: Option<&[String]>, scenes: &Path, bar
             Some(names) if !names.is_empty() => {
                 for name in names.iter().filter(|n| config.bar.outputs.includes(n)) {
                     out.push(Planned {
+                        host: None,
+                        terminal: None,
                         key: format!("bar:{name}"),
                         kind: Kind::Bar(Some(name.clone())),
                         say_name: format!("victi-bar-{}", tidy(name)),
@@ -131,6 +243,8 @@ pub fn plan(config: &ShellConfig, outputs: Option<&[String]>, scenes: &Path, bar
                 }
             }
             _ => out.push(Planned {
+                host: None,
+                terminal: None,
                 key: "bar".into(),
                 kind: Kind::Bar(None),
                 say_name: "victi-bar".into(),
@@ -140,6 +254,8 @@ pub fn plan(config: &ShellConfig, outputs: Option<&[String]>, scenes: &Path, bar
     }
     if config.notifications.enabled {
         out.push(Planned {
+            host: None,
+            terminal: None,
             key: "notifications".into(),
             kind: Kind::Notifications,
             say_name: "victi-notifications".into(),
@@ -148,6 +264,8 @@ pub fn plan(config: &ShellConfig, outputs: Option<&[String]>, scenes: &Path, bar
     }
     if config.launcher.enabled {
         out.push(Planned {
+            host: None,
+            terminal: None,
             key: "launcher".into(),
             kind: Kind::Launcher,
             say_name: "victi-launcher".into(),
@@ -159,6 +277,8 @@ pub fn plan(config: &ShellConfig, outputs: Option<&[String]>, scenes: &Path, bar
             Some(names) if !names.is_empty() => {
                 for name in names {
                     out.push(Planned {
+                        host: None,
+                        terminal: None,
                         key: format!("wallpaper:{name}"),
                         kind: Kind::Wallpaper(Some(name.clone())),
                         say_name: format!("victi-wallpaper-{}", tidy(name)),
@@ -167,6 +287,8 @@ pub fn plan(config: &ShellConfig, outputs: Option<&[String]>, scenes: &Path, bar
                 }
             }
             _ => out.push(Planned {
+                host: None,
+                terminal: None,
                 key: "wallpaper".into(),
                 kind: Kind::Wallpaper(None),
                 say_name: "victi-wallpaper".into(),
@@ -187,6 +309,8 @@ pub fn plan(config: &ShellConfig, outputs: Option<&[String]>, scenes: &Path, bar
                 .map(|(_, _, s)| *s)
                 .unwrap_or(name);
             out.push(Planned {
+                host: None,
+                terminal: None,
                 key: name.into(),
                 kind,
                 say_name: say_name.into(),
@@ -195,16 +319,22 @@ pub fn plan(config: &ShellConfig, outputs: Option<&[String]>, scenes: &Path, bar
         }
     }
     for (name, component) in &config.components {
-        if !component.enabled || BUILTIN.iter().any(|(n, _, _)| *n == name.as_str()) {
+        // `host` is the setting of how scenes run, not a scene (see `hosting`).
+        if !component.enabled || name.as_str() == "host" || BUILTIN.iter().any(|(n, _, _)| *n == name.as_str()) {
             continue;
         }
         let scene = resolve(scenes, &component.scene);
         out.push(Planned {
+            host: None,
+            terminal: None,
             key: format!("component:{name}"),
             kind: Kind::Component(name.as_str().to_owned()),
             say_name: format!("victi-{name}"),
             scene,
         });
+    }
+    if let Some(l) = out.iter_mut().find(|p| p.kind == Kind::Launcher) {
+        l.terminal = Some(shell_words(&config.launcher.terminal));
     }
     out
 }
@@ -364,6 +494,67 @@ mod tests {
         // The bar that is not tied to an output (no window manager).
         assert_eq!(keyboard_bar(&[("bar", None)], Some("DP-1")), Some("bar"));
         assert_eq!(keyboard_bar(&[], Some("DP-1")), None);
+    }
+
+    #[test]
+    fn scenes_go_into_two_hosts() {
+        let c = ShellConfig::default();
+        let outputs = ["DP-1".to_owned()];
+        let p = with_hosts(
+            plan(&c, Some(&outputs), Path::new("/s"), Path::new("/b.scn")),
+            Hosting::Hosts,
+        );
+        assert_eq!(keys(&p)[..2], ["host:victi-host", "host:victi-host-private"]);
+        assert_eq!(p[0].args(), ["host", "--answer-as", "victi-host"]);
+        let host = |key: &str| p.iter().find(|p| p.key == key).unwrap().host.clone();
+        assert_eq!(host("bar:DP-1").as_deref(), Some(HOST));
+        assert_eq!(host("wallpaper:DP-1").as_deref(), Some(HOST));
+        assert_eq!(host("osd").as_deref(), Some(HOST));
+        assert_eq!(host("session").as_deref(), Some(PRIVATE_HOST));
+        assert_eq!(host("screenshot").as_deref(), Some(PRIVATE_HOST));
+        assert_eq!(host("clipboard").as_deref(), Some(PRIVATE_HOST));
+        // A scene's signature names its host, so moving it is a change.
+        let bar = p.iter().find(|p| p.key == "bar:DP-1").unwrap();
+        assert_eq!(bar.signature_args()[0], "@victi-host");
+        assert_eq!(bar.signature_args()[1..], bar.args()[..]);
+        // The way back: a process each, no hosts.
+        let p = with_hosts(
+            plan(&c, Some(&outputs), Path::new("/s"), Path::new("/b.scn")),
+            Hosting::Processes,
+        );
+        assert!(p.iter().all(|p| p.host.is_none() && !matches!(p.kind, Kind::Host(_))));
+    }
+
+    #[test]
+    fn hosting_is_on_unless_turned_off() {
+        let mut c = ShellConfig::default();
+        assert_eq!(hosting(&c, None), Hosting::Hosts);
+        assert_eq!(hosting(&c, Some("off")), Hosting::Processes);
+        c.components.insert(
+            "host".parse().unwrap(),
+            ComponentConfig {
+                enabled: false,
+                scene: "host".into(),
+            },
+        );
+        assert_eq!(hosting(&c, None), Hosting::Processes);
+        assert_eq!(hosting(&c, Some("on")), Hosting::Hosts);
+        // It is a setting, not a scene to run.
+        let p = plan(&c, None, Path::new("/s"), Path::new("/b.scn"));
+        assert!(!p.iter().any(|p| p.key == "component:host"));
+    }
+
+    #[test]
+    fn the_launcher_is_given_the_terminal() {
+        let mut c = ShellConfig::default();
+        c.launcher.terminal = vec!["my term".into(), "-e".into()];
+        let p = plan(&c, None, Path::new("/s"), Path::new("/b.scn"));
+        let args = p.iter().find(|p| p.kind == Kind::Launcher).unwrap().args();
+        assert!(
+            args.windows(2).any(|w| w[0] == "--terminal" && w[1] == "'my term' -e"),
+            "{args:?}"
+        );
+        assert_eq!(shell_words(&["it's".into()]), "'it'\\''s'");
     }
 
     #[test]

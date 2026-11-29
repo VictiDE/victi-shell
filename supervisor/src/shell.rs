@@ -48,6 +48,8 @@ struct Running {
     inbox: Arc<Inbox>,
     pid: Arc<Pid>,
     kind: Kind,
+    /// The host it runs in, if it is hosted.
+    host: Option<String>,
     gave_up: bool,
 }
 
@@ -371,23 +373,6 @@ impl Shell {
         }
     }
 
-    /// The launcher's request, "SEQ term EXEC…": an entry that runs in a terminal.
-    pub fn launcher_request(&self, request: &str) {
-        let mut parts = request.splitn(3, ' ');
-        let (_seq, what, exec) = (parts.next(), parts.next(), parts.next().unwrap_or(""));
-        if what != Some("term") {
-            eprintln!("victi-shell: the launcher asked for something unknown: {request}");
-            return;
-        }
-        let terminal = self.settings.lock().unwrap().0.launcher.terminal.clone();
-        match exec::in_terminal(&terminal, exec)
-            .and_then(|w| exec::spawn_detached(&w).map_err(|e| format!("{}: {e}", w[0])))
-        {
-            Ok(pid) => eprintln!("victi-shell: launched {exec:?} in {} (pid {pid})", terminal.join(" ")),
-            Err(e) => eprintln!("victi-shell: cannot launch {exec:?}: {e}"),
-        }
-    }
-
     /// What the notifications scene says that the bars show.
     pub fn notifications_said(&self, line: &str) {
         let mut v = self.relay_values.lock().unwrap();
@@ -468,6 +453,9 @@ impl Shell {
                             "given up".to_owned()
                         } else if r.pid.get() == 0 {
                             "starting".to_owned()
+                        } else if let Some(host) = &r.host {
+                            // A hosted scene: what its host says of it, and the host's pid.
+                            format!("{} (in {host}, pid {})", r.pid.line(), r.pid.get())
                         } else {
                             format!("pid {}", r.pid.get())
                         };
@@ -892,6 +880,7 @@ impl Shell {
             Kind::Screenshot => vec![self.theme.clone()],
             Kind::Clipboard => vec![self.theme.clone(), self.focused_output.clone(), self.clip_feed.clone()],
             Kind::Component(_) => vec![self.theme.clone()],
+            Kind::Host(_) => Vec::new(),
         }
     }
 
@@ -911,16 +900,6 @@ impl Shell {
                     }),
                 })
             }
-            Kind::Launcher => Some(Follow {
-                prefixes: vec!["launch.req".into()],
-                heard: Arc::new(move |line| {
-                    if let (Some(shell), Some(v)) = (me.upgrade(), say::text_value(line, "launch.req"))
-                        && !v.is_empty()
-                    {
-                        shell.launcher_request(&v);
-                    }
-                }),
-            }),
             Kind::Notifications => Some(Follow {
                 prefixes: vec!["notif.count".into(), "notif.dnd".into()],
                 heard: Arc::new(move |line| {
@@ -932,7 +911,7 @@ impl Shell {
             Kind::SessionMenu => Some(self.follow_text("session.req", Shell::session_request)),
             Kind::Screenshot => Some(self.follow_text("shot.req", Shell::shot_request)),
             Kind::Clipboard => Some(self.follow_text("clip.req", Shell::clip_request)),
-            Kind::Wallpaper(_) | Kind::Osd | Kind::Component(_) => None,
+            Kind::Launcher | Kind::Wallpaper(_) | Kind::Osd | Kind::Component(_) | Kind::Host(_) => None,
         }
     }
 
@@ -964,6 +943,7 @@ impl Shell {
             feeds: self.feeds_for(&p.kind),
             inbox: self.inbox_for(&p.key),
             follow: self.follow_for(&p.kind),
+            hosted: p.host.clone(),
         }
     }
 
@@ -977,6 +957,8 @@ impl Shell {
         if bar_scene.is_none() {
             planned.retain(|p| !matches!(p.kind, Kind::Bar(_)));
         }
+        let hosting = plan::hosting(&config, std::env::var("VICTI_SHELL_HOST").ok().as_deref());
+        let planned = plan::with_hosts(planned, hosting);
 
         let mut groups = self.groups.lock().unwrap();
         // Note the groups that have given up.
@@ -997,7 +979,7 @@ impl Shell {
             .filter(|(k, r)| {
                 wanted
                     .get(k.as_str())
-                    .is_none_or(|p| (self.paths.scaena.clone(), p.args()) != r.signature)
+                    .is_none_or(|p| (self.paths.scaena.clone(), p.signature_args()) != r.signature)
             })
             .map(|(k, _)| k.clone())
             .collect();
@@ -1024,6 +1006,7 @@ impl Shell {
                 inbox: spec.inbox.clone(),
                 pid: pid.clone(),
                 kind: p.kind.clone(),
+                host: p.host.clone(),
                 gave_up: false,
                 handle: Some(group::spawn_group(spec, self.timing, stop, self.say.clone(), pid)),
             };
@@ -1031,15 +1014,25 @@ impl Shell {
         }
     }
 
-    /// Stops every group and waits for them.
+    /// Stops every group and waits for them: the scenes (a hosted one is
+    /// removed from its host), then the hosts.
     pub fn stop_all(&self) {
         let mut groups = self.groups.lock().unwrap();
-        for r in groups.values() {
-            r.stop.trigger();
-        }
-        for (_, mut r) in groups.drain() {
-            if let Some(h) = r.handle.take() {
-                let _ = h.join();
+        for hosts in [false, true] {
+            let keys: Vec<String> = groups
+                .iter()
+                .filter(|(_, r)| matches!(r.kind, Kind::Host(_)) == hosts)
+                .map(|(k, _)| k.clone())
+                .collect();
+            for k in &keys {
+                groups[k].stop.trigger();
+            }
+            for k in keys {
+                if let Some(mut r) = groups.remove(&k)
+                    && let Some(h) = r.handle.take()
+                {
+                    let _ = h.join();
+                }
             }
         }
     }

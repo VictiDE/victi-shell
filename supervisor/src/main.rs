@@ -42,9 +42,14 @@ use group::{Stop, Timing};
 use shell::{Paths, Shell};
 
 const HELP: &str = "victi-shell [options]
-  Runs the VictiDE shell: a scaena process per bar, the notifications, the
-  launcher and the components of shell.toml, restarted when they exit, kept
-  in step with victi.toml and shell.toml, and connected to metator.
+  Runs the VictiDE shell: the bars, the notifications, the launcher, the
+  wallpapers, the on-screen display, the session menu, the screenshot tool,
+  the clipboard history and the components of shell.toml, in two `scaena
+  host` processes (victi-host; victi-host-private for the session menu, the
+  screenshot tool and the clipboard), restarted when they fail, kept in step
+  with victi.toml and shell.toml, and connected to metator.
+  VICTI_SHELL_HOST=off (or [components] host = { enabled = false,
+  scene = \"host\" }) runs a scaena process per scene instead.
 
   --scenes DIR      where the shell's scenes are (bar/bar.scn, ...). Default:
                     $VICTI_SCENES, PREFIX/share/victi/scenes next to this

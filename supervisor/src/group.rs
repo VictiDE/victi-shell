@@ -2,6 +2,13 @@
 //! a back-off when it exits, given up on after repeated quick failures, told
 //! its feeds whenever they change and its inbox as it fills, and followed
 //! for what it asks of the shell.
+//!
+//! Or a scene in a `scaena host` (scaena's victi/host.md): added on the
+//! host's socket (`add NAME ARGS`) instead of spawned, watched through the
+//! host's `list` instead of `try_wait` (it restarts its scenes itself, and
+//! tells a new run what was said to the old one), removed when stopped, and
+//! added again when the host has lost it (the host itself started again).
+//! Feeds, the inbox and the follow go to the scene's own socket either way.
 
 use std::ffi::OsString;
 use std::process::{Child, Command};
@@ -35,12 +42,18 @@ pub struct GroupSpec {
     /// Said once, as they come.
     pub inbox: Arc<Inbox>,
     pub follow: Option<Follow>,
+    /// The host it runs in (the host's say name), or `None`: a process.
+    pub hosted: Option<String>,
 }
 
 impl GroupSpec {
     /// What tells two specs apart for a restart: the program and its arguments.
     pub fn signature(&self) -> (OsString, Vec<OsString>) {
-        (self.program.clone(), self.args.clone())
+        let mut args = self.args.clone();
+        if let Some(h) = &self.hosted {
+            args.insert(0, format!("@{h}").into());
+        }
+        (self.program.clone(), args)
     }
 }
 
@@ -101,18 +114,27 @@ impl Default for Timing {
     }
 }
 
-/// The pid of a group's running child, 0 when none (for `victi-shell msg status`).
+/// The pid of a group's running child, 0 when none (for `victi-shell msg
+/// status`); for a hosted scene, the host's, and its `list` line.
 #[derive(Default)]
-pub struct Pid(AtomicU32);
+pub struct Pid(AtomicU32, Mutex<String>);
 
 impl Pid {
     pub fn get(&self) -> u32 {
         self.0.load(Ordering::SeqCst)
     }
+
+    /// What the host says of a hosted scene (`running gen 2 up 31.2s restarts 1 …`).
+    pub fn line(&self) -> String {
+        self.1.lock().unwrap().clone()
+    }
 }
 
 /// Runs the group until it is stopped or given up.
 pub fn run_group(spec: &GroupSpec, timing: &Timing, stop: &Stop, say: &Arc<dyn Say>, pid: &Pid) -> Outcome {
+    if let Some(host) = &spec.hosted {
+        return run_hosted(spec, host, timing, stop, say, pid);
+    }
     let mut backoff = Backoff::new(timing.policy);
     loop {
         if stop.is_set() {
@@ -128,6 +150,7 @@ pub fn run_group(spec: &GroupSpec, timing: &Timing, stop: &Stop, say: &Arc<dyn S
                 match watched {
                     Watched::Stopped => return Outcome::Stopped,
                     Watched::Exited(status) => eprintln!("victi-shell: {}: exited ({status})", spec.name),
+                    Watched::Lost | Watched::GaveUp => {}
                 }
                 started.elapsed()
             }
@@ -157,11 +180,152 @@ pub fn run_group(spec: &GroupSpec, timing: &Timing, stop: &Stop, say: &Arc<dyn S
 enum Watched {
     Stopped,
     Exited(String),
+    /// A hosted scene the host no longer has (the host started again).
+    Lost,
+    /// A hosted scene the host gave up on.
+    GaveUp,
 }
 
 /// Looks after a running child: pushes its feeds, says its inbox, follows
 /// it once it answers, notices when it exits, and ends it when asked to stop.
 fn watch_child(child: &mut Child, spec: &GroupSpec, timing: &Timing, stop: &Stop, say: &Arc<dyn Say>) -> Watched {
+    let result = tend(spec, timing, stop, say, &mut || match child.try_wait() {
+        Ok(Some(status)) => Some(Watched::Exited(status.to_string())),
+        Ok(None) => None,
+        Err(e) => Some(Watched::Exited(format!("cannot be waited for: {e}"))),
+    });
+    if matches!(result, Watched::Stopped) {
+        terminate(child, timing.grace);
+    }
+    result
+}
+
+/// One order to a host (its say name, or a socket's path), one answer
+/// (every line it answers).
+pub fn host_order(host: &str, line: &str) -> std::io::Result<String> {
+    use std::io::{Read, Write};
+    let path = if host.starts_with('/') {
+        std::path::PathBuf::from(host)
+    } else {
+        crate::say::socket_path(host)
+    };
+    let mut s = std::os::unix::net::UnixStream::connect(path)?;
+    s.set_read_timeout(Some(Duration::from_secs(10)))?;
+    s.set_write_timeout(Some(Duration::from_secs(2)))?;
+    writeln!(s, "{line}")?;
+    s.shutdown(std::net::Shutdown::Write)?;
+    let mut answer = String::new();
+    s.read_to_string(&mut answer)?;
+    Ok(answer.trim().to_owned())
+}
+
+/// A word of a host's order: quoted when it holds a space, a quote or a backslash.
+pub fn host_word(w: &str) -> String {
+    if !w.is_empty() && !w.contains(|c: char| c.is_whitespace() || c == '"' || c == '\'' || c == '\\') {
+        return w.to_owned();
+    }
+    format!("\"{}\"", w.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// The line of `name` in a host's `list` answer, if it has one.
+pub fn list_line<'a>(list: &'a str, name: &str) -> Option<&'a str> {
+    list.lines()
+        .find(|l| l.split_whitespace().next() == Some(name))
+        .map(|l| l[name.len()..].trim())
+}
+
+/// A scene in a host: added, tended, added again when lost, removed when stopped.
+fn run_hosted(spec: &GroupSpec, host: &str, timing: &Timing, stop: &Stop, say: &Arc<dyn Say>, pid: &Pid) -> Outcome {
+    let mut backoff = Backoff::new(timing.policy);
+    let args: Vec<String> = spec.args.iter().map(|a| host_word(&a.to_string_lossy())).collect();
+    let add = format!("add {} {}", spec.say_name, args.join(" "));
+    let mut told_waiting = false;
+    loop {
+        if stop.is_set() {
+            return Outcome::Stopped;
+        }
+        // Until the host answers, as for a process that is not up yet.
+        let answer = match host_order(host, &add) {
+            Ok(a) => a,
+            Err(e) => {
+                if !told_waiting {
+                    told_waiting = true;
+                    eprintln!("victi-shell: {}: waiting for {host}: {e}", spec.name);
+                }
+                if stop.wait(timing.push_retry) {
+                    return Outcome::Stopped;
+                }
+                continue;
+            }
+        };
+        told_waiting = false;
+        if !answer.starts_with("ok") {
+            // A wrong order (a missing file, a bad option): given up like a
+            // program that cannot start.
+            eprintln!("victi-shell: {}: {host} refused it: {answer}", spec.name);
+            match backoff.on_exit(Duration::ZERO) {
+                Decision::Restart { after } => {
+                    if stop.wait(after) {
+                        return Outcome::Stopped;
+                    }
+                    continue;
+                }
+                Decision::GiveUp { failures } => {
+                    eprintln!("victi-shell: {}: giving up after {failures} refusals", spec.name);
+                    return Outcome::GaveUp;
+                }
+            }
+        }
+        eprintln!("victi-shell: {}: {answer} in {host}", spec.name);
+        if let Ok(hello) = host_order(host, "hello")
+            && let Some(p) = hello.split(" pid ").nth(1).and_then(|r| r.split_whitespace().next())
+        {
+            pid.0.store(p.parse().unwrap_or(0), Ordering::SeqCst);
+        }
+        let mut last_look = Instant::now();
+        let watched = tend(spec, timing, stop, say, &mut || {
+            if last_look.elapsed() < Duration::from_secs(1) {
+                return None;
+            }
+            last_look = Instant::now();
+            // A host that does not answer is starting again: wait for it.
+            let list = host_order(host, "list").ok()?;
+            match list_line(&list, &spec.say_name) {
+                None => Some(Watched::Lost),
+                Some(l) => {
+                    *pid.1.lock().unwrap() = l.to_owned();
+                    l.starts_with("given-up").then_some(Watched::GaveUp)
+                }
+            }
+        });
+        match watched {
+            Watched::Stopped => {
+                let _ = host_order(host, &format!("remove {}", spec.say_name));
+                pid.0.store(0, Ordering::SeqCst);
+                return Outcome::Stopped;
+            }
+            Watched::GaveUp => {
+                eprintln!("victi-shell: {}: {host} gave it up", spec.name);
+                return Outcome::GaveUp;
+            }
+            Watched::Lost | Watched::Exited(_) => {
+                eprintln!("victi-shell: {}: {host} no longer has it: adding it again", spec.name);
+                pid.0.store(0, Ordering::SeqCst);
+            }
+        }
+    }
+}
+
+/// Pushes a scene's feeds, says its inbox, follows it once it answers, and
+/// asks `check` now and then whether it is still there; returns when it is
+/// not, or when the group is asked to stop.
+fn tend(
+    spec: &GroupSpec,
+    timing: &Timing,
+    stop: &Stop,
+    say: &Arc<dyn Say>,
+    check: &mut dyn FnMut() -> Option<Watched>,
+) -> Watched {
     let started = Instant::now();
     let mut pushed: Vec<Option<u64>> = vec![None; spec.feeds.len()];
     let mut last_attempt: Option<Instant> = None;
@@ -171,10 +335,8 @@ fn watch_child(child: &mut Child, spec: &GroupSpec, timing: &Timing, stop: &Stop
     let alive = Arc::new(AtomicBool::new(true));
     let mut follower: Option<std::thread::JoinHandle<()>> = None;
     let result = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Watched::Exited(status.to_string()),
-            Ok(None) => {}
-            Err(e) => break Watched::Exited(format!("cannot be waited for: {e}")),
+        if let Some(w) = check() {
+            break w;
         }
 
         let due = last_attempt.is_none_or(|t| t.elapsed() >= timing.push_retry);
@@ -248,7 +410,6 @@ fn watch_child(child: &mut Child, spec: &GroupSpec, timing: &Timing, stop: &Stop
         }
 
         if stop.wait(timing.tick) {
-            terminate(child, timing.grace);
             break Watched::Stopped;
         }
     };
@@ -305,6 +466,7 @@ mod tests {
             feeds,
             inbox: Arc::new(Inbox::default()),
             follow: None,
+            hosted: None,
         }
     }
 
@@ -529,6 +691,90 @@ mod tests {
         wait_until("two pushes", || say.told.lock().unwrap().len() >= 2);
         stop.trigger();
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn a_hosts_words_and_lines_are_read() {
+        assert_eq!(host_word("plain"), "plain");
+        assert_eq!(host_word("/my scenes/bar.scn"), "\"/my scenes/bar.scn\"");
+        assert_eq!(host_word("a\"b\\c"), "\"a\\\"b\\\\c\"");
+        let list = "victi-bar-DP-1 running gen 2 up 31.2s restarts 1 scene /s/bar.scn\nvicti-osd given-up last-failure \"x\"\nok 2 scenes";
+        assert_eq!(
+            list_line(list, "victi-bar-DP-1"),
+            Some("running gen 2 up 31.2s restarts 1 scene /s/bar.scn")
+        );
+        assert_eq!(list_line(list, "victi-osd"), Some("given-up last-failure \"x\""));
+        assert_eq!(list_line(list, "victi-bar"), None);
+    }
+
+    /// A stand-in host on a socket: answers `add`, `list` (with what was
+    /// added, until told to forget), `hello`, `remove`; records the orders.
+    fn fake_host(dir: &std::path::Path, name: &str) -> (Arc<Mutex<Vec<String>>>, Arc<AtomicBool>) {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::os::unix::net::UnixListener::bind(dir.join(format!("{name}.sock"))).unwrap();
+        let orders = Arc::new(Mutex::new(Vec::new()));
+        let forget = Arc::new(AtomicBool::new(false));
+        let (o, f) = (orders.clone(), forget.clone());
+        std::thread::spawn(move || {
+            let mut added: Vec<String> = Vec::new();
+            for stream in listener.incoming().map_while(Result::ok) {
+                let mut w = stream.try_clone().unwrap();
+                let mut line = String::new();
+                BufReader::new(stream).read_line(&mut line).unwrap();
+                let line = line.trim().to_owned();
+                if f.swap(false, Ordering::SeqCst) {
+                    added.clear();
+                }
+                let answer = match line.split_whitespace().collect::<Vec<_>>().as_slice() {
+                    ["add", n, ..] => {
+                        added.push((*n).to_owned());
+                        format!("ok added {n} (started)")
+                    }
+                    ["remove", n] => {
+                        added.retain(|a| a != n);
+                        format!("ok removed {n}")
+                    }
+                    ["list"] => {
+                        added
+                            .iter()
+                            .map(|a| format!("{a} running gen 1 up 1.0s restarts 0 scene x\n"))
+                            .collect::<String>()
+                            + "ok"
+                    }
+                    ["hello"] => "scaena 0.7 · host h · pid 4242 · 1 scenes".to_owned(),
+                    _ => "? what".to_owned(),
+                };
+                o.lock().unwrap().push(line);
+                let _ = writeln!(w, "{answer}");
+            }
+        });
+        (orders, forget)
+    }
+
+    #[test]
+    fn a_hosted_scene_is_added_added_again_when_lost_and_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (orders, forget) = fake_host(dir.path(), "test-host");
+        let mut spec = sh("hosted", "", vec![]);
+        // By its path: other tests point PLEAMAR_SOCKETS elsewhere meanwhile.
+        spec.hosted = Some(dir.path().join("test-host.sock").display().to_string());
+        spec.say_name = "test-hosted-scene".into();
+        spec.args = vec!["--scene".into(), "/my scenes/a.scn".into()];
+        let stop = Arc::new(Stop::default());
+        let pid = Arc::new(Pid::default());
+        let handle = spawn_group(spec, fast(), stop.clone(), Arc::new(Recorder::default()), pid.clone());
+        let adds = |o: &Arc<Mutex<Vec<String>>>| o.lock().unwrap().iter().filter(|l| l.starts_with("add ")).count();
+        wait_until("the add", || adds(&orders) == 1);
+        assert!(orders.lock().unwrap()[0].ends_with("--scene \"/my scenes/a.scn\""));
+        wait_until("the host's pid and line", || {
+            pid.get() == 4242 && pid.line().starts_with("running gen 1")
+        });
+        // The host starts again and no longer has it: added again.
+        forget.store(true, Ordering::SeqCst);
+        wait_until("a second add", || adds(&orders) == 2);
+        stop.trigger();
+        assert_eq!(handle.join().unwrap(), Outcome::Stopped);
+        assert!(orders.lock().unwrap().iter().any(|l| l == "remove test-hosted-scene"));
     }
 
     #[test]
