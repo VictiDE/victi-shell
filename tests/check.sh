@@ -15,7 +15,7 @@ checked=0
 used=$(mktemp)
 trap 'rm -f "$used"' EXIT
 
-files=$(find . -name '*.scn' -not -path './supervisor/target/*' -not -path './.git/*' | sort)
+files=$(find . -name '*.scn' -not -path './supervisor/target/*' -not -path './lock/target/*' -not -path './.git/*' | sort)
 [ -n "$files" ] || { echo "no .scn files found" >&2; exit 2; }
 
 for f in $files; do
