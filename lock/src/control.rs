@@ -252,6 +252,41 @@ mod tests {
         (dir, path)
     }
 
+    /// Leaves at `path` what a daemon that died leaves: a socket file nobody
+    /// listens on. Not by dropping a `UnixListener`: while another test of
+    /// this process starts a program (rundir's test runs `true`, PAM's
+    /// pam_unix its `unix_chkpwd` helper), the child holds a copy of every
+    /// descriptor until it execs, and a listener dropped here in that time
+    /// still takes connections through the copy (these two tests failed
+    /// about one run in twenty that way, one in seven with the PAM test). A
+    /// socket that was bound and never listened on refuses them, whoever
+    /// holds a copy.
+    fn stale_socket(path: &Path) {
+        use std::os::unix::ffi::OsStrExt;
+        let bytes = path.as_os_str().as_bytes();
+        // SAFETY: plain socket calls on a descriptor this function owns and
+        // closes; the address is zeroed and the path fits with its NUL.
+        unsafe {
+            let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
+            assert!(fd >= 0, "socket: {}", std::io::Error::last_os_error());
+            let mut addr: libc::sockaddr_un = std::mem::zeroed();
+            addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+            assert!(bytes.len() < addr.sun_path.len(), "path too long");
+            for (d, s) in addr.sun_path.iter_mut().zip(bytes) {
+                *d = *s as libc::c_char;
+            }
+            let bound = libc::bind(
+                fd,
+                (&raw const addr).cast::<libc::sockaddr>(),
+                std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t,
+            );
+            let why = std::io::Error::last_os_error();
+            libc::close(fd);
+            assert_eq!(bound, 0, "bind {}: {why}", path.display());
+        }
+        assert!(path.exists());
+    }
+
     #[test]
     fn the_shell_is_told_when_the_session_locks() {
         let dir = tempfile::tempdir().unwrap();
@@ -278,8 +313,7 @@ mod tests {
         let (_dir, path) = socket();
         assert_eq!(ask(&path, Duration::from_millis(200)), Asked::NoDaemon);
         // A socket file left behind by a dead daemon is the same.
-        drop(UnixListener::bind(&path).unwrap());
-        assert!(path.exists());
+        stale_socket(&path);
         assert_eq!(ask(&path, Duration::from_millis(200)), Asked::NoDaemon);
     }
 
@@ -342,7 +376,7 @@ mod tests {
     #[test]
     fn a_dead_daemons_socket_is_replaced_and_a_live_one_is_not() {
         let (_dir, path) = socket();
-        drop(UnixListener::bind(&path).unwrap());
+        stale_socket(&path);
         let first = Control::bind(&path).expect("the stale socket is replaced");
         assert!(Control::bind(&path).is_err(), "a second daemon must not start");
         drop(first);
