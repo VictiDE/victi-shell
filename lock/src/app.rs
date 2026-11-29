@@ -641,18 +641,15 @@ impl Screen {
         let Some(i) = self.surfaces.iter().position(|s| s.output == output) else {
             return;
         };
-        let s = self.surfaces.remove(i);
-        if let (Some(scene), Some((backdrop, card))) = (&self.scene, s.sheets) {
+        let mut s = self.surfaces.remove(i);
+        if let (Some(scene), Some((backdrop, card))) = (&self.scene, s.sheets.take()) {
             scene.detach(card);
             scene.detach(backdrop);
         }
         if let (Some(scene), Some(k)) = (&mut self.scene, s.slot) {
             scene.fact(&format!("ow.{k}"), "0");
         }
-        s.subsurface.destroy();
-        s.card.destroy();
-        s.lock_surface.destroy();
-        s.surface.destroy();
+        s.destroy();
     }
 
     /// A configure for a monitor's lock surface: ack it, and (re)attach the
@@ -717,11 +714,7 @@ impl Screen {
             // surface only once it has a buffer, and drops what is typed
             // before that. With this, keys typed right after locking reach
             // us; the scene's frames replace it.
-            let buffer = plain_buffer(g, qh, size, PLAIN_ENTRY);
-            s.surface.attach(Some(&buffer), 0, 0);
-            s.surface.damage_buffer(0, 0, size.0 as i32, size.1 as i32);
-            s.surface.commit();
-            s.plain = Some(buffer);
+            s.show_plain(g, qh, size);
             let backdrop = scene.attach_backdrop(k, &s.surface, size, scale);
             let card = scene.attach_card(k, &s.card, (cw, ch), scale);
             match (backdrop, card) {
@@ -742,11 +735,7 @@ impl Screen {
             }
         }
         // No scene (or not for this monitor): a plain dark surface.
-        let buffer = plain_buffer(g, qh, size, PLAIN_ENTRY);
-        s.surface.attach(Some(&buffer), 0, 0);
-        s.surface.damage_buffer(0, 0, size.0 as i32, size.1 as i32);
-        s.surface.commit();
-        s.plain = Some(buffer);
+        s.show_plain(g, qh, size);
     }
 
     /// Tells the scene which of its sheets has the keyboard (the lock surface
@@ -808,15 +797,38 @@ impl Screen {
     }
 
     fn teardown(&mut self) {
-        for s in std::mem::take(&mut self.surfaces) {
-            if let (Some(scene), Some((backdrop, card))) = (&self.scene, s.sheets) {
+        for mut s in std::mem::take(&mut self.surfaces) {
+            if let (Some(scene), Some((backdrop, card))) = (&self.scene, s.sheets.take()) {
                 scene.detach(card);
                 scene.detach(backdrop);
             }
-            s.subsurface.destroy();
-            s.card.destroy();
-            s.lock_surface.destroy();
-            s.surface.destroy();
+            s.destroy();
+        }
+    }
+}
+
+impl LockSurface {
+    /// A plain dark buffer of `size` on the lock surface, at once. The one it
+    /// replaces is destroyed: the compositor keeps a buffer's memory (a
+    /// monitor's worth of pixels) for as long as the buffer lives.
+    fn show_plain(&mut self, g: &Globals, qh: &QueueHandle<Wl>, size: (u32, u32)) {
+        let buffer = plain_buffer(g, qh, size, PLAIN_ENTRY);
+        self.surface.attach(Some(&buffer), 0, 0);
+        self.surface.damage_buffer(0, 0, size.0 as i32, size.1 as i32);
+        self.surface.commit();
+        if let Some(old) = self.plain.replace(buffer) {
+            old.destroy();
+        }
+    }
+
+    /// Its Wayland objects, once the scene's sheets are detached.
+    fn destroy(self) {
+        self.subsurface.destroy();
+        self.card.destroy();
+        self.lock_surface.destroy();
+        self.surface.destroy();
+        if let Some(buffer) = self.plain {
+            buffer.destroy();
         }
     }
 }
