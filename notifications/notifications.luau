@@ -110,9 +110,10 @@ function publish()
     end
     model.all = all
     fact["notif.count"] = waiting
-    -- The popups' surface is on the focused monitor while there are any.
-    local want = (#pops > 0) and (text["out.focused"] or "") or ""
-    if text["notif.where"] ~= want then
+    -- The popups' surface goes to the focused monitor when there are any;
+    -- with none it is closed (and unmapped) where it was.
+    local want = text["out.focused"] or ""
+    if #pops > 0 and want ~= "" and text["notif.where"] ~= want then
         text["notif.where"] = want
     end
     local any = false
@@ -349,13 +350,6 @@ function centre_changed(open)
         queue = {}
         fact.centre_sel = 0
         fact.centre_kb = false
-    else
-        -- Once it has slid away, the panel leaves the monitor.
-        after(450, function()
-            if not fact.centre_open then
-                text["centre.where"] = ""
-            end
-        end)
     end
     publish()
 end

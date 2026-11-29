@@ -187,23 +187,12 @@ on("launch", function(i)
     shown_changed(false)
 end)
 
--- Closed: the field is empty again for the next time, and once it has
--- faded the surface leaves the monitor (`launcher.where`, see the scene).
-local leaving = nil
--- (A rule's change is heard here; the logic's own is passed by hand.)
+-- Closed: the field is empty again for the next time. (The surface needs
+-- no care: scaena takes a closed layer surface off the screen by itself.)
+-- A rule's change is heard here; the logic's own is passed by hand.
 function shown_changed(open)
-    if leaving then
-        cancel(leaving)
-        leaving = nil
-    end
     if not open then
         text.query = ""
-        leaving = after(300, function()
-            leaving = nil
-            if not fact.shown then
-                text["launcher.where"] = ""
-            end
-        end)
     end
     filter()
 end

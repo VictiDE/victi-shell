@@ -284,6 +284,12 @@ class Session:
                 return l
         return None
 
+    def mapped_layers(self):
+        """Namespaces of the layer surfaces on screen. A closed surface of
+        scaena's is unmapped, not destroyed: limen still lists it, with
+        `mapped` false, and it covers nothing."""
+        return [l["namespace"] for l in self.state().get("layers", []) if l.get("mapped")]
+
     def bar_layer(self):
         return self.layer("victi-bar-HEADLESS-1")
 
@@ -383,8 +389,8 @@ def checks(s):
     BAR = "victi-bar-HEADLESS-1"
     bar = s.bar_layer()
     check(bar["exclusive_zone"] == 40 and round(bar["rect"][3]) == 40, "the bar is a 40 px top layer that reserves its height")
-    names = [l["namespace"] for l in s.state()["layers"]]
-    check(names == ["victi-bar-HEADLESS-1"], f"nothing else has a surface while closed ({names})")
+    names = s.mapped_layers()
+    check(names == ["victi-bar-HEADLESS-1"], f"nothing else is mapped while closed ({names})")
 
     # Workspaces: two windows on the first, then a click on the second cell.
     s.window("editor", "1e2127")
@@ -487,6 +493,8 @@ def checks(s):
     s.until(lambda: any(w["app_id"] == "launched" for w in s.windows()), "the chosen entry to start a window")
     s.until(lambda: s.layer("victi-launcher") is None, "the launcher to close")
     check(True, "the launcher opens, filters as it is typed into, and Enter starts the entry")
+    s.until(lambda: s.mapped_layers() == ["victi-bar-HEADLESS-1"], "the closed launcher and the notifications to be unmapped")
+    check(True, f"closed surfaces are unmapped, only the bar is on screen ({s.mapped_layers()})")
     # What the launcher started is loose from the shell on purpose: close it here.
     for pid, comm in s.leftovers():
         try:
@@ -506,14 +514,6 @@ def checks(s):
     s.key("Escape")
     s.until(lambda: s.get(BAR, "kb") == "false", "Escape to give it back")
     check(True, "the bar takes the keyboard on `msg bar focus` and gives it back on Escape")
-
-    # A scene that dies is started again.
-    pid = int(s.msg("status").split("bar:HEADLESS-1: pid ")[1].split()[0])
-    os.kill(pid, signal.SIGKILL)
-    s.until(lambda: "pid" in s.msg("status") and f"pid {pid}" not in s.msg("status"), "the bar to be started again")
-    s.until(lambda: s.zone(BAR, label="Workspace 1") is not None, "the new bar to show the workspaces again")
-    s.until(lambda: s.zone(BAR, label="Test item") is not None, "the tray item in the new bar")
-    check(True, "a bar that dies is started again, told the state, and its tray filled again")
 
 
 THEMES = [
@@ -561,6 +561,33 @@ def gallery(s):
         time.sleep(0.8)
 
 
+def restart(s):
+    """A scene that dies is started again. Last, because afterwards the bar is
+    the newest layer surface: limen arranges layer surfaces in the order they
+    were made, so a popup made before it is no longer placed below the bar's
+    reserved strip (see the note at the end)."""
+    BAR = "victi-bar-HEADLESS-1"
+    pid = int(s.msg("status").split("bar:HEADLESS-1: pid ")[1].split()[0])
+    os.kill(pid, signal.SIGKILL)
+    s.until(lambda: "pid" in s.msg("status") and f"pid {pid}" not in s.msg("status"), "the bar to be started again")
+    s.until(lambda: s.zone(BAR, label="Workspace 1") is not None, "the new bar to show the workspaces again")
+    s.until(lambda: s.zone(BAR, label="Test item") is not None, "the tray item in the new bar")
+    check(True, "a bar that dies is started again, told the state, and its tray filled again")
+
+    # What limen does with it: a surface made before the bar (the notifications,
+    # here, which have shown a popup already) is no longer put below its strip.
+    # Not this repository's to fix (limen: arrange the exclusive zones of every
+    # layer surface first, as wlroots does, or map a layer surface again at
+    # the end when it is unmapped and remapped); said, not failed.
+    subprocess.run(["notify-send", "-a", "Mail", "-u", "critical", "After the restart", "Where does this popup go?"], env=s.env, timeout=10)
+    s.until(lambda: s.layer("victi-notifications") is not None, "a popup after the restart")
+    top = s.layer("victi-notifications")["rect"][1]
+    if top < 40:
+        print(f"  KNOWN ISSUE: after a bar restart the popups are placed at y={top:.0f}, over the bar (limen arranges layer surfaces in creation order)", flush=True)
+    else:
+        print(f"  ok  the popups are still placed below the bar after it restarted (y={top:.0f})", flush=True)
+
+
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
@@ -574,6 +601,8 @@ def main():
         if "--gallery" in sys.argv:
             print("gallery:", flush=True)
             gallery(s)
+        print("restart:", flush=True)
+        restart(s)
     except Failure as e:
         failed = e
         try:

@@ -10,11 +10,13 @@
 // a row under it is chosen, a press opens it.
 //
 // Ordinary entries are started by scaena (`apps.launch`: detached, field
-// codes dropped). Entries that run in a terminal go to the supervisor
-// (`text launch.req`), which starts them in [launcher] terminal.
+// codes dropped, with an xdg-activation token). Entries that run in a
+// terminal go to the supervisor (`text launch.req`), which starts them in
+// [launcher] terminal (scaena's `apps.launch` would use xdg-terminal-exec,
+// which does not know shell.toml's setting: see docs/architecture.md).
 //
-// Closed, the surface is not there at all, so it costs nothing on screen and
-// takes no clicks.
+// Closed, scaena unmaps the layer surface (its `open:` is false), so it costs
+// nothing on screen and takes no clicks.
 
 language 0.9
 import "../lib/tokens.scn"
@@ -30,8 +32,9 @@ scene Launcher {
         margin: 96, 0, 0, 0
         level: overlay
         keyboard: exclusive while shown
-        // On the focused monitor while open, on none while closed: a closed
-        // launcher has no surface at all (see notifications.scn).
+        // The monitor that had the focus when it opened (set below). Closed,
+        // the surface stays where it was but is unmapped by scaena (its
+        // `open:` is false), so it covers nothing and takes no clicks.
         screens: launcher.where
         open: shown or seen_t > 0.01
     }
