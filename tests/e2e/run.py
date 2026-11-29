@@ -29,8 +29,13 @@ The features after them (see `features`): the wallpaper (the shell's own,
 a picture in each fit, a colour, the cross-fade and its cut with reduced
 motion, a second output turned and at a fractional scale), the on-screen
 display (the volume keys, a change made elsewhere, mute, Caps Lock, the
-layout, no backlight), the session menu against a fake logind on a private
-bus of the test's own (fake_login1.py: nothing can be turned off), the
+layout, no backlight), the keyboard's layouts (the bar's label, a click
+switching to the next, the display showing it, a switch made in limen),
+two outputs (what shows on one monitor only goes to the primary one, the
+bar's power button and bell open on their own output, limen.toml moving the
+primary output), the session menu against a fake logind on a private
+bus of the test's own (fake_login1.py: nothing can be turned off), Settings
+(`msg settings`, the menu's tile, victi-settings missing or failing), the
 screenshot tool (the output, a dragged region, a region from the keyboard,
 a window, Escape, the notification's actions, the clipboard) and the
 clipboard history (text, a picture, a secret that is not kept, the picker,
@@ -77,6 +82,14 @@ modules_right = ["tray", "network", "volume", "battery"]
 show_date = true
 [notifications]
 timeout_ms = 60000
+"""
+
+# limen's own settings: one keyboard layout to begin with (not the build
+# machine's, which systemd-localed would give), more written in by the
+# keyboard's checks; the primary output marked by the outputs' checks.
+LIMEN_TOML = """version = 1
+[input.keyboard]
+layout = "us"
 """
 
 METATOR_TOML = """version = 1
@@ -185,6 +198,7 @@ class Session:
     def start(self, victi_toml=""):
         self.write_config("shell.toml", SHELL_TOML)
         self.write_config("metator.toml", METATOR_TOML)
+        self.write_config("limen.toml", LIMEN_TOML)
         self.write_config("victi.toml", victi_toml or "version = 1\n")
         self.spawn("dbus", ["dbus-daemon", "--session", f"--address=unix:path={self.rt}/bus", "--nofork", "--nopidfile"])
         self.wait_path(os.path.join(self.rt, "bus"), "the session bus")
@@ -227,7 +241,8 @@ class Session:
 
         limen_env = dict(self.env)
         self.spawn("limen", [self.limen, "--backend", "headless", "--socket", "e2e", "--wm-socket", "e2e-wm",
-                             "--size", f"{SIZE[0]}x{SIZE[1]}", "--debug-socket", "e2e-debug"], env=limen_env)
+                             "--size", f"{SIZE[0]}x{SIZE[1]}", "--debug-socket", "e2e-debug",
+                             "--config-dir", self.config], env=limen_env)
         self.wait_path(os.path.join(self.rt, "e2e-debug"), "limen's debug socket")
         self.debug_sock = socket.socket(socket.AF_UNIX)
         self.debug_sock.connect(os.path.join(self.rt, "e2e-debug"))
@@ -439,6 +454,27 @@ class Session:
     def wm_action(self, *words):
         subprocess.run([self.metator, "msg", "action", *words], env=dict(self.env, WAYLAND_DISPLAY="e2e"),
                        capture_output=True, text=True, timeout=10)
+
+    def stand_in(self, name, script):
+        """A program of the session's PATH, replaced by a shell script (None: removed)."""
+        path = os.path.join(self.rt, "bin", name)
+        if script is None:
+            if os.path.exists(path):
+                os.remove(path)
+            return
+        with open(path + ".tmp", "w") as f:
+            f.write("#!/bin/sh\n" + script + "\n")
+        os.chmod(path + ".tmp", 0o755)
+        os.replace(path + ".tmp", path)
+
+    def says(self, scene, words):
+        """Whether what a scene tells (describe) has these words anywhere."""
+        return words in json.dumps(self.describe(scene))
+
+    def on_output(self, namespace):
+        """The output a mapped layer surface is on, or None."""
+        layer = self.layer(namespace)
+        return layer.get("output") if layer else None
 
     def ran(self, name):
         """What a stand-in program (victi-lock, xdg-open) was run with, a line a run."""
@@ -882,6 +918,217 @@ def osd(s):
     s.until(lambda: s.layer(OSD) is None, "it to go", timeout=8)
 
 
+def keyboard(s):
+    BAR = "victi-bar-HEADLESS-1"
+    s.until(lambda: s.layer(OSD) is None, "no on-screen display", timeout=8)
+    host = host_pid(s, "victi-host")
+    s.until(lambda: (s.metator_state().get("keyboard") or {}).get("layouts") == ["English (US)"], "metator to say one layout")
+    check(s.get(BAR, "kbd.many") == "false" and s.zone(BAR, name="kbd_hit") is None,
+          "with one layout the bar shows none")
+    # A second layout, written into limen.toml (limen reads it live).
+    s.write_config("limen.toml", LIMEN_TOML.replace('"us"', '"us,ru"'))
+    s.until(lambda: (s.metator_state().get("keyboard") or {}).get("layouts") == ["English (US)", "Russian"],
+            "metator to say two layouts")
+    s.until(lambda: s.get(BAR, "kbd.many") == "true" and text_of(s, BAR, "kbd.label") == "EN", "the bar to show EN")
+    s.until(lambda: s.zone(BAR, name="kbd_hit") is not None, "the layout in the bar")
+    kbd = s.zone(BAR, name="kbd_hit")
+    check(kbd.get("label") == "Keyboard layout: English (US)", f"it says which layout is on ({kbd.get('label')!r})")
+    vol, bell = s.zone(BAR, name="vol_hit"), s.zone(BAR, name="bell_hit")
+    check(vol["box"][0] < kbd["box"][0] < bell["box"][0], "it sits on the right, before the bell")
+    time.sleep(0.5)
+    # (The display may still be going from the volume set back before.)
+    check(s.layer(OSD) is None or text_of(s, OSD, "osd.kind") != "layout",
+          "a layout added is not a layout switched: the display does not show it")
+    audit(s, BAR, "the bar with the layout")
+    s.say(OSD, "fact hold_ms 60000")
+    s.click(*centre(kbd["box"]))
+    s.until(lambda: s.metator_state()["keyboard"]["name"] == "Russian", "a click to switch to the next layout")
+    s.until(lambda: text_of(s, BAR, "kbd.label") == "RU", "the bar to show RU")
+    check(True, "a click on the layout switches to the next one (through metator), and the bar shows RU")
+    # The pointer stays on it: no tooltip after a press (see modules/keyboard.scn).
+    time.sleep(1.2)
+    check(s.get(BAR, "tip_open") == "false", "no tooltip under the pointer just after the press")
+    s.until(lambda: s.layer(OSD) is not None and text_of(s, OSD, "osd.value") == "Russian", "the display to show the layout")
+    check(text_of(s, OSD, "osd.label") == "Keyboard layout", "the on-screen display shows the new layout (Russian)")
+    s.settle()
+    s.shot("kbd-01-russian")
+    s.say(OSD, "fact hold_ms 1600", "fact shown false")
+    s.until(lambda: s.layer(OSD) is None, "the display to go", timeout=8)
+    # Switched in limen (as the keymap's own keys would): the bar and the display follow.
+    s.debug("layout 0")
+    s.until(lambda: text_of(s, BAR, "kbd.label") == "EN", "the bar to follow a switch made in limen")
+    s.until(lambda: s.layer(OSD) is not None and text_of(s, OSD, "osd.value") == "English (US)", "the display too")
+    check(True, "a switch made elsewhere (the keymap's own keys) shows in the bar and on the display")
+    s.until(lambda: s.layer(OSD) is None, "the display to go", timeout=8)
+    # Enter on its keyboard stop does what a click does.
+    s.say(BAR, "emit activate 24")
+    s.until(lambda: text_of(s, BAR, "kbd.label") == "RU", "Enter on the layout's stop to switch it")
+    check(True, "Enter on the layout's keyboard stop switches it")
+    # One layout again: the module goes.
+    s.write_config("limen.toml", LIMEN_TOML)
+    s.until(lambda: s.get(BAR, "kbd.many") == "false", "one layout again")
+    s.until(lambda: s.zone(BAR, name="kbd_hit") is None, "the layout gone from the bar")
+    check(True, "with one layout again the bar shows none")
+    s.until(lambda: s.layer(OSD) is None, "the display to go", timeout=8)
+    check(host is None or host_pid(s, "victi-host") == host, "the bar's host lived through it all")
+
+
+def outputs(s):
+    """Two outputs: the bar on each, what shows on one monitor only on the
+    primary one (not the focused one), what a bar opens on that bar's own."""
+    BAR = "victi-bar-HEADLESS-1"
+    NOTES = "victi-notifications"
+    s.msg("notifications", "clear")
+    s.until(lambda: s.layer(NOTES) is None, "no notification")
+    before = {o["name"] for o in s.state()["outputs"]}
+    s.debug("output-add 1280x720+1280+0")
+    s.until(lambda: len(s.state()["outputs"]) == 2, "a second output")
+    second = next(o["name"] for o in s.state()["outputs"] if o["name"] not in before)
+    bar2 = f"victi-bar-{second}"
+    s.until(lambda: s.on_output(bar2) == second, "a bar on the second output", timeout=60)
+    s.until(lambda: s.zone(bar2, name="session_hit") is not None, "the second bar laid out", timeout=60)
+    check(s.on_output(BAR) == "HEADLESS-1", "a bar on every output")
+    primary = [o["name"] for o in s.metator_state()["outputs"] if o.get("primary")]
+    check(primary == ["HEADLESS-1"], f"metator says the output at the origin is primary ({primary})")
+    s.wm_action("focus-output", second)
+    s.until(lambda: next(o for o in s.metator_state()["outputs"] if o["name"] == second)["focused"], "the second output focused")
+
+    # The on-screen display, a notification, the launcher, the session menu
+    # and the clipboard history: the primary output, though the other has the focus.
+    s.msg("osd", "caps", "on")
+    s.until(lambda: s.on_output(OSD) is not None, "the on-screen display")
+    check(s.on_output(OSD) == "HEADLESS-1", f"the on-screen display on the primary output ({s.on_output(OSD)})")
+    subprocess.run(["notify-send", "-a", "Mail", "Where does it go?", "On the primary output"], env=s.env, timeout=10)
+    s.until(lambda: s.on_output(NOTES) is not None, "the popup")
+    check(s.on_output(NOTES) == "HEADLESS-1", f"a notification popup on the primary output ({s.on_output(NOTES)})")
+    s.msg("notifications", "clear")
+    s.until(lambda: s.layer(NOTES) is None, "the popup gone")
+    s.msg("launcher", "open")
+    s.until(lambda: s.on_output("victi-launcher") is not None, "the launcher")
+    check(s.on_output("victi-launcher") == "HEADLESS-1", f"the launcher on the primary output ({s.on_output('victi-launcher')})")
+    s.msg("launcher", "close")
+    s.until(lambda: s.layer("victi-launcher") is None, "the launcher closed")
+    s.msg("launcher", "open", second)
+    s.until(lambda: s.on_output("victi-launcher") is not None, "the launcher again")
+    check(s.on_output("victi-launcher") == second, f"`msg launcher open {second}` opens it there")
+    s.msg("launcher", "close")
+    s.until(lambda: s.layer("victi-launcher") is None, "the launcher closed")
+    s.msg("session")
+    s.until(lambda: s.on_output(MENU) is not None, "the session menu")
+    check(s.on_output(MENU) == "HEADLESS-1", f"the session menu on the primary output ({s.on_output(MENU)})")
+    s.msg("session", "close")
+    s.until(lambda: s.layer(MENU) is None, "the menu closed")
+    s.msg("clipboard")
+    s.until(lambda: s.on_output(CLIP) is not None, "the clipboard history")
+    check(s.on_output(CLIP) == "HEADLESS-1", f"the clipboard history on the primary output ({s.on_output(CLIP)})")
+    s.msg("clipboard", "close")
+    s.until(lambda: s.layer(CLIP) is None, "the picker closed")
+
+    # Pressed on the second output's bar: there.
+    layer2 = s.layer(bar2)
+    origin2 = (layer2["rect"][0], layer2["rect"][1])
+    s.click(*centre(s.zone(bar2, name="session_hit")["box"], origin2))
+    s.until(lambda: s.on_output(MENU) is not None, "the session menu from the second bar")
+    check(s.on_output(MENU) == second, f"the second bar's power button opens the menu on that output ({s.on_output(MENU)})")
+    s.msg("session", "close")
+    s.until(lambda: s.layer(MENU) is None, "the menu closed")
+    s.click(*centre(s.zone(bar2, name="bell_hit")["box"], origin2))
+    s.until(lambda: s.on_output(NOTES + ".centre") is not None, "the centre from the second bar's bell")
+    check(s.on_output(NOTES + ".centre") == second, f"its bell opens the centre on that output ({s.on_output(NOTES + '.centre')})")
+    s.msg("notifications", "centre")
+    s.until(lambda: s.layer(NOTES + ".centre") is None, "the centre closed")
+    s.msg("notifications", "centre")
+    s.until(lambda: s.on_output(NOTES + ".centre") is not None, "the centre from msg")
+    check(s.on_output(NOTES + ".centre") == "HEADLESS-1", "`msg notifications centre` opens it on the primary output")
+    s.msg("notifications", "centre")
+    s.until(lambda: s.layer(NOTES + ".centre") is None, "the centre closed")
+
+    # limen.toml marks the second output primary: what shows next goes there.
+    s.say(OSD, "fact shown false")
+    s.until(lambda: s.layer(OSD) is None, "the display gone", timeout=8)
+    s.write_config("limen.toml", LIMEN_TOML + f'\n[[output]]\nname = "{second}"\nprimary = true\n')
+    s.until(lambda: [o["name"] for o in s.metator_state()["outputs"] if o.get("primary")] == [second], "metator to say the second is primary")
+    s.wm_action("focus-output", "HEADLESS-1")
+    s.until(lambda: s.metator_state()["outputs"][0]["focused"] is True, "the first output focused")
+    s.msg("osd", "caps", "off")
+    s.until(lambda: s.on_output(OSD) is not None, "the on-screen display")
+    check(s.on_output(OSD) == second, f"with limen.toml's primary output, the display goes there ({s.on_output(OSD)})")
+    s.say(OSD, "fact shown false")
+    s.until(lambda: s.layer(OSD) is None, "the display gone", timeout=8)
+
+    s.write_config("limen.toml", LIMEN_TOML)
+    s.until(lambda: [o["name"] for o in s.metator_state()["outputs"] if o.get("primary")] == ["HEADLESS-1"], "the first primary again")
+    s.debug(f"output-remove {second}")
+    s.until(lambda: len(s.state()["outputs"]) == 1, "the second output gone")
+    s.until(lambda: s.layer(bar2) is None, "its bar gone")
+    s.msg("notifications", "clear")
+
+
+def settings(s):
+    NOTES = "victi-notifications"
+    s.msg("notifications", "clear")
+    s.until(lambda: s.layer(NOTES) is None, "no notification")
+    # Not installed: the order says so, and so does a notification; the shell goes on.
+    r = subprocess.run([s.shell, "msg", "settings"], env=s.env, capture_output=True, text=True, timeout=10)
+    check(r.returncode != 0 and "victi-settings is not installed" in r.stderr,
+          f"without victi-settings, `msg settings` fails and says why on stderr ({r.returncode}, {r.stderr.strip()!r})")
+    s.until(lambda: s.says(NOTES, "Settings could not be opened"), "a notification saying so")
+    check(s.says(NOTES, "not installed"), "and a notification says so")
+    check("pid" in s.msg("status"), "the shell goes on")
+    s.msg("notifications", "clear")
+
+    # Installed (a stand-in that writes down how it was run).
+    s.stand_in("victi-settings", f'echo "$@" >> {s.rt}/victi-settings.ran')
+    s.msg("settings", "keyboard")
+    s.until(lambda: s.ran("victi-settings") == ["--page keyboard"], "victi-settings started on its page")
+    check(True, "`msg settings keyboard` starts victi-settings --page keyboard")
+
+    # The session menu's Settings tile: a press, then Enter after Left from Lock.
+    s.msg("session")
+    s.keyboard_on(MENU, "the session menu")
+    s.until(lambda: s.zone(MENU, label="Settings") is not None, "a Settings tile")
+    tile, lock = s.zone(MENU, label="Settings"), s.zone(MENU, label="Lock")
+    check(tile["box"][0] < lock["box"][0], "Settings comes first in the row, before Lock")
+    s.settle()
+    s.shot("settings-01-session-menu")
+    audit(s, MENU, "the session menu with Settings")
+    s.click(*centre(tile["box"]))
+    s.until(lambda: len(s.ran("victi-settings")) == 2, "the tile to start victi-settings")
+    s.until(lambda: s.layer(MENU) is None, "the menu to close")
+    check(s.ran("victi-settings")[1] == "", "the session menu's Settings starts victi-settings, and the menu closes")
+    # The pointer off the tiles: one under it would be chosen as the menu opens.
+    s.pointer(20, 700)
+    s.msg("session")
+    s.keyboard_on(MENU, "the session menu again")
+    s.key("Left")
+    s.until(lambda: float(s.get(MENU, "sel")) == 6, "Left from Lock to Settings")
+    s.key("Return")
+    s.until(lambda: len(s.ran("victi-settings")) == 3, "Enter on Settings")
+    s.until(lambda: s.layer(MENU) is None, "the menu to close")
+    check(True, "Settings is reached from the keyboard (Left from Lock, Enter)")
+
+    # One that stops at once with an error (a page it does not know): a notification.
+    s.stand_in("victi-settings", "echo \"victi-settings: no page called '$2'\" >&2; exit 2")
+    s.msg("settings", "nowhere")
+    s.until(lambda: s.says(NOTES, "stopped at once"), "a notification that it did not open")
+    check(True, "victi-settings stopping at once with an error is said in a notification")
+    s.msg("notifications", "clear")
+
+    # Missing again, from the menu: its card says why.
+    s.stand_in("victi-settings", None)
+    s.msg("session")
+    s.keyboard_on(MENU, "the session menu")
+    s.click(*centre(s.zone(MENU, label="Settings")["box"]))
+    s.until(lambda: text_of(s, MENU, "stage") == "failed", "the menu to say it did not work")
+    check("not installed" in text_of(s, MENU, "card.body"), f"the card says why ({text_of(s, MENU, 'card.body')!r})")
+    s.settle()
+    s.shot("settings-02-missing")
+    s.key("Escape")
+    s.key("Escape")
+    s.until(lambda: s.layer(MENU) is None, "the menu closed")
+    s.msg("notifications", "clear")
+
+
 def session(s):
     BAR = "victi-bar-HEADLESS-1"
     power = s.zone(BAR, name="session_hit")
@@ -896,8 +1143,11 @@ def session(s):
     s.shot("session-01-menu")
     s.dump("session", MENU)
     audit(s, MENU, "the session menu")
-    # From the keyboard: Lock, Log out, Suspend.
+    # From the keyboard: Lock, Log out, Suspend (a key at a time, each seen
+    # before the next: on a busy machine a second Right pressed at once was
+    # once not seen as a move).
     s.key("Right")
+    s.until(lambda: float(s.get(MENU, "sel")) == 1, "Log out chosen")
     s.key("Right")
     s.until(lambda: float(s.get(MENU, "sel")) == 2, "Suspend chosen")
     s.key("Return")
@@ -1154,8 +1404,14 @@ def features(s):
     wallpaper(s)
     print("on-screen display:", flush=True)
     osd(s)
+    print("keyboard layouts:", flush=True)
+    keyboard(s)
+    print("outputs:", flush=True)
+    outputs(s)
     print("session menu:", flush=True)
     session(s)
+    print("settings:", flush=True)
+    settings(s)
     print("screenshots:", flush=True)
     screenshot(s)
     print("clipboard:", flush=True)
@@ -1174,6 +1430,9 @@ THEMES = [
 def gallery(s):
     """The final states of every surface, per theme, for people to look at."""
     BAR = "victi-bar-HEADLESS-1"
+    # Two layouts, so the bar shows the active one.
+    s.write_config("limen.toml", LIMEN_TOML.replace('"us"', '"us,ru"'))
+    s.until(lambda: s.get(BAR, "kbd.many") == "true", "the layout in the bar")
     for name, toml in THEMES:
         s.write_config("victi.toml", toml)
         time.sleep(2.5)
@@ -1207,6 +1466,7 @@ def gallery(s):
         s.msg("notifications", "centre")
         time.sleep(0.8)
         features_gallery(s, name)
+    s.write_config("limen.toml", LIMEN_TOML)
 
 
 def features_gallery(s, name):
