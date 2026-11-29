@@ -12,7 +12,7 @@
 
 use std::ffi::OsString;
 use std::process::{Child, Command};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -103,12 +103,13 @@ pub struct Timing {
     pub push_retry: Duration,
     /// How long a child gets to leave after SIGTERM before it is killed.
     pub grace: Duration,
-    /// How often a hosted scene asks its host whether it still has it, when
+    /// How often a host is asked whether it still has its scenes, when
     /// nothing else says to: a host that started again is noticed at once
-    /// (`STARTS`); this is for a scene the host gave up on (`victi-shell
-    /// msg status` asks the hosts itself). Each look costs a connection
-    /// and a thread in the host: once a minute, not every second (soak
-    /// a finding).
+    /// (`STARTS`); this is for a scene the host gave up on, or one taken
+    /// away from it on its socket (`victi-shell msg status` asks the hosts
+    /// itself). One look per host for all its scenes ([`HostLook`]): each
+    /// costs a connection and a thread in the host, and woke the shell
+    /// once a minute per scene before.
     pub host_look: Duration,
 }
 
@@ -286,8 +287,116 @@ pub fn list_line<'a>(list: &'a str, name: &str) -> Option<&'a str> {
         .map(|l| l[name.len()..].trim())
 }
 
+/// What one host said of its scenes, for every scene in it: a thread per
+/// host asks it (`list`) once per [`Timing::host_look`] and rings the bell
+/// when what a scene would act on changed (one went missing, was given up,
+/// came back); the scenes sleep meanwhile. Before, each scene asked by
+/// itself, waking the shell and the host once a minute per scene.
+struct HostLook {
+    /// The last answer and its number (0: none yet).
+    list: Mutex<(u64, String)>,
+    /// The scenes that look at it; the thread ends when none is left.
+    users: AtomicUsize,
+}
+
+/// The looks, by host.
+static LOOKS: Mutex<Vec<(String, Arc<HostLook>)>> = Mutex::new(Vec::new());
+
+impl HostLook {
+    /// The look at `host`, started if no scene looks at it yet; counted as
+    /// one more user until [`HostLook::leave`].
+    fn join(host: &str, every: Duration) -> Arc<HostLook> {
+        let mut looks = LOOKS.lock().unwrap();
+        if let Some((_, look)) = looks.iter().find(|(h, _)| h == host) {
+            look.users.fetch_add(1, Ordering::SeqCst);
+            return look.clone();
+        }
+        let look = Arc::new(HostLook {
+            list: Mutex::new((0, String::new())),
+            users: AtomicUsize::new(1),
+        });
+        looks.push((host.to_owned(), look.clone()));
+        let (name, me) = (host.to_owned(), look.clone());
+        let spawned = std::thread::Builder::new()
+            .name(format!("look-{host}"))
+            .spawn(move || me.run(&name, every));
+        if spawned.is_err() {
+            eprintln!(
+                "victi-shell: {host}: no thread to look at it: its scenes are seen again only when it starts again"
+            );
+        }
+        look
+    }
+
+    fn leave(&self) {
+        self.users.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    fn run(self: Arc<Self>, host: &str, every: Duration) {
+        loop {
+            std::thread::sleep(every);
+            {
+                let mut looks = LOOKS.lock().unwrap();
+                if self.users.load(Ordering::SeqCst) == 0 {
+                    looks.retain(|(_, l)| !Arc::ptr_eq(l, &self));
+                    return;
+                }
+            }
+            // A host that does not answer is starting again: its start
+            // rings the bell, and its scenes look by themselves then.
+            let Ok(list) = host_order(host, "list") else {
+                continue;
+            };
+            let mut last = self.list.lock().unwrap();
+            let changed = states(&last.1) != states(&list);
+            last.1 = list;
+            if changed {
+                last.0 += 1;
+                drop(last);
+                BELL.ring();
+            }
+        }
+    }
+
+    /// The last answer, if it is newer than `seen`.
+    fn newer_than(&self, seen: u64) -> Option<(u64, String)> {
+        let last = self.list.lock().unwrap();
+        (last.0 > seen).then(|| last.clone())
+    }
+
+    fn number(&self) -> u64 {
+        self.list.lock().unwrap().0
+    }
+}
+
+/// What a scene acts on in a `list` answer: each scene's name and state
+/// (`running`, `waiting`, `given-up`), not its uptime or run.
+fn states(list: &str) -> Vec<(&str, &str)> {
+    list.lines()
+        .filter_map(|l| {
+            let mut w = l.split_whitespace();
+            Some((w.next()?, w.next()?))
+        })
+        .collect()
+}
+
 /// A scene in a host: added, tended, added again when lost, removed when stopped.
 fn run_hosted(spec: &GroupSpec, host: &str, timing: &Timing, stop: &Stop, say: &Arc<dyn Say>, pid: &Pid) -> Outcome {
+    let look = HostLook::join(host, timing.host_look);
+    let outcome = run_hosted_in(spec, host, &look, timing, stop, say, pid);
+    look.leave();
+    outcome
+}
+
+fn run_hosted_in(
+    spec: &GroupSpec,
+    host: &str,
+    look: &HostLook,
+    timing: &Timing,
+    stop: &Stop,
+    say: &Arc<dyn Say>,
+    pid: &Pid,
+) -> Outcome {
     let mut backoff = Backoff::new(timing.policy);
     let args: Vec<String> = spec.args.iter().map(|a| host_word(&a.to_string_lossy())).collect();
     let add = format!("add {} {}", spec.say_name, args.join(" "));
@@ -334,26 +443,42 @@ fn run_hosted(spec: &GroupSpec, host: &str, timing: &Timing, stop: &Stop, say: &
         {
             pid.0.store(p.parse().unwrap_or(0), Ordering::SeqCst);
         }
-        let mut next_look = Instant::now() + timing.host_look;
+        // What the host's look said last, when this scene was added.
+        let mut seen = look.number();
         let mut starts = STARTS.load(Ordering::SeqCst);
+        // A look of its own that is due: after a host started again, until it answers.
+        let mut retry: Option<Instant> = None;
         let watched = tend(spec, timing, stop, say, &mut || {
             let now = Instant::now();
             let started = STARTS.load(Ordering::SeqCst);
-            if now < next_look && started == starts {
-                return (None, Some(next_look));
-            }
-            starts = started;
-            // A host that does not answer is starting again: asked again soon.
-            let Ok(list) = host_order(host, "list") else {
-                next_look = now + timing.push_retry;
-                return (None, Some(next_look));
+            let list = if started != starts || retry.is_some_and(|t| now >= t) {
+                // A host may have started anew, without it: asked at once.
+                starts = started;
+                match host_order(host, "list") {
+                    Ok(list) => {
+                        retry = None;
+                        list
+                    }
+                    // Not answering: starting again; asked again soon.
+                    Err(_) => {
+                        retry = Some(now + timing.push_retry);
+                        return (None, retry);
+                    }
+                }
+            } else {
+                match look.newer_than(seen) {
+                    Some((n, list)) => {
+                        seen = n;
+                        list
+                    }
+                    None => return (None, retry),
+                }
             };
-            next_look = now + timing.host_look;
             match list_line(&list, &spec.say_name) {
                 None => (Some(Watched::Lost), None),
                 Some(l) => {
                     *pid.1.lock().unwrap() = l.to_owned();
-                    (l.starts_with("given-up").then_some(Watched::GaveUp), Some(next_look))
+                    (l.starts_with("given-up").then_some(Watched::GaveUp), retry)
                 }
             }
         });
