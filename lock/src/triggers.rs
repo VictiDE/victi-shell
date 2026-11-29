@@ -73,7 +73,7 @@ impl Triggers {
     pub fn fds(&self) -> Vec<RawFd> {
         let mut fds = Vec::new();
         if let Some(c) = &self.control {
-            fds.push(c.fd());
+            fds.extend(c.fds());
         }
         if let Some(s) = &self.sleep {
             fds.push(s.wake_fd());
@@ -88,7 +88,7 @@ impl Triggers {
     /// should start now (only ever with the screen open).
     pub fn poll(&mut self, screen: Screen) -> bool {
         let mut start = false;
-        if let Some(c) = &self.control {
+        if let Some(c) = &mut self.control {
             for stream in c.accept() {
                 match screen {
                     Screen::Locked => control::answer(&stream, "locked"),

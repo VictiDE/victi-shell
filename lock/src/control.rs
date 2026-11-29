@@ -17,7 +17,7 @@
 mod display;
 
 use std::{
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     os::{
         fd::{AsRawFd, RawFd},
         unix::net::{UnixListener, UnixStream},
@@ -75,10 +75,28 @@ pub fn tell_shell_locked() -> Option<std::thread::JoinHandle<()>> {
         .ok()
 }
 
-/// The daemon's end: a socket that is removed when it goes.
+/// How long a client may take to send its line.
+const PATIENCE: Duration = Duration::from_secs(2);
+/// Connections waiting for their line at once; more are closed.
+const MAX_PENDING: usize = 16;
+/// The longest order.
+const MAX_LINE: usize = 64;
+
+/// A connection whose line has not all come.
+struct Pending {
+    stream: UnixStream,
+    line: Vec<u8>,
+    since: std::time::Instant,
+}
+
+/// The daemon's end: a socket that is removed when it goes. Nothing on it
+/// ever blocks the lock screen's loop: connections
+/// are read without blocking, a line at a time, and one that says nothing
+/// is let go after a while.
 pub struct Control {
     listener: UnixListener,
     path: PathBuf,
+    pending: Vec<Pending>,
 }
 
 impl Control {
@@ -102,33 +120,60 @@ impl Control {
         Ok(Control {
             listener,
             path: path.to_owned(),
+            pending: Vec::new(),
         })
     }
 
-    /// Readable when somebody connected.
-    pub fn fd(&self) -> RawFd {
-        self.listener.as_raw_fd()
+    /// Readable when somebody connected, or a waiting connection wrote.
+    pub fn fds(&self) -> Vec<RawFd> {
+        std::iter::once(self.listener.as_raw_fd())
+            .chain(self.pending.iter().map(|p| p.stream.as_raw_fd()))
+            .collect()
     }
 
     /// The orders that came in; each with the stream to answer on. An order
-    /// that is not understood is answered at once.
-    pub fn accept(&self) -> Vec<UnixStream> {
-        let mut locks = Vec::new();
+    /// that is not understood is answered at once. Never blocks.
+    pub fn accept(&mut self) -> Vec<UnixStream> {
         while let Ok((stream, _)) = self.listener.accept() {
-            // The client writes its line at once; a silent one is let go
-            // after a moment rather than holding the lock screen's loop.
-            let _ = stream.set_nonblocking(false);
-            let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
-            let mut line = String::new();
-            let read = BufReader::new(&stream).read_line(&mut line);
-            match (read, line.trim()) {
-                (Ok(_), "lock") => locks.push(stream),
-                (Ok(_), other) => {
-                    let _ = (&stream).write_all(format!("error: unknown order '{other}'\n").as_bytes());
+            if stream.set_nonblocking(true).is_err() {
+                continue;
+            }
+            if self.pending.len() >= MAX_PENDING {
+                self.pending.remove(0);
+            }
+            self.pending.push(Pending {
+                stream,
+                line: Vec::new(),
+                since: std::time::Instant::now(),
+            });
+        }
+        let now = std::time::Instant::now();
+        let mut locks = Vec::new();
+        let mut kept = Vec::new();
+        for mut p in std::mem::take(&mut self.pending) {
+            let mut buf = [0u8; MAX_LINE];
+            let ended = match (&p.stream).read(&mut buf) {
+                Ok(0) => true,
+                Ok(n) => {
+                    p.line.extend_from_slice(&buf[..n]);
+                    false
                 }
-                (Err(_), _) => {}
+                Err(e) => e.kind() != std::io::ErrorKind::WouldBlock,
+            };
+            if let Some(end) = p.line.iter().position(|b| *b == b'\n') {
+                let line = String::from_utf8_lossy(&p.line[..end]).trim().to_owned();
+                if line == "lock" {
+                    locks.push(p.stream);
+                } else {
+                    answer(&p.stream, &format!("error: unknown order '{line}'"));
+                }
+            } else if p.line.len() >= MAX_LINE {
+                answer(&p.stream, "error: order too long");
+            } else if !ended && now.duration_since(p.since) < PATIENCE {
+                kept.push(p);
             }
         }
+        self.pending = kept;
         locks
     }
 }
@@ -225,7 +270,7 @@ mod tests {
     #[test]
     fn a_lock_order_is_taken_and_answered() {
         let (_dir, path) = socket();
-        let control = Control::bind(&path).unwrap();
+        let mut control = Control::bind(&path).unwrap();
         let client = std::thread::spawn({
             let path = path.clone();
             move || ask(&path, Duration::from_secs(5))
@@ -241,6 +286,43 @@ mod tests {
         assert_eq!(client.join().unwrap(), Asked::Answer("locked".into()));
     }
 
+    /// Silent connections never hold the loop up:
+    /// sixteen of them, then a real order, all looked at without waiting.
+    #[test]
+    fn silent_connections_cost_nothing_and_are_let_go() {
+        let (_dir, path) = socket();
+        let mut control = Control::bind(&path).unwrap();
+        let silent: Vec<UnixStream> = (0..20).map(|_| UnixStream::connect(&path).unwrap()).collect();
+        let begun = std::time::Instant::now();
+        assert!(control.accept().is_empty());
+        assert!(
+            begun.elapsed() < Duration::from_millis(50),
+            "accept waited {:?}",
+            begun.elapsed()
+        );
+        assert!(control.fds().len() <= 1 + MAX_PENDING);
+        // A line that comes in pieces is put together.
+        let mut slow = UnixStream::connect(&path).unwrap();
+        slow.write_all(b"lo").unwrap();
+        assert!(control.accept().is_empty());
+        slow.write_all(b"ck\n").unwrap();
+        let mut got = Vec::new();
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while got.is_empty() && std::time::Instant::now() < end {
+            got = control.accept();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(got.len(), 1);
+        // The silent ones are let go after their patience.
+        std::thread::sleep(PATIENCE + Duration::from_millis(100));
+        control.accept();
+        assert_eq!(control.fds().len(), 1, "silent connections kept");
+        let mut s = silent.into_iter().last().unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let mut buf = [0u8; 8];
+        assert_eq!(s.read(&mut buf).unwrap_or(0), 0, "closed");
+    }
+
     #[test]
     fn a_dead_daemons_socket_is_replaced_and_a_live_one_is_not() {
         let (_dir, path) = socket();
@@ -254,7 +336,7 @@ mod tests {
     #[test]
     fn an_unknown_order_is_answered_and_not_taken() {
         let (_dir, path) = socket();
-        let control = Control::bind(&path).unwrap();
+        let mut control = Control::bind(&path).unwrap();
         let mut stream = UnixStream::connect(&path).unwrap();
         stream.write_all(b"explode\n").unwrap();
         let mut got = Vec::new();
