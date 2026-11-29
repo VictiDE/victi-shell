@@ -49,7 +49,8 @@ terminal = ["foot"]
 # victi-lock --daemon reads this.
 idle_after = 300
 # The PAM service the lock screen checks the password with: a file name in
-# /etc/pam.d.
+# /etc/pam.d. victi-lock takes only victi-lock, login, system-auth,
+# system-local-login or common-auth, and ignores any other name.
 pam_service = "victi-lock"
 # Lock before the system suspends or hibernates (victi-lock --daemon).
 lock_before_sleep = true

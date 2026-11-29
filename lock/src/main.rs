@@ -57,7 +57,9 @@ const HELP: &str = "victi-lock [options]
                         ~/.config/victi)
   --pam-service NAME    the PAM service (default: [lock] pam_service in
                         shell.toml, victi-lock, i.e. /etc/pam.d/victi-lock;
-                        `login` if that is missing)
+                        `login` if that is missing). Only victi-lock, login,
+                        system-auth, system-local-login and common-auth are
+                        taken; another name is ignored, and said
   -h, --help            this text
   --version             the version
 
@@ -158,22 +160,62 @@ fn default_scene() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("lock.scn"))
 }
 
-/// Where PAM looks for a service's file.
+/// Where PAM looks for a service's file: directories of root's, which a
+/// process of the user cannot add a service to.
 const PAM_DIRS: [&str; 4] = ["/etc/pam.d", "/usr/lib/pam.d", "/usr/etc/pam.d", "/lib/pam.d"];
 
-/// The service to use: the one asked for if PAM has a file for it. Without
-/// one PAM would use `other`, which refuses everything, and the session
-/// could not be unlocked; `login` is then the next best thing, and it is said.
-fn pam_service(asked: &str, dirs: &[&str]) -> String {
+/// The service victi-lock is installed with (`lock/pam.d/victi-lock`).
+const DEFAULT_PAM_SERVICE: &str = "victi-lock";
+
+/// The services a setting (`[lock] pam_service`, `--pam-service`) may name.
+/// Both come from the user (shell.toml is the user's file, and the session
+/// launcher passes it on as `--pam-service`), so any process of the user
+/// could otherwise point the lock at an installed service that lets anyone
+/// in. These are the lock's own and the distributions'
+/// usual password stacks.
+const ALLOWED_PAM_SERVICES: [&str; 5] = [
+    DEFAULT_PAM_SERVICE,
+    "login",
+    "system-auth",
+    "system-local-login",
+    "common-auth",
+];
+
+/// Whether a setting may name any installed service: only in a build with the
+/// `test-auth` feature, which the end-to-end test needs anyway (it runs the
+/// real PAM through `vlock`, pam_unix alone). That build already takes its
+/// password from the environment and is never installed (`just
+/// build-test-lock` puts it in `target/test-auth`), so it gives a session
+/// nothing a test build did not have.
+const ANY_PAM_SERVICE: bool = cfg!(feature = "test-auth");
+
+/// The service to use: the one asked for if it is allowed and PAM has a
+/// file for it. Otherwise the default; and if that has no file either,
+/// `login` (without a file PAM would use `other`, which refuses everything,
+/// and the session could not be unlocked). Said in one line.
+fn pam_service(asked: &str, dirs: &[&str], any: bool) -> String {
     let exists = |name: &str| dirs.iter().any(|d| std::path::Path::new(d).join(name).is_file());
-    if exists(asked) {
+    let allowed = any || ALLOWED_PAM_SERVICES.contains(&asked);
+    if allowed && exists(asked) {
         return asked.to_owned();
     }
-    eprintln!(
-        "victi-lock: PAM has no service file for '{asked}' (looked in {}); using 'login' instead. Install lock/pam.d/victi-lock as /etc/pam.d/victi-lock",
-        dirs.join(", ")
-    );
-    "login".to_owned()
+    let instead = if asked != DEFAULT_PAM_SERVICE && exists(DEFAULT_PAM_SERVICE) {
+        DEFAULT_PAM_SERVICE
+    } else {
+        "login"
+    };
+    let why = if allowed {
+        format!("PAM has no service file for it (looked in {})", dirs.join(", "))
+    } else {
+        format!("it is not one the lock accepts ({})", ALLOWED_PAM_SERVICES.join(", "))
+    };
+    let hint = if instead == "login" {
+        ". Install lock/pam.d/victi-lock as /etc/pam.d/victi-lock"
+    } else {
+        ""
+    };
+    eprintln!("victi-lock: PAM service '{asked}' ignored: {why}; using '{instead}'{hint}");
+    instead.to_owned()
 }
 
 /// Nobody may read this process's memory (the password) from outside: no
@@ -197,7 +239,7 @@ fn authenticator(pam_service_name: &str, user: &str) -> Box<dyn auth::Authentica
         return Box::new(test);
     }
     Box::new(auth::Pam {
-        service: pam_service(pam_service_name, &PAM_DIRS),
+        service: pam_service(pam_service_name, &PAM_DIRS, ANY_PAM_SERVICE),
         user: user.to_owned(),
     })
 }
@@ -557,10 +599,35 @@ mod tests {
     #[test]
     fn a_missing_pam_service_falls_back_to_login() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("victi-lock"), "auth include login\n").unwrap();
         let d = dir.path().to_str().unwrap();
-        assert_eq!(pam_service("victi-lock", &[d]), "victi-lock");
-        assert_eq!(pam_service("nothing-here", &[d]), "login");
+        // Without the lock's own file: login.
+        assert_eq!(pam_service("victi-lock", &[d], false), "login");
+        assert_eq!(pam_service("system-auth", &[d], false), "login");
+        std::fs::write(dir.path().join("victi-lock"), "auth include login\n").unwrap();
+        assert_eq!(pam_service("victi-lock", &[d], false), "victi-lock");
+        // An allowed name with no file: the lock's own.
+        assert_eq!(pam_service("system-auth", &[d], false), "victi-lock");
+    }
+
+    #[test]
+    fn only_allowed_pam_services_are_taken_from_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().to_str().unwrap();
+        for name in ["victi-lock", "login", "system-auth", "permissive", "vlock"] {
+            std::fs::write(dir.path().join(name), "auth sufficient pam_permit.so\n").unwrap();
+        }
+        assert_eq!(pam_service("login", &[d], false), "login");
+        assert_eq!(pam_service("system-auth", &[d], false), "system-auth");
+        // Installed, but not allowed: the lock's own service instead.
+        assert_eq!(pam_service("permissive", &[d], false), "victi-lock");
+        assert_eq!(pam_service("vlock", &[d], false), "victi-lock");
+        // A test build takes any installed one (the end-to-end test's vlock),
+        // still never one with no file.
+        assert_eq!(pam_service("vlock", &[d], true), "vlock");
+        assert_eq!(pam_service("not-installed", &[d], true), "victi-lock");
+        // The list holds the default, and only plain names.
+        assert!(ALLOWED_PAM_SERVICES.contains(&DEFAULT_PAM_SERVICE));
+        assert!(ALLOWED_PAM_SERVICES.iter().all(|s| !s.contains('/')));
     }
 
     #[test]
