@@ -706,6 +706,95 @@ fn a_running_daemon_is_asked_to_lock() {
     wait_line(&daemon, "unlocked");
 }
 
+/// The names of the outputs limen has, and of those with a lock surface.
+fn covered(session: &Session) -> (Vec<String>, Vec<String>) {
+    let state = session.state();
+    let names = |v: &serde_json::Value, key: &str| -> Vec<String> {
+        v.as_array()
+            .map(|a| a.iter().filter_map(|o| o[key].as_str().map(String::from)).collect())
+            .unwrap_or_default()
+    };
+    (
+        names(&state["outputs"], "name"),
+        names(&state["lock"]["surfaces"], "output"),
+    )
+}
+
+/// Locks through the daemon and waits until every output of limen has a
+/// lock surface (limen gives a later monitor the registry name of one that
+/// went: the daemon must not take it for the old one).
+fn lock_every_output(session: &Session, daemon: &Proc, times: usize) {
+    let mut ask = session.lock(&[], &[]);
+    assert!(wait_exit(&mut ask).success(), "asking the daemon failed");
+    wait_for("the daemon locked", || count(daemon, "locked") == times);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let (outputs, surfaces) = covered(session);
+        if outputs.iter().all(|o| surfaces.contains(o)) && !surfaces.is_empty() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "locked with outputs {outputs:?} but lock surfaces only on {surfaces:?}: {:?}",
+            daemon.lines()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Monitors unplugged and plugged in while the daemon waits between locks
+/// (found in a soak run): every monitor there at the next lock gets a lock
+/// surface, the new one that limen gives a gone one's registry name too,
+/// and with only that one left the password still unlocks.
+#[test]
+fn monitors_that_change_while_the_daemon_waits_are_all_covered() {
+    let Some(session) = Session::start("outputs") else {
+        return;
+    };
+    let daemon = session.lock(
+        &[
+            ("VICTI_LOCK_TEST_PASSWORD", PASSWORD),
+            ("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent/bus"),
+        ],
+        &["--daemon", "--idle-after", "3600"],
+    );
+    wait_for("the daemon's socket", || {
+        session.dir.join("victi-lock-wayland.sock").exists()
+    });
+    let x = SIZE.0;
+    session.request(&format!("output-add 800x600+{x}+0:name=EXTRA-1"));
+    // Locked and unlocked once with both: the daemon has seen EXTRA-1.
+    lock_every_output(&session, &daemon, 1);
+    session.quiet();
+    session.type_text(PASSWORD);
+    session.key(KEY_ENTER);
+    wait_for("the first unlock", || count(&daemon, "unlocked") == 1);
+
+    // While it waits: EXTRA-1 goes, EXTRA-2 comes (with EXTRA-1's registry
+    // name, as limen hands them out).
+    session.request("output-remove EXTRA-1");
+    std::thread::sleep(Duration::from_millis(300));
+    session.request(&format!("output-add 1024x768+{x}+0:name=EXTRA-2"));
+    std::thread::sleep(Duration::from_millis(300));
+    lock_every_output(&session, &daemon, 2);
+    session.quiet();
+    session.type_text(PASSWORD);
+    session.key(KEY_ENTER);
+    wait_for("the second unlock", || count(&daemon, "unlocked") == 2);
+
+    // While it waits, the first monitor goes: EXTRA-2 is the only one left,
+    // and its lock surface takes the password.
+    session.request("output-remove HEADLESS-1");
+    std::thread::sleep(Duration::from_millis(300));
+    lock_every_output(&session, &daemon, 3);
+    session.quiet();
+    session.type_text(PASSWORD);
+    session.key(KEY_ENTER);
+    wait_for("the unlock on the one monitor left", || count(&daemon, "unlocked") == 3);
+    session.wait("the session back", |s| s["lock"]["locked"] == false);
+    assert!(!daemon.errors_have("panicked"), "{:?}", daemon.errors.lock().unwrap());
+}
+
 /// A private bus standing in for the system bus, with `fake_logind.py` on it.
 struct FakeLogind {
     _bus: Proc,

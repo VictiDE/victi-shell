@@ -71,8 +71,14 @@ pub enum Ended {
 
 /// One monitor.
 struct Output {
-    /// Its registry name.
+    /// Its registry name: only to know which one a `global_remove` means
+    /// (the compositor may give a later monitor the same name).
     name: u32,
+    /// What it is known by here, for its whole life and never again
+    /// ([`output_key`]): its lock surface, configures, removal.
+    key: u32,
+    /// When it was announced.
+    since: Instant,
     wl: WlOutput,
     /// The current mode, in pixels.
     mode: Option<(i32, i32)>,
@@ -86,7 +92,7 @@ struct Output {
 struct Inbox {
     locked: bool,
     finished: bool,
-    /// (registry name of the output, serial, width, height)
+    /// (key of the output, serial, width, height)
     configures: Vec<(u32, u32, u32, u32)>,
     removed: Vec<u32>,
     /// (evdev code, pressed)
@@ -294,9 +300,27 @@ impl Client {
 
     fn run(&mut self, screen: &mut Screen, checker: &Checker, triggers: &mut Triggers) -> Result<Ended, String> {
         loop {
-            // New monitors get a lock surface.
-            for output in self.wl.outputs.iter().filter(|o| o.ready) {
-                if !screen.surfaces.iter().any(|s| s.output == output.name) {
+            // New monitors get a lock surface, and every monitor has one:
+            // one whose properties have not all come gets it after a
+            // moment anyway, and a surface the compositor has not
+            // configured in a while is made anew (no output may stay
+            // uncovered, nor all of them without a password field).
+            for output in &self.wl.outputs {
+                let due = output.ready || output.since.elapsed() >= UNREADY_GRACE;
+                if due && !screen.surfaces.iter().any(|s| s.output == output.key) {
+                    screen.add_surface(output, &self.globals, &self.qh);
+                }
+            }
+            let unconfigured: Vec<u32> = screen
+                .surfaces
+                .iter()
+                .filter(|s| s.size.is_none() && s.made.elapsed() >= CONFIGURE_GRACE)
+                .map(|s| s.output)
+                .collect();
+            for key in unconfigured {
+                eprintln!("victi-lock: a lock surface was not configured in {CONFIGURE_GRACE:?}; making it again");
+                screen.remove_surface(key);
+                if let Some(output) = self.wl.outputs.iter().find(|o| o.key == key) {
                     screen.add_surface(output, &self.globals, &self.qh);
                 }
             }
@@ -323,17 +347,12 @@ impl Client {
             } else {
                 ScreenPhase::Locking
             });
-            for name in inbox.removed {
-                screen.remove_surface(name);
-                self.wl.outputs.retain(|o| {
-                    if o.name == name {
-                        o.wl.release();
-                    }
-                    o.name != name
-                });
+            // The monitor itself was let go of as it went (`global_remove`).
+            for key in inbox.removed {
+                screen.remove_surface(key);
             }
             for (name, serial, w, h) in inbox.configures {
-                let output = self.wl.outputs.iter().find(|o| o.name == name);
+                let output = self.wl.outputs.iter().find(|o| o.key == name);
                 let scale = output.map_or(1, |o| o.scale.max(1));
                 screen.configured(name, serial, (w, h), scale, &self.globals, &self.qh);
             }
@@ -430,6 +449,14 @@ impl Client {
             } else {
                 timeout
             };
+            // So is a monitor without a lock surface or one not configured.
+            let timeout = match screen.next_cover_check(&self.wl.outputs) {
+                Some(at) => timeout.min(
+                    at.saturating_duration_since(Instant::now())
+                        .max(Duration::from_millis(1)),
+                ),
+                None => timeout,
+            };
             self.pump(timeout, &wake_fds)?;
         }
     }
@@ -457,9 +484,12 @@ fn bind(list: &GlobalList, qh: &QueueHandle<Wl>) -> Result<Globals, String> {
 
 impl Wl {
     fn add_output(&mut self, registry: &WlRegistry, name: u32, version: u32, qh: &QueueHandle<Wl>) {
-        let wl: WlOutput = registry.bind(name, version.min(4), qh, name);
+        let key = output_key();
+        let wl: WlOutput = registry.bind(name, version.min(4), qh, key);
         self.outputs.push(Output {
             name,
+            key,
+            since: Instant::now(),
             wl,
             mode: None,
             scale: 1,
@@ -522,7 +552,10 @@ struct Held {
 
 /// One monitor's lock surface and the card over it.
 struct LockSurface {
+    /// The monitor's key ([`Output::key`]).
     output: u32,
+    /// When it was made: one the compositor does not configure is made again.
+    made: Instant,
     slot: Option<usize>,
     surface: WlSurface,
     lock_surface: ExtSessionLockSurfaceV1,
@@ -570,7 +603,7 @@ impl Screen {
         let used: Vec<usize> = self.surfaces.iter().filter_map(|s| s.slot).collect();
         let slot = (0..SLOTS).find(|k| !used.contains(k));
         let surface = g.compositor.create_surface(qh, ());
-        let lock_surface = self.lock.get_lock_surface(&surface, &output.wl, qh, output.name);
+        let lock_surface = self.lock.get_lock_surface(&surface, &output.wl, qh, output.key);
         let card = g.compositor.create_surface(qh, ());
         let subsurface = g.subcompositor.get_subsurface(&card, &surface, qh, ());
         subsurface.set_desync();
@@ -579,7 +612,8 @@ impl Screen {
         card.set_input_region(Some(&region));
         region.destroy();
         self.surfaces.push(LockSurface {
-            output: output.name,
+            output: output.key,
+            made: Instant::now(),
             slot,
             surface,
             lock_surface,
@@ -592,6 +626,21 @@ impl Screen {
             resizing: None,
             deferred_ack: None,
         });
+    }
+
+    /// When a monitor will need a lock surface it does not have yet (its
+    /// properties late), or one will be made again (not configured).
+    fn next_cover_check(&self, outputs: &[Output]) -> Option<Instant> {
+        let uncovered = outputs
+            .iter()
+            .filter(|o| !self.surfaces.iter().any(|s| s.output == o.key))
+            .map(|o| o.since + UNREADY_GRACE);
+        let unconfigured = self
+            .surfaces
+            .iter()
+            .filter(|s| s.size.is_none())
+            .map(|s| s.made + CONFIGURE_GRACE);
+        uncovered.chain(unconfigured).min()
     }
 
     fn remove_surface(&mut self, output: u32) {
@@ -748,6 +797,21 @@ impl Screen {
     }
 }
 
+/// How long a monitor waits for its properties (`wl_output.done`) before it
+/// gets a lock surface anyway.
+const UNREADY_GRACE: Duration = Duration::from_millis(500);
+/// How long a lock surface waits for its first configure before it is made
+/// again.
+const CONFIGURE_GRACE: Duration = Duration::from_secs(2);
+
+/// A key for a monitor that no other monitor of this process ever has,
+/// unlike its registry name, which the compositor may give again (limen
+/// does, to the next monitor plugged in).
+fn output_key() -> u32 {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The colour of a plain lock surface (no scene): a dark grey.
 const PLAIN_ENTRY: u32 = 0xff0b0d11;
 
@@ -791,8 +855,17 @@ impl Dispatch<WlRegistry, GlobalListContents> for Wl {
             } if interface == "wl_output" => {
                 state.add_output(registry, name, version, qh);
             }
-            wl_registry::Event::GlobalRemove { name } if state.outputs.iter().any(|o| o.name == name) => {
-                state.inbox.removed.push(name);
+            wl_registry::Event::GlobalRemove { name } => {
+                // Let go of at once, whether the lock screen is up or not: a
+                // later monitor may come with the same registry name, and
+                // must not be taken for this one.
+                if let Some(i) = state.outputs.iter().position(|o| o.name == name) {
+                    let output = state.outputs.remove(i);
+                    if output.wl.version() >= 3 {
+                        output.wl.release();
+                    }
+                    state.inbox.removed.push(output.key);
+                }
             }
             _ => {}
         }
@@ -804,11 +877,11 @@ impl Dispatch<WlOutput, u32> for Wl {
         state: &mut Self,
         _: &WlOutput,
         event: wl_output::Event,
-        name: &u32,
+        key: &u32,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let Some(output) = state.outputs.iter_mut().find(|o| o.name == *name) else {
+        let Some(output) = state.outputs.iter_mut().find(|o| o.key == *key) else {
             return;
         };
         match event {
