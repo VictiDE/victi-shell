@@ -23,6 +23,7 @@ mod picture;
 mod plan;
 mod policy;
 mod power;
+mod rundir;
 mod say;
 mod scenefile;
 mod screenshot;
@@ -202,13 +203,19 @@ fn run(cli: Cli) -> ExitCode {
         return ExitCode::from(2);
     }
     let scenes = std::fs::canonicalize(&scenes).unwrap_or(scenes);
-    let own =
-        PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_else(|| std::env::temp_dir().into_os_string()))
-            .join(format!("victi-shell-{}", std::process::id()));
-    if let Err(e) = std::fs::create_dir_all(&own) {
-        eprintln!("victi-shell: cannot make {}: {e}", own.display());
-        return ExitCode::FAILURE;
-    }
+    // The supervisor's own folder (scene files, freeze frames of the
+    // screen): the user's alone, never a name in a shared /tmp.
+    let own = match rundir::own_dir(&format!("victi-shell-{}", std::process::id()), "victi-shell") {
+        Ok((own, None)) => own,
+        Ok((own, Some(why))) => {
+            eprintln!("victi-shell: {why}; keeping its files in {}", own.display());
+            own
+        }
+        Err(e) => {
+            eprintln!("victi-shell: cannot make a folder of its own: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
 
     let stop = Arc::new(Stop::default());
     let mut signals =

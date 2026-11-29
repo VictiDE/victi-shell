@@ -326,19 +326,22 @@ pub fn split(line: &str) -> Result<Vec<String>, String> {
     Ok(words)
 }
 
-/// Where the supervisor of this session listens.
-pub fn socket_path() -> PathBuf {
+/// Where the supervisor of this session listens: `$VICTI_SHELL_SOCKET`, else
+/// in the runtime directory, and only if that is the user's alone. Never in
+/// a shared `/tmp`, where another user could have bound the name first
+/// (security review).
+pub fn socket_path() -> Result<PathBuf, String> {
     if let Some(p) = std::env::var_os("VICTI_SHELL_SOCKET").filter(|p| !p.is_empty()) {
-        return PathBuf::from(p);
+        return Ok(PathBuf::from(p));
     }
-    PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_else(|| std::env::temp_dir().into_os_string()))
-        .join(format!("victi-shell-{}.sock", crate::display::socket_display()))
+    let run = crate::rundir::runtime_dir().map_err(|why| format!("no socket for victi-shell: {why}"))?;
+    Ok(run.join(format!("victi-shell-{}.sock", crate::display::socket_display())))
 }
 
 /// Listens on the socket and answers each order with `answer`. A socket left
 /// by a supervisor that is gone is replaced; one that answers is not.
 pub fn listen(answer: impl Fn(&[&str]) -> Result<String, String> + Send + Sync + 'static) -> io::Result<PathBuf> {
-    let path = socket_path();
+    let path = socket_path().map_err(io::Error::other)?;
     if UnixStream::connect(&path).is_ok() {
         return Err(io::Error::other(format!(
             "another victi-shell answers on {}",
@@ -379,7 +382,7 @@ pub fn listen(answer: impl Fn(&[&str]) -> Result<String, String> + Send + Sync +
 /// `victi-shell msg …`: sends the words, returns the reply (without `ok `),
 /// or the error.
 pub fn send(words: &[String]) -> Result<String, String> {
-    let path = socket_path();
+    let path = socket_path()?;
     let mut stream =
         UnixStream::connect(&path).map_err(|e| format!("no victi-shell answers on {}: {e}", path.display()))?;
     stream

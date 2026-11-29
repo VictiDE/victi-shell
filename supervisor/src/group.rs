@@ -207,7 +207,7 @@ pub fn host_order(host: &str, line: &str) -> std::io::Result<String> {
     let path = if host.starts_with('/') {
         std::path::PathBuf::from(host)
     } else {
-        crate::say::socket_path(host)
+        crate::say::socket_path(host)?
     };
     let mut s = std::os::unix::net::UnixStream::connect(path)?;
     s.set_read_timeout(Some(Duration::from_secs(10)))?;

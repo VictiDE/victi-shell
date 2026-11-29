@@ -187,6 +187,8 @@ A scene asks through a live text the supervisor follows (`watch 0 PREFIX` on its
 | `NAME EVENT [NUMBER]` | `emit EVENT [NUMBER]` to that group (`bar`, `notifications`, `launcher`, `osd`, `session`, `screenshot`, `clipboard`, a component) |
 | `status` | the groups and their pids |
 
+The runtime directory is used only if it is the user's alone (a folder of the user's, mode 0700, as logind makes it; `supervisor/src/rundir.rs`, which victi-lock compiles in too). Without one there is no socket of the supervisor's, none of victi-lock's, and the scenes' are not looked for: the supervisor says why and stops, rather than fall back to a name in a shared `/tmp` that another local user could have taken first. The supervisor's own folder (scene files, the freeze frames and clipboard previews) is `$XDG_RUNTIME_DIR/victi-shell-PID`, 0700, or without a runtime directory a new `/tmp/victi-shell-UID-XXXXXX` (made as new, 0700); without a home, screenshots go only to a folder named outright, and the scaled wallpapers to the supervisor's own folder.
+
 A word with a space travels in double quotes (`victi-shell msg` quotes it; `\"` and `\\` inside), so a picture's path may have spaces.
 
 A key for the launcher, in metator.toml:

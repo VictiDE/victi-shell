@@ -115,13 +115,17 @@ pub struct Shell {
     keyboard: Mutex<Option<Keyboard>>,
 }
 
-/// The user's directory of a kind (`XDG_CACHE_HOME`, …), else `~/DEFAULT`.
-fn user_dir(var: &str, default: &str) -> PathBuf {
+/// The user's directory of a kind (`XDG_CACHE_HOME`, …), else `~/DEFAULT`;
+/// none without a home (never one in a shared `/tmp`).
+fn user_dir(var: &str, default: &str) -> Option<PathBuf> {
     std::env::var_os(var)
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(default)))
-        .unwrap_or_else(|| std::env::temp_dir().join(default))
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|h| !h.is_empty())
+                .map(|h| PathBuf::from(h).join(default))
+        })
 }
 
 /// What the bars are told of the keyboard: whether there is more than one
@@ -215,6 +219,12 @@ impl Listener for Heard {
 impl Shell {
     pub fn new(paths: Paths, stop: Arc<Stop>, say: Arc<dyn Say>, timing: Timing) -> Arc<Shell> {
         let shots_dir = paths.own.join("screenshot");
+        // Without a home, the scaled wallpapers go in the supervisor's own
+        // folder, and the choice is not kept.
+        let wall_cache = user_dir("XDG_CACHE_HOME", ".cache")
+            .map(|d| d.join("victi-shell/wallpaper"))
+            .unwrap_or_else(|| paths.own.join("wallpaper"));
+        let wall_state = user_dir("XDG_STATE_HOME", ".local/state").map(|d| d.join("victi-shell/wallpaper.json"));
         let config = ShellConfig::default();
         let appearance = Appearance::default();
         Arc::new_cyclic(|me| Shell {
@@ -237,10 +247,7 @@ impl Shell {
             inboxes: Mutex::new(HashMap::new()),
             wake: (Mutex::new(0), Condvar::new()),
             me: me.clone(),
-            walls: Wallpapers::new(
-                user_dir("XDG_CACHE_HOME", ".cache").join("victi-shell/wallpaper"),
-                Some(user_dir("XDG_STATE_HOME", ".local/state").join("victi-shell/wallpaper.json")),
-            ),
+            walls: Wallpapers::new(wall_cache, wall_state),
             session_info: Arc::new(Feed::default()),
             osd_settings: Arc::new(Feed::new(facts::osd_lines(&victi_config::OsdConfig::default()))),
             tuned: Mutex::new(None),
@@ -920,7 +927,7 @@ impl Shell {
     fn shot_taken(&self, img: Image) -> Result<PathBuf, String> {
         let png = img.encode_png(false)?;
         let config = self.settings.lock().unwrap().0.screenshot.clone();
-        let dir = screenshot::folder(&config.folder);
+        let dir = screenshot::folder(&config.folder)?;
         // SAFETY: time(2) with a null pointer only returns the time.
         let now = unsafe { libc::time(std::ptr::null_mut()) };
         let path = screenshot::free_path(&dir, &screenshot::file_name(&config.file_name, now));
