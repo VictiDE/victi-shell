@@ -1264,7 +1264,8 @@ fn a_dead_key_and_a_non_latin_layout_type_into_the_password() {
 }
 
 /// The lock screen is read by a screen reader: one window of victi-lock's,
-/// the dialog "Lock screen", with the password field named, the user, the
+/// the dialog "Lock screen", with the password field named and focused (the
+/// keys go there, so a screen reader says "password"), the user, the
 /// hints, the layout in use and what went wrong; never anything typed, not
 /// even how much (the tree is the same before and after typing), and nothing
 /// of the session under the lock (victi-lock has no other window, and its
@@ -1310,8 +1311,14 @@ fn the_lock_is_read_over_at_spi_and_tells_nothing_typed() {
     assert_eq!(windows, ["Lock screen"], "victi-lock's windows on the bus");
 
     let has = |nodes: &[serde_json::Value], what: &str| serde_json::to_string(nodes).unwrap().contains(what);
+    let focused = |n: &serde_json::Value| n["states"].as_array().is_some_and(|s| s.iter().any(|s| s == "focused"));
+    let field_focused = |nodes: &[serde_json::Value]| {
+        nodes
+            .iter()
+            .any(|n| n["name"].as_str().is_some_and(|n| n.starts_with("Password")) && focused(n))
+    };
     let before = buses.tree_until(&dir, "Lock screen", |n| {
-        has(n, "Password") && has(n, "Enter unlocks") && has(n, "English (US")
+        has(n, "Password") && has(n, "Enter unlocks") && has(n, "English (US") && field_focused(n)
     });
     for n in &before {
         println!(
@@ -1332,6 +1339,10 @@ fn the_lock_is_read_over_at_spi_and_tells_nothing_typed() {
         field["name"].as_str().unwrap().starts_with("Password, English (US"),
         "{field}"
     );
+    // Focused, and nothing else is.
+    assert!(focused(field), "the field is not focused: {field}");
+    let others: Vec<_> = before.iter().filter(|n| focused(n) && n != &field).collect();
+    assert!(others.is_empty(), "something else is focused: {others:?}");
     assert!(has(&before, "Enter unlocks"), "the hint is not told: {before:?}");
     assert!(has(&before, "English (US"), "the layout is not told: {before:?}");
     let user = Command::new("id").arg("-un").output().unwrap();
@@ -1354,6 +1365,7 @@ fn the_lock_is_read_over_at_spi_and_tells_nothing_typed() {
     wait_line(&lock, "failed 1");
     let wrong = buses.tree_until(&dir, "Lock screen", |n| has(n, "Wrong password"));
     assert!(has(&wrong, "Wrong password"), "the failure is not told: {wrong:?}");
+    assert!(field_focused(&wrong), "the field lost the focus: {wrong:?}");
     // Still the lock's own window only: nothing of the session under it.
     assert_eq!(buses.windows(&dir, "victi-lock"), ["Lock screen"]);
     assert!(!has(&wrong, "hunter"), "{wrong:?}");

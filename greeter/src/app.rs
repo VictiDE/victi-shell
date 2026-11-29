@@ -51,7 +51,6 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_shell_v1::{self, ZwlrLayerShellV1},
     zwlr_layer_surface_v1::{self, ZwlrLayerSurfaceV1},
 };
-use xkbcommon::xkb;
 
 use crate::{
     clock,
@@ -122,14 +121,10 @@ pub struct Wl {
     outputs: Vec<Output>,
     inbox: Inbox,
     /// scaena's side of the connection: its keyboard (`Host::keys`) turns
-    /// keys into text, composing dead keys and Compose.
+    /// keys into text, composing dead keys and Compose, and says what the
+    /// greeter shows and chooses of it (Caps Lock, the layouts and their
+    /// names).
     host: Rc<Host>,
-    /// The keymap again, for what the greeter shows and chooses of it: Caps
-    /// Lock, the layouts and their names (scaena's keyboard does not say
-    /// them).
-    xkb_context: xkb::Context,
-    keymap: Option<xkb::Keymap>,
-    xkb: Option<xkb::State>,
     /// The last modifiers the compositor sent (depressed, latched, locked, group).
     mods: (u32, u32, u32, u32),
     /// A layout chosen on the login screen, over the compositor's group.
@@ -170,9 +165,6 @@ impl Client {
             outputs: Vec::new(),
             inbox: Inbox::default(),
             host: Rc::new(host),
-            xkb_context: xkb::Context::new(xkb::CONTEXT_NO_FLAGS),
-            keymap: None,
-            xkb: None,
             mods: (0, 0, 0, 0),
             layout_override: None,
             repeat: (25, 600),
@@ -601,19 +593,16 @@ impl Wl {
         let (d, l, k, g) = self.mods;
         let group = self.layout_override.unwrap_or(g);
         self.host.modifiers(d, l, k, group);
-        if let Some(x) = &mut self.xkb {
-            x.update_mask(d, l, k, 0, 0, group);
-        }
     }
 
     /// The next layout of the keymap, on the login screen only.
     fn next_layout(&mut self) {
-        let n = self.keymap.as_ref().map_or(1, |k| k.num_layouts()).max(1);
-        let now = self
-            .xkb
-            .as_ref()
-            .map_or(0, |s| s.serialize_layout(xkb::STATE_LAYOUT_EFFECTIVE));
-        self.layout_override = Some((now + 1) % n);
+        let (n, now) = self
+            .host
+            .keys()
+            .layouts()
+            .map_or((1, 0), |(names, now)| (names.len().max(1), now));
+        self.layout_override = Some(((now + 1) % n) as u32);
         self.apply_mods();
         println!("layout {}", self.layout().0);
     }
@@ -628,19 +617,14 @@ impl Wl {
     }
 
     fn caps_lock(&self) -> bool {
-        self.xkb
-            .as_ref()
-            .is_some_and(|s| s.mod_name_is_active(xkb::MOD_NAME_CAPS, xkb::STATE_MODS_LOCKED))
+        self.host.keys().caps_lock()
     }
 
+    /// The layout in use and whether there is more than one.
     fn layout(&self) -> (String, bool) {
-        match (&self.keymap, &self.xkb) {
-            (Some(keymap), Some(state)) => {
-                let index = state.serialize_layout(xkb::STATE_LAYOUT_EFFECTIVE);
-                (keymap.layout_get_name(index).to_owned(), keymap.num_layouts() > 1)
-            }
-            _ => (String::new(), false),
-        }
+        let keys = self.host.keys();
+        let many = keys.layouts().is_some_and(|(names, _)| names.len() > 1);
+        (keys.layout_name().unwrap_or_default(), many)
     }
 
     fn set_cursor(&self, g: &Globals, shape: u32) {
@@ -1066,7 +1050,9 @@ impl Screen {
         let form = self.form.unwrap_or(0);
         let Some(scene) = &mut self.scene else { return };
         scene.fact("form", &form.to_string());
-        scene.send(crate::scene::values(&greeter.shown(now), &around));
+        let shown = greeter.shown(now);
+        scene.set_focus(crate::scene::focused_zone(&shown));
+        scene.send(crate::scene::values(&shown, &around));
     }
 
     fn teardown(&mut self) {
@@ -1183,33 +1169,14 @@ impl Dispatch<WlKeyboard, ()> for Wl {
                 fd,
                 size,
             } => {
-                // scaena's keyboard gets the keymap too.
-                match fd.try_clone() {
-                    Ok(copy) => {
-                        if let Err(e) = state.host.keymap(copy, size) {
-                            eprintln!("victi-greeter: scaena cannot read the compositor's keymap: {e}");
-                        }
-                    }
-                    Err(e) => eprintln!("victi-greeter: the compositor's keymap cannot be copied: {e}"),
-                }
-                // SAFETY: the compositor's keymap, mapped read-only by xkbcommon.
-                let keymap = unsafe {
-                    xkb::Keymap::new_from_fd(
-                        &state.xkb_context,
-                        fd,
-                        size as usize,
-                        xkb::KEYMAP_FORMAT_TEXT_V1,
-                        xkb::COMPILE_NO_FLAGS,
-                    )
-                };
-                match keymap {
-                    Ok(Some(keymap)) => {
-                        state.xkb = Some(xkb::State::new(&keymap));
-                        state.keymap = Some(keymap);
+                // scaena's keyboard gets the keymap; a layout chosen here
+                // was one of the keymap before.
+                match state.host.keymap(fd, size) {
+                    Ok(()) => {
                         state.layout_override = None;
                         state.apply_mods();
                     }
-                    _ => eprintln!("victi-greeter: the compositor's keymap cannot be read"),
+                    Err(e) => eprintln!("victi-greeter: scaena cannot read the compositor's keymap: {e}"),
                 }
             }
             wl_keyboard::Event::Key {

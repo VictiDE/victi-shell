@@ -1266,7 +1266,9 @@ fn a_dead_key_and_a_non_latin_layout_type_into_the_password() {
 
 /// The login screen is read by a screen reader: one window of the
 /// greeter's, "Login", with the people to pick, the bar's buttons named, the
-/// prompt naming the password field, the layout in use and what went wrong;
+/// prompt naming the password field, the layout in use and what went wrong,
+/// and the focus where the greeter's ring is (the selected person, a button
+/// of the bar after Tab, the password field);
 /// never a hidden answer, not even how much is typed (the tree is the same
 /// before and after typing). Skipped without AT-SPI's tools.
 #[test]
@@ -1302,7 +1304,17 @@ fn the_login_screen_is_read_over_at_spi_and_tells_no_password() {
     }
     assert_eq!(windows, ["Login"], "the greeter's windows on the bus");
     let has = |nodes: &[serde_json::Value], what: &str| serde_json::to_string(nodes).unwrap().contains(what);
-    let list = buses.tree_until(&dir, "Login", |n| has(n, "Alice Liddell") && has(n, "Accessibility"));
+    // The one node with the focus, by name.
+    let focus = |nodes: &[serde_json::Value]| -> Vec<String> {
+        nodes
+            .iter()
+            .filter(|n| n["states"].as_array().is_some_and(|s| s.iter().any(|s| s == "focused")))
+            .filter_map(|n| n["name"].as_str().map(str::to_owned))
+            .collect()
+    };
+    let list = buses.tree_until(&dir, "Login", |n| {
+        has(n, "Alice Liddell") && has(n, "Accessibility") && focus(n) == ["Alice Liddell"]
+    });
     for n in &list {
         println!(
             "{}{} «{}» {}",
@@ -1322,17 +1334,37 @@ fn the_login_screen_is_read_over_at_spi_and_tells_no_password() {
     ] {
         assert!(has(&list, what), "{what:?} is not told: {list:?}");
     }
+    assert_eq!(
+        focus(&list),
+        ["Alice Liddell"],
+        "the selected person is not the focus: {list:?}"
+    );
+    // The focus follows the greeter's ring: Tab to the bar's first button,
+    // Escape back to the list.
+    d.key(KEY_TAB);
+    wait_line(&greeter, "focus session");
+    let bar = buses.tree_until(&dir, "Login", |n| focus(n) == ["Session: VictiDE"]);
+    assert_eq!(
+        focus(&bar),
+        ["Session: VictiDE"],
+        "the focus did not move to the bar: {bar:?}"
+    );
+    d.key(KEY_ESC);
+    wait_line(&greeter, "focus main");
+    let back = buses.tree_until(&dir, "Login", |n| focus(n) == ["Alice Liddell"]);
+    assert_eq!(focus(&back), ["Alice Liddell"], "the focus did not come back: {back:?}");
 
     // Alice, her password field named by PAM's prompt.
     d.key(KEY_ENTER);
     world.wait_greetd("create alice");
     wait_line(&greeter, "phase prompt");
     d.quiet();
-    let before = buses.tree_until(&dir, "Login", |n| n.iter().any(|n| n["name"] == "Password"));
+    let before = buses.tree_until(&dir, "Login", |n| focus(n) == ["Password"]);
     assert!(
         before.iter().any(|n| n["name"] == "Password"),
         "the field is not named: {before:?}"
     );
+    assert_eq!(focus(&before), ["Password"], "the field is not the focus: {before:?}");
     // Typed: nothing of it is told, not even that something is.
     d.type_text("hunter");
     d.quiet();

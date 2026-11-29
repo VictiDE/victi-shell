@@ -13,7 +13,9 @@
 
 use std::{collections::HashMap, rc::Rc};
 
-use pleamar::embed::{Accessible, AccessibleRole, Commit, Event, Events, Host, Instance, Options, Scene, Sheet, View};
+use pleamar::embed::{
+    Accessible, AccessibleRole, Commit, Event, Events, Host, Instance, Options, Scene, Sheet, TextTo, View,
+};
 use victi_config::Appearance;
 use wayland_client::protocol::wl_surface::WlSurface;
 
@@ -50,6 +52,8 @@ pub struct GreeterScene {
     events: Events,
     host: Rc<Host>,
     sent: HashMap<String, String>,
+    /// Where the scene was last told the greeter's focus is.
+    focus_sent: Option<Option<String>>,
     card: (f32, f32),
 }
 
@@ -154,6 +158,32 @@ pub fn values(s: &Shown, around: &Around) -> Vec<Value> {
     v
 }
 
+/// The zone the greeter's own focus is on, for assistive technologies: the
+/// greeter moves its focus itself (the keys never reach the scene) and draws
+/// its ring, so the scene's runtime cannot know it. An open menu's chosen row
+/// or button, else the selected person in the list, the answer's field, or
+/// the bar's button; `None` where nothing has it (a login whose question has
+/// not come).
+pub fn focused_zone(s: &Shown) -> Option<String> {
+    match s.menu {
+        "sessions" => return Some(format!("ms.{}", s.menu_sel)),
+        "access" => return Some(format!("ma.{}", s.menu_sel)),
+        "confirm" => return Some(format!("cb.{}", s.menu_sel)),
+        _ => {}
+    }
+    Some(match s.focus {
+        Focus::Main if s.view == "list" => format!("row.{}", s.row_sel),
+        Focus::Main if s.field => "field_zone".into(),
+        Focus::Main => return None,
+        Focus::Session => "b0".into(),
+        Focus::Layout => "b1".into(),
+        Focus::Access => "b2".into(),
+        Focus::Suspend => "bp.0".into(),
+        Focus::Reboot => "bp.1".into(),
+        Focus::PowerOff => "bp.2".into(),
+    })
+}
+
 /// What a press in the scene means.
 pub fn ui_event(name: &str, value: Option<f32>, first_row: usize) -> Option<Ui> {
     let n = value.map(|v| v.round().max(0.0) as usize);
@@ -205,6 +235,7 @@ impl GreeterScene {
             events,
             host,
             sent: HashMap::new(),
+            focus_sent: None,
             card,
         };
         this.theme(appearance);
@@ -243,6 +274,15 @@ impl GreeterScene {
         if self.sent.get(&key).map(String::as_str) != Some(value) {
             self.instance.text(name, value);
             self.sent.insert(key, value.to_owned());
+        }
+    }
+
+    /// Where the greeter's focus is ([`focused_zone`]), told when it moves:
+    /// a screen reader hears it while a backdrop has the keyboard.
+    pub fn set_focus(&mut self, zone: Option<String>) {
+        if self.focus_sent.as_ref() != Some(&zone) {
+            self.instance.set_focus(zone.as_deref());
+            self.focus_sent = Some(zone);
         }
     }
 
@@ -303,37 +343,35 @@ impl GreeterScene {
         size: (u32, u32),
         scale: f32,
     ) -> Result<Sheet, String> {
-        self.instance
-            .attach(
-                &self.host,
-                surface,
-                Self::view((k as f32 * STRIDE, 0.0), size, scale, false),
-            )
-            .map_err(|e| e.to_string())
+        self.attach(surface, Self::view((k as f32 * STRIDE, 0.0), size, scale, false))
     }
 
     /// The chrome (clock, bar, menus) takes the pointer where its zones are,
     /// over the card and the backdrop.
     pub fn attach_chrome(&self, k: usize, surface: &WlSurface, size: (u32, u32), scale: f32) -> Result<Sheet, String> {
-        self.instance
-            .attach(
-                &self.host,
-                surface,
-                Self::view((k as f32 * STRIDE + CHROME, 0.0), size, scale, true),
-            )
-            .map_err(|e| e.to_string())
+        self.attach(
+            surface,
+            Self::view((k as f32 * STRIDE + CHROME, 0.0), size, scale, true),
+        )
     }
 
     /// The card takes the pointer where its zones are; elsewhere (and on a
     /// monitor without the form, all of it) the backdrop below does.
     pub fn attach_card(&self, k: usize, surface: &WlSurface, size: (u32, u32), scale: f32) -> Result<Sheet, String> {
-        self.instance
-            .attach(
-                &self.host,
-                surface,
-                Self::view((k as f32 * STRIDE + CARD, 0.0), size, scale, true),
-            )
-            .map_err(|e| e.to_string())
+        self.attach(surface, Self::view((k as f32 * STRIDE + CARD, 0.0), size, scale, true))
+    }
+
+    /// A sheet whose scene hears no key at all (`TextTo::Nothing`): the
+    /// greeter makes its keys with `Keys::translate` and hands none to a
+    /// sheet, and were one ever handed, not even Enter, Escape or a
+    /// BackSpace's rhythm would reach the scene.
+    fn attach(&self, surface: &WlSurface, view: View) -> Result<Sheet, String> {
+        let sheet = self
+            .instance
+            .attach(&self.host, surface, view)
+            .map_err(|e| e.to_string())?;
+        sheet.set_text_to(TextTo::Nothing);
+        Ok(sheet)
     }
 
     /// A new size for a sheet; `before` runs on the render's thread right
@@ -485,6 +523,53 @@ mod tests {
         let field: Vec<&&str> = code.iter().filter(|l| l.contains("zone box field_zone")).collect();
         assert_eq!(field.len(), 1);
         assert!(field[0].contains("agent: no"), "{field:?}");
+    }
+
+    /// The greeter's focus is told as the zone its ring is on, and moves
+    /// with the keys: the list's selected person, then the bar's buttons;
+    /// every zone named is one of the scene's.
+    #[test]
+    fn the_focus_is_told_as_the_zone_its_ring_is_on() {
+        let person = |login: &str| User {
+            login: login.into(),
+            name: login.to_uppercase(),
+            initials: login.to_uppercase(),
+            face: None,
+            hue: 0,
+        };
+        let sessions = vec![Session {
+            id: "victi".into(),
+            name: "VictiDE".into(),
+            kind: Kind::Wayland,
+            exec: vec!["victi-session".into()],
+            desktop_names: vec![],
+            path: "/x".into(),
+        }];
+        let (mut g, _) = Greeter::new(
+            vec![person("a"), person("b")],
+            sessions,
+            Wrappers::default(),
+            Memory::default(),
+        );
+        let now = Instant::now();
+        let mut seen = Vec::new();
+        seen.push(focused_zone(&g.shown(now)));
+        g.key(Key::Down, now);
+        seen.push(focused_zone(&g.shown(now)));
+        for _ in 0..2 {
+            g.key(Key::Tab, now);
+            seen.push(focused_zone(&g.shown(now)));
+        }
+        let want = ["row.0", "row.1", "b0", "b2"].map(|z| Some(z.to_owned()));
+        assert_eq!(seen, want);
+        let source = std::fs::read_to_string(scene_path()).unwrap();
+        for zone in ["row.0", "b0", "b1", "b2", "bp.0", "ms.0", "ma.0", "cb.0", "field_zone"] {
+            let declared = match zone.split_once('.') {
+                Some((base, _)) => format!("zone box {base}.$"),
+                None => format!("zone box {zone} "),
+            };
+            assert!(source.contains(&declared), "greeter.scn has no zone {zone}");
+        }
     }
 
     #[test]

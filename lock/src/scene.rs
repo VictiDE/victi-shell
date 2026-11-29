@@ -12,7 +12,7 @@
 
 use std::{collections::HashMap, rc::Rc};
 
-use pleamar::embed::{Accessible, AccessibleRole, Commit, Events, Host, Instance, Options, Scene, Sheet, View};
+use pleamar::embed::{Accessible, AccessibleRole, Commit, Events, Host, Instance, Options, Scene, Sheet, TextTo, View};
 use victi_config::Appearance;
 use wayland_client::protocol::wl_surface::WlSurface;
 
@@ -36,6 +36,10 @@ pub const ACCESSIBLE_NAME: &str = "Lock screen";
 /// What the scene is told that assistive technologies must never hear, nor
 /// anything drawn or worked out from it: how many characters are typed.
 pub const ACCESSIBLE_SECRETS: [&str; 1] = ["dots"];
+
+/// The password field's zone: where the keyboard is, for assistive
+/// technologies (`Instance::set_focus`).
+pub const PASSWORD_ZONE: &str = "password_field";
 
 pub struct LockScene {
     // The instance goes before the host: its render lets go of the surfaces
@@ -67,6 +71,10 @@ impl LockScene {
             scene.let_value("card_h").unwrap_or(FALLBACK_CARD.1),
         );
         let instance = scene.start(&events).map_err(|e| e.to_string())?;
+        // The keys are the program's and go to the password field: a screen
+        // reader hears that field focused while a lock surface has the
+        // keyboard.
+        instance.set_focus(Some(PASSWORD_ZONE));
         // Before anything is drawn: `dots` is never told, from the first frame.
         instance.expose(Accessible {
             name: ACCESSIBLE_NAME.into(),
@@ -156,20 +164,25 @@ impl LockScene {
         size: (u32, u32),
         scale: f32,
     ) -> Result<Sheet, String> {
-        self.instance
-            .attach(&self.host, surface, Self::view((k as f32 * STRIDE, 0.0), size, scale))
-            .map_err(|e| e.to_string())
+        self.attach(surface, Self::view((k as f32 * STRIDE, 0.0), size, scale))
     }
 
     /// Shows slot `k`'s card on its subsurface.
     pub fn attach_card(&self, k: usize, surface: &WlSurface, size: (u32, u32), scale: f32) -> Result<Sheet, String> {
-        self.instance
-            .attach(
-                &self.host,
-                surface,
-                Self::view((k as f32 * STRIDE + CARD, 0.0), size, scale),
-            )
-            .map_err(|e| e.to_string())
+        self.attach(surface, Self::view((k as f32 * STRIDE + CARD, 0.0), size, scale))
+    }
+
+    /// A sheet whose scene hears no key at all (`TextTo::Nothing`): victi-lock
+    /// makes its keys with `Keys::translate` and hands none to a sheet, and
+    /// were one ever handed, not even Enter, Escape or a BackSpace's rhythm
+    /// would reach the scene.
+    fn attach(&self, surface: &WlSurface, view: View) -> Result<Sheet, String> {
+        let sheet = self
+            .instance
+            .attach(&self.host, surface, view)
+            .map_err(|e| e.to_string())?;
+        sheet.set_text_to(TextTo::Nothing);
+        Ok(sheet)
     }
 
     /// A new size for a sheet; `before` runs on the render's thread right
@@ -255,9 +268,11 @@ mod tests {
         for word in ["input ", "secret", "value:", "checked:", "selected:"] {
             assert!(!code.iter().any(|l| l.contains(word)), "lock.scn must not use {word:?}");
         }
-        // The one zone is the field's name, and it is not for an agent's hand.
+        // The one zone is the field's name, and it is not for an agent's hand;
+        // it is where the program says the focus is.
         let zones: Vec<&&str> = code.iter().filter(|l| l.trim_start().starts_with("zone ")).collect();
         assert_eq!(zones.len(), 1, "{zones:?}");
+        assert!(zones[0].contains(&format!("zone box {PASSWORD_ZONE} ")), "{zones:?}");
         assert!(
             zones[0].contains("label: \"Password{layout_said}\"") && zones[0].contains("agent: no"),
             "{zones:?}"

@@ -6,7 +6,8 @@
 //! chosen on the login screen), which turns a key into its keysym and its
 //! text with libxkbcommon, composing dead keys and the Compose key with the
 //! locale's compose table. The greeter asks it with `Keys::translate`, never
-//! `Sheet::key_event`: no key reaches the scene.
+//! `Sheet::key_event`: no key reaches the scene (and its sheets are
+//! `TextTo::Nothing`, so none would if one were handed to them).
 
 use pleamar::embed::Typed;
 use xkbcommon::xkb::keysyms;

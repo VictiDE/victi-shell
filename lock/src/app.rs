@@ -15,6 +15,13 @@ use std::{
 
 use pleamar::embed::{Host, KeyState};
 
+use crate::{
+    auth::Checker,
+    clock,
+    scene::{FALLBACK_CARD, LockScene, SLOTS},
+    state::{Action, Key, Lock, Phase},
+    triggers::{Screen as ScreenPhase, Triggers},
+};
 use wayland_client::{
     Connection, Dispatch, EventQueue, QueueHandle, WEnum,
     backend::WaylandError,
@@ -44,15 +51,6 @@ use wayland_protocols::ext::{
         ext_session_lock_surface_v1::{self, ExtSessionLockSurfaceV1},
         ext_session_lock_v1::{self, ExtSessionLockV1},
     },
-};
-use xkbcommon::xkb;
-
-use crate::{
-    auth::Checker,
-    clock,
-    scene::{FALLBACK_CARD, LockScene, SLOTS},
-    state::{Action, Key, Lock, Phase},
-    triggers::{Screen as ScreenPhase, Triggers},
 };
 
 /// What the program was asked to do.
@@ -113,13 +111,9 @@ pub struct Wl {
     outputs: Vec<Output>,
     inbox: Inbox,
     /// scaena's side of the connection, for every lock: its keyboard
-    /// (`Host::keys`) turns keys into text, composing dead keys and Compose.
+    /// (`Host::keys`) turns keys into text, composing dead keys and Compose,
+    /// and says what the lock shows of it (Caps Lock, the layout).
     host: Rc<Host>,
-    /// The keymap again, only for what the lock shows of it: Caps Lock and
-    /// the layout's name (scaena's keyboard does not say them).
-    xkb_context: xkb::Context,
-    keymap: Option<xkb::Keymap>,
-    xkb: Option<xkb::State>,
     /// The surface that has the keyboard.
     keyboard_on: Option<WlSurface>,
     /// Keys per second and delay, from `repeat_info`.
@@ -157,9 +151,6 @@ impl Client {
             outputs: Vec::new(),
             inbox: Inbox::default(),
             host: Rc::new(host),
-            xkb_context: xkb::Context::new(xkb::CONTEXT_NO_FLAGS),
-            keymap: None,
-            xkb: None,
             keyboard_on: None,
             repeat: (25, 600),
         };
@@ -529,20 +520,14 @@ impl Wl {
     }
 
     fn caps_lock(&self) -> bool {
-        self.xkb
-            .as_ref()
-            .is_some_and(|s| s.mod_name_is_active(xkb::MOD_NAME_CAPS, xkb::STATE_MODS_LOCKED))
+        self.host.keys().caps_lock()
     }
 
     /// The layout in use and whether there is more than one.
     fn layout(&self) -> (String, bool) {
-        match (&self.keymap, &self.xkb) {
-            (Some(keymap), Some(state)) => {
-                let index = state.serialize_layout(xkb::STATE_LAYOUT_EFFECTIVE);
-                (keymap.layout_get_name(index).to_owned(), keymap.num_layouts() > 1)
-            }
-            _ => (String::new(), false),
-        }
+        let keys = self.host.keys();
+        let many = keys.layouts().is_some_and(|(names, _)| names.len() > 1);
+        (keys.layout_name().unwrap_or_default(), many)
     }
 }
 
@@ -987,30 +972,8 @@ impl Dispatch<WlKeyboard, ()> for Wl {
                 size,
             } => {
                 // scaena's keyboard gets the keymap, and keeps it for every lock.
-                match fd.try_clone() {
-                    Ok(copy) => {
-                        if let Err(e) = state.host.keymap(copy, size) {
-                            eprintln!("victi-lock: scaena cannot read the compositor's keymap: {e}");
-                        }
-                    }
-                    Err(e) => eprintln!("victi-lock: the compositor's keymap cannot be copied: {e}"),
-                }
-                // SAFETY: the compositor's keymap, mapped read-only by xkbcommon.
-                let keymap = unsafe {
-                    xkb::Keymap::new_from_fd(
-                        &state.xkb_context,
-                        fd,
-                        size as usize,
-                        xkb::KEYMAP_FORMAT_TEXT_V1,
-                        xkb::COMPILE_NO_FLAGS,
-                    )
-                };
-                match keymap {
-                    Ok(Some(keymap)) => {
-                        state.xkb = Some(xkb::State::new(&keymap));
-                        state.keymap = Some(keymap);
-                    }
-                    _ => eprintln!("victi-lock: the compositor's keymap cannot be read"),
+                if let Err(e) = state.host.keymap(fd, size) {
+                    eprintln!("victi-lock: scaena cannot read the compositor's keymap: {e}");
                 }
                 state.inbox.keyboard_changed = true;
             }
@@ -1039,9 +1002,6 @@ impl Dispatch<WlKeyboard, ()> for Wl {
                 ..
             } => {
                 state.host.modifiers(mods_depressed, mods_latched, mods_locked, group);
-                if let Some(x) = &mut state.xkb {
-                    x.update_mask(mods_depressed, mods_latched, mods_locked, 0, 0, group);
-                }
                 state.inbox.keyboard_changed = true;
             }
             wl_keyboard::Event::RepeatInfo { rate, delay } => state.repeat = (rate, delay),

@@ -5,7 +5,8 @@
 //! its keysym and its text with libxkbcommon, composing dead keys and the
 //! Compose key with the locale's compose table. The lock asks it with
 //! `Keys::translate`, never `Sheet::key_event`: no key reaches the scene, not
-//! even the ones that type nothing.
+//! even the ones that type nothing (and its sheets are `TextTo::Nothing`, so
+//! none would if one were handed to them).
 
 use pleamar::embed::Typed;
 use xkbcommon::xkb::keysyms;
