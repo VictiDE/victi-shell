@@ -15,7 +15,7 @@ checked=0
 used=$(mktemp)
 trap 'rm -f "$used"' EXIT
 
-files=$(find . -name '*.scn' -not -path './supervisor/target/*' -not -path './lock/target/*' -not -path './.git/*' | sort)
+files=$(find . -name '*.scn' -not -path '*/target/*' -not -path './.git/*' | sort)
 [ -n "$files" ] || { echo "no .scn files found" >&2; exit 2; }
 
 for f in $files; do
@@ -45,7 +45,15 @@ for f in $files; do
 done
 
 # The bar's surface cannot name a token, so its height is written out twice.
-# Keep the two in step.
+# Keep the two in step. The supervisor writes the configured height into the
+# two lines marked @bar-height (supervisor/src/scenefile.rs): both must be marked.
+marks=$(grep -c '@bar-height' bar/bar.scn)
+if [ "$marks" = 2 ]; then
+    echo "ok    bar height: both surface lines carry @bar-height"
+else
+    echo "FAIL  bar height: $marks lines of bar/bar.scn carry @bar-height, the supervisor needs 2"
+    status=1
+fi
 token=$(sed -n 's/^[[:space:]]*let bar_height[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p' lib/tokens.scn)
 surface=$(sed -n 's/^[[:space:]]*size:[[:space:]]*full,[[:space:]]*\([0-9][0-9]*\).*/\1/p' bar/bar.scn)
 reserve=$(sed -n 's/^[[:space:]]*reserve:[[:space:]]*\([0-9][0-9]*\).*/\1/p' bar/bar.scn)

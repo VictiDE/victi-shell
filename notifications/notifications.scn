@@ -216,12 +216,11 @@ scene Notifications {
             }
             box { from: 1, 1; size: w - 2, card_h - 2; corner: radius_lg - 1; stroke: focus_ring_width; color: if(contrast_on, fg, accent); opacity: focus }
 
-            // The cross, over the card, on hover.
+            // The cross, always there and quiet, with its plate under the pointer.
             group {
                 move: w - pad - 20 * ui + 6, pad - 6
-                opacity: max(card_hit.hover, close_hit.hover)
-                Plate(20 * ui, 20 * ui, 0.6 + 0.4 * close_hit.hover, close_hit.pressed)
-                group { move: 2 * ui, 2 * ui; IconClose(16 * ui, fg_2) }
+                Plate(20 * ui, 20 * ui, close_hit.hover, close_hit.pressed)
+                group { move: 2 * ui, 2 * ui; IconClose(16 * ui, if(contrast_on, fg, fg_3)) }
             }
             zone box close_hit { from: w - pad - 20 * ui + 6, pad - 6; size: 20 * ui, 20 * ui; corner: radius_md; cursor: pointer; role: button; label: "Dismiss" }
         }
