@@ -2,7 +2,7 @@
 name = "victi-shell"
 version = "0.1.0"
 edition = "2024"
-description = "The VictiDE shell supervisor: runs one scaena process per scene group and keeps them themed"
+description = "The VictiDE shell supervisor: runs the shell's scaena processes, keeps them themed and fed, and bridges metator"
 license = "GPL-3.0-only"
 publish = false
 
@@ -10,6 +10,8 @@ publish = false
 victi-config = { path = "../../victi-config" }
 libc = "0.2"
 signal-hook = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [dev-dependencies]
 tempfile = "3"

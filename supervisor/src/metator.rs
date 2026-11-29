@@ -1,0 +1,345 @@
+//! The bridge to metator's socket (metator/docs/ipc.md): its state, kept
+//! current through `subscribe`, cut into one share per output for the bars,
+//! and its actions, sent on behalf of a bar.
+//!
+//! The socket is `$METATOR_SOCKET`, or `$XDG_RUNTIME_DIR/metator-D.sock`
+//! where D is the shell's `WAYLAND_DISPLAY` (its file name, without a
+//! trailing `-wm`). Without metator there, the client tries again every
+//! second, and the bars are told `wm.present false`.
+
+use std::io::{self, BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+/// Where metator listens, from the environment.
+pub fn socket_path() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("METATOR_SOCKET").filter(|p| !p.is_empty()) {
+        return Some(PathBuf::from(p));
+    }
+    let runtime = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+    let display = std::env::var_os("WAYLAND_DISPLAY")?;
+    Some(runtime.join(socket_name(Path::new(&display))?))
+}
+
+/// `metator-D.sock` for the display D (a name or a path; `-wm` dropped).
+pub fn socket_name(display: &Path) -> Option<String> {
+    let name = display.file_name()?.to_str()?;
+    let name = name.strip_suffix("-wm").unwrap_or(name);
+    Some(format!("metator-{name}.sock"))
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Workspace {
+    pub index: u32,
+    pub id: u64,
+    pub active: bool,
+    pub occupied: bool,
+    pub urgent: bool,
+    pub focused: bool,
+    pub windows: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Output {
+    pub name: String,
+    pub focused: bool,
+    pub rect: [f64; 4],
+    pub workspaces: Vec<Workspace>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Focus {
+    pub window: String,
+    pub app_id: String,
+    pub title: String,
+    pub output: String,
+    pub workspace: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct State {
+    pub mode: String,
+    pub layout: String,
+    pub outputs: Vec<Output>,
+    pub focus: Option<Focus>,
+}
+
+impl State {
+    /// Applies one event line of `subscribe`; false if it was not one.
+    pub fn apply(&mut self, line: &str) -> bool {
+        let Ok(v) = serde_json::from_str::<Value>(line) else { return false };
+        match v.get("event").and_then(Value::as_str) {
+            Some("state") => match serde_json::from_value::<State>(v["state"].clone()) {
+                Ok(s) => *self = s,
+                Err(_) => return false,
+            },
+            Some("workspaces") => match serde_json::from_value::<Vec<Output>>(v["outputs"].clone()) {
+                Ok(o) => self.outputs = o,
+                Err(_) => return false,
+            },
+            Some("focus") => self.focus = serde_json::from_value::<Option<Focus>>(v["focus"].clone()).unwrap_or(None),
+            Some("mode") => {
+                if let Some(m) = v["mode"].as_str() {
+                    self.mode = m.to_owned();
+                }
+                if let Some(l) = v["layout"].as_str() {
+                    self.layout = l.to_owned();
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// The names of the outputs, in the order metator lists them.
+    pub fn output_names(&self) -> Vec<String> {
+        self.outputs.iter().map(|o| o.name.clone()).collect()
+    }
+
+    /// The output with the focus, if one says so.
+    pub fn focused_output(&self) -> Option<&Output> {
+        self.outputs.iter().find(|o| o.focused)
+    }
+
+    /// What one output's bar is told: its workspaces, the focused window if
+    /// it is on this output, and the mode. Compact JSON on one line.
+    pub fn share(&self, output: &str) -> String {
+        let workspaces: Vec<Value> = self
+            .outputs
+            .iter()
+            .find(|o| o.name == output)
+            .map(|o| {
+                o.workspaces
+                    .iter()
+                    .map(|w| json!({ "n": w.index, "active": w.active, "occupied": w.occupied, "urgent": w.urgent }))
+                    .collect()
+            })
+            .unwrap_or_default();
+        // With one output (or none named), the focus is always this bar's.
+        let here = |f: &Focus| f.output == output || self.outputs.len() <= 1;
+        let focus = match &self.focus {
+            Some(f) if here(f) => json!({ "title": f.title, "app_id": f.app_id }),
+            _ => Value::Null,
+        };
+        json!({ "workspaces": workspaces, "focus": focus, "mode": self.mode }).to_string()
+    }
+
+    /// The actions that give `output` the focus, from the one that has it:
+    /// metator moves the focus one output left or right at a time, so this
+    /// counts the outputs in between, by their left edges.
+    pub fn focus_moves_to(&self, output: &str) -> Vec<&'static str> {
+        let Some(from) = self.focused_output() else { return Vec::new() };
+        let Some(to) = self.outputs.iter().find(|o| o.name == output) else { return Vec::new() };
+        if from.name == to.name {
+            return Vec::new();
+        }
+        let (a, b) = (from.rect[0], to.rect[0]);
+        let between = self.outputs.iter().filter(|o| o.rect[0] > a.min(b) && o.rect[0] < a.max(b)).count();
+        let step = if b < a { "focus-output-left" } else { "focus-output-right" };
+        vec![step; between + 1]
+    }
+}
+
+/// The actions a bar may ask for. Anything else from a scene is refused: a
+/// bar has no business spawning programs or closing windows.
+pub const BAR_ACTIONS: [&str; 4] = ["focus-workspace", "switch-workspace-up", "switch-workspace-down", "toggle-mode"];
+
+/// Whether an action is about the focused output's workspaces (and so needs
+/// that output focused first).
+pub fn acts_on_output(action: &str) -> bool {
+    matches!(action, "focus-workspace" | "switch-workspace-up" | "switch-workspace-down")
+}
+
+/// Sends `action WORDS…` and reads the reply.
+pub fn send_action(path: &Path, words: &[String]) -> io::Result<()> {
+    let mut stream = UnixStream::connect(path)?;
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let quoted: Vec<String> = words.iter().map(|w| quote(w)).collect();
+    stream.write_all(format!("action {}\n", quoted.join(" ")).as_bytes())?;
+    let mut reply = String::new();
+    BufReader::new(stream).read_line(&mut reply)?;
+    let v: Value = serde_json::from_str(&reply).map_err(|e| io::Error::other(format!("metator's reply is not JSON: {e}")))?;
+    if v["ok"] == true {
+        Ok(())
+    } else {
+        Err(io::Error::other(v["error"].as_str().unwrap_or("metator said no").to_owned()))
+    }
+}
+
+/// A word as metator's request line takes it: quoted if it has a space or a quote.
+fn quote(w: &str) -> String {
+    if !w.is_empty() && !w.contains([' ', '"', '\\', '\t']) {
+        return w.to_owned();
+    }
+    let mut q = String::from("\"");
+    for c in w.chars() {
+        if c == '"' || c == '\\' {
+            q.push('\\');
+        }
+        q.push(c);
+    }
+    q.push('"');
+    q
+}
+
+/// Keeps a connection to metator and calls `changed` with the state after
+/// every event, and with `None` whenever metator is not there. Returns when
+/// `keep_going` turns false.
+pub fn run_client(keep_going: &dyn Fn() -> bool, wait: &dyn Fn(Duration) -> bool, changed: &dyn Fn(Option<&State>)) {
+    let mut told_absent = false;
+    while keep_going() {
+        let connected = socket_path().and_then(|p| UnixStream::connect(p).ok());
+        let Some(mut stream) = connected else {
+            if !told_absent {
+                changed(None);
+                told_absent = true;
+            }
+            if wait(Duration::from_secs(1)) {
+                return;
+            }
+            continue;
+        };
+        if stream.write_all(b"subscribe\n").is_err() {
+            continue;
+        }
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+        let mut reader = BufReader::new(stream);
+        let mut state = State::default();
+        let mut line = String::new();
+        let mut live = false;
+        loop {
+            if !keep_going() {
+                return;
+            }
+            match reader.read_line(&mut line) {
+                Ok(0) => break,
+                Ok(_) => {
+                    if state.apply(line.trim_end()) {
+                        live = true;
+                        told_absent = false;
+                        changed(Some(&state));
+                    }
+                    line.clear();
+                }
+                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
+                Err(_) => break,
+            }
+        }
+        if live || !told_absent {
+            eprintln!("victi-shell: metator went away");
+            changed(None);
+            told_absent = true;
+        }
+        if wait(Duration::from_secs(1)) {
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const STATE: &str = r#"{"event":"state","state":{"version":1,"mode":"tiling","layout":"columns","outputs":[
+        {"name":"DP-1","focused":true,"rect":[0,0,1920,1080],"usable_area":[0,40,1920,1040],"workspaces":[
+            {"index":1,"id":0,"active":true,"occupied":true,"urgent":false,"focused":true,"windows":2},
+            {"index":2,"id":3,"active":false,"occupied":false,"urgent":false,"focused":false,"windows":0}]},
+        {"name":"HDMI-A-1","focused":false,"rect":[1920,0,1280,1024],"workspaces":[
+            {"index":1,"id":1,"active":true,"occupied":false,"urgent":true,"focused":false,"windows":0}]}],
+        "focus":{"window":"limen-window-7","app_id":"foot","title":"~","output":"DP-1","workspace":1,"floating":false}}}"#;
+
+    fn state() -> State {
+        let mut s = State::default();
+        assert!(s.apply(&STATE.replace('\n', "")));
+        s
+    }
+
+    #[test]
+    fn the_socket_is_named_after_the_display() {
+        assert_eq!(socket_name(Path::new("limen-0")).unwrap(), "metator-limen-0.sock");
+        assert_eq!(socket_name(Path::new("limen-0-wm")).unwrap(), "metator-limen-0.sock");
+        assert_eq!(socket_name(Path::new("/run/user/1000/limen-0")).unwrap(), "metator-limen-0.sock");
+    }
+
+    #[test]
+    fn events_update_the_state() {
+        let mut s = state();
+        assert_eq!(s.output_names(), ["DP-1", "HDMI-A-1"]);
+        assert_eq!(s.focus.as_ref().unwrap().title, "~");
+        assert!(s.apply(r#"{"event":"focus","focus":null}"#));
+        assert!(s.focus.is_none());
+        assert!(s.apply(r#"{"event":"mode","mode":"stacking","layout":"columns"}"#));
+        assert_eq!(s.mode, "stacking");
+        assert!(s.apply(r#"{"event":"workspaces","outputs":[{"name":"DP-1","focused":true,"rect":[0,0,1920,1080],"workspaces":[]}]}"#));
+        assert_eq!(s.output_names(), ["DP-1"]);
+        // Not an event, or an unknown one: nothing changes.
+        assert!(!s.apply(r#"{"ok":true}"#));
+        assert!(!s.apply("garbage"));
+        assert!(!s.apply(r#"{"event":"new-thing","x":1}"#));
+    }
+
+    #[test]
+    fn each_bar_gets_its_own_share() {
+        let s = state();
+        let dp: Value = serde_json::from_str(&s.share("DP-1")).unwrap();
+        assert_eq!(dp["workspaces"].as_array().unwrap().len(), 2);
+        assert_eq!(dp["workspaces"][0], json!({ "n": 1, "active": true, "occupied": true, "urgent": false }));
+        assert_eq!(dp["focus"]["app_id"], "foot");
+        assert_eq!(dp["mode"], "tiling");
+        let hdmi: Value = serde_json::from_str(&s.share("HDMI-A-1")).unwrap();
+        assert_eq!(hdmi["workspaces"][0]["urgent"], true);
+        assert!(hdmi["focus"].is_null(), "the focused window is on the other output");
+        assert!(!s.share("DP-1").contains('\n'));
+    }
+
+    #[test]
+    fn the_focus_is_walked_to_another_output() {
+        let mut s = state();
+        assert!(s.focus_moves_to("DP-1").is_empty());
+        assert_eq!(s.focus_moves_to("HDMI-A-1"), ["focus-output-right"]);
+        s.outputs.push(Output { name: "DP-2".into(), rect: [3200.0, 0.0, 1920.0, 1080.0], ..Output::default() });
+        assert_eq!(s.focus_moves_to("DP-2"), ["focus-output-right", "focus-output-right"]);
+        s.outputs[0].focused = false;
+        s.outputs[2].focused = true;
+        assert_eq!(s.focus_moves_to("DP-1"), ["focus-output-left", "focus-output-left"]);
+    }
+
+    #[test]
+    fn words_are_quoted_for_metator() {
+        assert_eq!(quote("focus-workspace"), "focus-workspace");
+        assert_eq!(quote("two words"), "\"two words\"");
+        assert_eq!(quote("a\"b"), "\"a\\\"b\"");
+    }
+
+    #[test]
+    fn an_action_is_sent_and_its_reply_read() {
+        use std::os::unix::net::UnixListener;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("metator.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = std::thread::spawn(move || {
+            let mut got = Vec::new();
+            for reply in [r#"{"ok":true}"#, r#"{"ok":false,"error":"unknown action"}"#] {
+                let (s, _) = listener.accept().unwrap();
+                let mut w = s.try_clone().unwrap();
+                let mut line = String::new();
+                BufReader::new(s).read_line(&mut line).unwrap();
+                got.push(line.trim_end().to_owned());
+                writeln!(w, "{reply}").unwrap();
+            }
+            got
+        });
+        send_action(&path, &["focus-workspace".into(), "2".into()]).unwrap();
+        let err = send_action(&path, &["nope".into()]).unwrap_err();
+        assert!(err.to_string().contains("unknown action"));
+        assert_eq!(server.join().unwrap(), ["action focus-workspace 2", "action nope"]);
+    }
+}

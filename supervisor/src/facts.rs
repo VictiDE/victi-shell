@@ -1,9 +1,11 @@
-//! Turns the shared appearance settings into the lines `scaena --say` takes.
+//! Turns the settings into the lines a scene's control socket takes.
 //!
 //! Each line is one command for a running scene: `fact NAME VALUE` or
-//! `text NAME VALUE`. The names are the ones lib/theme.scn declares.
+//! `text NAME VALUE`. The names are the ones the scenes declare:
+//! lib/theme.scn for the theme, bar/bar.scn for the bar,
+//! notifications/notifications.scn for the notifications.
 
-use victi_config::{Appearance, Scheme};
+use victi_config::{Appearance, BarConfig, BarModule, BarPosition, Corner, NotificationsConfig, Scheme};
 
 /// The command lines that set every theme value in a scene, in a fixed order.
 pub fn theme_lines(a: &Appearance) -> Vec<String> {
@@ -22,6 +24,51 @@ pub fn theme_lines(a: &Appearance) -> Vec<String> {
         format!("fact reduced_motion {}", a.reduced_motion),
         format!("fact high_contrast {}", a.high_contrast),
         format!("text font {}", one_line(&a.font)),
+    ]
+}
+
+/// The bar's height: the configured one, or more when the font is large, so
+/// that text always fits (2.4 times the body text, rounded up to even).
+pub fn bar_height(configured: u32, font_size: f64) -> u32 {
+    let text_px = font_size * 4.0 / 3.0;
+    let needed = (text_px * 2.4 - 1e-6).ceil() as u32;
+    configured.max(needed + needed % 2)
+}
+
+/// The bar's settings: its edge and height, where each module goes, the clock.
+pub fn bar_lines(bar: &BarConfig, height: u32, notifications_enabled: bool) -> Vec<String> {
+    let edge = match bar.position {
+        BarPosition::Top => "top",
+        BarPosition::Bottom => "bottom",
+    };
+    let mut lines = vec![format!("fact bar_edge {edge}"), format!("fact bar_h {height}")];
+    for module in BarModule::ALL {
+        let sides = [("left", &bar.modules_left), ("center", &bar.modules_center), ("right", &bar.modules_right)];
+        let (side, order) = sides
+            .iter()
+            .find_map(|(side, list)| list.iter().position(|m| *m == module).map(|i| (*side, i)))
+            .unwrap_or(("off", 0));
+        lines.push(format!("fact place.{module} {side}"));
+        lines.push(format!("fact order.{module} {order}"));
+    }
+    lines.push(format!("text clock.format {}", one_line(&bar.clock.format)));
+    lines.push(format!("fact clock.show_date {}", bar.clock.show_date));
+    lines.push(format!("fact notif.enabled {notifications_enabled}"));
+    lines
+}
+
+/// The notifications' settings.
+pub fn notification_lines(n: &NotificationsConfig) -> Vec<String> {
+    let corner = match n.position {
+        Corner::TopLeft => "top_left",
+        Corner::TopRight => "top_right",
+        Corner::BottomLeft => "bottom_left",
+        Corner::BottomRight => "bottom_right",
+    };
+    vec![
+        format!("fact corner {corner}"),
+        format!("fact timeout_ms {}", n.timeout_ms),
+        format!("fact max_visible {}", n.max_visible),
     ]
 }
 
@@ -73,6 +120,52 @@ mod tests {
         assert!(lines.contains(&"fact reduced_motion true".to_owned()));
         assert!(lines.contains(&"fact high_contrast true".to_owned()));
         assert!(lines.contains(&"text font Noto Sans".to_owned()));
+    }
+
+    #[test]
+    fn the_bar_says_where_each_module_goes() {
+        let bar = BarConfig {
+            position: BarPosition::Bottom,
+            modules_left: vec![BarModule::Workspaces, BarModule::Title],
+            modules_center: vec![BarModule::Clock],
+            modules_right: vec![BarModule::Volume, BarModule::Battery],
+            ..BarConfig::default()
+        };
+        let lines = bar_lines(&bar, 44, true);
+        for want in [
+            "fact bar_edge bottom",
+            "fact bar_h 44",
+            "fact place.workspaces left",
+            "fact order.workspaces 0",
+            "fact place.title left",
+            "fact order.title 1",
+            "fact place.clock center",
+            "fact place.volume right",
+            "fact order.volume 0",
+            "fact order.battery 1",
+            "fact place.tray off",
+            "fact place.network off",
+            "text clock.format %H:%M",
+            "fact clock.show_date false",
+            "fact notif.enabled true",
+        ] {
+            assert!(lines.iter().any(|l| l == want), "missing {want:?} in {lines:?}");
+        }
+    }
+
+    #[test]
+    fn the_bar_grows_with_a_large_font() {
+        assert_eq!(bar_height(40, 11.0), 40);
+        assert_eq!(bar_height(24, 11.0), 36);
+        assert_eq!(bar_height(40, 20.0), 64);
+        assert_eq!(bar_height(80, 20.0), 80);
+        assert_eq!(bar_height(40, 16.0) % 2, 0);
+    }
+
+    #[test]
+    fn notification_settings_are_facts() {
+        let n = NotificationsConfig { position: Corner::BottomLeft, timeout_ms: 0, max_visible: 3, ..NotificationsConfig::default() };
+        assert_eq!(notification_lines(&n), ["fact corner bottom_left", "fact timeout_ms 0", "fact max_visible 3"]);
     }
 
     #[test]

@@ -1,35 +1,61 @@
-//! `victi-shell`: starts the shell's scenes, keeps them running and keeps
-//! them themed.
+//! `victi-shell`: starts the shell's scenes, keeps them running, themed and
+//! told what they show, and carries out what they ask.
 //!
-//! One `scaena` process runs per group of scenes (milestone 1: the bar). A
+//! One `scaena` process runs per group of scenes: a bar per output, the
+//! notifications, the launcher, and the extra components of shell.toml. A
 //! group that exits is started again with a back-off, and given up after
-//! repeated quick failures. The values of `victi.toml` are pushed into every
-//! running scene as facts, with `scaena --say`, and again whenever the file
-//! changes. SIGTERM and SIGINT stop the children and exit.
+//! repeated quick failures. victi.toml and shell.toml are watched: a change
+//! reaches the running scenes as facts, or starts and stops groups. The
+//! window manager's state comes from metator's socket and goes to each bar;
+//! what a bar asks for goes back to metator. `victi-shell msg` talks to a
+//! running supervisor. SIGTERM and SIGINT stop everything and exit.
 
+mod control;
+mod exec;
 mod facts;
+mod feed;
 mod group;
+mod metator;
+mod plan;
 mod policy;
+mod say;
+mod scenefile;
+mod shell;
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use victi_config::{ConfigEvent, SharedConfig};
+use victi_config::{ConfigEvent, ShellConfig, SharedConfig};
 
-use group::{GroupSpec, Outcome, Say, ScaenaSay, Stop, Theme, Timing};
+use group::{Stop, Timing};
+use shell::{Paths, Shell};
 
 const HELP: &str = "victi-shell [options]
-  Runs the VictiDE shell: one scaena process per group of scenes, restarted
-  when it exits, and kept in step with victi.toml.
+  Runs the VictiDE shell: a scaena process per bar, the notifications, the
+  launcher and the components of shell.toml, restarted when they exit, kept
+  in step with victi.toml and shell.toml, and connected to metator.
 
   --scenes DIR      where the shell's scenes are (bar/bar.scn, ...). Default: .
   --scaena PATH     the scaena binary. Default: scaena, found on PATH
-  --config-dir DIR  where victi.toml is. Default: ~/.config/victi
+  --config-dir DIR  where victi.toml and shell.toml are. Default: ~/.config/victi
   -h, --help        this text
-  --version         the version";
+  --version         the version
+
+victi-shell msg COMPONENT EVENT [VALUE]
+  Tells the running shell something. For a key binding in metator.toml:
+  spawn = [\"victi-shell\", \"msg\", \"launcher\", \"toggle\"].
+
+  launcher toggle|open|close        the launcher
+  bar focus                         the keyboard to the bar (arrows, Enter, Escape)
+  bar capture on|off                the capture indicator
+  notifications dnd [on|off|toggle] do not disturb
+  notifications centre              the notification centre
+  notifications clear               dismiss every notification
+  NAME EVENT [NUMBER]               emit EVENT to that group's scenes
+  status                            what runs";
 
 #[derive(Debug, PartialEq, Eq)]
 struct Cli {
@@ -38,13 +64,18 @@ struct Cli {
     config_dir: Option<PathBuf>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
 enum Parsed {
     Run(Cli),
+    Msg(Vec<String>),
     Help,
     Version,
 }
 
 fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
+    if args.first().is_some_and(|a| a == "msg") {
+        return Ok(Parsed::Msg(args[1..].to_vec()));
+    }
     let mut cli = Cli { scenes: PathBuf::from("."), scaena: OsString::from("scaena"), config_dir: None };
     let mut it = args.into_iter();
     while let Some(arg) = it.next() {
@@ -61,57 +92,47 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
     Ok(Parsed::Run(cli))
 }
 
-/// The groups of scenes to run: one scaena process each.
-fn groups(scenes: &Path, scaena: &OsString) -> Vec<GroupSpec> {
-    let group = |name: &str, scene: &str| GroupSpec {
-        name: name.to_owned(),
-        program: scaena.clone(),
-        args: vec![
-            "--scene".into(),
-            scenes.join(scene).into(),
-            // The name `scaena --say` reaches this process by, instead of the scene file's.
-            "--answer-as".into(),
-            format!("victi-{name}").into(),
-            "--no-hud".into(),
-        ],
-        say_name: format!("victi-{name}"),
+/// Watches one settings file and hands each good value to `apply`.
+fn watch_settings<T: victi_config::ConfigFile>(dir: Option<&std::path::Path>, apply: impl Fn(T) + Send + 'static) -> Option<victi_config::WatchHandle> {
+    let name = T::FILE_NAME;
+    let Some(dir) = dir else {
+        eprintln!("victi-shell: no settings directory: {name} has its defaults");
+        return None;
     };
-    // Milestone 1: only the bar.
-    vec![group("bar", "bar/bar.scn")]
-}
-
-/// What a configuration event does to the theme.
-fn apply_event(theme: &Theme, event: ConfigEvent<SharedConfig>) {
-    match event {
-        ConfigEvent::Updated(config) => theme.set(facts::theme_lines(&config.appearance)),
-        ConfigEvent::Failed(e) => eprintln!("victi-shell: {e}; keeping the last good values"),
+    match victi_config::watch_channel::<T>(dir) {
+        Ok((handle, rx)) => {
+            let take = move |event: ConfigEvent<T>| match event {
+                ConfigEvent::Updated(value) => apply(value),
+                ConfigEvent::Failed(e) => eprintln!("victi-shell: {e}; keeping the last good values"),
+            };
+            // The first event comes at once: scenes should start with real values.
+            if let Ok(first) = rx.recv_timeout(Duration::from_secs(2)) {
+                take(first);
+            }
+            std::thread::spawn(move || {
+                while let Ok(event) = rx.recv() {
+                    take(event);
+                }
+            });
+            Some(handle)
+        }
+        Err(e) => {
+            eprintln!("victi-shell: cannot watch {name}: {e}");
+            None
+        }
     }
 }
 
-fn main() -> ExitCode {
-    let cli = match parse_args(std::env::args().skip(1).collect()) {
-        Ok(Parsed::Run(cli)) => cli,
-        Ok(Parsed::Help) => {
-            println!("{HELP}");
-            return ExitCode::SUCCESS;
-        }
-        Ok(Parsed::Version) => {
-            println!("victi-shell {}", env!("CARGO_PKG_VERSION"));
-            return ExitCode::SUCCESS;
-        }
-        Err(e) => {
-            eprintln!("victi-shell: {e}\n{HELP}");
-            return ExitCode::from(2);
-        }
-    };
-
-    let specs = groups(&cli.scenes, &cli.scaena);
-    for spec in &specs {
-        // The scene file is the value of `--scene`, the second argument: it must exist.
-        if let Some(scene) = spec.args.get(1).map(Path::new).filter(|p| !p.is_file()) {
-            eprintln!("victi-shell: {}: no scene at {} (see --scenes)", spec.name, scene.display());
-            return ExitCode::from(2);
-        }
+fn run(cli: Cli) -> ExitCode {
+    if !cli.scenes.join("bar/bar.scn").is_file() {
+        eprintln!("victi-shell: no scenes at {} (see --scenes)", cli.scenes.display());
+        return ExitCode::from(2);
+    }
+    let scenes = std::fs::canonicalize(&cli.scenes).unwrap_or(cli.scenes.clone());
+    let own = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_else(|| std::env::temp_dir().into_os_string())).join(format!("victi-shell-{}", std::process::id()));
+    if let Err(e) = std::fs::create_dir_all(&own) {
+        eprintln!("victi-shell: cannot make {}: {e}", own.display());
+        return ExitCode::FAILURE;
     }
 
     let stop = Arc::new(Stop::default());
@@ -122,56 +143,117 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let shell = Shell::new(Paths { scenes, scaena: cli.scaena.clone(), own: own.clone() }, stop.clone(), Arc::new(say::SocketSay), Timing::default());
     {
-        let stop = stop.clone();
+        let shell = shell.clone();
         std::thread::spawn(move || {
             if let Some(signal) = signals.forever().next() {
                 eprintln!("victi-shell: signal {signal}, stopping");
-                stop.trigger();
+                shell.stop.trigger();
+                shell.wake();
             }
         });
     }
 
-    // The theme: the values of victi.toml, now and whenever the file changes.
-    let theme = Arc::new(Theme::default());
-    let dir = cli.config_dir.or_else(victi_config::config_dir);
-    let _watch = match dir.as_deref().map(victi_config::watch_channel::<SharedConfig>) {
-        Some(Ok((handle, rx))) => {
-            // The first event comes at once; scenes should start with real values.
-            if let Ok(first) = rx.recv_timeout(Duration::from_secs(2)) {
-                apply_event(&theme, first);
+    // The settings, now and whenever they change.
+    let dir = cli.config_dir.clone().or_else(victi_config::config_dir);
+    let _appearance = {
+        let shell = shell.clone();
+        watch_settings::<SharedConfig>(dir.as_deref(), move |c| shell.set_appearance(c.appearance))
+    };
+    let _shell_toml = {
+        let shell = shell.clone();
+        watch_settings::<ShellConfig>(dir.as_deref(), move |c| shell.set_shell_config(c))
+    };
+    shell.set_shell_config(shell_config_now(dir.as_deref()));
+
+    // metator.
+    {
+        let shell = shell.clone();
+        std::thread::Builder::new()
+            .name("metator".into())
+            .spawn(move || {
+                let keep = || !shell.stop.is_set();
+                let wait = |d| shell.stop.wait(d);
+                metator::run_client(&keep, &wait, &|state| shell.set_wm(state));
+            })
+            .expect("a thread");
+    }
+
+    // `victi-shell msg`.
+    let control = {
+        let shell = shell.clone();
+        match control::listen(move |words| shell.answer(words)) {
+            Ok(path) => Some(path),
+            Err(e) => {
+                eprintln!("victi-shell: {e}");
+                let _ = std::fs::remove_dir_all(&own);
+                return ExitCode::FAILURE;
             }
-            let theme = theme.clone();
-            std::thread::spawn(move || {
-                while let Ok(event) = rx.recv() {
-                    apply_event(&theme, event);
-                }
-            });
-            Some(handle)
-        }
-        other => {
-            if let Some(Err(e)) = other {
-                eprintln!("victi-shell: cannot watch the settings: {e}");
-            } else {
-                eprintln!("victi-shell: no settings directory: using the defaults");
-            }
-            None
         }
     };
-    if theme.snapshot().0 == 0 {
-        theme.set(facts::theme_lines(&SharedConfig::default().appearance));
+
+    // Give metator a moment to name the outputs, so the bars start where they belong.
+    let begun = Instant::now();
+    while !shell.wm_known() && begun.elapsed() < Duration::from_millis(1500) && !stop.is_set() {
+        std::thread::sleep(Duration::from_millis(50));
     }
 
-    let say: Arc<dyn Say> = Arc::new(ScaenaSay { scaena: cli.scaena.clone() });
-    let handles: Vec<_> = specs.into_iter().map(|spec| group::spawn_group(spec, Timing::default(), stop.clone(), theme.clone(), say.clone())).collect();
-
-    // Run until a signal arrives, or until every group has been given up.
-    while !stop.is_set() && handles.iter().any(|h| !h.is_finished()) {
-        stop.wait(Duration::from_millis(250));
+    let mut failed = false;
+    loop {
+        shell.reconcile();
+        if !shell.any_alive() {
+            eprintln!("victi-shell: every group has been given up");
+            failed = true;
+            break;
+        }
+        if shell.sleep(Duration::from_millis(500)) {
+            break;
+        }
     }
     stop.trigger();
-    let outcomes: Vec<Outcome> = handles.into_iter().map(|h| h.join().unwrap_or(Outcome::GaveUp)).collect();
-    if outcomes.contains(&Outcome::GaveUp) { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+    shell.stop_all();
+    if let Some(path) = control {
+        let _ = std::fs::remove_file(path);
+    }
+    let _ = std::fs::remove_dir_all(&own);
+    if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+}
+
+/// shell.toml as it is now (the watcher's first value comes the same way;
+/// this covers a directory that cannot be watched).
+fn shell_config_now(dir: Option<&std::path::Path>) -> ShellConfig {
+    dir.and_then(|d| victi_config::load_dir::<ShellConfig>(d).ok()).unwrap_or_default()
+}
+
+fn main() -> ExitCode {
+    match parse_args(std::env::args().skip(1).collect()) {
+        Ok(Parsed::Run(cli)) => run(cli),
+        Ok(Parsed::Msg(words)) => match control::send(&words) {
+            Ok(reply) => {
+                if !reply.is_empty() {
+                    println!("{reply}");
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("victi-shell: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        Ok(Parsed::Help) => {
+            println!("{HELP}");
+            ExitCode::SUCCESS
+        }
+        Ok(Parsed::Version) => {
+            println!("victi-shell {}", env!("CARGO_PKG_VERSION"));
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("victi-shell: {e}\n{HELP}");
+            ExitCode::from(2)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -204,30 +286,7 @@ mod tests {
     }
 
     #[test]
-    fn the_bar_group_runs_scaena_on_the_bar_scene() {
-        let specs = groups(Path::new("/s"), &OsString::from("scaena"));
-        assert_eq!(specs.len(), 1);
-        let bar = &specs[0];
-        assert_eq!(bar.program, "scaena");
-        assert_eq!(bar.args[..2], ["--scene", "/s/bar/bar.scn"]);
-        assert!(bar.args.iter().any(|a| a == "victi-bar"));
-        assert_eq!(bar.say_name, "victi-bar");
-    }
-
-    #[test]
-    fn config_events_update_the_theme() {
-        let theme = Theme::default();
-        assert_eq!(theme.snapshot().0, 0);
-        let mut config = SharedConfig::default();
-        config.appearance.high_contrast = true;
-        apply_event(&theme, ConfigEvent::Updated(config));
-        let (version, lines) = theme.snapshot();
-        assert_eq!(version, 1);
-        assert!(lines.contains(&"fact high_contrast true".to_owned()));
-
-        // An invalid file keeps the last good values.
-        let error = victi_config::load_str::<SharedConfig>(Path::new("victi.toml"), "version = ").unwrap_err();
-        apply_event(&theme, ConfigEvent::Failed(error));
-        assert_eq!(theme.snapshot().0, 1);
+    fn msg_takes_the_rest_as_words() {
+        assert_eq!(parse_args(args(&["msg", "launcher", "toggle"])), Ok(Parsed::Msg(args(&["launcher", "toggle"]))));
     }
 }

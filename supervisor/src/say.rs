@@ -1,0 +1,163 @@
+//! Talking to a running scene on its control socket, the one `scaena --say`
+//! uses: `$PLEAMAR_SOCKETS/NAME.sock`, or `$XDG_RUNTIME_DIR/scaena/NAME.sock`.
+//!
+//! Orders (`fact`, `text`, `emit`) are lines; the scene answers only when
+//! it does not understand one (`? …`). `watch 0 PREFIX…` turns the
+//! connection into a stream of the changes of the facts and texts whose
+//! names start so (`text shell.req 3 wm toggle-mode`).
+
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// Sends command lines to a running scene.
+pub trait Say: Send + Sync {
+    fn say(&self, scene: &str, lines: &[String]) -> io::Result<()>;
+}
+
+/// Where the scene called `name` listens.
+pub fn socket_path(name: &str) -> PathBuf {
+    let dir = match std::env::var_os("PLEAMAR_SOCKETS").filter(|d| !d.is_empty()) {
+        Some(d) => PathBuf::from(d),
+        None => PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_else(|| std::env::temp_dir().into_os_string())).join("scaena"),
+    };
+    dir.join(format!("{name}.sock"))
+}
+
+/// Straight down the socket: one connection per batch, the lines in order.
+pub struct SocketSay;
+
+impl Say for SocketSay {
+    fn say(&self, scene: &str, lines: &[String]) -> io::Result<()> {
+        let mut stream = UnixStream::connect(socket_path(scene))?;
+        stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+        stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+        let mut batch = String::new();
+        for line in lines {
+            batch.push_str(line);
+            batch.push('\n');
+        }
+        stream.write_all(batch.as_bytes())?;
+        stream.shutdown(std::net::Shutdown::Write)?;
+        // The scene closes its end once it has read everything; whatever it
+        // wrote meanwhile is a line it did not understand.
+        let mut answer = String::new();
+        let _ = stream.read_to_string(&mut answer);
+        let complaints: Vec<&str> = answer.lines().filter(|l| l.starts_with('?')).collect();
+        if complaints.is_empty() { Ok(()) } else { Err(io::Error::other(complaints.join("; "))) }
+    }
+}
+
+/// A line of a control order must stay one line: whatever follows a newline
+/// would be read as another order.
+pub fn one_line(s: &str) -> String {
+    s.chars().map(|c| if c == '\n' || c == '\r' { ' ' } else { c }).filter(|c| !c.is_control()).collect()
+}
+
+/// Follows the facts and texts whose names start with `prefixes`: calls
+/// `heard` with each line (`text NAME VALUE`, `fact NAME VALUE`) until the
+/// scene goes away or `keep_going` says to stop. Returns once the
+/// connection ends.
+pub fn follow(scene: &str, prefixes: &[String], keep_going: &dyn Fn() -> bool, heard: &dyn Fn(&str)) -> io::Result<()> {
+    let mut stream = UnixStream::connect(socket_path(scene))?;
+    stream.write_all(format!("watch 0 {}\n", prefixes.join(" ")).as_bytes())?;
+    // A timeout only so that `keep_going` is looked at now and then.
+    stream.set_read_timeout(Some(Duration::from_millis(500)))?;
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    loop {
+        if !keep_going() {
+            return Ok(());
+        }
+        match reader.read_line(&mut line) {
+            Ok(0) => return Ok(()),
+            Ok(_) => {
+                let l = line.trim_end_matches('\n');
+                if !l.is_empty() {
+                    heard(l);
+                }
+                line.clear();
+            }
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// The value of a followed text line, `text NAME VALUE`, if it is that name.
+/// Escapes the scene adds (`\n`, `\\`) are undone.
+pub fn text_value<'a>(line: &'a str, name: &str) -> Option<String> {
+    let rest = line.strip_prefix("text ")?.strip_prefix(name)?;
+    let value = rest.strip_prefix(' ').or_else(|| rest.is_empty().then_some(""))?;
+    let mut out = String::new();
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some(other) => out.push(other),
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    Some(out)
+}
+
+/// The value of a followed fact line, `fact NAME VALUE`, if it is that name.
+pub fn fact_value<'a>(line: &'a str, name: &str) -> Option<&'a str> {
+    line.strip_prefix("fact ")?.strip_prefix(name)?.strip_prefix(' ')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixListener;
+
+    #[test]
+    fn values_are_read_from_followed_lines() {
+        assert_eq!(text_value("text shell.req 3 wm toggle-mode", "shell.req").as_deref(), Some("3 wm toggle-mode"));
+        assert_eq!(text_value("text shell.req", "shell.req").as_deref(), Some(""));
+        assert_eq!(text_value("text shell.request 3", "shell.req"), None);
+        assert_eq!(text_value("text a.b two\\nlines \\\\ end", "a.b").as_deref(), Some("two\nlines \\ end"));
+        assert_eq!(fact_value("fact notif.count 3", "notif.count"), Some("3"));
+        assert_eq!(fact_value("fact notif.counter 3", "notif.count"), None);
+    }
+
+    #[test]
+    fn one_line_drops_line_breaks() {
+        assert_eq!(one_line("a\nquit\r"), "a quit ");
+    }
+
+    #[test]
+    fn said_lines_arrive_in_order_and_complaints_are_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        // SAFETY: the tests that read PLEAMAR_SOCKETS all set it to the same kind of value.
+        unsafe { std::env::set_var("PLEAMAR_SOCKETS", dir.path()) };
+        let listener = UnixListener::bind(dir.path().join("scene.sock")).unwrap();
+        let server = std::thread::spawn(move || {
+            let mut got = Vec::new();
+            for answer in ["", "? I don't understand 'nope'"] {
+                let (s, _) = listener.accept().unwrap();
+                let mut w = s.try_clone().unwrap();
+                let mut lines = Vec::new();
+                for l in BufReader::new(s).lines() {
+                    lines.push(l.unwrap());
+                }
+                if !answer.is_empty() {
+                    writeln!(w, "{answer}").unwrap();
+                }
+                got.push(lines);
+            }
+            got
+        });
+        SocketSay.say("scene", &["fact a 1".into(), "text b two words".into()]).unwrap();
+        let err = SocketSay.say("scene", &["nope".into()]).unwrap_err();
+        assert!(err.to_string().contains("don't understand"));
+        let got = server.join().unwrap();
+        assert_eq!(got[0], ["fact a 1", "text b two words"]);
+    }
+}
