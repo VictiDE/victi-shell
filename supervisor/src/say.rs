@@ -49,6 +49,17 @@ impl Say for SocketSay {
     }
 }
 
+/// Asks a running scene something (`get NAME`) and returns its answer.
+pub fn ask(scene: &str, question: &str) -> io::Result<String> {
+    let mut stream = UnixStream::connect(socket_path(scene))?;
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    stream.write_all(format!("{question}\n").as_bytes())?;
+    stream.shutdown(std::net::Shutdown::Write)?;
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer)?;
+    Ok(answer.trim().to_owned())
+}
+
 /// A line of a control order must stay one line: whatever follows a newline
 /// would be read as another order.
 pub fn one_line(s: &str) -> String {

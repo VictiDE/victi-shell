@@ -202,6 +202,7 @@ fn run(cli: Cli) -> ExitCode {
     let mut failed = false;
     loop {
         shell.reconcile();
+        shell.learn_output_from_bar();
         if !shell.any_alive() {
             eprintln!("victi-shell: every group has been given up");
             failed = true;

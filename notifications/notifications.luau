@@ -110,6 +110,11 @@ function publish()
     end
     model.all = all
     fact["notif.count"] = waiting
+    -- The popups' surface is on the focused monitor while there are any.
+    local want = (#pops > 0) and (text["out.focused"] or "") or ""
+    if text["notif.where"] ~= want then
+        text["notif.where"] = want
+    end
     local any = false
     for _ in pairs(leaving) do
         any = true
@@ -241,6 +246,9 @@ every(TICK, function()
         pop_down(id, false)
     end
 end)
+
+-- The focused monitor changed: popups shown follow it.
+on("text:out.focused", publish)
 
 -- "now" becomes "1 min".
 every(30000, publish)

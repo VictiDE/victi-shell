@@ -30,6 +30,9 @@ scene Launcher {
         margin: 96, 0, 0, 0
         level: overlay
         keyboard: exclusive while shown
+        // On the focused monitor while open, on none while closed: a closed
+        // launcher has no surface at all (see notifications.scn).
+        screens: launcher.where
         open: shown or seen_t > 0.01
     }
 
@@ -38,6 +41,8 @@ scene Launcher {
     include "../lib/theme.scn"
 
     fact shown = false
+    text out.focused = ""           // the supervisor's: the output with the focus
+    text launcher.where = ""
     event toggle
     event open
     event close
@@ -54,7 +59,7 @@ scene Launcher {
     on toggle { toggle shown }
     on open { shown = true }
     on close { shown = false }
-    on change shown while shown { focus query; sel = 0 }
+    on change shown while shown { launcher.where = out.focused; focus query; sel = 0 }
     on change shown while not shown { blur }
 
     // ── measures ─────────────────────────────────────────────────
@@ -78,6 +83,7 @@ scene Launcher {
     prop seen_t = 0 ~motion_fast
     follow seen_t = if(shown, 1, 0)
     let seen = if(still, if(shown, 1, 0), seen_t)
+    on change seen_t < 0.05 while not shown { launcher.where = "" }
     // The panel's height follows its rows, on a spring.
     prop ph_s = 200 ~motion_base
     follow ph_s = ph

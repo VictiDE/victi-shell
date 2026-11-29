@@ -66,6 +66,9 @@ pub struct Shell {
     relay_values: Mutex<(String, String)>,
     /// For a bar with no window manager to talk about.
     no_wm: Arc<Feed>,
+    /// The output with the focus (`text out.focused`), where the
+    /// notifications and the launcher show themselves.
+    focused_output: Arc<Feed>,
     wm: Mutex<Wm>,
     /// The prepared bar scene and the height it was prepared for.
     bar_scene: Mutex<Option<(u32, PathBuf)>>,
@@ -90,6 +93,7 @@ impl Shell {
             relay: Arc::new(Feed::default()),
             relay_values: Mutex::new(("0".into(), "false".into())),
             no_wm: Arc::new(Feed::new(vec!["fact wm.present false".into()])),
+            focused_output: Arc::new(Feed::default()),
             wm: Mutex::new(Wm::default()),
             bar_scene: Mutex::new(None),
             settings: Mutex::new((config, appearance)),
@@ -182,6 +186,9 @@ impl Shell {
                     wm.feeds.entry(name.clone()).or_insert_with(|| Arc::new(Feed::default())).set(lines);
                 }
                 wm.state = Some(s.clone());
+                if let Some(name) = s.focused_output().map(|o| o.name.clone()).or_else(|| names.first().cloned()) {
+                    self.focused_output.set(vec![format!("text out.focused {}", say::one_line(&name))]);
+                }
             }
             None => {
                 wm.state = None;
@@ -328,8 +335,9 @@ impl Shell {
         match kind {
             Kind::Bar(Some(output)) => vec![self.theme.clone(), self.bar_settings.clone(), self.relay.clone(), self.wm_feed(output)],
             Kind::Bar(None) => vec![self.theme.clone(), self.bar_settings.clone(), self.relay.clone(), self.no_wm.clone()],
-            Kind::Notifications => vec![self.theme.clone(), self.notification_settings.clone()],
-            Kind::Launcher | Kind::Component(_) => vec![self.theme.clone()],
+            Kind::Notifications => vec![self.theme.clone(), self.notification_settings.clone(), self.focused_output.clone()],
+            Kind::Launcher => vec![self.theme.clone(), self.focused_output.clone()],
+            Kind::Component(_) => vec![self.theme.clone()],
         }
     }
 
@@ -456,6 +464,24 @@ impl Shell {
         for (_, mut r) in groups.drain() {
             if let Some(h) = r.handle.take() {
                 let _ = h.join();
+            }
+        }
+    }
+
+    /// Without a window manager nothing names the outputs: the bar, which
+    /// the compositor put on one, says which (`screen.name`), and that one
+    /// is where the notifications and the launcher go.
+    pub fn learn_output_from_bar(&self) {
+        if self.wm.lock().unwrap().state.is_some() || self.focused_output.snapshot().0 > 0 {
+            return;
+        }
+        let bar = self.groups.lock().unwrap().iter().find(|(_, r)| r.kind == Kind::Bar(None) && r.pid.get() != 0).map(|_| "victi-bar".to_owned());
+        if let Some(bar) = bar
+            && let Ok(name) = say::ask(&bar, "get screen.name")
+        {
+            let name = name.trim_matches('"').trim();
+            if !name.is_empty() && !name.starts_with('?') {
+                self.focused_output.set(vec![format!("text out.focused {}", say::one_line(name))]);
             }
         }
     }

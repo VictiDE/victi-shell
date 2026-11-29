@@ -56,7 +56,7 @@ part Tray {
             PopupGlass(menu_w, menu_h, radius_lg)
             column menu_list {
                 at: space_2, space_2
-                for r in menu_rows { MenuRow(r, menu_choose, menu_w - 2 * space_2, if(menu_sel == r.index, 1, 0)) }
+                for r in menu_rows { MenuRow(r, menu_choose, menu_w - 2 * space_2, if(kb and menu_sel == r.index, 1, 0)) }
             }
         }
     }

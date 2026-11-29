@@ -35,11 +35,16 @@ import "../lib/controls.scn"
 import "../lib/icons.scn"
 
 scene Notifications {
+    // Each surface is on a monitor only while it has something to show:
+    // `screens:` follows a text the logic sets to the focused output (told by
+    // the supervisor as `out.focused`) or empties. An empty one has no
+    // surface at all, so nothing of it covers the windows.
     surface {
         size: 520, 720
         anchor: corner
         level: overlay
         margin: 4
+        screens: notif.where
         open: pops.count > 0 or leaving_any
     }
 
@@ -59,6 +64,10 @@ scene Notifications {
     fact leaving_any = false
     fact centre_sel = 0
     fact centre_side: left | right = right
+    // Where the surfaces go (see above).
+    text out.focused = ""
+    text notif.where = ""
+    text centre.where = ""
 
     // A notification, for a card. `icon` is the application's, `image` the
     // sender's picture; `ago` is how long since it came; `fresh` the moment
@@ -230,6 +239,8 @@ scene Notifications {
     prop centre_t = 0 ~motion_slow
     follow centre_t = if(centre_open, 1, 0)
     let centre_in = if(still, if(centre_open, 1, 0), centre_t)
+    on change centre_open while centre_open { centre.where = out.focused }
+    on change centre_t < 0.05 while not centre_open { centre.where = "" }
     let panel_w = round(min(400 * max(ui, 1), 560))
 
     surface centre {
@@ -238,6 +249,7 @@ scene Notifications {
         level: overlay
         margin: 4
         keyboard: exclusive while centre_open
+        screens: centre.where
         open: centre_in > 0.01
 
         let px = if(centre_side == right, 600 - panel_w - space_2, space_2)

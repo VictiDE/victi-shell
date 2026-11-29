@@ -26,7 +26,7 @@ library Glass {
             color: mix(glass_tint, solid_plate, contrast_on)
             glass: 100% - 100% * contrast_on
             frost: 100%
-            tint: 80%
+            tint: 88%
             refraction: 18%
             dispersion: 0%
             highlight: 0%
@@ -45,7 +45,7 @@ library Glass {
             color: mix(glass_tint, solid_plate, contrast_on)
             glass: 100% - 100% * contrast_on
             frost: 100%
-            tint: 76%
+            tint: 86%
             refraction: 22%
             dispersion: 0%
             highlight: 0%
@@ -63,7 +63,7 @@ library Glass {
             color: mix(glass_tint, solid_plate, contrast_on)
             glass: 100% - 100% * contrast_on
             frost: 100%
-            tint: 86%
+            tint: 92%
             refraction: 25%
             dispersion: 0%
             highlight: 0%

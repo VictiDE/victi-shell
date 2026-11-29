@@ -24,8 +24,10 @@ local function lower(s)
     return string.lower(s or "")
 end
 
--- How well `word` matches `s` (both lower case); 0 if it does not.
-local function match(word, s)
+-- How well `word` matches `s` (both lower case); 0 if it does not. With
+-- `loose`, letters in order with gaps count too (for names only: in a
+-- sentence almost any letters are in order somewhere).
+local function match(word, s, loose)
     if s == "" or word == "" then
         return 0
     end
@@ -41,7 +43,11 @@ local function match(word, s)
         end
         return 60
     end
-    -- Letters in order, with gaps: fewer and shorter gaps are better.
+    if not loose or #word < 2 then
+        return 0
+    end
+    -- Letters in order, with gaps: fewer and shorter gaps are better, and
+    -- too many is no match.
     local pos, gaps, last = 1, 0, 0
     for i = 1, #word do
         local c = string.sub(word, i, i)
@@ -55,7 +61,10 @@ local function match(word, s)
         last = found
         pos = found + 1
     end
-    return math.max(40 - gaps * 2, 10)
+    if gaps > 2 * #word then
+        return 0
+    end
+    return math.max(40 - gaps * 3, 10)
 end
 
 -- How much an entry's use lifts it.
@@ -80,7 +89,7 @@ local function score(words, a)
     }
     local total = 0
     for _, w in ipairs(words) do
-        local best = match(w, name)
+        local best = match(w, name, true)
         for _, o in ipairs(others) do
             best = math.max(best, match(w, o[1]) * o[2])
         end
