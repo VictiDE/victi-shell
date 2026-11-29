@@ -50,6 +50,16 @@ pub fn tidy(name: &str) -> String {
     name.chars().map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { '_' }).collect()
 }
 
+/// Which bar gets the keyboard (`msg bar focus`): exactly one. The bar of the
+/// output that has the focus; if that output has no bar (a `[bar] outputs`
+/// list that leaves it out) or metator names none, the first bar by key, so a
+/// press never puts the keyboard on several monitors' bars at once. `bars` are
+/// (key, output) of the running bars.
+pub fn keyboard_bar<'a>(bars: &[(&'a str, Option<&str>)], focused: Option<&str>) -> Option<&'a str> {
+    let on_focused = focused.and_then(|f| bars.iter().find(|(_, o)| *o == Some(f)));
+    on_focused.or_else(|| bars.iter().min_by_key(|(k, _)| *k)).map(|(k, _)| *k)
+}
+
 /// What should run. `outputs` is `None` while no window manager has named
 /// the outputs; `bar_scene` is the prepared copy of the bar (see scenefile.rs).
 pub fn plan(config: &ShellConfig, outputs: Option<&[String]>, scenes: &Path, bar_scene: &Path) -> Vec<Planned> {
@@ -152,6 +162,20 @@ mod tests {
         let w = p.iter().find(|p| p.key == "component:widgets").unwrap();
         assert_eq!(w.scene, Path::new("/s/widgets/w.scn"));
         assert!(!p.iter().any(|p| p.key == "component:off"));
+    }
+
+    #[test]
+    fn the_keyboard_goes_to_one_bar() {
+        let bars = [("bar:HDMI-A-1", Some("HDMI-A-1")), ("bar:DP-1", Some("DP-1")), ("bar:eDP-1", Some("eDP-1"))];
+        assert_eq!(keyboard_bar(&bars, Some("eDP-1")), Some("bar:eDP-1"));
+        assert_eq!(keyboard_bar(&bars, Some("DP-1")), Some("bar:DP-1"));
+        // The focused output has no bar, or nobody says which has the focus:
+        // still one, the same one every time.
+        assert_eq!(keyboard_bar(&bars, Some("DP-9")), Some("bar:DP-1"));
+        assert_eq!(keyboard_bar(&bars, None), Some("bar:DP-1"));
+        // The bar that is not tied to an output (no window manager).
+        assert_eq!(keyboard_bar(&[("bar", None)], Some("DP-1")), Some("bar"));
+        assert_eq!(keyboard_bar(&[], Some("DP-1")), None);
     }
 
     #[test]
