@@ -900,7 +900,7 @@ impl Dispatch<WlRegistry, GlobalListContents> for Wl {
                 // must not be taken for this one.
                 if let Some(i) = state.outputs.iter().position(|o| o.name == name) {
                     let output = state.outputs.remove(i);
-                    if output.wl.version() >= 3 {
+                    if wayland_client::Proxy::version(&output.wl) >= 3 {
                         output.wl.release();
                     }
                     state.inbox.removed.push(output.key);
