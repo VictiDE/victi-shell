@@ -284,6 +284,12 @@ class Session:
                 return l
         return None
 
+    def mapped_layers(self):
+        """Namespaces of the layer surfaces on screen. A closed surface of
+        scaena's is unmapped, not destroyed: limen still lists it, with
+        `mapped` false, and it covers nothing."""
+        return [l["namespace"] for l in self.state().get("layers", []) if l.get("mapped")]
+
     def bar_layer(self):
         return self.layer("victi-bar-HEADLESS-1")
 
@@ -334,6 +340,11 @@ class Session:
         except ValueError:
             return []
 
+    def dump(self, name, scene):
+        """What a scene tells assistive technology and agents, kept with the pictures."""
+        with open(os.path.join(self.out, f"describe-{name}.json"), "w") as f:
+            json.dump(self.describe(scene), f, indent=1)
+
     def zone(self, scene, label=None, name=None, part=None):
         """A zone of a running scene, by its label or name (and surface):
         its node, with `box` in that surface's coordinates."""
@@ -378,13 +389,34 @@ def check(cond, what):
     print(f"  ok  {what}", flush=True)
 
 
+def audit(s, scene, what):
+    """Everything a surface tells assistive technology and agents that is not a
+    loose text (a zone, a field) has a role and a label. A list that scrolls
+    (a column with a `view:`) cannot carry a label of its own in the language:
+    it is read through its items, which do."""
+    bad = []
+
+    def walk(nodes):
+        for n in nodes:
+            role = n.get("role")
+            if role not in ("text", "list") and (not role or not (n.get("label") or "").strip()):
+                bad.append(n.get("name", "?"))
+            walk(n.get("children", []))
+
+    found = 0
+    for surface in s.describe(scene):
+        walk(surface.get("nodes", []))
+        found += len(surface.get("nodes", []))
+    check(found > 0 and not bad, f"everything {what} tells has a role and a label ({found} nodes, without: {bad})")
+
+
 def checks(s):
     """The shell's functions, through limen's input and the private services."""
     BAR = "victi-bar-HEADLESS-1"
     bar = s.bar_layer()
     check(bar["exclusive_zone"] == 40 and round(bar["rect"][3]) == 40, "the bar is a 40 px top layer that reserves its height")
-    names = [l["namespace"] for l in s.state()["layers"]]
-    check(names == ["victi-bar-HEADLESS-1"], f"nothing else has a surface while closed ({names})")
+    names = s.mapped_layers()
+    check(names == ["victi-bar-HEADLESS-1"], f"nothing else is mapped while closed ({names})")
 
     # Workspaces: two windows on the first, then a click on the second cell.
     s.window("editor", "1e2127")
@@ -411,6 +443,18 @@ def checks(s):
     s.until(lambda: s.metator_state()["mode"] == "tiling", "tiling again")
     check(True, "the mode indicator switches tiling and stacking")
 
+    # The wheel over a workspace cell cycles the workspaces (the module's zone
+    # is under the cells, and the cells do not swallow the wheel).
+    cell = s.zone(BAR, label="Workspace 1")
+    s.pointer(*centre(cell["box"]))
+    time.sleep(0.2)
+    s.debug("axis vertical 15")
+    s.until(lambda: s.metator_state()["outputs"][0]["workspaces"][1]["active"] is True, "workspace 2 after the wheel down")
+    time.sleep(0.3)
+    s.debug("axis vertical -15")
+    s.until(lambda: s.metator_state()["outputs"][0]["workspaces"][0]["active"] is True, "workspace 1 after the wheel up")
+    check(True, "the wheel on the workspaces cycles them")
+
     # The clock's calendar.
     clock = s.zone(BAR, name="clock_hit")
     s.click(*centre(clock["box"]))
@@ -418,6 +462,8 @@ def checks(s):
     s.until(lambda: any(p.get("name") == "calendar" for p in s.describe(BAR)), "the calendar popup on screen")
     s.settle()
     s.shot("e2e-03-calendar")
+    s.dump("bar-calendar", BAR)
+    audit(s, BAR, "the bar and its calendar")
     s.click(*centre(clock["box"]))
     s.until(lambda: s.get(BAR, "cal_open") == "false", "the calendar to close")
     check(True, "the clock opens and closes the calendar")
@@ -446,6 +492,7 @@ def checks(s):
     s.until(lambda: s.get(BAR, "menu_open") == "true", "the item's menu to open")
     s.settle()
     s.shot("e2e-04-tray-menu")
+    audit(s, BAR, "the bar and the tray menu")
     row = s.zone(BAR, label="Open window", part="tray_menu")
     check(row is not None, "the menu shows the item's rows")
     s.say(BAR, f"press {row['name']}")
@@ -459,6 +506,8 @@ def checks(s):
     s.until(lambda: s.layer("victi-notifications") is not None, "the notification popup")
     s.settle()
     s.shot("e2e-05-notification")
+    s.dump("notifications", "victi-notifications")
+    audit(s, "victi-notifications", "a notification popup")
     layer = s.layer("victi-notifications")
     origin = (layer["rect"][0], layer["rect"][1])
     retry = s.zone("victi-notifications", label="Retry")
@@ -476,6 +525,14 @@ def checks(s):
     check(s.layer("victi-notifications") is None, "no popup while do not disturb is on")
     s.msg("notifications", "dnd", "off")
 
+    # The notification centre, with the one that waits in it.
+    s.msg("notifications", "centre")
+    s.until(lambda: s.get("victi-notifications", "centre_open") == "true", "the centre to open")
+    s.until(lambda: s.zone("victi-notifications", label="Clear all") is not None, "the centre's list")
+    audit(s, "victi-notifications", "the notification centre")
+    s.msg("notifications", "centre")
+    s.until(lambda: s.get("victi-notifications", "centre_open") == "false", "the centre to close")
+
     # The launcher: toggled from outside, typed into, Enter starts the entry.
     s.msg("launcher", "toggle")
     s.until(lambda: (s.layer("victi-launcher") or {}).get("keyboard_interactivity") == "exclusive", "the launcher with the keyboard")
@@ -483,10 +540,14 @@ def checks(s):
     s.until(lambda: s.get("victi-launcher", "matched") not in ("", "0") and s.get("victi-launcher", "searching") == "true", "matches for what was typed")
     s.settle()
     s.shot("e2e-06-launcher")
+    s.dump("launcher", "victi-launcher")
+    audit(s, "victi-launcher", "the launcher")
     s.key("Return")
     s.until(lambda: any(w["app_id"] == "launched" for w in s.windows()), "the chosen entry to start a window")
     s.until(lambda: s.layer("victi-launcher") is None, "the launcher to close")
     check(True, "the launcher opens, filters as it is typed into, and Enter starts the entry")
+    s.until(lambda: s.mapped_layers() == ["victi-bar-HEADLESS-1"], "the closed launcher and the notifications to be unmapped")
+    check(True, f"closed surfaces are unmapped, only the bar is on screen ({s.mapped_layers()})")
     # What the launcher started is loose from the shell on purpose: close it here.
     for pid, comm in s.leftovers():
         try:
@@ -506,14 +567,6 @@ def checks(s):
     s.key("Escape")
     s.until(lambda: s.get(BAR, "kb") == "false", "Escape to give it back")
     check(True, "the bar takes the keyboard on `msg bar focus` and gives it back on Escape")
-
-    # A scene that dies is started again.
-    pid = int(s.msg("status").split("bar:HEADLESS-1: pid ")[1].split()[0])
-    os.kill(pid, signal.SIGKILL)
-    s.until(lambda: "pid" in s.msg("status") and f"pid {pid}" not in s.msg("status"), "the bar to be started again")
-    s.until(lambda: s.zone(BAR, label="Workspace 1") is not None, "the new bar to show the workspaces again")
-    s.until(lambda: s.zone(BAR, label="Test item") is not None, "the tray item in the new bar")
-    check(True, "a bar that dies is started again, told the state, and its tray filled again")
 
 
 THEMES = [
@@ -561,6 +614,33 @@ def gallery(s):
         time.sleep(0.8)
 
 
+def restart(s):
+    """A scene that dies is started again. Last, because afterwards the bar is
+    the newest layer surface: limen arranges layer surfaces in the order they
+    were made, so a popup made before it is no longer placed below the bar's
+    reserved strip (see the note at the end)."""
+    BAR = "victi-bar-HEADLESS-1"
+    pid = int(s.msg("status").split("bar:HEADLESS-1: pid ")[1].split()[0])
+    os.kill(pid, signal.SIGKILL)
+    s.until(lambda: "pid" in s.msg("status") and f"pid {pid}" not in s.msg("status"), "the bar to be started again")
+    s.until(lambda: s.zone(BAR, label="Workspace 1") is not None, "the new bar to show the workspaces again")
+    s.until(lambda: s.zone(BAR, label="Test item") is not None, "the tray item in the new bar")
+    check(True, "a bar that dies is started again, told the state, and its tray filled again")
+
+    # What limen does with it: a surface made before the bar (the notifications,
+    # here, which have shown a popup already) is no longer put below its strip.
+    # Not this repository's to fix (limen: arrange the exclusive zones of every
+    # layer surface first, as wlroots does, or map a layer surface again at
+    # the end when it is unmapped and remapped); said, not failed.
+    subprocess.run(["notify-send", "-a", "Mail", "-u", "critical", "After the restart", "Where does this popup go?"], env=s.env, timeout=10)
+    s.until(lambda: s.layer("victi-notifications") is not None, "a popup after the restart")
+    top = s.layer("victi-notifications")["rect"][1]
+    if top < 40:
+        print(f"  KNOWN ISSUE: after a bar restart the popups are placed at y={top:.0f}, over the bar (limen arranges layer surfaces in creation order)", flush=True)
+    else:
+        print(f"  ok  the popups are still placed below the bar after it restarted (y={top:.0f})", flush=True)
+
+
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
@@ -574,6 +654,8 @@ def main():
         if "--gallery" in sys.argv:
             print("gallery:", flush=True)
             gallery(s)
+        print("restart:", flush=True)
+        restart(s)
     except Failure as e:
         failed = e
         try:

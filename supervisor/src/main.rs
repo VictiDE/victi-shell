@@ -324,4 +324,26 @@ mod tests {
     fn msg_takes_the_rest_as_words() {
         assert_eq!(parse_args(args(&["msg", "launcher", "toggle"])), Ok(Parsed::Msg(args(&["launcher", "toggle"]))));
     }
+
+    #[test]
+    fn the_example_shell_toml_is_valid_and_shows_every_module() {
+        use victi_config::{BarModule, ShellConfig};
+        let source = include_str!("../../examples/shell.toml");
+        let config: ShellConfig = victi_config::load_str(std::path::Path::new("shell.toml"), source).expect("examples/shell.toml loads");
+        let mut shown: Vec<String> = [&config.bar.modules_left, &config.bar.modules_center, &config.bar.modules_right]
+            .into_iter()
+            .flatten()
+            .map(|m| m.to_string())
+            .collect();
+        shown.sort();
+        let mut all: Vec<String> = BarModule::ALL.iter().map(|m| m.to_string()).collect();
+        all.sort();
+        assert_eq!(shown, all, "every module once");
+        // The bar is told to put each of them somewhere.
+        let lines = crate::facts::bar_lines(&config.bar, 40, true);
+        for m in BarModule::ALL {
+            assert!(!lines.contains(&format!("fact place.{} off", m.name())), "{} is off in the example", m.name());
+        }
+        assert_eq!((config.lock.idle_after, config.lock.lock_before_sleep), (300, true));
+    }
 }

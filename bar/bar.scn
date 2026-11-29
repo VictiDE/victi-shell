@@ -38,6 +38,13 @@
 // can be pressed, Enter or Space presses it, Escape closes what is open and
 // then gives the keyboard back. Up and Down page the calendar's months and
 // move through a tray menu.
+//
+// Which monitor's bar gets the keyboard: exactly one. The supervisor sends
+// `kb_enter` to the bar process of the output that has the focus in metator
+// (and, if that output has no bar, to the first bar), never to all of them;
+// each process has its own `kb`, and only a bar whose `kb` is true asks the
+// compositor for the keyboard (`keyboard: exclusive while kb`). Without
+// metator there is one bar process.
 
 language 0.9
 import "../lib/tokens.scn"
@@ -56,6 +63,12 @@ scene Bar {
         level: top
         reserve: 40                 // @bar-height
         keyboard: exclusive while kb
+        // No `screens: each`: the bar's popups (calendar, tray menu, tooltip)
+        // are scene-level `popup`s, which the language does not allow inside
+        // the per-monitor copy that `each` makes. The supervisor runs one bar
+        // process per output instead (`--screen OUTPUT`), so the one surface
+        // is on one monitor and `screen.width` is that monitor's own, even
+        // when its mode changes (scaena's runtime.md, `screen.width`).
     }
 
     permissions { services: "clock", "audio", "audio.*", "battery", "network", "tray", "tray.*" }

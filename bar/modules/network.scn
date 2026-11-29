@@ -38,7 +38,7 @@ part Network {
         show: vis[5]
         Plate(m_network.width, item_h, net_hit.hover, net_hit.pressed)
         FocusRing(m_network.width, item_h, radius_md, if(ring_at == 20, 1, 0))
-        zone box net_hit { from: 0, 0; size: m_network.width, item_h; corner: radius_md; role: button; label: net.tip }
+        zone box net_hit { from: 0, 0; size: m_network.width, item_h; corner: radius_md; role: button; label: "Network: {net.tip}" }
     }
     on hover net_hit for 500ms { tip_text = net.tip; tip_x = mx[5] + m_network.width / 2; tip_open = true }
     on leave net_hit { tip_open = false }

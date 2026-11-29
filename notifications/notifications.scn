@@ -24,8 +24,7 @@
 // in the centre) and `notif.dnd`, and shows them on the bars' bell.
 //
 // The surface is larger than the stack, for the cards' shadows and swipes,
-// and is only open while a popup shows: scaena gives it an input region of
-// the cards alone (limen does not honour input regions yet, see the README).
+// and is only open while a popup shows; closed, scaena unmaps it.
 
 language 0.9
 import "../lib/tokens.scn"
@@ -35,10 +34,10 @@ import "../lib/controls.scn"
 import "../lib/icons.scn"
 
 scene Notifications {
-    // Each surface is on a monitor only while it has something to show:
-    // `screens:` follows a text the logic sets to the focused output (told by
-    // the supervisor as `out.focused`) or empties. An empty one has no
-    // surface at all, so nothing of it covers the windows.
+    // Each surface goes to the focused output (told by the supervisor as
+    // `out.focused`) when it has something to show: `screens:` follows a text
+    // the logic sets then. Closed (`open:` false) scaena takes the layer
+    // surface off the screen, so nothing of it covers the windows.
     surface {
         size: 520, 720
         anchor: corner
@@ -65,7 +64,8 @@ scene Notifications {
     fact centre_sel = 0
     fact centre_kb = false          // the keyboard has been used in the centre: show its ring
     fact centre_side: left | right = right
-    // Where the surfaces go (see above).
+    // Where the surfaces go (see above); the last output they showed on,
+    // while they are closed.
     text out.focused = ""
     text notif.where = ""
     text centre.where = ""
@@ -169,7 +169,7 @@ scene Notifications {
             box { from: 0, 0; size: w, card_h; corner: radius_lg; stroke: border_w; color: edge; opacity: if(flat, edge_alpha, 0%) }
             // The card itself, under its buttons: pressed, its default action;
             // dragged, it follows.
-            zone box card_hit { from: 0, 0; size: w, card_h; corner: radius_lg; cursor: pointer; role: item; label: "{n.app}: {n.title}" }
+            zone box card_hit { from: 0, 0; size: w, card_h; corner: radius_lg; cursor: pointer; role: item; label: "{n.app}: {n.title}. {n.body}" }
             // Critical: a danger stripe inside the left edge, and the border in that colour.
             box { from: 0, 0; size: w, card_h; corner: radius_lg; stroke: border_w + 0.5; color: tone_danger; opacity: if(critical, 1, 0) }
             box { from: 5, pad; size: 3, card_h - 2 * pad; corner: 1; color: tone_danger; opacity: if(critical, 1, 0) }
@@ -222,7 +222,7 @@ scene Notifications {
                 Plate(20 * ui, 20 * ui, close_hit.hover, close_hit.pressed)
                 group { move: 2 * ui, 2 * ui; IconClose(16 * ui, if(contrast_on, fg, fg_3)) }
             }
-            zone box close_hit { from: w - pad - 20 * ui + 6, pad - 6; size: 20 * ui, 20 * ui; corner: radius_md; cursor: pointer; role: button; label: "Dismiss" }
+            zone box close_hit { from: w - pad - 20 * ui + 6, pad - 6; size: 20 * ui, 20 * ui; corner: radius_md; cursor: pointer; role: button; label: "Dismiss: {n.title}" }
         }
         on enter card_hit { emit hovered(1) }
         on leave card_hit { emit hovered(0) }

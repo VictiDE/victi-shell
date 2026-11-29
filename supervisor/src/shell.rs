@@ -289,9 +289,16 @@ impl Shell {
         let bars: Vec<&Running> = groups.values().filter(|r| matches!(r.kind, Kind::Bar(_))).collect();
         let chosen: Vec<&Running> = match target {
             Target::Bars => bars,
+            // The keyboard goes to one bar only (plan::keyboard_bar).
             Target::FocusedBar => {
-                let one: Vec<&Running> = bars.iter().copied().filter(|r| matches!(&r.kind, Kind::Bar(Some(o)) if Some(o) == focused.as_ref())).collect();
-                if one.is_empty() { bars } else { one }
+                let named: Vec<(&str, Option<&str>)> = groups
+                    .iter()
+                    .filter_map(|(key, r)| match &r.kind {
+                        Kind::Bar(o) => Some((key.as_str(), o.as_deref())),
+                        _ => None,
+                    })
+                    .collect();
+                plan::keyboard_bar(&named, focused.as_deref()).and_then(|k| groups.get(k)).into_iter().collect()
             }
             Target::Notifications => groups.values().filter(|r| r.kind == Kind::Notifications).collect(),
             Target::Launcher => groups.values().filter(|r| r.kind == Kind::Launcher).collect(),

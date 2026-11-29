@@ -21,6 +21,11 @@ pub const CARD: f32 = 12288.0;
 /// How many monitors the scene draws (`repeat k in 0..4` in lock.scn).
 pub const SLOTS: usize = 4;
 
+/// The card's size at the default font size when a scene does not say it
+/// (`let card_w` / `let card_h`): only for a scene that is not this one's
+/// own, and for the plain surfaces drawn when no scene opens.
+pub const FALLBACK_CARD: (f32, f32) = (360.0, 232.0);
+
 pub struct LockScene {
     // The instance goes before the host: its render lets go of the surfaces
     // first.
@@ -28,6 +33,8 @@ pub struct LockScene {
     events: Events,
     host: Host,
     sent: HashMap<String, String>,
+    /// The card's size at the default font size, as the scene says.
+    card: (f32, f32),
 }
 
 impl LockScene {
@@ -46,12 +53,19 @@ impl LockScene {
             },
         )
         .map_err(|e| e.to_string())?;
+        // The card's size is the scene's (`let card_w`, `let card_h`), read
+        // here so Rust does not write it again.
+        let card = (
+            scene.let_value("card_w").unwrap_or(FALLBACK_CARD.0),
+            scene.let_value("card_h").unwrap_or(FALLBACK_CARD.1),
+        );
         let instance = scene.start(&events).map_err(|e| e.to_string())?;
         let mut this = Self {
             instance,
             events,
             host,
             sent: HashMap::new(),
+            card,
         };
         for line in theme::lines(appearance) {
             match line {
@@ -60,6 +74,11 @@ impl LockScene {
             }
         }
         Ok(this)
+    }
+
+    /// The card's size at the default font size, from the scene.
+    pub fn card_size(&self) -> (f64, f64) {
+        (f64::from(self.card.0), f64::from(self.card.1))
     }
 
     /// Whether limen draws the card's glass (`limen_materials_v1`).
@@ -169,5 +188,34 @@ impl LockScene {
 
     pub fn close(self) {
         self.instance.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_scene_says_how_big_its_card_is() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("lock.scn");
+        let scene = Scene::load(&path, Options { reduced_motion: false, hot_reload: false }).expect("lock.scn loads");
+        assert_eq!(scene.let_value("card_w"), Some(360.0));
+        assert_eq!(scene.let_value("card_h"), Some(232.0));
+        assert_eq!(scene.let_value("no_such_let"), None);
+    }
+
+    /// The password is not in the scene, and the scene says nothing of it to
+    /// assistive technology or an agent but the field's name.
+    #[test]
+    fn the_scene_has_nothing_of_the_password_to_expose() {
+        let source = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("lock.scn")).unwrap();
+        let code: Vec<&str> = source.lines().filter(|l| !l.trim_start().starts_with("//")).collect();
+        for word in ["input ", "secret", "value:", "checked:", "selected:"] {
+            assert!(!code.iter().any(|l| l.contains(word)), "lock.scn must not use {word:?}");
+        }
+        // The one zone is the field's name, and it is not for an agent's hand.
+        let zones: Vec<&&str> = code.iter().filter(|l| l.trim_start().starts_with("zone ")).collect();
+        assert_eq!(zones.len(), 1, "{zones:?}");
+        assert!(zones[0].contains("label: \"Password\"") && zones[0].contains("agent: no"), "{zones:?}");
     }
 }
