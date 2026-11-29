@@ -1,0 +1,173 @@
+//! The lock scene (`lock.scn`), shown with scaena's embedding
+//! (`pleamar::embed`) on surfaces victi-lock made and gave their roles.
+//!
+//! One scene for every monitor: monitor slot k shows the plane at
+//! (k · [`STRIDE`], 0) on its lock surface (the backdrop) and at
+//! (k · [`STRIDE`] + [`CARD`], 0) on the card's subsurface. Facts and texts
+//! are sent only when they change.
+
+use std::collections::HashMap;
+
+use pleamar::embed::{Commit, Events, Host, Instance, Options, Scene, Sheet, View};
+use victi_config::Appearance;
+use wayland_client::{Connection, protocol::wl_surface::WlSurface};
+
+use crate::theme::{self, Line};
+
+/// How far apart the monitors' pieces are on the scene's plane.
+pub const STRIDE: f32 = 16384.0;
+/// Where a monitor's card is, from its backdrop.
+pub const CARD: f32 = 12288.0;
+/// How many monitors the scene draws (`repeat k in 0..4` in lock.scn).
+pub const SLOTS: usize = 4;
+
+pub struct LockScene {
+    // The instance goes before the host: its render lets go of the surfaces
+    // first.
+    instance: Instance,
+    events: Events,
+    host: Host,
+    sent: HashMap<String, String>,
+}
+
+impl LockScene {
+    pub fn open(
+        connection: &Connection,
+        path: &std::path::Path,
+        appearance: &Appearance,
+    ) -> Result<Self, String> {
+        let host = Host::new(connection).map_err(|e| e.to_string())?;
+        let events = Events::new().map_err(|e| e.to_string())?;
+        let scene = Scene::load(
+            path,
+            Options {
+                reduced_motion: appearance.reduced_motion,
+                hot_reload: false,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        let instance = scene.start(&events).map_err(|e| e.to_string())?;
+        let mut this = Self {
+            instance,
+            events,
+            host,
+            sent: HashMap::new(),
+        };
+        for line in theme::lines(appearance) {
+            match line {
+                Line::Fact(name, value) => this.fact(&name, &value),
+                Line::Text(name, value) => this.text(&name, &value),
+            }
+        }
+        Ok(this)
+    }
+
+    /// Whether limen draws the card's glass (`limen_materials_v1`).
+    pub fn draws_glass(&self) -> bool {
+        self.host.draws_glass()
+    }
+
+    pub fn fact(&mut self, name: &str, value: &str) {
+        let key = format!("fact {name}");
+        if self.sent.get(&key).map(String::as_str) != Some(value) {
+            self.instance.fact(name, value);
+            self.sent.insert(key, value.to_owned());
+        }
+    }
+
+    pub fn text(&mut self, name: &str, value: &str) {
+        let key = format!("text {name}");
+        if self.sent.get(&key).map(String::as_str) != Some(value) {
+            self.instance.text(name, value);
+            self.sent.insert(key, value.to_owned());
+        }
+    }
+
+    /// The descriptor that is readable while the scene has something to say.
+    pub fn events_fd(&self) -> i32 {
+        use std::os::fd::AsRawFd;
+        self.events.as_raw_fd()
+    }
+
+    /// Says in the log what the scene had to say (it stopping, mostly).
+    pub fn drain_events(&self) {
+        for (_, event) in self.events.drain() {
+            match event {
+                pleamar::embed::Event::Failed { error } => {
+                    eprintln!("victi-lock: the scene stopped: {error}")
+                }
+                pleamar::embed::Event::ConnectionLost { error } => {
+                    eprintln!("victi-lock: the scene lost the connection: {error}")
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn view(origin: (f32, f32), size: (u32, u32), scale: f32) -> View {
+        View {
+            origin,
+            size,
+            scale,
+            // The keyboard is victi-lock's; the card takes no pointer.
+            input_region: false,
+            ..View::default()
+        }
+    }
+
+    /// Shows slot `k`'s backdrop on its lock surface.
+    pub fn attach_backdrop(
+        &self,
+        k: usize,
+        surface: &WlSurface,
+        size: (u32, u32),
+        scale: f32,
+    ) -> Result<Sheet, String> {
+        self.instance
+            .attach(&self.host, surface, Self::view((k as f32 * STRIDE, 0.0), size, scale))
+            .map_err(|e| e.to_string())
+    }
+
+    /// Shows slot `k`'s card on its subsurface.
+    pub fn attach_card(
+        &self,
+        k: usize,
+        surface: &WlSurface,
+        size: (u32, u32),
+        scale: f32,
+    ) -> Result<Sheet, String> {
+        self.instance
+            .attach(
+                &self.host,
+                surface,
+                Self::view((k as f32 * STRIDE + CARD, 0.0), size, scale),
+            )
+            .map_err(|e| e.to_string())
+    }
+
+    /// A new size for a sheet; `before` runs on the render's thread right
+    /// before the first commit at that size (the lock surface's
+    /// `ack_configure` goes there, so no frame of the old size follows it).
+    pub fn resize(
+        &self,
+        sheet: &Sheet,
+        size: (u32, u32),
+        scale: f32,
+        before: impl FnOnce() + Send + 'static,
+    ) -> Commit {
+        self.instance
+            .change()
+            .size(sheet, size, scale)
+            .before_commit(before)
+            .send()
+    }
+
+    /// Returns once the render has let go of the surface.
+    pub fn detach(&self, sheet: Sheet) {
+        self.instance.detach(sheet);
+    }
+
+    pub fn close(self) {
+        self.instance.close();
+    }
+}
