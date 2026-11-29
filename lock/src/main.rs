@@ -13,6 +13,7 @@ mod app;
 mod auth;
 mod clock;
 mod control;
+mod logind;
 mod pam;
 mod scene;
 mod secret;
@@ -303,18 +304,31 @@ fn main() -> ExitCode {
     let mut triggers = if cli.daemon {
         daemon_triggers(&lock_settings)
     } else {
-        triggers::Triggers::none()
+        triggers::Triggers::one_shot(Some(logind::Hint::start()))
     };
+    let status = run(&cli, &mut client, &mut triggers, config_dir.as_deref(), &user, &checker);
+    // The hint's last call (cleared after the unlock) goes out first.
+    triggers.finish(Duration::from_secs(2));
+    status
+}
+
+/// Locks, once or (the daemon) whenever something asks; the exit status.
+fn run(
+    cli: &Cli,
+    client: &mut app::Client,
+    triggers: &mut triggers::Triggers,
+    config_dir: Option<&std::path::Path>,
+    user: &str,
+    checker: &auth::Checker,
+) -> ExitCode {
     let scene = cli.scene.clone().unwrap_or_else(default_scene);
     let mut first = cli.lock_now;
     loop {
         if !first {
             // [lock] idle_after is read again each time, so a change applies
             // to the next wait; the command line, when it said, wins.
-            let idle = cli
-                .idle_after
-                .or_else(|| lock_config(config_dir.as_deref()).idle_timeout());
-            if let Err(e) = client.wait_trigger(idle, &mut triggers) {
+            let idle = cli.idle_after.or_else(|| lock_config(config_dir).idle_timeout());
+            if let Err(e) = client.wait_trigger(idle, triggers) {
                 eprintln!("victi-lock: {e}");
                 return ExitCode::FAILURE;
             }
@@ -323,10 +337,10 @@ fn main() -> ExitCode {
         // The settings are read at each lock, so a change applies to the next.
         let settings = app::Settings {
             scene: scene.clone(),
-            appearance: theme::load(config_dir.as_deref()),
-            user: user.clone(),
+            appearance: theme::load(config_dir),
+            user: user.to_owned(),
         };
-        match client.lock(&settings, &checker, &mut triggers) {
+        match client.lock(&settings, checker, triggers) {
             Ok(app::Ended::Unlocked) => {}
             Ok(app::Ended::Refused) => {
                 if !cli.daemon {
@@ -357,7 +371,9 @@ fn daemon_triggers(settings: &Resolved) -> triggers::Triggers {
         }
     });
     let sleep = settings.lock_before_sleep.then(sleep::Sleeper::start).flatten();
-    triggers::Triggers::new(control, sleep)
+    // `loginctl lock-session`; and the hint, for the portal and the like.
+    let logind = logind::SessionSignals::start();
+    triggers::Triggers::new(control, sleep, logind, Some(logind::Hint::start()))
 }
 
 #[cfg(test)]
