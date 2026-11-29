@@ -45,7 +45,11 @@ library Materials {
     }
 
     // The glass of a card that holds a few controls over a backdrop (the lock
-    // screen's): more tint than the bar, so text and a field read on it.
+    // screen's): more tint than the bar, so text and a field read on it. The
+    // highlight is a little under the bar's (35 % against 60 %): enough for a
+    // rim of light on the dark backdrop without lifting the card's inside.
+    // It was 0 while scaena's output stepped in the faint tail of a highlight
+    // over dark; the output is dithered now (scaena victi/runtime.md).
     component CardGlass(w: number, h: number, radius: number = 0) {
         size: w, h
         body {
@@ -55,7 +59,7 @@ library Materials {
             tint: 50%
             refraction: 15%
             dispersion: 0%
-            highlight: 0%
+            highlight: 35%
             box { from: 0, 0; size: w, h; corner: radius }
         }
     }
