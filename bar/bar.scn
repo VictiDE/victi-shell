@@ -50,9 +50,11 @@ scene Bar {
     let cx = screen.width / 2
     let cy = bar_height / 2
 
+    // A layout's `anchor: center` centres it across only; `middle` centres it
+    // up and down, so the pill sits in the middle of the bar.
     row clock_pill {
         at: cx, cy
-        anchor: center
+        anchor: center middle
         padding: space_2
         align: center
         text clock_text { size: size_body; weight: weight_medium; color: ink; family: font }
