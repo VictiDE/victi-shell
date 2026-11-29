@@ -21,6 +21,18 @@
 //   ws.count, ws.active                    the workspaces of the output
 //   ws.K.x/y/w/h, ws.K.windows             each one's place in the strip
 //
+// The filter, the drop target and the names (metator sends these only to a
+// scene that declares them):
+//
+//   ov.filter (text), ov.filtering         what was typed: only the windows
+//                                          whose title or app id has it are
+//                                          laid out; shown in a pill beside the strip
+//   ws.drop                                the workspace a dragged window is
+//                                          over (it moves there when let go),
+//                                          -1 for none
+//   ws.K.name (text), ws.K.named           a workspace's name from the
+//                                          settings, shown instead of its number
+//
 // With reduced motion nothing slides or fades: the windows go straight to
 // the grid (metator turns their motion off for it) and this appears at once.
 
@@ -69,17 +81,26 @@ scene Overview {
     }
     fact ws.count = 1
     fact ws.active = 0
+    fact ws.drop = -1
+    text ov.filter = ""
+    fact ov.filtering = false
     repeat k in 0..10 {
         fact ws.$k.x = 0
         fact ws.$k.y = 0
         fact ws.$k.w = 0
         fact ws.$k.h = 0
         fact ws.$k.windows = 0
+        fact ws.$k.named = false
+        text ws.$k.name = ""
     }
 
     let back = ov.layer == backdrop
-    // The overlay is drawn over the veil, which is dark in either scheme.
+    // The overlay is drawn over the veil, which is dark in either scheme;
+    // what sits on a dark plate of its own is white.
     let on_veil = #ffffff
+    // Directly on the veil (labels, the strip): in high contrast the veil is
+    // opaque, and light in the light scheme, so what is on it follows the ink.
+    let on_back = if(high_contrast, ink, on_veil)
 
     // In, quickly; at once with reduced motion.
     prop shown = 0 ~motion_base
@@ -140,7 +161,7 @@ scene Overview {
                 size: ov[i].w + 2 * gap, ov[i].h + 2 * gap
                 corner: radius_lg + gap
                 stroke: focus_ring_width
-                color: if(ov[i].urgent, tone_warning, on_veil)
+                color: if(ov[i].urgent, tone_warning, on_back)
                 opacity: if(on and not sel and (hot or ov[i].urgent), if(ov[i].urgent, 100%, 45%), 0)
             }
             // The app's icon on the window's bottom edge, half over it (or
@@ -184,7 +205,7 @@ scene Overview {
                 align: center
                 size: size_small
                 weight: if(sel, weight_strong, weight_medium)
-                color: on_veil
+                color: on_back
                 shadow: 0, 1, 3, 70%
                 family: font
                 opacity: if(on, if(sel, 100%, 80%), 0)
@@ -204,24 +225,38 @@ scene Overview {
         repeat k in 0..10 {
             let on = k < ws.count
             let act = ws.active == k
+            let drop = ws.drop == k
             group {
                 show: on
-                box { from: ws[k].x, ws[k].y; size: ws[k].w, ws[k].h; corner: radius_md; color: if(act, accent, on_veil); opacity: if(act, 85%, 12%) }
-                box { from: ws[k].x, ws[k].y; size: ws[k].w, ws[k].h; corner: radius_md; stroke: 1 + high_contrast; color: if(act, accent, on_veil); opacity: if(act, 100%, mix(28%, 100%, high_contrast)) }
+                box { from: ws[k].x, ws[k].y; size: ws[k].w, ws[k].h; corner: radius_md; color: if(act or drop, accent, on_back); opacity: if(act, 85%, if(drop, mix(55%, 75%, high_contrast), 12%)) }
+                box { from: ws[k].x, ws[k].y; size: ws[k].w, ws[k].h; corner: radius_md; stroke: 1 + high_contrast + if(drop, 1.5, 0); color: if(act or drop, accent, on_back); opacity: if(act or drop, 100%, mix(28%, 100%, high_contrast)) }
                 text "{k + 1}" {
                     at: ws[k].x + ws[k].w / 2, ws[k].y + ws[k].h / 2 - 3
                     anchor: center
                     size: size_small
                     weight: weight_strong
-                    color: on_veil
+                    color: on_back
                     family: font
+                    opacity: if(ws[k].named, 0, 100%)
+                }
+                text ws.$k.name {
+                    at: ws[k].x + ws[k].w / 2, ws[k].y + ws[k].h / 2 - 3
+                    anchor: center
+                    width: ws[k].w - 4
+                    lines: 1
+                    align: center
+                    size: size_caption
+                    weight: weight_strong
+                    color: on_back
+                    family: font
+                    opacity: if(ws[k].named, 100%, 0)
                 }
                 repeat d in 0..5 {
                     let n = min(ws[k].windows, 5)
                     ellipse {
                         at: ws[k].x + ws[k].w / 2 + (d - (n - 1) / 2) * 6, ws[k].y + ws[k].h - 6
                         radius: 1.5
-                        color: on_veil
+                        color: on_back
                         opacity: if(d < n, 80%, 0)
                     }
                 }
@@ -233,6 +268,39 @@ scene Overview {
                     label: "Workspace {k + 1}"
                     selected: act
                 }
+            }
+        }
+
+        // What was typed, in a pill at the top left, beside the strip:
+        // only the windows whose title or app id has it are in the grid.
+        let fx = ov_margin + 150 * ui
+        let fy = ov_strip * ui / 2
+        group {
+            show: ov.filtering
+            box {
+                at: fx, fy
+                size: 300 * ui, ov_pill_h * ui
+                corner: radius_lg
+                color: #000000
+                opacity: mix(45%, 80%, high_contrast)
+            }
+            box {
+                at: fx, fy
+                size: 300 * ui, ov_pill_h * ui
+                corner: radius_lg
+                stroke: 1 + high_contrast
+                color: accent
+            }
+            text ov.filter {
+                at: fx, fy
+                anchor: center
+                width: 280 * ui
+                lines: 1
+                align: center
+                size: size_body
+                weight: weight_strong
+                color: on_veil
+                family: font
             }
         }
     }
