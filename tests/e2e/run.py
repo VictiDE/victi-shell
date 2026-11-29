@@ -534,6 +534,9 @@ def gallery(s):
         subprocess.Popen(["notify-send", "-a", "Firefox", "-i", "firefox", "--action=open=Open", "--action=show=Show in folder",
                           "Download complete", "report-2026.pdf finished downloading — 4.2 MB"], env=s.env)
         time.sleep(0.5)
+        # This machine has no battery: for the picture only, the bar is told
+        # one (the service says otherwise again within 20 s).
+        s.say(BAR, "fact battery.present true", "fact battery.percent 76")
         clock = s.zone(BAR, name="clock_hit")
         s.click(*centre(clock["box"]))
         s.until(lambda: s.get(BAR, "cal_open") == "true", "the calendar")

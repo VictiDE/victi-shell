@@ -1,15 +1,48 @@
 # victi-shell
 
-The VictiDE shell: the scenes for the bar, launcher, notifications, on-screen displays and lock screen, and the scenes the window manager shows (frames, overview, switcher). Everything here runs on `scaena`.
+The VictiDE shell: the scenes for the bar, launcher, notifications and lock screen, the scenes the window manager shows (frames, overview, switcher), and the supervisor that runs the shell. Everything here runs on `scaena`.
 
 - License: GPL-3.0
 - Design: [docs/architecture.md](docs/architecture.md)
+- Adding a bar module: [docs/bar-modules.md](docs/bar-modules.md)
 
-Status: milestone 1. In place and passing `scaena --check`: `lib/tokens.scn`, `lib/theme.scn`, `lib/materials.scn`, the top bar with a clock (`bar/`), and the window manager's scenes (`wm/`: the window frame, the window menu, the switcher, the overview, the drop hint), which `metator` draws with scaena embedded. The supervisor (`supervisor/`, binary `victi-shell`) starts the bar, restarts it with a back-off, and pushes the theme from `victi.toml`. The screen lock (`lock/`, binary `victi-lock`, see [lock/README.md](lock/README.md)) locks with `ext-session-lock-v1`, checks the password with PAM and draws `lock/lock.scn` with scaena's embedding; it has been run end to end under headless `limen`. The bar has been drawn under `limen` (headless, software Vulkan) by the end-to-end scenario in `victi-session/tests/scenarios`; without `limen_materials_v1` its glass is scaena's fallback, a tinted strip with a lit rim and no blur.
+## What is here
+
+- **The bar** (`bar/`), one per output, driven by `shell.toml`: workspaces from metator (active, occupied, urgent; a click switches, the wheel cycles; an indicator that travels on a spring), the window manager's mode (tiling or stacking, a click switches it), the focused window's title and app id, the clock (`[bar.clock]` format and date) with a month calendar, the tray (StatusNotifierItem, with menus), battery, network and volume (the wheel changes it, a click mutes), the notification bell and a capture indicator. Top or bottom, any height. Each module takes no room when its data source is missing. Keyboard: `victi-shell msg bar focus`, then arrows, Enter, Escape, with a visible ring.
+- **Notifications** (`notifications/`): the `org.freedesktop.Notifications` server, glass cards at the configured corner with actions, urgency, timeouts that pause under the pointer, dismissal by click, cross or swipe, `max_visible`, do not disturb, and a notification centre.
+- **The launcher** (`launcher/`): fuzzy search over the desktop entries with icons, the ones used most and lately first, keyboard first; toggled with `victi-shell msg launcher toggle`.
+- **The supervisor** (`supervisor/`, binary `victi-shell`): starts and restarts every scene process `shell.toml` asks for, reloads `victi.toml` and `shell.toml` live, sends the theme to every scene, bridges metator's socket to the bars and the bars' clicks back to metator, and answers `victi-shell msg`.
+- **The design system** (`lib/`): tokens, the palette (dark, light, high contrast from the settings or from limen), glass materials, controls and glyphs that all of the above share.
+- **The window manager's scenes** (`wm/`: frame, window menu, switcher, overview, drop hint), which `metator` draws with scaena embedded.
+- **The screen lock** (`lock/`, binary `victi-lock`, see [lock/README.md](lock/README.md)): `ext-session-lock-v1`, PAM, `lock/lock.scn` drawn with scaena's embedding.
+
+## Running
 
 ```
-sh tests/check.sh                              # scaena --check on every scene (SCAENA=path to the binary)
-cd supervisor && cargo test                    # restart policy, fact formatting, child handling
-cd lock && cargo test                          # the lock's state machine, password buffer, PAM saying no
-cargo run -- --scenes .. --scaena PATH         # run the shell
+sh tests/check.sh                     # scaena --check on every scene (SCAENA=path to the binary)
+cd supervisor && cargo test           # plan, feeds, sockets, metator's state, msg, Exec parsing, restarts
+cd lock && cargo test                 # the lock's state machine, password buffer, PAM saying no
+tests/e2e/run.py OUT [--gallery]      # the whole shell under headless limen (below)
+victi-shell [--scenes DIR] [--scaena PATH] [--config-dir DIR]
+victi-shell msg launcher toggle       # see victi-shell --help for every order
 ```
+
+The supervisor finds the scenes at `--scenes`, `$VICTI_SCENES`, `PREFIX/share/victi/scenes` next to its binary, `/usr/share/victi/scenes`, or the current directory. A key for the launcher, in metator.toml:
+
+```toml
+[[bindings]]
+chord = "Super+D"
+action = "spawn"
+command = ["victi-shell", "msg", "launcher", "toggle"]
+```
+
+## The end-to-end test
+
+`tests/e2e/run.py` runs limen (headless), metator and victi-shell on a private runtime directory with a private session bus and a private sound server (pipewire, wireplumber with every hardware monitor off, pipewire-pulse, a null sink), drives them through limen's debug socket and checks what happens: workspaces switched by clicking the bar, the mode, the calendar, the volume, a tray item and its menu, a notification's action, do not disturb, the launcher typed into and launching, the bar from the keyboard, a bar restarted. `--gallery` adds pictures of every surface in dark, light, high contrast and a large font. Binaries come from `VICTI_LIMEN`, `VICTI_STUB_CLIENT`, `VICTI_METATOR`, `VICTI_SCAENA`, `VICTI_SHELL` or the side-by-side checkouts' release builds; it needs python3 with PIL, dbus-python and PyGObject, `dbus-daemon`, `notify-send`, pipewire, wireplumber and `pactl`. Software Vulkan by default, `VICTI_E2E_GPU=hardware` for the card. It has passed on both (lavapipe and an RTX 4060).
+
+## Status and limits
+
+- limen does not honour input regions yet; the shell takes every closed surface off the screen so nothing transparent covers the windows (docs/architecture.md, "Surfaces that are not there").
+- The default `shell.toml` (victi-config) shows only the clock; list the modules in `[bar] modules_left/center/right` for a full bar.
+- Battery could not be tested with real data (the build machine has no battery); network was seen only as the kernel's view (no NetworkManager on the test's private system bus).
+- On a multi-monitor setup a click on another output's workspace walks metator's focus there with `focus-output-left/right` first (metator's `focus-workspace` acts on the focused output); tested on one output only.

@@ -1,0 +1,73 @@
+# Adding a bar module
+
+A module is a part in `bar/modules/`, included by `bar/bar.scn`, with its logic (if any) in `bar/logic/` and required from `bar/bar.luau`. The bar places it: the module draws one named layout at the x the bar gives it and says how wide it is by being measured. Use `bar/modules/battery.scn` (a service, no logic of its own) and `bar/modules/volume.scn` (a service, a press, the wheel) as models.
+
+## 1. The part
+
+`bar/modules/weather.scn`:
+
+```
+// Weather: the temperature, from … . Takes no room until it has reported.
+
+part Weather {
+    fact weather_ok = false          // the data source answered (set by the logic)
+    text weather.text = ""
+    text weather.tip = ""
+    event weather_press ->
+
+    // The module itself: one layout named m_NAME, at mx[K], centred on the bar.
+    row m_weather {
+        at: mx[9], cy
+        anchor: left middle
+        show: vis[9]
+        gap: space_1 + 2
+        align: center
+        space bar_item_pad - space_1 - 2
+        // a glyph from lib/icons.scn, or a new one added there
+        text weather.text { size: size_small; weight: weight_medium; color: fg; family: font }
+        space bar_item_pad - space_1 - 2
+    }
+    // Its plate, ring and zone, the same for every module.
+    group {
+        move: mx[9], item_y
+        show: vis[9]
+        Plate(m_weather.width, item_h, weather_hit.hover, weather_hit.pressed)
+        FocusRing(m_weather.width, item_h, radius_md, if(ring_at == 23, 1, 0))
+        zone box weather_hit { from: 0, 0; size: m_weather.width, item_h; corner: radius_md; cursor: pointer
+                               role: button; label: "Weather, {weather.text}" }
+    }
+    on press weather_hit { emit weather_press }
+    on hover weather_hit for 500ms { tip_text = weather.tip; tip_x = mx[9] + m_weather.width / 2; tip_open = true }
+    on leave weather_hit { tip_open = false }
+}
+```
+
+Rules every module follows:
+
+- Sizes from `lib/tokens.scn` and the bar (`item_h`, `item_y`, `cy`, `icon_s`, `bar_item_pad`), colours from the palette (`fg`, `fg_2`, `fg_3`, `accent`, `tone_*`), text in `family: font` at `size_small`/`size_body`. Nothing hard-coded, so dark, light, high contrast and every font size work.
+- Hover and press through `Plate`, keyboard focus through `FocusRing`, a `role:` and a `label:` on every zone.
+- No room without data: its `has[K]` is false until the source has said something.
+- Popups are `popup` blocks placed at `if(top_edge, pop_y, -H - pop_m - popup_gap)` with `pop_m` of room for the shadow, drawn with `PopupGlass`.
+
+## 2. The bar
+
+In `bar/bar.scn`:
+
+1. The setting: `fact place.weather: off | left | center | right = off` and `fact order.weather = 0`.
+2. Give it the next number K in the layout arrays (they are 9 long today: 0 to 6 the configurable modules, 7 the bell, 8 the capture mark) — make them one longer, and set `side[K] = pick(place.weather, 0, 1, 2, 3)`, `rank[K] = order.weather`, `has[K] = weather_ok`, `wid[K] = m_weather.width`. Every `repeat … in 0..9` over the modules becomes `0..10`.
+3. `include "modules/weather.scn"` with the others.
+4. If it can be pressed, a keyboard stop: make `stop_x`/`stop_on` and `stop_order` one longer (`0..24`), and set `stop_x[23] = mx[K]`, `stop_on[23] = vis[K]`. Enter on it emits `activate(23)`; handle it in bar.luau or with a rule (`on activate(v) while v == 23 { … }`).
+
+## 3. The logic
+
+`bar/logic/weather.luau`, returning a function that takes the shared `shell` table, and `require("logic/weather")(shell)` in bar.luau. A service needs its permission in bar.scn's `permissions` (listening is not commanding: `"audio"` reads, `"audio.*"` changes). Set `weather_ok` true on the first report, not when `sys.watch` returns true: a service may exist and never answer (no sound server).
+
+Anything the shell must do outside the scene goes through `shell.request(TARGET, WORDS…)` (the `shell.req` text the supervisor follows); add the target to `Shell::bar_request` in `supervisor/src/shell.rs`.
+
+## 4. shell.toml
+
+The module names are victi-config's (`BarModule`): a new one needs its name added there, and then `supervisor/src/facts.rs` sends its `place.` and `order.` facts like the others (it walks `BarModule::ALL`).
+
+## 5. Checks
+
+`sh tests/check.sh` (the part is checked through bar.scn), a look under headless limen (`tests/e2e/run.py OUT --gallery`) in dark, light, high contrast and at 16 pt, and a check in `tests/e2e/run.py` if it acts on something.

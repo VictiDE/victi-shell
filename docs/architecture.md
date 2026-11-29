@@ -8,53 +8,130 @@ This repository is the look of VictiDE. It holds scenes and their logic, one sma
 
 ```
 victi-shell/
-  bar/                 the top bar
-  launcher/
-  notifications/       popups and the notification centre
-  osd/                 volume, brightness, layout indicators
+  bar/                 the bar (one process per output)
+    bar.scn            the strip, the layout of the modules, keyboard stops, the tooltip
+    bar.luau           the logic: requests to the shell, Enter on a stop
+    modules/           one part per module (see docs/bar-modules.md)
+      workspaces.scn  title.scn  clock.scn  tray.scn  battery.scn
+      network.scn  volume.scn  bell.scn  capture.scn
+    logic/             the modules' Luau: clock.luau (strftime, the calendar),
+                       wm.luau (metator's state), tray.luau, status.luau
+  notifications/       the notification server's popups and the notification centre
+  launcher/            the application launcher
   lock/                the screen lock: the `victi-lock` binary (Rust) and its scene, lock.scn (see lock/README.md)
   wm/                  scenes metator shows (it runs them itself, embedded)
     frame/  menu/  switcher/  overview/  hint/
   lib/                 shared pieces
-    tokens.scn         radii, spacing, type sizes, motion parameters
-    theme.scn          a part every scene includes: the theme facts and the colours made from them
+    tokens.scn         radii, spacing, type sizes, icon sizes, veils, motion
+    theme.scn          a part every scene includes: the theme facts and the palette made from them
     materials.scn      named materials: bar glass, card glass, frame glass,
                        float glass (menus, the switcher), veil glass (the overview)
-    controls/          button, switch, slider, list row, text field
-  logic/               shared Luau modules
+    glass.scn          the shell's floating materials: strip (the bar), popup, note, panel
+    controls.scn       plate, focus ring, button, icon button, switch, menu row, badge, separator
+    icons.scn          status and control glyphs drawn with shapes
   supervisor/          the `victi-shell` binary (Rust)
-    src/main.rs        arguments, wiring, the settings watcher
-    src/group.rs       one scaena process per group: restart, push the theme, stop
+    src/main.rs        arguments, wiring, the settings watchers, the main loop
+    src/shell.rs       the running shell: feeds, routes, the groups matched to the plan
+    src/plan.rs        which processes should run (pure)
+    src/group.rs       one scaena process: restart, push feeds, say the inbox, follow requests
+    src/feed.rs        feeds (lines pushed when they change) and inboxes (lines said once)
+    src/say.rs         the scenes' control sockets: say, ask, follow
+    src/metator.rs     metator's socket: the state, each output's share, actions
+    src/control.rs     `victi-shell msg`: the supervisor's own socket
+    src/facts.rs       victi.toml and shell.toml as lines for the scenes
+    src/scenefile.rs   the bar's height written into a prepared copy of it
+    src/exec.rs        Exec= lines and detached launches (terminal entries)
     src/policy.rs      the restart back-off
-    src/facts.rs       victi.toml values as `scaena --say` lines
   tests/
     check.sh           every scene passes `scaena --check`
-    shots/             reference pictures of each scene, headless
+    e2e/run.py         the shell end to end under headless limen (see Tests)
+    e2e/sni_item.py    a StatusNotifierItem with a menu, for it
 ```
 
 ## Processes
 
-The supervisor starts one `scaena` process per group and restarts a group that exits:
+The supervisor starts one `scaena` process per group and restarts a group that exits (0.5 s, doubling to 10 s; given up after 5 quick failures until its settings change):
 
-| Process | Scenes | Why separate |
-|---|---|---|
-| bar | `bar/`, `osd/` | always on screen |
-| notifications | `notifications/` | owns the notification D-Bus name |
-| launcher | `launcher/` | started on demand, exits when closed |
-| lock | `lock/` | must not share a process with anything that can crash it |
+| Process | Scene | Answers as | Why separate |
+|---|---|---|---|
+| a bar per output | `bar/bar.scn` (a prepared copy, see below) with `--screen OUTPUT` | `victi-bar-OUTPUT` | one per monitor: each its own workspaces and title; one dying leaves the others |
+| notifications | `notifications/notifications.scn` | `victi-notifications` | owns the `org.freedesktop.Notifications` name |
+| launcher | `launcher/launcher.scn` | `victi-launcher` | resident, so it opens at once; has no surface while closed |
+| each `[components]` entry | its `scene` (relative to the scenes directory, or absolute) | `victi-NAME` | the user's own scenes, themed like the rest |
+| lock | `lock/` (`victi-lock`) | — | must not share a process with anything that can crash it |
+
+The bars are per output because metator's state is per output and a scene copied per monitor (`screens: each`) cannot match a monitor's name to a list the logic got. The outputs come from metator; until metator has named any (no window manager, or not up within 1.5 s of start), one bar runs where the compositor puts it, with `wm.present false`. Outputs once named are kept while metator restarts, so the bars stay.
 
 The lock is its own program, `victi-lock`, not a scaena process the supervisor runs: it holds the session lock, reads the password and talks to PAM, and draws its scene through scaena's embedding. It is started on demand (a key binding, the session) or runs as `victi-lock --daemon` to lock when idle. The scenes in `wm/` are not started here: `metator` loads them.
+
+Every process is started with `--stall 0` (scaena's default stalls the logic for 600 ms after each decision, a demonstration that the renderer does not wait for it) and `--no-hud`.
+
+### Surfaces that are not there
+
+limen does not look at input regions yet, so a layer surface that is mapped but transparent takes every click over its whole box. scaena keeps a surface whose `open:` is false mapped (empty, with an empty input region). So the launcher, the notification popups and the centre put their surface on a monitor only while they show something: their `screens:` follows a text (`launcher.where`, `notif.where`, `centre.where`) that the logic sets to the focused output (`out.focused`, from the supervisor) when opening and empties once they have faded; an empty list of monitors destroys the layer surface. A closed launcher or an empty notification stack has no surface at all (tests/e2e checks that only the bar has one at rest). Popups out of the bar (calendar, tray menu, tooltip) are `xdg_popup`s, which exist only while open.
+
+## How the scenes are fed
+
+Each process answers on its control socket (`$XDG_RUNTIME_DIR/scaena/NAME.sock`, the one `scaena --say NAME` uses). The supervisor writes to it directly, one connection per batch: **feeds**, sets of lines pushed whole whenever their version moves and again to every new process, and an **inbox**, lines said once (orders from `victi-shell msg`). It answers `? …` only to a line it does not understand, which the supervisor logs.
+
+| Feed | Lines | Goes to |
+|---|---|---|
+| theme | `fact scheme`, `accent_r/g/b`, `font_size`, `reduced_motion`, `high_contrast`, `text font` (table below) | every scene |
+| bar settings | `fact bar_edge top\|bottom`, `fact bar_h N`, `fact place.MODULE off\|left\|center\|right`, `fact order.MODULE N`, `text clock.format …`, `fact clock.show_date`, `fact notif.enabled` | bars |
+| one output's share of metator | `fact wm.present true`, `text wm.state {"workspaces":[{"n":1,"active":true,"occupied":true,"urgent":false},…],"focus":{"title":…,"app_id":…} or null,"mode":"tiling"}` | that output's bar |
+| the bell | `fact notif.count N`, `fact notif.dnd true\|false` (what the notifications scene says) | bars |
+| the focused output | `text out.focused NAME` (metator's focused output; without metator, the name the bar's monitor has, `get screen.name`) | notifications, launcher |
+| notifications settings | `fact corner top_left\|…`, `fact timeout_ms N`, `fact max_visible N` | notifications |
+
+The bar's height: the `surface` slots take only literal numbers, so the supervisor copies `bar/` and `lib/` into `$XDG_RUNTIME_DIR/victi-shell-PID/scenes-H/` and writes the height into the two lines of bar.scn marked `// @bar-height`; the bar runs from there. The height is `[bar] height`, or more when the font is large (2.4 times the body text, so text always fits: 40 px at 11 pt, 64 px at 20 pt). A new height starts the bars again; everything else applies live.
+
+### What the scenes ask
+
+A scene asks through a live text the supervisor follows (`watch 0 PREFIX` on its socket, one line per change):
+
+| Scene | Text | Request | Carried out as |
+|---|---|---|---|
+| bar | `shell.req` | `SEQ wm focus-workspace N` · `switch-workspace-up` · `switch-workspace-down` · `toggle-mode` | metator `action …`, after `focus-output-left/right` until that bar's output has the focus (metator's workspace actions act on the focused output) |
+| bar | `shell.req` | `SEQ notifications centre` | `emit centre_toggle` to the notifications |
+| launcher | `launch.req` | `SEQ term EXEC` | an entry with `Terminal=true`: `[launcher] terminal` + EXEC (desktop-entry quoting, field codes dropped), in a session of its own |
+| notifications | `notif.count`, `notif.dnd` (facts) | — | the bell feed above |
+
+`SEQ` makes two equal requests two changes. A bar may ask for those four actions only; anything else is refused and logged. Ordinary launcher entries are started by scaena itself (`apps.launch`).
+
+### `victi-shell msg`
+
+`$XDG_RUNTIME_DIR/victi-shell.sock` (or `$VICTI_SHELL_SOCKET`), one line each way:
+
+| Order | Does |
+|---|---|
+| `launcher toggle` · `open` · `close` | the launcher (a key binding, below) |
+| `bar focus` | the keyboard to the bar of the focused output |
+| `bar capture on\|off` | the capture indicator |
+| `notifications dnd [on\|off\|toggle]` · `centre` · `clear` | do not disturb, the centre, dismiss all |
+| `NAME EVENT [NUMBER]` | `emit EVENT [NUMBER]` to that group (`bar`, `notifications`, `launcher`, a component) |
+| `status` | the groups and their pids |
+
+A key for the launcher, in metator.toml:
+
+```toml
+[[bindings]]
+chord = "Super+D"            # any chord metator.toml does not use already
+action = "spawn"
+command = ["victi-shell", "msg", "launcher", "toggle"]
+```
+
+and `command = ["victi-shell", "msg", "bar", "focus"]` for the bar from the keyboard.
 
 ## Shared pieces
 
 - `lib/tokens.scn` is the single place for sizes and motion. Scenes do not hard-code them.
-- `lib/materials.scn` names the materials. A scene asks for "bar glass", and the parameters sent to `limen` come from here. High contrast replaces every material with an opaque fill, in this one file. Today the components draw scaena's own glass; on `limen` the compositor draws the material, and the mapping from each name to compositor parameters is added in scaena later.
-- `lib/theme.scn` declares the theme facts and the colours and text sizes derived from them. Scenes pull it in with `include`, so every scene has the same facts under the same names.
-- Theme values (accent colour, light or dark, font, font size, reduced motion, high contrast) come from `victi-config` and reach scenes as facts set by the supervisor, so a change applies without a restart. The mechanism is `scaena --say NAME fact ...` on the scene's control socket (see below).
+- `lib/materials.scn` and `lib/glass.scn` name the materials. A scene asks for a name; on limen the compositor draws the glass (`limen_materials_v1`), scaena the border and the shadow. Over bright windows a glass must be mostly its own colour for small text to read (limen mixes in linear light): the popup, note and panel glass tint 93 to 96 %; the bar's strip tints 46 % dark, 74 % light (a light glass over a dark desktop needs more of itself to stay light). High contrast makes every one an opaque plate with a full-strength border.
+- `lib/theme.scn` declares the theme facts and the palette: `fg`, `fg_2`, `fg_3` (text), `edge`/`edge_line` (hairlines), `on_accent`, `tone_danger`/`tone_warning`/`tone_success`, `contrast_on` (high contrast from the settings **or** limen's `contrast.high`, with the text colour chosen for limen's fill `contrast.fill.*`), `solid_plate`, `ui` (the font size's scale for non-text sizes), `size_caption`/`size_heading`. The names avoid the ones the window manager's scenes use, since they include the same part.
+- `lib/controls.scn`: the one way state is shown everywhere — a veil of the text colour for hover and press, of the accent for a selection (an outline in high contrast), a 2 px accent ring outside the item for keyboard focus (the text colour in high contrast).
+- `lib/icons.scn`: status and control glyphs (speaker, Wi-Fi, wired, offline, battery, bell, search, close, chevron, the two window manager modes, record) drawn with paths, arcs and boxes on a 16-unit grid, in any colour, at any size. Application icons come from the icon theme (`image … = icon`, or an `image` field of a model).
+- Theme values come from `victi-config` and reach scenes as facts set by the supervisor, so a change applies without a restart.
 
 ### How the theme reaches a scene
-
-Each scaena process is started with `--answer-as victi-<group>`, which names its control socket (`$XDG_RUNTIME_DIR/scaena/victi-<group>.sock`). The supervisor watches `victi.toml` with `victi-config` and, when the child is up and whenever the values change, runs one `scaena --say victi-<group> LINE...`, whose lines are:
 
 | Line | Scene declaration |
 |---|---|
@@ -96,26 +173,33 @@ The scene follows the shared rules: keyboard only (type, Enter, Backspace, Escap
 
 Its tests run against a headless `limen`, never against a live session, because a lock that dies leaves the session locked on purpose: `lock/tests/e2e.rs` locks a session, types through limen's debug socket and checks the screen; limen's own `tests/lock` checks the compositor's side frame by frame.
 
+## The bar, notifications and launcher
+
+- **Bar.** A glass strip on the configured edge (`anchor:` follows the `bar_edge` fact, so top and bottom switch live), height as above, a hairline on the side that faces the windows. Each module is a part in `bar/modules/` drawn at an x the bar works out from every module's measured width, side and order (`side[]`, `rank[]`, `wid[]`, folds in bar.scn); a module whose data source is missing has `has[m]` false and takes no room. The title gets the room left beside the centre and ends in an ellipsis. Popups (calendar, tray menu, tooltip) open below a top bar and above a bottom one. Keyboard: `victi-shell msg bar focus` gives the bar the keyboard (`keyboard: exclusive while kb`); every pressable thing is a stop, ordered by its x; Left/Right/Tab move a ring, Enter/Space press, Down opens a tray item's menu, Up/Down page the calendar, Escape closes what is open and then gives the keyboard back. How to add a module: docs/bar-modules.md.
+- **Notifications.** scaena's server, told to keep every notification (`notifications.keep`), so the timeouts are the scene's: `[notifications] timeout_ms` per popup (critical ones stay), paused while the pointer is on a card, `max_visible` at once and the rest queued. A press is the default action, the cross dismisses, a swipe of a third of the card throws it away; buttons for up to three actions. A popup that times out stays in the centre (counted on the bell); one acted on or dismissed is gone. Do not disturb holds every popup but critical ones. The centre is a panel along the corner's side with the list, the switch and "Clear all"; it takes the keyboard while open.
+- **Launcher.** On the focused output, 96 px from the top. Fuzzy matching: every typed word must be a prefix, a word start or a substring of the name (letters in order count for names only), or of the generic name, keywords, id or comment for less; entries opened before rise with how often and how lately (history.json in the scene's own folder); with nothing typed, the recent ones first. Up/Down/Tab choose, Enter opens, Escape closes; a row under the pointer is chosen, a press opens it.
+- **Motion.** Critically damped springs from the tokens; the workspace indicator alone overshoots a little (`motion_lively`) and stretches with its speed. With reduced motion (the setting or `motion.reduced`) every animated value is replaced by its target (`still` in lib/theme.scn).
+
 ## Tests
 
-- `scaena --check` on every scene.
-- A reference picture per scene, taken headless in `limen`.
-- Lock scenarios: the compositor's side in `limen/tests/lock`, the program's in `lock/tests/e2e.rs` (under the `limen` binary), the whole session's in `victi-session/tests` (later).
+- `sh tests/check.sh`: `scaena --check` on every scene, every part and library through the scenes that use them, the bar's height in step with its token and its two `@bar-height` marks.
+- `cd supervisor && cargo test`: the plan, the feeds and lines, the restart policy, child handling, the socket protocols (said lines, complaints, `watch` lines), metator's state and each output's share, focus walking between outputs, `msg` parsing and its socket, Exec parsing and detached launches, the prepared bar scene.
+- `tests/e2e/run.py OUTDIR [--gallery]`: limen headless, metator and victi-shell on a private runtime directory, a private `dbus-daemon`, and a private pipewire + wireplumber (every hardware monitor off) + pipewire-pulse with a null sink; driven through limen's debug socket. It checks: only the bar has a surface at rest; a click on a workspace cell switches the workspace in metator, and back; the mode switches; the clock opens and closes the calendar; the volume shows the sink's 62 % and a click mutes and unmutes it (pactl); a tray item of the test's own is activated by a click and its dbusmenu row reaches it; a notification's action button reaches `notify-send`; do not disturb keeps a popup back and the bell counts it; the launcher opens with the keyboard, filters as typed, and Enter starts a desktop entry's window; the bar takes and gives back the keyboard; a killed bar comes back with the state. `--gallery` adds pictures of the bar with the calendar and popups, the launcher and the centre in dark, light, high contrast and 16 pt. It fails if any process of the session is left. Software Vulkan by default, `VICTI_E2E_GPU=hardware` for the card.
+- The window manager's scenes are drawn by metator under headless limen in metator's end-to-end test (`tests/e2e/frames.rs`).
+- Lock scenarios: the compositor's side in `limen/tests/lock`, the program's in `lock/tests/e2e.rs` (including keys typed the moment the lock is confirmed).
 
-## First milestone
+## Where the scene language and the parts fall short
 
-Done: `lib/tokens.scn`, `lib/theme.scn`, the materials, a bar with a clock, the window manager's scenes (frame, window menu, switcher, overview, drop hint), `tests/check.sh`, and the supervisor starting the bar and pushing the theme. The bar has been drawn under `limen` headless by `victi-session`'s scenario (`tests/scenarios`), which checks its strip, the reserved 40 px and the clock's place in the picture. The window manager's scenes are drawn by metator under headless `limen` in metator's end-to-end test (`tests/e2e/frames.rs`), on software Vulkan and on a GPU: frames tiled and stacked, a resize in step, a drag, a double click, the menu, Alt+Tab, the overview.
-
-Where the scene language fell short, and how this repository works around it:
-
-- `surface` slots (`size`, `reserve`) take literal numbers, not names. The bar's height is written in `bar/bar.scn` and in `lib/tokens.scn`; `tests/check.sh` fails if they differ.
-- There is no keyboard navigation in scaena, so nothing yet gives a bar element keyboard focus. The lock does not need it: its one field always has the focus, and `victi-lock` reads the keys.
-- scaena's `highlight:` on glass is drawn in visible steps over a dark backdrop; the lock's card glass has none. The clock shows its focus ring on hover, from a `focused` fact that keyboard navigation will set.
-- `role:` and `label:` exist on a zone, but only tell an agent (`--say describe`) what it is. The compositor and screen readers do not see them yet. Actionable elements carry both anyway.
-- A restart gives a new scene process, so nothing is carried over; the supervisor pushes the theme again after each start.
+- `surface` slots (`size`, `reserve`, `margin`) take literal numbers: the bar's height is written into a prepared copy (above); the notification and launcher surfaces have fixed sizes large enough for their content at large font sizes.
+- An `input`'s `size:` is read once: the launcher's field does not follow the font size.
+- There is no keyboard navigation in scaena: the bar builds its own from stops and rules.
+- limen ignores input regions: worked around by taking closed surfaces off the monitor (above).
+- A fact the logic sets is not heard back by the logic's `on("fact:…")`: the logic calls its own handler.
+- `watch` reports the value a text has at the end of a frame: two requests written in one frame are one change (requests come from presses, one at a time).
+- Lists have no record identity: a card animates in when its record is marked `fresh` and out when marked `leaving`, rather than by its own identity.
+- `role:` and `label:` only reach agents (`describe`), not assistive technology yet. Every actionable element carries both.
 
 ## Open
 
-- The design language itself: shapes, type, icon set, motion.
-- Whether the launcher and notification centre are layers or windows.
-- How scenes read live system state that upstream services do not cover.
+- An accessibility bridge (AT-SPI) for the labels and roles.
+- On-screen displays (volume, brightness) in `osd/`.
