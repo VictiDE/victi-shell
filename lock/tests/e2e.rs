@@ -328,6 +328,21 @@ impl Session {
         Picture::read(&path)
     }
 
+    /// The last frame once `ready` holds for it (or the time is up): the
+    /// screen can rest on the plain surface victi-lock shows before the
+    /// scene's first frame, when the scene takes long to start (under load).
+    fn picture_when(&self, label: &str, ready: impl Fn(&Picture) -> bool) -> Picture {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            self.quiet();
+            let picture = self.picture(label);
+            if ready(&picture) || Instant::now() > deadline {
+                return picture;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
     fn lock(&self, extra_env: &[(&str, &str)], args: &[&str]) -> Proc {
         Proc::spawn(self.lock_command(extra_env, args))
     }
@@ -636,8 +651,7 @@ fn settings_reach_the_lock() {
     session.type_text("x");
     session.key(KEY_ENTER);
     wait_line(&lock, "failed 1");
-    session.quiet();
-    let picture = session.picture("1-high-contrast");
+    let picture = session.picture_when("1-high-contrast", |p| p.pixel(4, 4) == [255, 255, 255]);
     assert_eq!(
         picture.pixel(4, 4),
         [255, 255, 255],
@@ -1107,17 +1121,8 @@ fn the_lock_in_each_scheme() {
         session.wait("the lock surface drawn", |s| {
             s["lock"]["surfaces"][0]["size"][0] == SIZE.0
         });
-        session.quiet();
-        // The plain surface victi-lock shows before the scene's first frame
-        // (dark grey, as the dark backdrop is) may still be up when the
-        // screen rests: a scene that takes long to start under load.
-        let deadline = Instant::now() + TIMEOUT;
-        let mut picture = session.picture(name);
-        while name != "dark" && picture.pixel(8, 8) == [0x0b, 0x0d, 0x11] && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(200));
-            session.quiet();
-            picture = session.picture(name);
-        }
+        // The plain surface is dark grey, as the dark backdrop is.
+        let picture = session.picture_when(name, |p| name == "dark" || p.pixel(8, 8) != [0x0b, 0x0d, 0x11]);
         let corner = picture.pixel(8, 8);
         match name {
             "dark" => assert!(corner.iter().all(|c| *c < 40), "the dark backdrop is {corner:?}"),
