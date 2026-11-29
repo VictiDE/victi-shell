@@ -954,6 +954,8 @@ def logout(s):
     s.key("Return")
     s.until(lambda: s.launcher.poll() is not None, "the session launcher to be told to end")
     check(s.launcher.returncode == -signal.SIGTERM, "log out sends SIGTERM to the session launcher")
+    # The menu fades out; what follows must not see it half closed.
+    s.until(lambda: s.layer(MENU) is None, "the session menu to close")
 
 
 def screenshot(s):
