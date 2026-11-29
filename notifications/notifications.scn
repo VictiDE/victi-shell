@@ -169,7 +169,7 @@ scene Notifications {
             box { from: 0, 0; size: w, card_h; corner: radius_lg; stroke: border_w; color: edge; opacity: if(flat, edge_alpha, 0%) }
             // The card itself, under its buttons: pressed, its default action;
             // dragged, it follows.
-            zone box card_hit { from: 0, 0; size: w, card_h; corner: radius_lg; cursor: pointer; role: item; label: "{n.app}: {n.title}" }
+            zone box card_hit { from: 0, 0; size: w, card_h; corner: radius_lg; cursor: pointer; role: item; label: "{n.app}: {n.title}. {n.body}" }
             // Critical: a danger stripe inside the left edge, and the border in that colour.
             box { from: 0, 0; size: w, card_h; corner: radius_lg; stroke: border_w + 0.5; color: tone_danger; opacity: if(critical, 1, 0) }
             box { from: 5, pad; size: 3, card_h - 2 * pad; corner: 1; color: tone_danger; opacity: if(critical, 1, 0) }
@@ -222,7 +222,7 @@ scene Notifications {
                 Plate(20 * ui, 20 * ui, close_hit.hover, close_hit.pressed)
                 group { move: 2 * ui, 2 * ui; IconClose(16 * ui, if(contrast_on, fg, fg_3)) }
             }
-            zone box close_hit { from: w - pad - 20 * ui + 6, pad - 6; size: 20 * ui, 20 * ui; corner: radius_md; cursor: pointer; role: button; label: "Dismiss" }
+            zone box close_hit { from: w - pad - 20 * ui + 6, pad - 6; size: 20 * ui, 20 * ui; corner: radius_md; cursor: pointer; role: button; label: "Dismiss: {n.title}" }
         }
         on enter card_hit { emit hovered(1) }
         on leave card_hit { emit hovered(0) }

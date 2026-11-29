@@ -35,6 +35,11 @@ part Workspaces {
     let ws_cells_w = ws_pad * 2 + max(ws.count, 1) * (ws_cw + ws_gap) - ws_gap
     let ws_ch = item_h - 2 * ws_pad
 
+    // The module as one thing, for the wheel (anywhere on it) and for
+    // assistive technology. Declared before the cells and the mode, so a press
+    // goes to them and not to this.
+    zone box ws_wheel { from: mx[0], item_y; size: m_workspaces.width, item_h; role: list; label: "Workspaces"; agent: no; active: vis[0] }
+
     row m_workspaces {
         at: mx[0], cy
         anchor: left middle
@@ -119,5 +124,5 @@ part Workspaces {
         }
     }
     on press mode_hit { emit mode_toggle }
-    on scroll m_workspaces { emit ws_scroll(wheel) }
+    on scroll ws_wheel { emit ws_scroll(wheel) }
 }

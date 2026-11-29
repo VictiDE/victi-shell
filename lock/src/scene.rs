@@ -204,4 +204,18 @@ mod tests {
         assert_eq!(scene.let_value("no_such_let"), None);
     }
 
+    /// The password is not in the scene, and the scene says nothing of it to
+    /// assistive technology or an agent but the field's name.
+    #[test]
+    fn the_scene_has_nothing_of_the_password_to_expose() {
+        let source = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("lock.scn")).unwrap();
+        let code: Vec<&str> = source.lines().filter(|l| !l.trim_start().starts_with("//")).collect();
+        for word in ["input ", "secret", "value:", "checked:", "selected:"] {
+            assert!(!code.iter().any(|l| l.contains(word)), "lock.scn must not use {word:?}");
+        }
+        // The one zone is the field's name, and it is not for an agent's hand.
+        let zones: Vec<&&str> = code.iter().filter(|l| l.trim_start().starts_with("zone ")).collect();
+        assert_eq!(zones.len(), 1, "{zones:?}");
+        assert!(zones[0].contains("label: \"Password\"") && zones[0].contains("agent: no"), "{zones:?}");
+    }
 }

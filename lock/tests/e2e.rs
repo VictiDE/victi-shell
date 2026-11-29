@@ -633,3 +633,37 @@ fn the_screen_locks_before_sleep_and_the_inhibitor_goes_after() {
     wait_for("the second release", || count(&logind, "released") == 2);
     order(&mut logind, "quit");
 }
+
+/// The lock in each scheme, for people to look at (`target/e2e/schemes-*.png`)
+/// and for the backdrop to be what the scheme says: dark, light, and high
+/// contrast (black).
+#[test]
+fn the_lock_in_each_scheme() {
+    let Some(session) = Session::start("schemes") else {
+        return;
+    };
+    let cases = [
+        ("dark", "version = 1\n[appearance]\nscheme = \"dark\"\n"),
+        ("light", "version = 1\n[appearance]\nscheme = \"light\"\n"),
+        ("contrast", "version = 1\n[appearance]\nscheme = \"dark\"\nhigh_contrast = true\n"),
+    ];
+    for (name, toml) in cases {
+        std::fs::write(session.dir.join("config/victi.toml"), toml).unwrap();
+        let mut lock = session.lock(&[("VICTI_LOCK_TEST_PASSWORD", PASSWORD)], &[]);
+        wait_line(&lock, "locked");
+        session.wait("the lock surface drawn", |s| s["lock"]["surfaces"][0]["size"][0] == SIZE.0);
+        session.quiet();
+        let picture = session.picture(name);
+        let corner = picture.pixel(8, 8);
+        match name {
+            "dark" => assert!(corner.iter().all(|c| *c < 40), "the dark backdrop is {corner:?}"),
+            "light" => assert!(corner.iter().all(|c| *c > 180), "the light backdrop is {corner:?}"),
+            _ => assert_eq!(corner, [0, 0, 0], "the high-contrast backdrop"),
+        }
+        session.type_text(PASSWORD);
+        session.key(KEY_ENTER);
+        wait_line(&lock, "unlocked");
+        assert!(wait_exit(&mut lock).success());
+        session.wait("the session back", |s| s["lock"]["locked"] == false && s["settled"] == true);
+    }
+}

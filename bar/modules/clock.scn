@@ -76,6 +76,10 @@ part Clock {
             move: pop_m, pop_m + (1 - cal_in) * if(top_edge, -6, 6)
             opacity: cal_in
             PopupGlass(cal_w, cal_h, radius_lg)
+            // The month as a whole, for assistive technology: the days are
+            // only drawn (nothing in them is pressed), and are read as the
+            // texts drawn here. Declared first, so the buttons stay on top.
+            zone box cal_region { from: 0, 0; size: cal_w, cal_h; role: region; label: "Calendar, {cal.title}" }
 
             // The month, and the way to the others.
             text cal.title { at: cal_pad + space_1, cal_pad + cal_head / 2; anchor: left center; size: size_title; weight: weight_strong; color: fg; family: font }
