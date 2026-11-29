@@ -84,6 +84,9 @@ scene Switcher {
     group {
         opacity: shown_now
         FloatGlass(w, h, radius_lg, 1 - high_contrast)
+        // More of the glass's own tint over it: the text must read the same
+        // over a white window as over a dark one.
+        box { from: 0, 0; size: w, h; corner: radius_lg; color: glass_tint; opacity: 45% * (1 - high_contrast) }
         // The outline, inside the card (a stroke is centred on its edge).
         let ring = 1 + high_contrast
         box { from: ring / 2, ring / 2; size: w - ring, h - ring; corner: radius_lg - ring / 2; stroke: ring; color: ink; opacity: mix(14%, 100%, high_contrast) }
