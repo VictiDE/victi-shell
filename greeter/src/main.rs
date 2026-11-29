@@ -13,6 +13,7 @@ mod app;
 #[path = "../../lock/src/clock.rs"]
 mod clock;
 mod ipc;
+mod keys;
 mod link;
 mod memory;
 mod power;
