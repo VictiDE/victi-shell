@@ -259,7 +259,7 @@ mod tests {
         let zones: Vec<&&str> = code.iter().filter(|l| l.trim_start().starts_with("zone ")).collect();
         assert_eq!(zones.len(), 1, "{zones:?}");
         assert!(
-            zones[0].contains("label: \"Password\"") && zones[0].contains("agent: no"),
+            zones[0].contains("label: \"Password{layout_said}\"") && zones[0].contains("agent: no"),
             "{zones:?}"
         );
     }

@@ -27,6 +27,10 @@
 //   caps           Caps Lock is on
 //   layouts        the keymap has more than one layout (then its name shows)
 //   text clock_text, date_text, message, layout_name, user_name
+//   text layout_said  what the field's name adds for assistive technology:
+//                  ", " and the layout's name while there is more than one
+//                  (the name drawn in the field is inside the field's zone,
+//                  whose words are not told)
 //
 // Keyboard only: typing, Backspace, Enter, Escape. The field always has the
 // focus, and shows it with its ring. Reduced motion: the error ring changes
@@ -66,6 +70,7 @@ scene Lock {
     text date_text = ""
     text message = ""
     text layout_name = ""
+    text layout_said = ""
     text user_name = ""
 
     // ── colours ──────────────────────────────────────────────────
@@ -152,7 +157,7 @@ scene Lock {
             // not in this scene at all (typing never reaches it), and the
             // dots are only drawn: no `input`, no `value:`, and victi-lock
             // keeps `dots` from the bus, with all that reads it.
-            zone box password_field { from: fx, fy; size: fw, fh; role: region; label: "Password"; agent: no }
+            zone box password_field { from: fx, fy; size: fw, fh; role: region; label: "Password{layout_said}"; agent: no }
 
             // The field, its focus ring (red when the password was wrong), the dots.
             box { from: fx, fy; size: fw, fh; corner: radius_md; color: ink; opacity: mix(6%, 0%, high_contrast) }

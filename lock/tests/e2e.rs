@@ -1220,9 +1220,14 @@ fn the_lock_is_read_over_at_spi_and_tells_nothing_typed() {
         );
     }
     assert_eq!(before[0]["role"], "dialog", "{before:?}");
+    // The field: named, with the layout in use (there are two).
+    let field = before
+        .iter()
+        .find(|n| n["name"].as_str().is_some_and(|n| n.starts_with("Password")))
+        .expect("the field is not named");
     assert!(
-        before.iter().any(|n| n["name"] == "Password"),
-        "the field is not named: {before:?}"
+        field["name"].as_str().unwrap().starts_with("Password, English (US"),
+        "{field}"
     );
     assert!(has(&before, "Enter unlocks"), "the hint is not told: {before:?}");
     assert!(has(&before, "English (US"), "the layout is not told: {before:?}");

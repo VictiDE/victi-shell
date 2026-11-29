@@ -763,6 +763,10 @@ impl Screen {
         scene.fact("dots", &shown.dots.to_string());
         scene.fact("caps", if wl.caps_lock() { "true" } else { "false" });
         scene.fact("layouts", if layouts { "true" } else { "false" });
+        scene.text(
+            "layout_said",
+            &if layouts { format!(", {layout}") } else { String::new() },
+        );
         scene.text("layout_name", &layout);
         scene.text("message", &shown.message);
         scene.text("clock_text", &clock::time());
