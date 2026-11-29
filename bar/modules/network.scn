@@ -1,0 +1,46 @@
+// The network: wired, Wi-Fi (its strength in three arcs) or offline, and
+// on hover a tooltip with the connection's name.
+//
+// Data: scaena's `network` service: NetworkManager or iwd over D-Bus, or the
+// kernel alone. The module takes no room until the service has reported
+// once (`net_ok`, set by bar.luau).
+
+part Network {
+    service network as net { online: bool; kind: none | wired | wifi = none; name: text; strength: number }
+    fact net_ok = false
+    text net.tip = "Offline"
+
+    row m_network {
+        at: mx[5], cy
+        anchor: left middle
+        show: vis[5]
+        group {
+            size: item_h + 4, item_h
+            group {
+                move: (item_h + 4 - icon_s) / 2, (item_h - icon_s) / 2
+                show: net.online and net.kind == wifi
+                IconWifi(icon_s, fg, net.strength)
+            }
+            group {
+                move: (item_h + 4 - icon_s) / 2, (item_h - icon_s) / 2
+                show: net.online and net.kind != wifi
+                IconWired(icon_s, fg)
+            }
+            group {
+                move: (item_h + 4 - icon_s) / 2, (item_h - icon_s) / 2
+                show: not net.online
+                IconOffline(icon_s, fg_2)
+            }
+        }
+    }
+    group {
+        move: mx[5], item_y
+        show: vis[5]
+        Plate(m_network.width, item_h, net_hit.hover, net_hit.pressed)
+        FocusRing(m_network.width, item_h, radius_md, if(ring_at == 20, 1, 0))
+        zone box net_hit { from: 0, 0; size: m_network.width, item_h; corner: radius_md; role: button; label: net.tip }
+    }
+    on hover net_hit for 500ms { tip_text = net.tip; tip_x = mx[5] + m_network.width / 2; tip_open = true }
+    on leave net_hit { tip_open = false }
+    on activate(v) while v == 20 { tip_text = net.tip; tip_x = mx[5] + m_network.width / 2; toggle tip_open }
+}

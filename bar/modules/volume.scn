@@ -1,0 +1,48 @@
+// The volume of the default output: a speaker with one or two waves and the
+// level in per cent; a cross and a faint number when muted. The wheel
+// changes it in steps of 5 %, a press (or Enter on its stop) mutes it.
+//
+// Data: scaena's `audio` service (PulseAudio's protocol, which PipeWire
+// speaks; `wpctl` without a sound server). The module takes no room until
+// the service has reported once (`audio_ok`, set by bar.luau).
+
+part Volume {
+    service audio { volume: number; muted: bool }
+    fact audio_ok = false
+    event vol_step ->           // (notches): positive is up
+    event vol_mute ->
+
+    row m_volume {
+        at: mx[6], cy
+        anchor: left middle
+        show: vis[6]
+        gap: space_1 + 2
+        align: center
+        space bar_item_pad - space_1 - 2
+        IconSpeaker(icon_s, if(audio.muted, fg_2, fg), audio.volume, audio.muted)
+        text "{round(audio.volume * 100)}%" {
+            size: size_small
+            weight: weight_medium
+            color: if(audio.muted, fg_3, fg)
+            family: font
+            // A fixed width, so the bar does not shift as the number changes.
+            width: vol_digits.width
+            align: right
+        }
+        space bar_item_pad - space_1 - 2
+    }
+    // The widest the number gets, measured once in the bar's font.
+    measure vol_digits
+    text "100%" { at: -1000, -1000; size: size_small; weight: weight_medium; family: font; measure: vol_digits; opacity: 0 }
+
+    group {
+        move: mx[6], item_y
+        show: vis[6]
+        Plate(m_volume.width, item_h, vol_hit.hover, vol_hit.pressed)
+        FocusRing(m_volume.width, item_h, radius_md, if(ring_at == 21, 1, 0))
+        zone box vol_hit { from: 0, 0; size: m_volume.width, item_h; corner: radius_md; cursor: pointer
+                           role: slider; label: pick(audio.muted, "Volume", "Volume, muted"); value: "{round(audio.volume * 100)} %" }
+    }
+    on scroll vol_hit { emit vol_step(wheel) }
+    on press vol_hit { emit vol_mute }
+}

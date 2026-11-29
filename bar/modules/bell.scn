@@ -1,0 +1,35 @@
+// The notification bell, always last on the right while notifications are
+// on: the count of notifications waiting in the centre, struck through while
+// do not disturb is on. A press opens and closes the notification centre.
+//
+// Data: the notifications scene, relayed by the supervisor (`notif.count`,
+// `notif.dnd`); the press goes back as a request ("notifications centre").
+
+part Bell {
+    event bell_press ->
+
+    row m_bell {
+        at: mx[7], cy
+        anchor: left middle
+        show: vis[7]
+        gap: space_1
+        align: center
+        space bar_item_pad - space_1
+        IconBell(icon_s, if(notif.dnd, fg_2, fg), notif.dnd)
+        group {
+            size: if(notif.count > 0, bell_badge.width, 0), 14 * ui
+            show: notif.count > 0
+            row bell_badge { at: 0, 0; Badge(notif.count) }
+        }
+        space bar_item_pad - space_1
+    }
+    group {
+        move: mx[7], item_y
+        show: vis[7]
+        Plate(m_bell.width, item_h, bell_hit.hover, bell_hit.pressed)
+        FocusRing(m_bell.width, item_h, radius_md, if(ring_at == 22, 1, 0))
+        zone box bell_hit { from: 0, 0; size: m_bell.width, item_h; corner: radius_md; cursor: pointer; role: button
+                            label: if(notif.dnd, "Notifications, do not disturb: {notif.count}", "Notifications: {notif.count}") }
+    }
+    on press bell_hit { emit bell_press }
+}

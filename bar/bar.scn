@@ -1,90 +1,283 @@
-// The top bar: a layer surface anchored to the top edge, across the whole
-// screen, with a reserved zone so windows stay out from under it. A glass
-// background from lib/materials.scn, and a clock in the centre.
+// The bar: a layer surface across one monitor, at its top or bottom edge,
+// with room reserved so windows stay out from under it. A strip of bar glass
+// (lib/materials.scn) and up to seven modules on three sides, as shell.toml
+// says: workspaces, title, clock, tray, battery, network, volume. After them,
+// at the far end, the notification bell and the capture indicator.
 //
-// Milestone 1: the clock is all there is. Workspaces, status and the tray come
-// later, each on its own side of the clock.
+// One process per monitor: the supervisor (`victi-shell`) starts this scene
+// with `--screen NAME --answer-as victi-bar-NAME` for each output the bar
+// goes on, and feeds it facts and texts on its control socket:
 //
-// Everything that varies comes from outside as facts (see lib/theme.scn): the
-// scheme and accent, the font and its size, reduced motion, high contrast. The
-// logic in bar.luau only writes the time.
+//   the theme (lib/theme.scn), and from shell.toml
+//     bar_edge            top | bottom             [bar] position
+//     bar_h               number                   [bar] height (and the font size)
+//     place.MODULE        off | left | center | right
+//     order.MODULE        number                   its place within its side
+//     text clock.format   strftime                 [bar.clock] format
+//     clock.show_date     bool                     [bar.clock] show_date
+//     notif.enabled       bool                     [notifications] enabled
+//   from metator's socket, for this output (see modules/workspaces.scn)
+//     wm.present          bool                     metator answers
+//     text wm.state       JSON                     workspaces, focus, mode
+//   from the notifications scene
+//     notif.count, notif.dnd
+//   and, for whoever records the screen, `capture.active` (a hook: nothing
+//   sets it yet).
+//
+// What the bar asks for goes back the same way: the logic writes a request
+// into `text shell.req` ("SEQ TARGET WORDS…"), which the supervisor follows
+// (`watch 0 shell.req`) and carries out: an action of metator's, or an order
+// to another scene.
+//
+// Each module is a part in modules/, drawn at the x this file works out from
+// every module's measured width; a module whose data source is missing
+// (no metator, no battery, no sound server, an empty tray) takes no room.
+//
+// Keyboard: `victi-shell msg bar focus` (the event `kb_enter`) gives the bar
+// the keyboard. Left and Right move the focus ring across everything that
+// can be pressed, Enter or Space presses it, Escape closes what is open and
+// then gives the keyboard back. Up and Down page the calendar's months and
+// move through a tray menu.
 
 language 0.9
 import "../lib/tokens.scn"
 import "../lib/materials.scn"
+import "../lib/glass.scn"
+import "../lib/controls.scn"
+import "../lib/icons.scn"
 
 scene Bar {
-    // A panel on the top layer, as wide as the monitor, with room reserved for it.
-    // The surface slots take plain numbers, not names, so the height is written
-    // out here: it must equal `bar_height` in lib/tokens.scn, and tests/check.sh
-    // fails if it does not.
+    // The surface slots take plain numbers, not names. The supervisor writes
+    // the configured height into the two lines marked @bar-height (in a copy of
+    // this file it runs); 40 is the default, and `bar_height` in lib/tokens.scn.
     surface {
-        size: full, 40
-        anchor: top
+        size: full, 40              // @bar-height
+        anchor: bar_edge
         level: top
-        reserve: 40
+        reserve: 40                 // @bar-height
+        keyboard: exclusive while kb
     }
+
+    permissions { services: "clock", "audio", "audio.*", "battery", "network", "tray", "tray.*" }
 
     include "../lib/theme.scn"
 
-    // ── what the logic reports ───────────────────────────────────
-    text clock_text = "--:--"       // "14:05"; bar.luau keeps it current
-    event clock_pressed             // reserved: a calendar will open from here
+    // ── what shell.toml says, set by the supervisor ──────────────
+    fact bar_edge: top | bottom = top
+    fact bar_h = 40
+    // Where each module goes. The defaults are a full bar, for running this
+    // scene alone; the supervisor sends what shell.toml says.
+    fact place.workspaces: off | left | center | right = left
+    fact place.title: off | left | center | right = left
+    fact place.clock: off | left | center | right = center
+    fact place.tray: off | left | center | right = right
+    fact place.battery: off | left | center | right = right
+    fact place.network: off | left | center | right = right
+    fact place.volume: off | left | center | right = right
+    fact order.workspaces = 0
+    fact order.title = 1
+    fact order.clock = 0
+    fact order.tray = 0
+    fact order.battery = 3
+    fact order.network = 1
+    fact order.volume = 2
+    fact notif.enabled = true
+    fact notif.count = 0
+    fact notif.dnd = false
+    fact capture.active = false
+
+    // What the bar asks of the shell: "SEQ TARGET WORDS…" (see bar.luau).
+    text shell.req = ""
+
+    // ── the keyboard ─────────────────────────────────────────────
+    fact kb = false            // the bar has the keyboard
+    fact kb_pos = 0            // which stop has the ring, by its place from the left
+    event kb_enter             // `victi-shell msg bar focus`
+    event activate ->          // (stop): Enter on a stop, or the logic's own
+
+    // ── measures shared by every module ──────────────────────────
+    let W = screen.width
+    let top_edge = bar_edge == top
+    let cy = bar_h / 2
+    // An item's plate: as tall as the bar allows, never under 24 px.
+    let item_h = max(bar_h - 2 * space_1 - 2, 24)
+    let item_y = (bar_h - item_h) / 2
+    let icon_s = icon_sm * ui
+    // Where a popup goes: below a top bar, above a bottom one. Popups carry a
+    // margin of their own for their shadow (`pop_m`).
+    let pop_m = 20
+    let pop_y = if(top_edge, bar_h + popup_gap - pop_m, 0)
+
+    // ── the layout: where each module goes ───────────────────────
+    // Modules, by number: 0 workspaces, 1 title, 2 clock, 3 tray, 4 battery,
+    // 5 network, 6 volume, and two that always go last on the right: 7 the
+    // notification bell, 8 the capture indicator.
+    let side[9]
+    side[0] = pick(place.workspaces, 0, 1, 2, 3)
+    side[1] = pick(place.title, 0, 1, 2, 3)
+    side[2] = pick(place.clock, 0, 1, 2, 3)
+    side[3] = pick(place.tray, 0, 1, 2, 3)
+    side[4] = pick(place.battery, 0, 1, 2, 3)
+    side[5] = pick(place.network, 0, 1, 2, 3)
+    side[6] = pick(place.volume, 0, 1, 2, 3)
+    side[7] = 3
+    side[8] = 3
+    let rank[9]
+    rank[0] = order.workspaces
+    rank[1] = order.title
+    rank[2] = order.clock
+    rank[3] = order.tray
+    rank[4] = order.battery
+    rank[5] = order.network
+    rank[6] = order.volume
+    rank[7] = 100
+    rank[8] = 101
+    // Whether each has something to show (its data source is there).
+    let has[9]
+    has[0] = wm.present
+    has[1] = wm.present and wm.has_focus
+    has[2] = 1
+    has[3] = tray_items.count > 0
+    has[4] = battery.present
+    has[5] = net_ok
+    has[6] = audio_ok
+    has[7] = notif.enabled
+    has[8] = capture.active
+    let vis[9]
+    repeat m in 0..9 {
+        vis[m] = side[m] > 0 and has[m]
+    }
+    // Their widths, as measured by their own layouts (declared in modules/,
+    // read here before they are written, which layouts allow).
+    let wid[9]
+    wid[0] = m_workspaces.width
+    wid[1] = m_title.width
+    wid[2] = m_clock.width
+    wid[3] = m_tray.width
+    wid[4] = m_battery.width
+    wid[5] = m_network.width
+    wid[6] = m_volume.width
+    wid[7] = m_bell.width
+    wid[8] = m_capture.width
+
+    // How much each side takes, and where each module starts inside its side.
+    // The title (1) is left out of the centre's sum used for its own room, so
+    // the sums do not go round in a circle.
+    let take_l = 0
+    let take_c = 0
+    let take_r = 0
+    let take_c_bare = 0
+    let beside_title = 0
+    let lead[9]
+    repeat i in 0..9 {
+        let o = 0
+        repeat j in 0..9 {
+            o += (side[j] == side[i]) * vis[j] * ((rank[j] < rank[i]) or (rank[j] == rank[i] and j < i)) * (wid[j] + bar_gap)
+        }
+        lead[i] = o
+        take_l += (side[i] == 1) * vis[i] * (wid[i] + bar_gap)
+        take_c += (side[i] == 2) * vis[i] * (wid[i] + bar_gap)
+        take_r += (side[i] == 3) * vis[i] * (wid[i] + bar_gap)
+        take_c_bare += (side[i] == 2) * vis[i] * (i != 1) * (wid[i] + bar_gap)
+        beside_title += (side[i] == side[1]) * vis[i] * (i != 1) * (wid[i] + bar_gap)
+    }
+    let start_c = (W - max(take_c - bar_gap, 0)) / 2
+    let start_r = W - bar_edge_pad - max(take_r - bar_gap, 0)
+    let mx[9]
+    repeat m in 0..9 {
+        mx[m] = pick(side[m], -10000, bar_edge_pad, start_c, start_r) + lead[m]
+    }
+    // The room the title may take: up to the centre's modules on its side
+    // of the bar, a third of the bar in the centre.
+    let title_room = max(pick(side[1], 0, (W - take_c_bare) / 2 - bar_edge_pad - beside_title - space_6,
+                                    W / 3, (W - take_c_bare) / 2 - bar_edge_pad - beside_title - space_6), 0)
+
+    // ── the insides that the keyboard stops need ─────────────────
+    // A workspace's cell and a tray icon's slot, shared with their modules.
+    let ws_cw = round(26 * ui)
+    let ws_gap = 2
+    let ws_pad = 2
+    let tray_slot = round(icon_s + 2 * space_2)
+
+    // ── keyboard stops ───────────────────────────────────────────
+    // Everything that can be pressed, numbered: workspaces 0 to 9, the mode
+    // 10, the clock 11, tray icons 12 to 19, network 20, volume 21, the bell
+    // 22. They are ordered by where they are, so Left and Right go along the
+    // bar; one that is not shown goes last and is never reached.
+    let stop_x[23]
+    let stop_on[23]
+    repeat k in 0..10 {
+        stop_x[k] = mx[0] + ws_pad + k * (ws_cw + ws_gap)
+        stop_on[k] = vis[0] and k < ws.count
+    }
+    stop_x[10] = mx[0] + ws_pad + ws.count * (ws_cw + ws_gap) + space_1
+    stop_on[10] = vis[0]
+    stop_x[11] = mx[2]
+    stop_on[11] = vis[2]
+    repeat k in 0..8 {
+        stop_x[12 + k] = mx[3] + k * tray_slot
+        stop_on[12 + k] = vis[3] and k < tray_items.count
+    }
+    stop_x[20] = mx[5]
+    stop_on[20] = vis[5]
+    stop_x[21] = mx[6]
+    stop_on[21] = vis[6]
+    stop_x[22] = mx[7]
+    stop_on[22] = vis[7]
+    let stop_order[23] = sort(s in 0..23 by not stop_on[s], stop_x[s])
+    let stops_shown = 0
+    repeat s in 0..23 {
+        stops_shown += stop_on[s]
+    }
+    // The stop that has the ring (-1: none); each module draws its own ring.
+    let ring_at = if(kb, stop_order[clamp(kb_pos, 0, 22)], -1)
 
     // ── the background ───────────────────────────────────────────
-    BarGlass(screen.width, bar_height)
+    BarGlass(W, bar_h)
+    // A hairline along the edge that faces the windows; the full border in
+    // high contrast, where the glass is an opaque plate.
+    box { from: 0, if(top_edge, bar_h - border_w, 0); size: W, border_w; color: edge; opacity: if(contrast_on, 100%, 7%) }
 
-    // ── the clock ────────────────────────────────────────────────
-    // The clock is the bar's one actionable element (a calendar opens from it
-    // later), so it has a visible focus state: a ring in the accent colour, shown
-    // while the pointer is over it or it has the keyboard focus.
-    //
-    // `focused` is set by hover today. scaena has no keyboard navigation yet, so
-    // nothing sets it from the keyboard; when it does, it is set from the same place.
-    fact focused = false
-    prop ring = 0 ~motion_fast
-    follow ring = if(focused, 1, 0)
-    // With reduced motion the state is applied at once, not through the spring.
-    let ring_now = if(still, if(focused, 1, 0), ring)
+    // ── the modules ──────────────────────────────────────────────
+    include "modules/workspaces.scn"
+    include "modules/title.scn"
+    include "modules/clock.scn"
+    include "modules/tray.scn"
+    include "modules/battery.scn"
+    include "modules/network.scn"
+    include "modules/volume.scn"
+    include "modules/bell.scn"
+    include "modules/capture.scn"
 
-    let cx = screen.width / 2
-    let cy = bar_height / 2
-
-    // A layout's `anchor: center` centres it across only; `middle` centres it
-    // up and down, so the pill sits in the middle of the bar.
-    row clock_pill {
-        at: cx, cy
-        anchor: center middle
-        padding: space_2
-        align: center
-        text clock_text { size: size_body; weight: weight_medium; color: ink; family: font }
+    // ── the tooltip ──────────────────────────────────────────────
+    // One for the whole bar: a module that has something to say on hover sets
+    // the text and where it points, after half a second.
+    fact tip_open = false
+    fact tip_x = 0
+    text tip_text = ""
+    measure tip_m
+    let tip_w = tip_m.width + 2 * space_3
+    let tip_h = round(28 * ui)
+    popup tooltip {
+        at: clamp(tip_x - tip_w / 2, space_2, W - tip_w - space_2) - pop_m, if(top_edge, pop_y, -tip_h - pop_m - popup_gap)
+        size: tip_w + 2 * pop_m, tip_h + 2 * pop_m
+        open: tip_open
+        group {
+            move: pop_m, pop_m
+            PopupGlass(tip_w, tip_h, radius_md)
+            text tip_text { at: tip_w / 2, tip_h / 2; anchor: center; size: size_small; color: fg; family: font; measure: tip_m }
+        }
     }
 
-    // Hover and focus background, then the ring around the pill.
-    box { at: cx, cy; size: clock_pill.width, clock_pill.height; corner: radius_md; color: ink; opacity: 10% * ring_now }
-    box {
-        at: cx, cy
-        size: clock_pill.width + 2 * focus_ring_gap, clock_pill.height + 2 * focus_ring_gap
-        corner: radius_md + focus_ring_gap
-        stroke: focus_ring_width
-        color: accent
-        opacity: ring_now
-    }
-
-    // The zone carries the role and the label an agent or a screen reader will
-    // read. TODO(roles): scaena's `role:` and `label:` on a zone are what exist
-    // today; they describe the element to an agent through `--say describe`, not
-    // yet to the compositor or to assistive technology. Every actionable element
-    // of the shell gets both here, next to its zone.
-    zone box clock_hit {
-        at: cx, cy
-        size: clock_pill.width, clock_pill.height
-        corner: radius_md
-        cursor: pointer
-        role: button
-        label: "Clock"
-    }
-    on enter clock_hit { focused = true }
-    on leave clock_hit { focused = false }
-    on press clock_hit { emit clock_pressed }
+    on kb_enter { kb = true; kb_pos = 0 }
+    on key Right while kb and not menu_open { kb_pos = min(kb_pos + 1, max(stops_shown - 1, 0)) }
+    on key Left while kb and not menu_open { kb_pos = max(kb_pos - 1, 0) }
+    on key Tab while kb and not menu_open { kb_pos = if(kb_pos + 1 >= stops_shown, 0, kb_pos + 1) }
+    on key Return while kb and not menu_open { emit activate(ring_at) }
+    on key space while kb and not menu_open { emit activate(ring_at) }
+    // Escape closes the innermost thing open, and then gives the keyboard back.
+    on key Escape while kb and not cal_open and not menu_open { kb = false }
+    on key Escape while cal_open { cal_open = false }
+    on key Escape while menu_open { menu_open = false }
+    on activate(v) while v == 11 { toggle cal_open }
 }

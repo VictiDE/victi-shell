@@ -1,0 +1,122 @@
+-- The tray: its icons, and the menu of the one asked for. A menu is a tree;
+-- a submenu is entered in place, with a row at the top to go back.
+
+return function(shell)
+    local items = {}
+    local owner = nil -- the item whose menu is open
+    local root, path = {}, {}
+
+    if not sys.watch("tray", function(list)
+        items = {}
+        for _, it in ipairs(list) do
+            if it.status ~= "Passive" then
+                items[#items + 1] = it
+            end
+        end
+        model.tray_items = items
+        -- The menu's owner went away: so does its menu.
+        if owner then
+            local still_there = false
+            for _, it in ipairs(items) do
+                if it.key == owner.key then
+                    still_there = true
+                end
+            end
+            if not still_there then
+                fact.menu_open = false
+                owner = nil
+            end
+        end
+    end) then
+        log("this system has no tray")
+    end
+
+    local function show(list)
+        local rows = {}
+        if #path > 0 then
+            rows[1] = { back = true, label = "‹  Back", enabled = true }
+        end
+        for _, it in ipairs(list) do
+            rows[#rows + 1] = it
+        end
+        model.menu_rows = rows
+        -- The keyboard starts on the first row that can be chosen.
+        fact.menu_sel = -1
+        for i, r in ipairs(rows) do
+            if not r.separator and r.enabled ~= false then
+                fact.menu_sel = i - 1
+                break
+            end
+        end
+    end
+
+    function shell.tray_activate(k)
+        local it = items[k + 1]
+        if it then
+            pcall(sys.call, "tray.activate", it.key)
+        end
+    end
+
+    on("tray_activate", shell.tray_activate)
+
+    on("tray_secondary", function(k)
+        local it = items[k + 1]
+        if it then
+            pcall(sys.call, "tray.secondary", it.key)
+        end
+    end)
+
+    on("tray_scroll", function(v)
+        local k = math.floor((v + 5) / 10)
+        local d = v - 10 * k
+        local it = items[k + 1]
+        if it then
+            pcall(sys.call, "tray.scroll", it.key, d)
+        end
+    end)
+
+    on("tray_menu", function(k)
+        local it = items[k + 1]
+        if not it then
+            return
+        end
+        if fact.menu_open and owner and owner.key == it.key then
+            fact.menu_open = false
+            return
+        end
+        local ok, menu = pcall(sys.ask, "tray.menu", it.key)
+        if not ok or type(menu) ~= "table" or #menu == 0 then
+            -- No menu to read: let the item show its own, if it knows how.
+            pcall(sys.call, "tray.context", it.key)
+            return
+        end
+        owner, root, path = it, menu, {}
+        show(menu)
+        fact.menu_open = true
+    end)
+
+    on("menu_choose", function(i)
+        local r = model.menu_rows[i + 1]
+        if not r or r.separator or r.enabled == false then
+            return
+        end
+        if r.back then
+            table.remove(path)
+            show(#path > 0 and path[#path].children or root)
+        elseif type(r.children) == "table" and #r.children > 0 then
+            path[#path + 1] = r
+            show(r.children)
+        else
+            if owner then
+                pcall(sys.call, "tray.menu_click", owner.key, r.id)
+            end
+            fact.menu_open = false
+        end
+    end)
+
+    on("fact:menu_open", function(open)
+        if not open then
+            owner = nil
+        end
+    end)
+end

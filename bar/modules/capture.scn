@@ -1,0 +1,18 @@
+// The capture indicator: while something records or shares the screen, a
+// red mark at the very end of the bar.
+//
+// A hook: `capture.active` is a fact anyone may set
+// (`victi-shell msg bar capture on`); victi-portal will, once it tells the
+// shell when a cast starts and stops.
+
+part Capture {
+    row m_capture {
+        at: mx[8], cy
+        anchor: left middle
+        show: vis[8]
+        space space_1
+        IconRecord(icon_s, tone_danger)
+        space space_1
+    }
+    zone box cap_hit { from: mx[8], item_y; size: m_capture.width, item_h; role: region; label: "The screen is being recorded or shared"; active: vis[8] }
+}

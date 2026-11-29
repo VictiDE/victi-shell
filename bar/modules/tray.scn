@@ -1,0 +1,63 @@
+// The tray: StatusNotifierItem icons (scaena's `tray` service, which is the
+// watcher if there is none, or a host of the one there is).
+//
+// A press is the item's own click, the middle button its second action, the
+// wheel its scroll, the right button (or Down on its stop) its menu: a popup
+// from the bar, read from the item's dbusmenu by bar.luau
+// (logic/tray.luau). A submenu is entered in place, with a row to go back.
+// In the menu, Up and Down move, Enter chooses, Escape closes. Items that
+// say they are passive are left out; with none, the module takes no room.
+
+part Tray {
+    model tray_items max 8 { key: text; icon: image 48, 48; title: text }
+    fact menu_open = false
+    fact menu_slot = 0              // whose menu it is
+    fact menu_sel = -1              // the row the keyboard is on
+    model menu_rows max 24 { label: text; separator: bool; enabled: bool = true; checked: number = -1; children: number }
+    event tray_activate ->          // (k)
+    event tray_secondary ->         // (k)
+    event tray_menu ->              // (k)
+    event tray_scroll ->            // (10 k ± 1)
+    event menu_choose ->            // (row)
+
+    row m_tray {
+        at: mx[3], cy
+        anchor: left middle
+        show: vis[3]
+        for t in tray_items {
+            group {
+                size: tray_slot, item_h
+                Plate(tray_slot, item_h, tray_hit.hover, tray_hit.pressed, if(menu_open and menu_slot == t.index, 0.6, 0))
+                image t.icon { at: (tray_slot - icon_s) / 2, (item_h - icon_s) / 2; size: icon_s, icon_s }
+                FocusRing(tray_slot, item_h, radius_md, if(ring_at == 12 + t.index, 1, 0))
+                zone box tray_hit { from: 0, 0; size: tray_slot, item_h; corner: radius_md; cursor: pointer; role: button; label: t.title }
+                on press tray_hit { emit tray_activate(t.index) }
+                on press middle tray_hit { emit tray_secondary(t.index) }
+                on press right tray_hit { menu_slot = t.index; emit tray_menu(t.index) }
+                on scroll tray_hit { emit tray_scroll(t.index * 10 + if(wheel > 0, 1, -1)) }
+            }
+        }
+    }
+    on key Down while kb and not menu_open and ring_at >= 12 and ring_at < 20 { menu_slot = ring_at - 12; emit tray_menu(ring_at - 12) }
+    on key Down while menu_open { menu_sel = min(menu_sel + 1, menu_rows.count - 1) }
+    on key Up while menu_open { menu_sel = max(menu_sel - 1, 0) }
+    on key Return while menu_open { emit menu_choose(menu_sel) }
+
+    // ── the menu ─────────────────────────────────────────────────
+    let menu_w = round(240 * ui)
+    let menu_h = menu_list.height + 2 * space_2
+    let menu_x = clamp(mx[3] + menu_slot * tray_slot + tray_slot / 2 - menu_w / 2, space_2, W - menu_w - space_2)
+    popup tray_menu {
+        at: menu_x - pop_m, if(top_edge, pop_y, -menu_h - pop_m - popup_gap)
+        size: menu_w + 2 * pop_m, menu_h + 2 * pop_m
+        open: menu_open
+        group {
+            move: pop_m, pop_m
+            PopupGlass(menu_w, menu_h, radius_lg)
+            column menu_list {
+                at: space_2, space_2
+                for r in menu_rows { MenuRow(r, menu_choose, menu_w - 2 * space_2, if(menu_sel == r.index, 1, 0)) }
+            }
+        }
+    }
+}
