@@ -22,9 +22,8 @@
 
 use std::path::{Path, PathBuf};
 
-// The supervisor's reading of `Exec=`, compiled in so there is one.
-#[allow(dead_code)]
-#[path = "../../supervisor/src/exec.rs"]
+// The reading of `Exec=` lines.
+#[path = "exec.rs"]
 mod exec;
 
 /// The id of VictiDE's own entry (`data/victi.desktop` of victi-session).
