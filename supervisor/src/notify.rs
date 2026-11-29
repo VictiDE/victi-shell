@@ -39,7 +39,14 @@ impl Notifier {
                                 f(&key);
                             }
                         } else if let Ok((id, _)) = body.deserialize::<(u32, u32)>() {
-                            waiting.lock().unwrap().remove(&id);
+                            // Forgotten a little later: the two signals come on
+                            // threads of their own, and a card acted on is
+                            // closed too, maybe heard here first.
+                            let waiting = waiting.clone();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(std::time::Duration::from_secs(5));
+                                waiting.lock().unwrap().remove(&id);
+                            });
                         }
                     }
                 })
