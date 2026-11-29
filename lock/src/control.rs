@@ -113,17 +113,63 @@ pub struct Control {
     listener: UnixListener,
     path: PathBuf,
     pending: Vec<Pending>,
+    /// The lock on `owner_path`, held while the daemon listens (and while
+    /// `drop` removes the socket).
+    _owner: std::fs::File,
+}
+
+/// The file whose lock says who owns the socket at `path`: the socket's
+/// name with `.lock` added, next to it. It stays when the daemon goes;
+/// removing it would let two daemons each lock a file of that name.
+fn owner_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".lock");
+    PathBuf::from(name)
+}
+
+/// Takes the lock that makes this process the socket's owner, without
+/// waiting; `None` if another process holds it.
+fn own(path: &Path) -> Result<Option<std::fs::File>, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let lock = owner_path(path);
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
+        .open(&lock)
+        .map_err(|e| format!("{}: {e}", lock.display()))?;
+    // SAFETY: flock on a descriptor this function owns.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        return Ok(Some(file));
+    }
+    match std::io::Error::last_os_error() {
+        e if e.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
+        e => Err(format!("{}: {e}", lock.display())),
+    }
 }
 
 impl Control {
     /// Listens at `path`. A socket left by a daemon that died is replaced;
-    /// one that answers means a daemon is already running, which is an error.
+    /// a daemon already running is an error.
+    ///
+    /// Which daemon may replace the socket is decided by a lock on a file
+    /// next to it (`owner_path`), held for the daemon's life. Without it two
+    /// daemons starting at once could both find the old socket dead, and the
+    /// second would remove the first's new socket and bind its own: two
+    /// daemons, one of them unreachable, and its exit removing the other's
+    /// socket. A socket that answers although its lock is free (a daemon
+    /// from before the lock file) still means a daemon is running.
     pub fn bind(path: &Path) -> Result<Control, String> {
+        let busy = || format!("another victi-lock is listening at {}", path.display());
+        let owner = own(path)?.ok_or_else(busy)?;
         let listener = match UnixListener::bind(path) {
             Ok(l) => l,
             Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
                 if UnixStream::connect(path).is_ok() {
-                    return Err(format!("another victi-lock is listening at {}", path.display()));
+                    return Err(busy());
                 }
                 let _ = std::fs::remove_file(path);
                 UnixListener::bind(path).map_err(|e| format!("{}: {e}", path.display()))?
@@ -137,6 +183,7 @@ impl Control {
             listener,
             path: path.to_owned(),
             pending: Vec::new(),
+            _owner: owner,
         })
     }
 
@@ -381,6 +428,44 @@ mod tests {
         assert!(Control::bind(&path).is_err(), "a second daemon must not start");
         drop(first);
         assert!(!path.exists(), "the socket goes with the daemon");
+    }
+
+    /// Daemons starting at once over a dead daemon's socket: exactly one
+    /// listens, and it is the one the socket file leads to. (Without the
+    /// owner's lock, two could each find the old socket dead and the second
+    /// remove the first's new one.)
+    #[test]
+    fn of_daemons_starting_at_once_one_listens_and_it_is_the_reachable_one() {
+        for _ in 0..50 {
+            let (_dir, path) = socket();
+            stale_socket(&path);
+            let start = std::sync::Arc::new(std::sync::Barrier::new(8));
+            let tries: Vec<_> = (0..8)
+                .map(|_| {
+                    let (path, start) = (path.clone(), start.clone());
+                    std::thread::spawn(move || {
+                        start.wait();
+                        Control::bind(&path).ok()
+                    })
+                })
+                .collect();
+            let mut won: Vec<Control> = tries.into_iter().filter_map(|t| t.join().unwrap()).collect();
+            assert_eq!(won.len(), 1, "daemons listening");
+            let mut control = won.pop().unwrap();
+            let client = std::thread::spawn({
+                let path = path.clone();
+                move || ask(&path, Duration::from_secs(5))
+            });
+            let end = std::time::Instant::now() + Duration::from_secs(5);
+            let mut got = Vec::new();
+            while got.is_empty() && std::time::Instant::now() < end {
+                got = control.accept();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert_eq!(got.len(), 1, "the socket file leads to the daemon that listens");
+            answer(&got[0], "locked");
+            assert_eq!(client.join().unwrap(), Asked::Answer("locked".into()));
+        }
     }
 
     #[test]
