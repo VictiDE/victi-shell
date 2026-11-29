@@ -30,7 +30,7 @@ The command line wins over `shell.toml`'s `[lock]` table (`idle_after`, `pam_ser
 
 **Locking before sleep** (`--daemon`, `lock_before_sleep`): the daemon holds a delay inhibitor on `sleep` over the system bus (logind), locks when logind sends `PrepareForSleep(true)`, waits until the compositor confirms the lock (`locked`), releases the inhibitor so the system can go, and takes a new one after the resume. If the lock does not come (the compositor refuses it) the inhibitor is released all the same: the system is never held back for a lock that is not there. If the system bus is unavailable it says so on stderr (`lock before sleep: no connection to the system bus (...); the screen will not be locked before the system sleeps`) and goes on without; if logind gives no inhibitor, it locks when it hears of the sleep without holding the system back. The state machine is `sleep::Machine` (no I/O, unit-tested); `lock/tests/e2e.rs` runs it against a fake logind on a private bus.
 
-It prints one line per step on stdout, never anything typed: `locking`, `locked` (the compositor confirmed it), `checking`, `failed N`, `unlocked`. Exit status 0 after an unlock; 1 if the compositor refused the lock (another one holds the session) or the connection went.
+It prints one line per step on stdout, never anything typed: `locking` (the lock was asked of the compositor), `locked` (the compositor confirmed it), `shown` (every monitor shows the scene's frames, not the plain colour of the start), `checking`, `failed N`, `unlocked`. Exit status 0 after an unlock; 1 if the compositor refused the lock (another one holds the session) or the connection went.
 
 ## Layout
 
@@ -73,7 +73,27 @@ lock/
   - *What it lets in:* the accessibility bus is open to every process of the user (not to sandboxed ones: Flatpak's proxy of it lets them reach only AT-SPI's registry). Through it a client can read the tree and do a node's action; the lock's tree has none that does anything (its one zone is a region, and the scene emits nothing victi-lock listens to) and no text to set, and keys come only from the compositor's keyboard. What it adds is D-Bus messages from other processes of the user parsed inside the lock (scaena's bridge, zbus), in a process those processes cannot read (not dumpable).
   - *The focus:* the password field has it (`Instance::set_focus("password_field")`, the field's zone: the keys are the program's and go there), so a screen reader that comes to the dialog hears the password field focused while a lock surface has the keyboard. The field stays a region with no text: the focus names it, nothing more.
 - **Settings.** `victi.toml`'s appearance (scheme, accent, font, font size, reduced motion, high contrast) is read at each lock and given to the scene as the shell's theme facts; reduced motion also settles every spring; high contrast makes the backdrop black or white, the card opaque, muted text full strength. limen's own high-contrast mode reaches the scene as `contrast.high` and draws the glass opaque too.
+- **Between locks.** The lock is asked of the compositor before the scene starts, and once a lock ends its scene is closed and what scaena held for it is let go of (`Host::release_idle(Release::Everything)`: the graphics instance and the card's device with the driver's threads and memory, the pipelines, the atlas, the glyphs, the fonts); the next lock opens them again (see "Memory between locks").
 - **Without a scene.** If the scene cannot be opened (a broken file, no GPU), the monitors get a plain dark surface and the password is still taken and checked: a lock that cannot draw still locks and still unlocks.
+
+## Memory between locks
+
+A daemon is locked for minutes a day and waits the rest. Before, it kept everything its first lock had opened: about 125 MB and 33 threads on lavapipe, 173 MB and 12 threads on the RTX 4060, where it had 14 MB and 5 threads before the first lock. Now it lets go of all of it at each unlock, and each lock costs what the first one did.
+
+What the cost may be: limen hides the session the moment it has the lock request (it draws only lock surfaces, on black, from then on) and sends `locked` once its first frame after that has been presented, whether or not the lock surfaces have a buffer; it has no deadline for the lock program's picture or for an unconfirmed lock (`protocol/lock.rs`: `lock_begin`, `lock_try_confirm`; a lock stays pending as long as its client lives). The waits that do exist are elsewhere: logind's delay inhibitor before sleep (`InhibitDelayMaxSec`, 5 s by default: the daemon releases it on `locked`), a plain `victi-lock` waiting 10 s for the daemon's `locked`, the session launcher 60 s for a lock it was asked for. Keys typed before the lock surface has a buffer are kept for it by limen.
+
+Measured with `victi-lock --daemon` under a headless limen at 1280×720 (one monitor, the test authenticator), locks asked on the daemon's socket one after another: the time from the ask to the socket's `locked` and to `shown` (every monitor shows the scene's frames), and the daemon's resident memory and threads 3 s after each unlock. lavapipe: 40 locks each (Caches 12); RTX 4060: 6 each, frames of our own. The ranges leave out the first lock, which is the same in every column (lavapipe about 110–165 ms to `shown`, RTX 4060 370–485 ms, of which 180–200 ms to `locked`).
+
+| | kept (before) | `Release::Caches` | `Release::Everything` (now) |
+|---|---|---|---|
+| lavapipe: after an unlock | 124–130 MB, 33 threads | 124–126 MB, 32 threads | 79–111 MB, 6 threads |
+| lavapipe: ask → `locked` | 3–15 ms | 3–16 ms | 6–35 ms |
+| lavapipe: ask → `shown` | 19–130 ms | 20–112 ms | 100–150 ms (470–590 ms with the machine busy) |
+| RTX 4060: after an unlock | 172–174 MB, 12 threads | 172–174 MB, 11 threads | 56–58 MB, 6 threads |
+| RTX 4060: ask → `locked` | 5–10 ms | 5–10 ms | 160–204 ms |
+| RTX 4060: ask → `shown` | 44–124 ms | 57–108 ms | 356–401 ms |
+
+So the lock's picture comes about 0.1 s (lavapipe) to 0.3 s (RTX 4060) later than when everything was kept, on black, the session already hidden; well inside every wait above. `locked` comes later on the card because the loop that reads it is opening the device meanwhile (the request itself goes out first). `Caches` saves next to nothing. On lavapipe what stays after an unlock is mostly `libLLVM.so`, which the driver leaves mapped (clean file pages; scaena `victi/library.md`), and the heap: it moves from lock to lock between about 80 and 110 MB and did not grow over 40 locks.
 
 ## Tests
 

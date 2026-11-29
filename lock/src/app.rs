@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use pleamar::embed::{Host, KeyState};
+use pleamar::embed::{Host, KeyState, Release, Released};
 
 use crate::{
     auth::Checker,
@@ -264,6 +264,14 @@ impl Client {
     /// Locks the session and runs the lock screen until it is unlocked.
     pub fn lock(&mut self, settings: &Settings, checker: &Checker, triggers: &mut Triggers) -> Result<Ended, String> {
         self.wl.inbox = Inbox::default();
+        // The lock is asked for first: the compositor hides the session the
+        // moment it has the request, and the scene's start (the card's
+        // device opened again after a lock let go of it, see
+        // `release_card`) is no longer in between.
+        let lock = self.globals.manager.lock(&self.qh, ());
+        let _ = self.connection.flush();
+        println!("locking");
+        let begun = Instant::now();
         let mut scene = match LockScene::open(&self.wl.host, &settings.scene, &settings.appearance) {
             Ok(s) => Some(s),
             Err(e) => {
@@ -283,8 +291,6 @@ impl Client {
             (f64::from(FALLBACK_CARD.0), f64::from(FALLBACK_CARD.1)),
             LockScene::card_size,
         );
-        let lock = self.globals.manager.lock(&self.qh, ());
-        println!("locking");
         let mut screen = Screen {
             lock,
             surfaces: Vec::new(),
@@ -296,6 +302,8 @@ impl Client {
             font_size: settings.appearance.font_size,
             card_base: scene_card,
             keyboard_unsaid: true,
+            begun,
+            shown: false,
         };
         let result = self.run(&mut screen, checker, triggers);
         triggers.ended(!matches!(result, Ok(Ended::Unlocked)));
@@ -304,7 +312,24 @@ impl Client {
         if let Some(scene) = screen.scene.take() {
             scene.close();
         }
+        self.release_card();
         result
+    }
+
+    /// Lets go of what the lock's scene held on the card between locks: a
+    /// daemon is locked for minutes a day and waits the rest, and held about
+    /// 128 MB and 30 threads meanwhile (the driver's, the device's, the
+    /// glyphs'). The next lock's scene opens them again; the session is
+    /// hidden by then (the lock is asked for before the scene starts), and
+    /// what that costs the lock's first picture is measured in
+    /// lock/README.md ("Memory between locks").
+    fn release_card(&self) {
+        match self.wl.host.release_idle(RELEASE) {
+            Released::Done(_) => {}
+            Released::Busy(n) => {
+                eprintln!("victi-lock: {n} scene render(s) still running: the card is kept until the next lock ends")
+            }
+        }
     }
 
     fn run(&mut self, screen: &mut Screen, checker: &Checker, triggers: &mut Triggers) -> Result<Ended, String> {
@@ -439,6 +464,12 @@ impl Client {
                 scene.drain_events();
             }
             screen.show(&self.wl, now);
+            // Once every monitor shows the scene's frames (and not the plain
+            // colour of the start), say so: the log and the tests follow it.
+            if !screen.shown && screen.presented() {
+                screen.shown = true;
+                println!("shown");
+            }
 
             // Sleep until the next thing to do.
             let mut wake = screen.next_clock;
@@ -459,6 +490,12 @@ impl Client {
             // A resize waiting for its commit is looked at again soon.
             let timeout = if screen.surfaces.iter().any(|s| s.resizing.is_some()) {
                 timeout.min(Duration::from_millis(10))
+            } else {
+                timeout
+            };
+            // So is the scene's first frame on every monitor, for `shown`.
+            let timeout = if !screen.shown && screen.scene.is_some() && screen.begun.elapsed() < SHOWN_PATIENCE {
+                timeout.min(Duration::from_millis(5))
             } else {
                 timeout
             };
@@ -577,6 +614,10 @@ struct Screen {
     /// The scene has not been told which of its sheets has the keyboard
     /// since that changed or a sheet was attached.
     keyboard_unsaid: bool,
+    /// When the lock was asked for.
+    begun: Instant,
+    /// `shown` was said.
+    shown: bool,
 }
 
 /// Where the card goes on a monitor of `size`, for the font size: centred
@@ -763,6 +804,18 @@ impl Screen {
         }
     }
 
+    /// Every monitor shows the scene: both of its sheets have handed the
+    /// compositor a frame (a monitor past the scene's four slots shows its
+    /// plain surface).
+    fn presented(&self) -> bool {
+        self.scene.is_some()
+            && !self.surfaces.is_empty()
+            && self.surfaces.iter().all(|s| match &s.sheets {
+                Some((backdrop, card)) => backdrop.presented().is_some() && card.presented().is_some(),
+                None => s.slot.is_none() && s.size.is_some(),
+            })
+    }
+
     /// Acks that waited for a resize to be committed.
     fn deferred_acks(&mut self) {
         for s in &mut self.surfaces {
@@ -839,6 +892,10 @@ const UNREADY_GRACE: Duration = Duration::from_millis(500);
 /// How long a lock surface waits for its first configure before it is made
 /// again.
 const CONFIGURE_GRACE: Duration = Duration::from_secs(2);
+/// How long the loop looks often for the scene's first frames (`shown`).
+const SHOWN_PATIENCE: Duration = Duration::from_secs(10);
+/// What a lock lets go of once its scene is closed ([`Client::release_card`]).
+const RELEASE: Release = Release::Everything;
 
 /// A key for a monitor that no other monitor of this process ever has,
 /// unlike its registry name, which the compositor may give again (limen
