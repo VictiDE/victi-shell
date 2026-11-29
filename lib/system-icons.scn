@@ -1,0 +1,110 @@
+// system-icons: glyphs for the login screen's controls, drawn like
+// lib/icons.scn's (a 16-unit grid from the top left corner, `k` one unit,
+// strokes of about 1.5 units, in the colour `tone`): power, restart,
+// suspend, a desktop, the keyboard, accessibility, a person, and a caret that points
+// up or down.
+//
+//     IconPower(icon_sm * ui, fg)
+
+language 0.9
+
+library SystemIcons {
+    // Power off: a ring open at the top, and the stroke through the gap.
+    component IconPower(s: number, tone: color) {
+        size: s, s
+        let k = s / 16
+        arc { at: 8 * k, 8.6 * k; radius: 5.6 * k; span: 290deg; width: 1.6 * k; rotate: 180deg; color: tone }
+        line { from: 8 * k, 1.4 * k; to: 8 * k, 7.6 * k; width: 1.6 * k; color: tone }
+    }
+
+    // Restart: a ring open at the top right, with an arrowhead.
+    component IconRestart(s: number, tone: color) {
+        size: s, s
+        let k = s / 16
+        arc { at: 8 * k, 8.4 * k; radius: 5.4 * k; span: 290deg; width: 1.6 * k; rotate: 215deg; color: tone }
+        path {
+            at: 0, 0
+            color: tone
+            move 9.6 * k, 0.8 * k
+            line 14.2 * k, 3.4 * k
+            line 9.8 * k, 6.6 * k
+            close
+        }
+    }
+
+    // Suspend: a crescent moon.
+    component IconSuspend(s: number, tone: color) {
+        size: s, s
+        let k = s / 16
+        path {
+            at: 0, 0
+            color: tone
+            move 11 * k, 3.3 * k
+            curve 5 * k, 3.3 * k via 8 * k, 1.57 * k
+            curve 2 * k, 8.5 * k via 2 * k, 5.04 * k
+            curve 3.4 * k, 12.36 * k via 1.49 * k, 10.87 * k
+            curve 6.96 * k, 14.41 * k via 4.54 * k, 14.5 * k
+            curve 11 * k, 13.7 * k via 9.2 * k, 15.32 * k
+            curve 13.64 * k, 10.55 * k via 13.31 * k, 12.95 * k
+            curve 11 * k, 3.3 * k via 8.2 * k, 8.6 * k
+            close
+        }
+    }
+
+    // A keyboard: a frame, two rows of keys and the space bar.
+    component IconKeyboard(s: number, tone: color) {
+        size: s, s
+        let k = s / 16
+        box { from: 1 * k, 3.6 * k; size: 14 * k, 9 * k; corner: 1.8 * k; stroke: 1.4 * k; color: tone }
+        repeat i in 0..4 {
+            box { from: (3.3 + i * 2.6) * k, 5.8 * k; size: 1.5 * k, 1.5 * k; corner: 0.3 * k; color: tone }
+        }
+        repeat i in 0..3 {
+            box { from: (4.6 + i * 2.6) * k, 8.1 * k; size: 1.5 * k, 1.5 * k; corner: 0.3 * k; color: tone }
+        }
+        box { from: 5 * k, 10.3 * k; size: 6 * k, 0.01 + 1.1 * k; corner: 0.4 * k; color: tone }
+    }
+
+    // Accessibility: a figure with its arms spread.
+    component IconAccess(s: number, tone: color) {
+        size: s, s
+        let k = s / 16
+        ellipse { at: 8 * k, 2.6 * k; radius: 1.6 * k; color: tone }
+        line { from: 2.2 * k, 5.6 * k; to: 13.8 * k, 5.6 * k; width: 1.6 * k; color: tone }
+        line { from: 8 * k, 5.6 * k; to: 8 * k, 9.8 * k; width: 1.8 * k; color: tone }
+        line { from: 8 * k, 9.6 * k; to: 5.2 * k, 14.6 * k; width: 1.6 * k; color: tone }
+        line { from: 8 * k, 9.6 * k; to: 10.8 * k, 14.6 * k; width: 1.6 * k; color: tone }
+    }
+
+    // Someone: a head and shoulders.
+    component IconPerson(s: number, tone: color) {
+        size: s, s
+        let k = s / 16
+        ellipse { at: 8 * k, 5.4 * k; radius: 3 * k; stroke: 1.5 * k; color: tone }
+        arc { at: 8 * k, 15.6 * k; radius: 6 * k; span: 124deg; width: 1.5 * k; color: tone }
+    }
+
+    // A desktop session: a monitor on its stand.
+    component IconDesktop(s: number, tone: color) {
+        size: s, s
+        let k = s / 16
+        box { from: 1.2 * k, 2.2 * k; size: 13.6 * k, 9.2 * k; corner: 1.6 * k; stroke: 1.4 * k; color: tone }
+        line { from: 8 * k, 11.4 * k; to: 8 * k, 13.6 * k; width: 1.4 * k; color: tone }
+        line { from: 5 * k, 13.9 * k; to: 11 * k, 13.9 * k; width: 1.4 * k; color: tone }
+    }
+
+    // A small chevron pointing up (`up` true) or down.
+    component IconCaret(s: number, tone: color, up: bool = true) {
+        size: s, s
+        let k = s / 16
+        let d = if(up, 1, -1)
+        path {
+            at: 0, 0
+            stroke: 1.6 * k
+            color: tone
+            move 3.8 * k, (8 + 2.2 * d) * k
+            line 8 * k, (8 - 2.2 * d) * k
+            line 12.2 * k, (8 + 2.2 * d) * k
+        }
+    }
+}

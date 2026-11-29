@@ -1,0 +1,624 @@
+// The login screen, as `victi-greeter` shows it (greeter/src/scene.rs).
+//
+// victi-greeter owns the keyboard, the conversation with greetd and every
+// answer typed; this scene only draws what it is told. Like the lock's, it
+// is one plane, shown on three surfaces per monitor, bottom to top:
+//
+//   - the monitor's layer surface shows the backdrop of monitor k at
+//     (k * 32768, 0), as big as the monitor: a quiet gradient with soft
+//     lights (backdrop.wgsl), black or white in high contrast;
+//   - a subsurface over its middle shows the card of monitor k at
+//     (k * 32768 + 16384, 0), as big as the card: glass (CardGlass, drawn by
+//     limen over the backdrop below it) holding the list of users, or the
+//     login of one: the picture, the name, what PAM said, the question and
+//     the field, a message line and the hints;
+//   - a subsurface as big as the monitor, over the card, shows monitor k's
+//     chrome at (k * 32768 + 8192, 0): the clock, the date, the bar at the
+//     bottom (session, keyboard layout, accessibility; suspend, restart,
+//     power off) and its menus, which so open over the card when they meet
+//     it (a large font on a small monitor). Its input region is its zones.
+//
+// Only the monitor that has the form (`form`) draws a card and chrome; the
+// others' stay empty and show the backdrop.
+//
+// Facts victi-greeter sets (besides the theme's, lib/theme.scn):
+//
+//   ow.K oh.K        monitor K's size (0: no monitor K), K = 0..3
+//   cx.K cy.K        where the card's top left corner is on monitor K
+//   cw ch            the card's size (worked out from card_w and card_h
+//                    below and the font size)
+//   form             which monitor has the form (the pointer's, else the first)
+//   view             list | other | auth
+//   phase            list | other | waiting | prompt | failed | backoff | idle
+//                    | starting | started
+//   rows row_sel more_above more_below, and per row R = 0..4:
+//                    r.R.name r.R.login r.R.initials r.R.face (texts),
+//                    r.R.has_face r.R.hue r.R.other
+//   who.name who.login who.initials who.face (texts), who.has_face who.hue
+//                    who.same (the name is the login)
+//   field secret dots, text prompt, text typed (an open answer, never a
+//                    secret one: for those only `dots`, how many characters)
+//   notes, n.N (texts) n.N.error, N = 0..2: what PAM said
+//   text message, tone none | info | danger; text hint
+//   caps layouts, text layout_name
+//   focus            main | session | layout | access | suspend | reboot | poweroff
+//   menu             none | sessions | access | confirm; menu_sel;
+//   confirm          suspend | reboot | poweroff
+//   sessions session, s.S.name (texts) s.S.x11, S = 0..7; text session_name
+//   can_suspend can_reboot can_poweroff large_text
+//   text clock_text, date_text, host_name
+//
+// What it says back, for a pointer (each does what the key would):
+// pick(R), field_press, back, bar(B) (0 session, 1 layout, 2 access,
+// 3 suspend, 4 restart, 5 power off), menu_row(N), confirm(1 or 0), dismiss.
+//
+// Keyboard only works everywhere (victi-greeter reads every key): Tab and
+// Shift+Tab go round the field and the bar, the focus shows as the ring.
+// Reduced motion: the error ring and the selection change at once. High
+// contrast: a black or white backdrop, an opaque card and plates, every
+// text full strength. The password is not in this scene at all.
+
+language 0.9
+import "../lib/tokens.scn"
+import "../lib/materials.scn"
+import "../lib/controls.scn"
+import "../lib/icons.scn"
+import "../lib/system-icons.scn"
+
+scene Greeter {
+    // Its size is the caller's: each surface is attached with its own.
+    surface { size: full, full }
+
+    include "../lib/theme.scn"
+
+    repeat k in 0..4 {
+        fact ow.$k = 0
+        fact oh.$k = 0
+        fact cx.$k = 0
+        fact cy.$k = 0
+    }
+    // The card's size at the default font size. victi-greeter reads these
+    // two (`Scene::let_value`) to size and place the card's surface; what is
+    // drawn follows `cw` and `ch`, which it sets to the size it worked out.
+    let card_w = 400
+    let card_h = 360
+    fact cw = 0
+    fact ch = 0
+    fact form = 0
+
+    fact view: list | other | auth = list
+    fact phase: list | other | waiting | prompt | failed | backoff | idle | starting | started = list
+    fact rows = 0
+    fact row_sel = 0
+    fact more_above = false
+    fact more_below = false
+    repeat i in 0..5 {
+        text r.$i.name = ""
+        text r.$i.login = ""
+        text r.$i.initials = ""
+        text r.$i.face = ""
+        fact r.$i.has_face = false
+        fact r.$i.hue = 0
+        fact r.$i.other = false
+        image r.$i.pic = from r.$i.face, 96, 96
+    }
+    text who.name = ""
+    text who.login = ""
+    text who.initials = ""
+    text who.face = ""
+    fact who.has_face = false
+    fact who.hue = 0
+    fact who.same = false
+    image who.pic = from who.face, 160, 160
+    fact field = false
+    fact secret = false
+    fact dots = 0
+    text prompt = ""
+    text typed = ""
+    fact notes = 0
+    repeat i in 0..3 {
+        text n.$i = ""
+        fact n.$i.error = false
+    }
+    text message = ""
+    fact tone: none | info | danger = none
+    text hint = ""
+    fact caps = false
+    fact layouts = false
+    text layout_name = ""
+    fact focus: main | session | layout | access | suspend | reboot | poweroff = main
+    fact menu: none | sessions | access | confirm = none
+    fact menu_sel = 0
+    fact confirm: suspend | reboot | poweroff = poweroff
+    fact sessions = 0
+    fact session = 0
+    repeat i in 0..8 {
+        text s.$i.name = ""
+        fact s.$i.x11 = false
+    }
+    text session_name = ""
+    fact can_suspend = false
+    fact can_reboot = false
+    fact can_poweroff = false
+    fact large_text = false
+    text clock_text = "--:--"
+    text date_text = ""
+    text host_name = ""
+
+    event pick
+    event field_press
+    event back
+    event bar
+    event menu_row
+    event confirm_press
+    event dismiss
+
+    shader backdrop = file "backdrop.wgsl"
+
+    // ── colours ──────────────────────────────────────────────────
+    let hc_back = if(scheme == light, #ffffff, #000000)
+    // The lights: the accent, and a violet beside it.
+    let light_a = accent
+    let light_b = mix(accent, if(scheme == light, #c9a8ff, #8f6bff), 55%)
+    let danger = tone_danger
+    // A plate on the backdrop (the bar's buttons, the menus): mostly the
+    // glass's colour, opaque in high contrast.
+    let plate = if(contrast_on, solid_plate, if(scheme == light, #f4f6f9, #181b21))
+    let plate_alpha = if(contrast_on, 100%, if(scheme == light, 78%, 74%))
+    // Initials' plates: eight quiet colours, picked by the login.
+    let hue_tone = 0
+
+    // ── motion, through springs unless motion is reduced ─────────
+    let wrong = phase == failed or phase == backoff
+    prop err = 0 ~motion_base
+    follow err = if(wrong, 1, 0)
+    let err_now = if(still, if(wrong, 1, 0), err)
+    prop sel_y = 0 ~motion_fast
+    follow sel_y = row_sel
+    let sel_now = if(still, row_sel, sel_y)
+
+    // ── sizes, all following the font size ───────────────────────
+    let u = ui
+    let pad = space_6 * u
+    let fw = cw - 2 * pad
+    let fh = field_height * u
+    // From the bottom up: the hint, the message, the field and its
+    // question, what PAM said; the picture and the name are centred in what
+    // is left above.
+    let hint_y = ch - space_4 * u
+    let msg_y = hint_y - size_small - space_4 * u
+    let fy = msg_y - size_small * 0.6 - space_3 * u - fh
+    let label_y = fy - space_2 * u
+    let notes_top = label_y - size_small * 1.4 - notes * size_small * 1.5
+    // The list.
+    let rh = 52 * u
+    let list_y = pad + 40 * u
+    let ar = 18 * u
+    // The login's picture and name.
+    let big = 38 * u
+    let who_h = 2 * big + space_3 * u + size_title * 1.4 + if(who.same or view == other, 0, size_small * 1.5)
+    let who_top = space_4 * u + max(0, (notes_top - space_3 * u - space_4 * u - who_h) / 2)
+    prop who_y = 60 ~motion_base
+    follow who_y = who_top
+    let who_now = if(still, who_top, who_y)
+    let big_y = who_now + big
+    let name_y = who_now + 2 * big + space_3 * u
+    let dot_gap = 3 * dot_radius
+    let shown_dots = min(dots, 32)
+    let dot_x0 = pad + fw / 2 - (shown_dots - 1) * dot_gap / 2
+    // The bar.
+    let bh = round(40 * u)
+    let isz = icon_sm * u
+    let bpad = space_3 * u
+    let gutter = space_6 * u
+
+    // ── the backdrop of every monitor ────────────────────────────
+    repeat k in 0..4 {
+        group {
+            move: k * 32768, 0
+            show: ow.$k > 0
+            shader backdrop {
+                at: 0, 0
+                size: ow.$k, oh.$k
+                values: if(scheme == light, 1, 0), 1
+                colors: light_a, light_b
+                show: not contrast_on
+            }
+            box { from: 0, 0; size: ow.$k, oh.$k; color: hc_back; show: contrast_on }
+        }
+    }
+
+    // ── the form's monitor: clock, date, the bar and its menus ────
+    let fo_w = ow[form]
+    let fo_h = oh[form]
+    let fo_cy = cy[form]
+    let bar_y = fo_h - gutter - bh
+    // The bar's buttons, left to right: their widths and where each starts.
+    measure sess_m
+    measure lay_m
+    let w_sess = bpad + isz + space_2 * u + min(sess_m.width, 260 * u) + space_2 * u + 12 * u + bpad
+    let w_lay = if(layouts, bpad + isz + space_2 * u + lay_m.width + bpad, 0)
+    let w_icon = bh
+    let x_sess = gutter
+    let x_lay = x_sess + w_sess + space_2 * u
+    let x_acc = x_lay + if(layouts, w_lay + space_2 * u, 0)
+    let n_power = if(can_suspend, 1, 0) + if(can_reboot, 1, 0) + if(can_poweroff, 1, 0)
+    let x_off = fo_w - gutter - w_icon
+    let x_reb = x_off - if(can_poweroff, w_icon + space_2 * u, 0)
+    let x_sus = x_reb - if(can_reboot, w_icon + space_2 * u, 0)
+
+    group {
+        move: form * 32768 + 8192, 0
+        show: fo_w > 0
+
+        // The clock above the date above the card; smaller when a large
+        // font leaves it less room, and gone when there is none.
+        let date_bottom = fo_cy - space_6 * u
+        let date_h = size_body * type_lead * 1.25
+        let clock_room = date_bottom - date_h - space_2 * u - space_3 * u
+        let clock_px = min(size_body * type_display, clock_room / 1.2)
+        text clock_text {
+            at: fo_w / 2, date_bottom - date_h - space_2 * u
+            anchor: center bottom
+            size: max(clock_px, 1)
+            weight: weight_light
+            color: fg
+            family: font
+            show: clock_px > size_body * 1.6
+        }
+        text date_text {
+            at: fo_w / 2, date_bottom
+            anchor: center bottom
+            size: size_body * type_lead
+            color: fg
+            family: font
+            opacity: if(contrast_on, 100%, 82%)
+            show: date_bottom > date_h + space_2 * u
+        }
+
+        // Outside an open menu: a press closes it. Declared before the
+        // menus and the bar, so they keep their own presses.
+        zone box outside { from: 0, 0; size: fo_w, fo_h; active: menu != none; agent: no }
+        on press outside { emit dismiss }
+
+        // The session.
+        group {
+            move: x_sess, bar_y
+            show: sessions > 0
+            box { from: 0, 0; size: w_sess, bh; corner: radius_md; color: plate; opacity: plate_alpha }
+            box { from: 0, 0; size: w_sess, bh; corner: radius_md; stroke: border_w; color: edge_line }
+            Plate(w_sess, bh, b0.hover, b0.pressed, if(menu == sessions, 1, 0))
+            group { move: bpad, (bh - isz) / 2; IconDesktop(isz, fg) }
+            text session_name {
+                at: bpad + isz + space_2 * u, bh / 2
+                anchor: left center
+                size: size_small
+                weight: weight_medium
+                color: fg
+                family: font
+                measure: sess_m
+            }
+            group { move: w_sess - bpad - 12 * u, (bh - 12 * u) / 2; IconCaret(12 * u, fg_2, menu != sessions) }
+            FocusRing(w_sess, bh, radius_md, if(focus == session, 1, 0))
+            zone box b0 { from: 0, 0; size: w_sess, bh; corner: radius_md; cursor: pointer; role: button; label: "Session: {session_name}" }
+            on press b0 { emit bar(0) }
+        }
+        // The keyboard layout, with more than one.
+        group {
+            move: x_lay, bar_y
+            show: layouts
+            box { from: 0, 0; size: w_lay, bh; corner: radius_md; color: plate; opacity: plate_alpha }
+            box { from: 0, 0; size: w_lay, bh; corner: radius_md; stroke: border_w; color: edge_line }
+            Plate(w_lay, bh, b1.hover, b1.pressed)
+            group { move: bpad, (bh - isz) / 2; IconKeyboard(isz, fg) }
+            text layout_name {
+                at: bpad + isz + space_2 * u, bh / 2
+                anchor: left center
+                size: size_small
+                weight: weight_medium
+                color: fg
+                family: font
+                measure: lay_m
+            }
+            FocusRing(w_lay, bh, radius_md, if(focus == layout, 1, 0))
+            zone box b1 { from: 0, 0; size: w_lay, bh; corner: radius_md; cursor: pointer; role: button; label: "Keyboard layout: {layout_name}" }
+            on press b1 { emit bar(1) }
+        }
+        // Accessibility.
+        group {
+            move: x_acc, bar_y
+            box { from: 0, 0; size: w_icon, bh; corner: radius_md; color: plate; opacity: plate_alpha }
+            box { from: 0, 0; size: w_icon, bh; corner: radius_md; stroke: border_w; color: edge_line }
+            Plate(w_icon, bh, b2.hover, b2.pressed, if(menu == access, 1, 0))
+            group { move: (w_icon - isz) / 2, (bh - isz) / 2; IconAccess(isz, fg) }
+            FocusRing(w_icon, bh, radius_md, if(focus == access, 1, 0))
+            zone box b2 { from: 0, 0; size: w_icon, bh; corner: radius_md; cursor: pointer; role: button; label: "Accessibility" }
+            on press b2 { emit bar(2) }
+        }
+        // Suspend, restart, power off: the ones logind allows.
+        repeat p in 0..3 {
+            group {
+                move: pick(p, x_sus, x_reb, x_off), bar_y
+                show: pick(p, can_suspend, can_reboot, can_poweroff)
+                box { from: 0, 0; size: w_icon, bh; corner: radius_md; color: plate; opacity: plate_alpha }
+                box { from: 0, 0; size: w_icon, bh; corner: radius_md; stroke: border_w; color: edge_line }
+                Plate(w_icon, bh, bp.$p.hover, bp.$p.pressed, if(menu == confirm and confirm == pick(p, confirm.suspend, confirm.reboot, confirm.poweroff), 1, 0))
+                group {
+                    move: (w_icon - isz) / 2, (bh - isz) / 2
+                    IconSuspend(isz, fg) { show: p == 0 }
+                    IconRestart(isz, fg) { show: p == 1 }
+                    IconPower(isz, fg) { show: p == 2 }
+                }
+                FocusRing(w_icon, bh, radius_md, if(focus == pick(p, focus.suspend, focus.reboot, focus.poweroff), 1, 0))
+                zone box bp.$p { from: 0, 0; size: w_icon, bh; corner: radius_md; cursor: pointer; role: button
+                                 label: pick(p, "Suspend", "Restart", "Power off"); agent: no }
+                on press bp.$p { emit bar(3 + p) }
+            }
+        }
+
+        // ── the menus, above the bar ──
+        let mrow = 36 * u
+        let mpad = space_1 * u + 2
+        let m_n = if(menu == sessions, sessions, if(menu == access, 4, 0))
+        let m_w = if(menu == access, 300 * u, 300 * u)
+        let m_x = if(menu == access, x_acc, x_sess)
+        let m_h = m_n * mrow + 2 * mpad
+        let m_y = bar_y - space_2 * u - m_h
+        group {
+            move: m_x, m_y
+            show: menu == sessions or menu == access
+            box { from: 0, 0; size: m_w, m_h; corner: radius_lg; color: plate; opacity: if(contrast_on, 100%, 96%) }
+            box { from: 0, 0; size: m_w, m_h; corner: radius_lg; stroke: border_w; color: edge_line }
+            repeat i in 0..8 {
+                group {
+                    move: mpad, mpad + i * mrow
+                    show: i < m_n
+                    Plate(m_w - 2 * mpad, mrow, 0, 0, if(menu_sel == i, 1, 0))
+                    FocusRing(m_w - 2 * mpad, mrow, radius_md, if(menu_sel == i, 1, 0))
+                    // Sessions: the name, a check on the chosen one, X11 said.
+                    group {
+                        show: menu == sessions
+                        path { at: space_3 * u, mrow / 2; stroke: 1.6 * u; color: accent; opacity: if(session == i, 1, 0)
+                               move 1 * u, 0; line 4 * u, 3 * u; line 10 * u, -4 * u }
+                        text s.$i.name { at: space_3 * u + 20 * u, mrow / 2; anchor: left center; width: m_w - 2 * mpad - 90 * u; lines: 1
+                                         size: size_small; weight: if(session == i, weight_medium, weight_regular); color: fg; family: font }
+                        text "X11" { at: m_w - 2 * mpad - space_3 * u, mrow / 2; anchor: right center; size: size_caption; color: fg_3
+                                     family: font; show: s.$i.x11 }
+                    }
+                    // Accessibility: four switches.
+                    group {
+                        show: menu == access
+                        let on = pick(i, high_contrast, large_text, reduced_motion, scheme == light)
+                        text pick(i, "High contrast", "Large text", "Reduce motion", "Light appearance") {
+                            at: space_3 * u, mrow / 2; anchor: left center; size: size_small; color: fg; family: font }
+                        let tw = round(34 * u)
+                        let th = round(20 * u)
+                        group {
+                            move: m_w - 2 * mpad - space_3 * u - tw, (mrow - th) / 2
+                            box { from: 0, 0; size: tw, th; corner: radius_sm + 2; color: if(on, accent, fg); opacity: if(contrast_on, 100%, if(on, 100%, 22%)) }
+                            box { from: 3 + if(on, tw - th, 0), 3; size: th - 6, th - 6; corner: radius_sm
+                                  color: if(contrast_on, if(on, on_accent, solid_plate), if(on, on_accent, #ffffff)) }
+                        }
+                    }
+                    group {
+                        show: menu == sessions
+                        zone box ms.$i { from: 0, 0; size: m_w - 2 * mpad, mrow; corner: radius_md; cursor: pointer
+                                         role: item; label: s[i].name; selected: session == i }
+                        on press ms.$i { emit menu_row(i) }
+                    }
+                    group {
+                        show: menu == access
+                        zone box ma.$i { from: 0, 0; size: m_w - 2 * mpad, mrow; corner: radius_md; cursor: pointer; role: toggle
+                                         label: pick(i, "High contrast", "Large text", "Reduce motion", "Light appearance")
+                                         checked: pick(i, high_contrast, large_text, reduced_motion, scheme == light) }
+                        on press ma.$i { emit menu_row(i) }
+                    }
+                }
+            }
+        }
+
+        // The confirmation of a power action, above its button.
+        let c_w = 320 * u
+        let c_h = 116 * u
+        let c_x = clamp(pick(confirm, x_sus, x_reb, x_off) + w_icon - c_w, gutter, fo_w - gutter - c_w)
+        let c_y = bar_y - space_2 * u - c_h
+        let cb_w = (c_w - 2 * space_4 * u - space_2 * u) / 2
+        let cb_h = 34 * u
+        group {
+            move: c_x, c_y
+            show: menu == confirm
+            box { from: 0, 0; size: c_w, c_h; corner: radius_lg; color: plate; opacity: if(contrast_on, 100%, 96%) }
+            box { from: 0, 0; size: c_w, c_h; corner: radius_lg; stroke: border_w; color: edge_line }
+            text pick(confirm, "Suspend now?", "Restart now?", "Power off now?") {
+                at: space_4 * u, space_4 * u; anchor: left top; size: size_body; weight: weight_strong; color: fg; family: font }
+            text pick(confirm, "The computer goes to sleep.", "Everyone logged in is logged out.", "Everyone logged in is logged out.") {
+                at: space_4 * u, space_4 * u + size_body * 1.5; anchor: left top; width: c_w - 2 * space_4 * u; lines: 1
+                size: size_small; color: fg_2; family: font }
+            repeat b in 0..2 {
+                group {
+                    move: space_4 * u + b * (cb_w + space_2 * u), c_h - space_4 * u - cb_h
+                    box { from: 0, 0; size: cb_w, cb_h; corner: radius_md; color: if(b == 1, accent, fg)
+                          opacity: if(b == 1, 100% - 12% * cb.$b.pressed, if(contrast_on, 0%, 9%) + 7% * cb.$b.hover) }
+                    box { from: 0, 0; size: cb_w, cb_h; corner: radius_md; stroke: border_w; color: fg; opacity: if(contrast_on and b == 0, 100%, 0%) }
+                    text "Cancel" { at: cb_w / 2, cb_h / 2; anchor: center; size: size_small; weight: weight_medium
+                                    color: fg; family: font; show: b == 0 }
+                    text pick(confirm, "Suspend", "Restart", "Power off") {
+                        at: cb_w / 2, cb_h / 2; anchor: center; size: size_small; weight: weight_medium
+                        color: on_accent; family: font; show: b == 1 }
+                    FocusRing(cb_w, cb_h, radius_md, if(menu_sel == b, 1, 0))
+                    zone box cb.$b { from: 0, 0; size: cb_w, cb_h; corner: radius_md; cursor: pointer; role: button
+                                     label: if(b == 0, "Cancel", "Do it"); agent: no }
+                    on press cb.$b { emit confirm_press(b) }
+                }
+            }
+        }
+    }
+
+    // ── the card, on the form's monitor ──────────────────────────
+    let in_list = view == list
+    let in_login = view != list
+    let field_ring = if(focus == main, 1, 0)
+
+    group {
+        move: form * 32768 + 16384, 0
+        show: cw > 0
+        CardGlass(cw, ch, radius_lg)
+        box { from: 0, 0; size: cw, ch; corner: radius_lg; stroke: border_w; color: fg
+              opacity: if(contrast_on, 100%, 16%) }
+
+        // ── the list ──
+        group {
+            show: in_list
+            text "Log in to {host_name}" {
+                at: pad, pad + 14 * u; anchor: left center; width: fw; lines: 1
+                size: size_title; weight: weight_strong; color: fg; family: font }
+            group { move: cw - pad - 12 * u, list_y - 14 * u; show: more_above; IconCaret(12 * u, fg_3, true) }
+            group { move: cw - pad - 12 * u, list_y + 5 * rh + 2 * u; show: more_below; IconCaret(12 * u, fg_3, false) }
+            // The selection glides between rows.
+            group {
+                move: pad - space_2 * u, list_y + sel_now * rh
+                Plate(fw + 2 * space_2 * u, rh, 0, 0, 1)
+                FocusRing(fw + 2 * space_2 * u, rh, radius_md, field_ring)
+            }
+            repeat i in 0..5 {
+                group {
+                    move: pad, list_y + i * rh
+                    show: i < rows
+                    // The picture, or the initials on a colour, or a person for "Other user".
+                    group {
+                        show: not r.$i.other
+                        ellipse { at: ar, rh / 2; radius: ar
+                                  color: if(contrast_on, solid_plate, pick(r.$i.hue, #4f6fb0, #6b5fae, #3f8a86, #a0603f, #8a4f78, #5f7f3f, #3f6f9f, #9a7a3a))
+                                  show: not r.$i.has_face }
+                        ellipse { at: ar, rh / 2; radius: ar; stroke: border_w; color: fg; opacity: if(contrast_on, 100%, 0%) }
+                        text r.$i.initials { at: ar, rh / 2; anchor: center; size: size_small; weight: weight_strong
+                                             color: if(contrast_on, fg, #ffffff); family: font; show: not r.$i.has_face }
+                        group {
+                            clip ellipse { at: ar, rh / 2; radius: ar }
+                            image r.$i.pic { at: 0, rh / 2 - ar; size: 2 * ar, 2 * ar; fit: cover; show: r.$i.has_face }
+                        }
+                    }
+                    group {
+                        show: r.$i.other
+                        ellipse { at: ar, rh / 2; radius: ar; color: fg; opacity: if(contrast_on, 0%, 10%) }
+                        ellipse { at: ar, rh / 2; radius: ar; stroke: border_w; color: fg; opacity: if(contrast_on, 100%, 0%) }
+                        group { move: ar - 9 * u, rh / 2 - 9 * u; IconPerson(18 * u, fg) }
+                    }
+                    text r.$i.name { at: 2 * ar + space_3 * u, rh / 2 - if(r.$i.other, 0, size_small * 0.62)
+                                     anchor: left center; width: fw - 2 * ar - space_4 * u; lines: 1
+                                     size: size_body; weight: weight_medium; color: fg; family: font }
+                    text r.$i.login { at: 2 * ar + space_3 * u, rh / 2 + size_body * 0.62; anchor: left center
+                                      width: fw - 2 * ar - space_4 * u; lines: 1
+                                      size: size_small; color: fg_3; family: font; show: not r.$i.other }
+                    zone box row.$i { from: -space_2 * u, 0; size: fw + 2 * space_2 * u, rh; corner: radius_md; cursor: pointer
+                                      role: item; label: r[i].name; selected: row_sel == i }
+                    on press row.$i { emit pick(i) }
+                }
+            }
+        }
+
+        // ── one login: the picture, the name, what PAM says, the field ──
+        group {
+            show: in_login
+            // Back to the list.
+            group {
+                move: space_3 * u, space_3 * u
+                show: phase != starting and phase != started
+                Plate(28 * u, 28 * u, back_btn.hover, back_btn.pressed)
+                group { move: 6 * u, 6 * u; IconChevron(16 * u, fg_2, -1) }
+                zone box back_btn { from: 0, 0; size: 28 * u, 28 * u; corner: radius_md; cursor: pointer; role: button; label: "Back" }
+                on press back_btn { emit back }
+            }
+            // The picture, the initials, or a person (someone typed in).
+            group {
+                show: view == auth
+                ellipse { at: cw / 2, big_y; radius: big
+                          color: if(contrast_on, solid_plate, pick(who.hue, #4f6fb0, #6b5fae, #3f8a86, #a0603f, #8a4f78, #5f7f3f, #3f6f9f, #9a7a3a))
+                          show: not who.has_face }
+                text who.initials { at: cw / 2, big_y; anchor: center; size: size_title * 1.9; weight: weight_medium
+                                    color: if(contrast_on, fg, #ffffff); family: font; show: not who.has_face }
+                group {
+                    clip ellipse { at: cw / 2, big_y; radius: big }
+                    image who.pic { at: cw / 2 - big, big_y - big; size: 2 * big, 2 * big; fit: cover; show: who.has_face }
+                }
+            }
+            group {
+                show: view == other
+                ellipse { at: cw / 2, big_y; radius: big; color: fg; opacity: if(contrast_on, 0%, 10%) }
+                group { move: cw / 2 - 18 * u, big_y - 18 * u; IconPerson(36 * u, fg) }
+            }
+            ellipse { at: cw / 2, big_y; radius: big; stroke: border_w; color: fg; opacity: if(contrast_on, 100%, 18%) }
+            text if(view == other, "Other user", who.name) {
+                at: cw / 2, name_y; anchor: center top; width: fw; lines: 1; align: center
+                size: size_title; weight: weight_strong; color: fg; family: font }
+            text who.login {
+                at: cw / 2, name_y + size_title * 1.45; anchor: center top; width: fw; lines: 1; align: center
+                size: size_small; color: fg_3; family: font; show: view == auth and not who.same }
+
+            // What PAM said, the newest last, just above the question.
+            repeat i in 0..3 {
+                text n.$i {
+                    at: cw / 2, notes_top + (i + 0.5) * size_small * 1.5
+                    anchor: center; width: fw; lines: 1; align: center
+                    size: size_small; weight: if(n.$i.error, weight_medium, weight_regular)
+                    color: if(n.$i.error, tone_warning, fg_2); family: font
+                    show: i < notes and phase != starting and phase != started
+                }
+            }
+
+            // The question, and the field.
+            group {
+                show: field
+                text prompt { at: pad, label_y; anchor: left bottom; width: fw; lines: 1
+                              size: size_small; weight: weight_medium; color: fg_2; family: font }
+                zone box field_zone { from: pad, fy; size: fw, fh; role: region; label: "{prompt}"; agent: no }
+                on press field_zone { emit field_press }
+                box { from: pad, fy; size: fw, fh; corner: radius_md; color: fg; opacity: if(contrast_on, 0%, 6%) }
+                box { from: pad, fy; size: fw, fh; corner: radius_md; stroke: border_w; color: fg; opacity: if(contrast_on, 100%, 0%) }
+                box {
+                    from: pad - focus_ring_gap, fy - focus_ring_gap
+                    size: fw + 2 * focus_ring_gap, fh + 2 * focus_ring_gap
+                    corner: radius_md + focus_ring_gap
+                    stroke: focus_ring_width
+                    color: mix(if(contrast_on, fg, accent), danger, err_now)
+                    opacity: max(field_ring, err_now)
+                }
+                // A secret answer: a dot per character, never the characters.
+                repeat i in 0..32 {
+                    ellipse { at: dot_x0 + i * dot_gap, fy + fh / 2; radius: dot_radius; color: fg; show: secret and i < shown_dots }
+                }
+                // An open answer (a name, a code): its text, and a caret after it.
+                // A long one keeps its end in sight: it slides left, clipped to the field.
+                measure typed_m
+                let text_w = fw - 2 * space_3 * u - 70 * u
+                let slide = max(0, typed_m.width - text_w)
+                group {
+                    clip box { from: pad + space_3 * u, fy; size: text_w + 2, fh }
+                    text typed { at: pad + space_3 * u - slide, fy + fh / 2; anchor: left center
+                                 size: size_body; color: fg; family: font; measure: typed_m; show: not secret }
+                }
+                box { from: pad + space_3 * u + typed_m.width - slide + 1, fy + fh * 0.25; size: max(1.5 * u, 1), fh * 0.5
+                      color: if(contrast_on, fg, accent); show: not secret and focus == main }
+                text "Caps Lock" { at: pad + fw - space_3 * u, fy + fh / 2; anchor: right center; size: size_caption
+                                   weight: weight_medium; color: tone_warning; family: font; show: caps and secret }
+                text layout_name { at: pad + fw - space_3 * u, fy + fh / 2; anchor: right center; size: size_caption
+                                   color: fg_3; family: font; show: layouts and not (caps and secret) }
+            }
+
+            // What happened, under the field (or in its place).
+            text message {
+                at: cw / 2, if(field, msg_y, fy + fh / 2); anchor: center; width: fw; lines: if(field, 1, 2); align: center
+                size: size_small; weight: weight_medium
+                color: pick(tone, fg_2, fg_2, mix(fg, danger, max(err_now, if(phase == idle, 1, 0)))); family: font
+            }
+        }
+
+        // The bottom line: Caps Lock, or how to go on.
+        text "Caps Lock is on" {
+            at: cw / 2, hint_y; anchor: center bottom; size: size_small; weight: weight_medium
+            color: tone_warning; family: font; show: caps and field and secret }
+        text hint {
+            at: cw / 2, hint_y; anchor: center bottom; width: fw; lines: 1; align: center
+            size: size_small; color: fg_3; family: font; show: not (caps and field and secret) }
+    }
+}
