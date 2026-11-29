@@ -23,7 +23,7 @@ mod state;
 mod theme;
 mod triggers;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -52,8 +52,7 @@ const HELP: &str = "victi-lock [options]
                         (default: [lock] lock_before_sleep in shell.toml, on)
   --scene PATH          the lock scene (default: $VICTI_SCENES/lock/lock.scn,
                         PREFIX/share/victi/scenes/lock/lock.scn next to this
-                        program, /usr/share/victi/scenes/lock/lock.scn, or
-                        the one next to the sources)
+                        program, else /usr/share/victi/scenes/lock/lock.scn)
   --config-dir DIR      where victi.toml and shell.toml are (default:
                         ~/.config/victi)
   --pam-service NAME    the PAM service (default: [lock] pam_service in
@@ -133,10 +132,16 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
     Ok(Parsed::Run(cli))
 }
 
+/// Where a package installs the shell's scenes (`just install /usr`): the
+/// last place looked, and the scene named when none is found.
+const INSTALLED_SCENES: &str = "/usr/share/victi/scenes";
+
 /// Where the scene may be, in order: `$VICTI_SCENES` (the shell's scenes,
 /// as the session launcher and the supervisor name them), the install
 /// layout next to this program (`PREFIX/bin/victi-lock` →
-/// `PREFIX/share/victi/scenes`), the system one, the sources.
+/// `PREFIX/share/victi/scenes`), the sources in a debug build only (a
+/// release binary carries no path of the machine it was built on), then
+/// [`INSTALLED_SCENES`].
 fn scene_candidates(scenes_env: Option<std::ffi::OsString>, exe: Option<PathBuf>) -> Vec<PathBuf> {
     let mut out = Vec::new();
     if let Some(dir) = scenes_env.filter(|d| !d.is_empty()) {
@@ -145,12 +150,17 @@ fn scene_candidates(scenes_env: Option<std::ffi::OsString>, exe: Option<PathBuf>
     if let Some(prefix) = exe.as_deref().and_then(|e| e.parent()).and_then(|bin| bin.parent()) {
         out.push(prefix.join("share/victi/scenes/lock/lock.scn"));
     }
-    out.push(PathBuf::from("/usr/share/victi/scenes/lock/lock.scn"));
+    #[cfg(debug_assertions)]
     out.push(PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/lock.scn")));
+    let installed = Path::new(INSTALLED_SCENES).join("lock/lock.scn");
+    if !out.contains(&installed) {
+        out.push(installed);
+    }
     out
 }
 
-/// Where the scene is, if none was named.
+/// Where the scene is, if none was named: the first that is there, else the
+/// installed one (whose absence the lock then says, and locks without it).
 fn default_scene() -> PathBuf {
     let exe = std::env::current_exe()
         .ok()
@@ -158,7 +168,7 @@ fn default_scene() -> PathBuf {
     scene_candidates(std::env::var_os("VICTI_SCENES"), exe)
         .into_iter()
         .find(|p| p.is_file())
-        .unwrap_or_else(|| PathBuf::from("lock.scn"))
+        .unwrap_or_else(|| Path::new(INSTALLED_SCENES).join("lock/lock.scn"))
 }
 
 /// Where PAM looks for a service's file: directories of root's, which a
@@ -592,9 +602,15 @@ mod tests {
         let c = scene_candidates(Some("/s".into()), Some(PathBuf::from("/opt/victi/bin/victi-lock")));
         assert_eq!(c[0], PathBuf::from("/s/lock/lock.scn"));
         assert_eq!(c[1], PathBuf::from("/opt/victi/share/victi/scenes/lock/lock.scn"));
-        assert_eq!(c[2], PathBuf::from("/usr/share/victi/scenes/lock/lock.scn"));
-        let c = scene_candidates(Some("".into()), None);
+        // The installed location last; the sources' only in a debug build.
+        assert_eq!(c.last(), Some(&PathBuf::from("/usr/share/victi/scenes/lock/lock.scn")));
+        let sources = c.iter().any(|p| p.starts_with(env!("CARGO_MANIFEST_DIR")));
+        assert_eq!(sources, cfg!(debug_assertions));
+        assert_eq!(c.len(), if cfg!(debug_assertions) { 4 } else { 3 });
+        // Installed in /usr: looked for there once.
+        let c = scene_candidates(Some("".into()), Some(PathBuf::from("/usr/bin/victi-lock")));
         assert_eq!(c[0], PathBuf::from("/usr/share/victi/scenes/lock/lock.scn"));
+        assert_eq!(c.iter().filter(|p| p.starts_with("/usr")).count(), 1);
     }
 
     #[test]

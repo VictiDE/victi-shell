@@ -30,7 +30,7 @@ It prints one line per step on its standard output (greetd's journal), never any
 
 | Option | |
 |---|---|
-| `--scene PATH` | the scene; by default `$VICTI_SCENES/greeter/greeter.scn`, `PREFIX/share/victi/scenes/greeter/greeter.scn` for `PREFIX/bin/victi-greeter`, `/usr/share/victi/scenes/greeter/greeter.scn`, or the sources' |
+| `--scene PATH` | the scene; by default `$VICTI_SCENES/greeter/greeter.scn`, `PREFIX/share/victi/scenes/greeter/greeter.scn` for `PREFIX/bin/victi-greeter`, the sources' in a debug build only (a release binary carries no path of the machine it was built on), else `/usr/share/victi/scenes/greeter/greeter.scn` |
 | `--config-dir DIR` | the system's `victi.toml` (default `/etc/victi`) |
 | `--state-dir DIR` | what it remembers (default `/var/lib/victi-greeter`, owned by the greeter's user) |
 | `--sessions-dir DIR`, `--xsessions-dir DIR` | where the session entries are (repeat; default: those of `$XDG_DATA_DIRS`) |

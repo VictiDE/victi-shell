@@ -36,8 +36,8 @@ const HELP: &str = "victi-greeter [options]
 
   --scene PATH          the scene (default: $VICTI_SCENES/greeter/greeter.scn,
                         PREFIX/share/victi/scenes/greeter/greeter.scn next to
-                        this program, /usr/share/victi/scenes/greeter/greeter.scn,
-                        or the one next to the sources)
+                        this program, else
+                        /usr/share/victi/scenes/greeter/greeter.scn)
   --config-dir DIR      where the system's victi.toml is (default: /etc/victi)
   --state-dir DIR       what it remembers: the last user, each user's session,
                         accessibility (default: /var/lib/victi-greeter)
@@ -135,8 +135,15 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
     Ok(Parsed::Run(Box::new(cli)))
 }
 
+/// Where a package installs the shell's scenes (`just install /usr`): the
+/// last place looked, and the scene named when none is found.
+const INSTALLED_SCENES: &str = "/usr/share/victi/scenes";
+
 /// Where the scene may be, in order: `$VICTI_SCENES`, the install layout
-/// next to this program, the system one, the sources.
+/// next to this program (`PREFIX/bin/victi-greeter` →
+/// `PREFIX/share/victi/scenes`), the sources in a debug build only (a release
+/// binary carries no path of the machine it was built on), then
+/// [`INSTALLED_SCENES`].
 fn scene_candidates(scenes_env: Option<std::ffi::OsString>, exe: Option<PathBuf>) -> Vec<PathBuf> {
     let mut out = Vec::new();
     if let Some(dir) = scenes_env.filter(|d| !d.is_empty()) {
@@ -145,11 +152,17 @@ fn scene_candidates(scenes_env: Option<std::ffi::OsString>, exe: Option<PathBuf>
     if let Some(prefix) = exe.as_deref().and_then(|e| e.parent()).and_then(|bin| bin.parent()) {
         out.push(prefix.join("share/victi/scenes/greeter/greeter.scn"));
     }
-    out.push(PathBuf::from("/usr/share/victi/scenes/greeter/greeter.scn"));
+    #[cfg(debug_assertions)]
     out.push(PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/greeter.scn")));
+    let installed = std::path::Path::new(INSTALLED_SCENES).join("greeter/greeter.scn");
+    if !out.contains(&installed) {
+        out.push(installed);
+    }
     out
 }
 
+/// Where the scene is, if none was named: the first that is there, else the
+/// installed one.
 fn default_scene() -> PathBuf {
     let exe = std::env::current_exe()
         .ok()
@@ -157,7 +170,7 @@ fn default_scene() -> PathBuf {
     scene_candidates(std::env::var_os("VICTI_SCENES"), exe)
         .into_iter()
         .find(|p| p.is_file())
-        .unwrap_or_else(|| PathBuf::from("greeter.scn"))
+        .unwrap_or_else(|| std::path::Path::new(INSTALLED_SCENES).join("greeter/greeter.scn"))
 }
 
 /// Nobody may read this process's memory (what is typed) from outside: no
@@ -377,8 +390,23 @@ mod tests {
         let c = scene_candidates(Some("/s".into()), Some(PathBuf::from("/opt/victi/bin/victi-greeter")));
         assert_eq!(c[0], PathBuf::from("/s/greeter/greeter.scn"));
         assert_eq!(c[1], PathBuf::from("/opt/victi/share/victi/scenes/greeter/greeter.scn"));
-        assert_eq!(c[2], PathBuf::from("/usr/share/victi/scenes/greeter/greeter.scn"));
-        assert!(c[3].ends_with("greeter/greeter.scn") && c[3].is_file());
+        // The installed location last; the sources' only in a debug build.
+        assert_eq!(
+            c.last(),
+            Some(&PathBuf::from("/usr/share/victi/scenes/greeter/greeter.scn"))
+        );
+        let sources: Vec<_> = c.iter().filter(|p| p.starts_with(env!("CARGO_MANIFEST_DIR"))).collect();
+        assert_eq!(!sources.is_empty(), cfg!(debug_assertions));
+        assert!(
+            sources
+                .iter()
+                .all(|p| p.ends_with("greeter/greeter.scn") && p.is_file())
+        );
+        assert_eq!(c.len(), if cfg!(debug_assertions) { 4 } else { 3 });
+        // Installed in /usr: looked for there once.
+        let c = scene_candidates(None, Some(PathBuf::from("/usr/bin/victi-greeter")));
+        assert_eq!(c[0], PathBuf::from("/usr/share/victi/scenes/greeter/greeter.scn"));
+        assert_eq!(c.iter().filter(|p| p.starts_with("/usr")).count(), 1);
     }
 
     #[test]
