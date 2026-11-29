@@ -21,16 +21,19 @@ pub trait Say: Send + Sync {
 /// directory of this session's display under `$XDG_RUNTIME_DIR/scaena`, as
 /// scaena names it (the scenes this supervisor starts get its
 /// `WAYLAND_DISPLAY`).
-pub fn socket_path(name: &str) -> PathBuf {
+///
+/// Without a runtime directory of the user's alone there is none: scaena
+/// makes no socket then either, and a name in a shared `/tmp` could be
+/// another user's.
+pub fn socket_path(name: &str) -> io::Result<PathBuf> {
     let dir = match std::env::var_os("PLEAMAR_SOCKETS").filter(|d| !d.is_empty()) {
         Some(d) => PathBuf::from(d),
-        None => {
-            PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_else(|| std::env::temp_dir().into_os_string()))
-                .join("scaena")
-                .join(crate::display::socket_display())
-        }
+        None => crate::rundir::runtime_dir()
+            .map_err(|why| io::Error::other(format!("no scene sockets: {why}")))?
+            .join("scaena")
+            .join(crate::display::socket_display()),
     };
-    dir.join(format!("{name}.sock"))
+    Ok(dir.join(format!("{name}.sock")))
 }
 
 /// Straight down the socket: one connection per batch, the lines in order.
@@ -38,7 +41,7 @@ pub struct SocketSay;
 
 impl Say for SocketSay {
     fn say(&self, scene: &str, lines: &[String]) -> io::Result<()> {
-        let mut stream = UnixStream::connect(socket_path(scene))?;
+        let mut stream = UnixStream::connect(socket_path(scene)?)?;
         stream.set_write_timeout(Some(Duration::from_secs(2)))?;
         stream.set_read_timeout(Some(Duration::from_secs(2)))?;
         let mut batch = String::new();
@@ -63,7 +66,7 @@ impl Say for SocketSay {
 
 /// Asks a running scene something (`get NAME`) and returns its answer.
 pub fn ask(scene: &str, question: &str) -> io::Result<String> {
-    let mut stream = UnixStream::connect(socket_path(scene))?;
+    let mut stream = UnixStream::connect(socket_path(scene)?)?;
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     stream.write_all(format!("{question}\n").as_bytes())?;
     stream.shutdown(std::net::Shutdown::Write)?;
@@ -86,7 +89,7 @@ pub fn one_line(s: &str) -> String {
 /// scene goes away or `keep_going` says to stop. Returns once the
 /// connection ends.
 pub fn follow(scene: &str, prefixes: &[String], keep_going: &dyn Fn() -> bool, heard: &dyn Fn(&str)) -> io::Result<()> {
-    let mut stream = UnixStream::connect(socket_path(scene))?;
+    let mut stream = UnixStream::connect(socket_path(scene)?)?;
     stream.write_all(format!("watch 0 {}\n", prefixes.join(" ")).as_bytes())?;
     // A timeout only so that `keep_going` is looked at now and then.
     stream.set_read_timeout(Some(Duration::from_millis(500)))?;

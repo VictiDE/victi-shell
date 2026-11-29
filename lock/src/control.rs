@@ -15,6 +15,10 @@
 // The supervisor's rule for the display, compiled in so there is one.
 #[path = "../../supervisor/src/display.rs"]
 mod display;
+// And its rule for a runtime directory of the user's alone.
+#[path = "../../supervisor/src/rundir.rs"]
+#[allow(dead_code)]
+mod rundir;
 
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -26,13 +30,26 @@ use std::{
     time::Duration,
 };
 
+/// The runtime directory, if it is the user's alone (mode 0700); said once
+/// if it is not. Without it there is no socket: a name in a shared folder
+/// could be another user's.
+fn runtime_dir() -> Option<PathBuf> {
+    match rundir::runtime_dir() {
+        Ok(d) => Some(d),
+        Err(why) => {
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| eprintln!("victi-lock: {why}: no lock socket"));
+            None
+        }
+    }
+}
+
 /// Where the daemon listens.
 pub fn socket_path() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("VICTI_LOCK_SOCKET").filter(|p| !p.is_empty()) {
         return Some(PathBuf::from(p));
     }
-    let dir = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty())?;
-    Some(PathBuf::from(dir).join(format!("victi-lock-{}.sock", display::socket_display())))
+    Some(runtime_dir()?.join(format!("victi-lock-{}.sock", display::socket_display())))
 }
 
 /// Where the session launcher takes requests (`VICTI_SESSION_SOCKET`, set
@@ -51,8 +68,7 @@ fn shell_socket() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("VICTI_SHELL_SOCKET").filter(|p| !p.is_empty()) {
         return Some(PathBuf::from(p));
     }
-    let dir = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty())?;
-    Some(PathBuf::from(dir).join(format!("victi-shell-{}.sock", display::socket_display())))
+    Some(runtime_dir()?.join(format!("victi-shell-{}.sock", display::socket_display())))
 }
 
 /// Tells the shell the session is locked (`session locked`: it forgets the

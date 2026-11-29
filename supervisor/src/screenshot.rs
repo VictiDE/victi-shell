@@ -46,33 +46,47 @@ pub struct Shots {
 /// Where screenshots are saved: `[screenshot] folder` (a leading `~` is the
 /// home directory, a relative one lies under it), and when that is empty
 /// `$XDG_PICTURES_DIR/Screenshots`, the pictures folder of `user-dirs.dirs`,
-/// else `~/Pictures/Screenshots`.
-pub fn folder(configured: &str) -> PathBuf {
-    let home = std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
+/// else `~/Pictures/Screenshots`. Without a home, only a folder named
+/// outright: never one in a shared `/tmp`, where others could read the
+/// screen or have planted the folder.
+pub fn folder(configured: &str) -> Result<PathBuf, String> {
+    let var = |v: &str| std::env::var_os(v).filter(|p| !p.is_empty()).map(PathBuf::from);
+    folder_from(configured, var("HOME"), var("XDG_PICTURES_DIR"), var("XDG_CONFIG_HOME"))
+}
+
+fn folder_from(
+    configured: &str,
+    home: Option<PathBuf>,
+    pictures: Option<PathBuf>,
+    config: Option<PathBuf>,
+) -> Result<PathBuf, String> {
     let configured = configured.trim();
+    if configured.starts_with('/') {
+        return Ok(PathBuf::from(configured));
+    }
+    let need_home = || {
+        home.clone()
+            .ok_or_else(|| "no HOME: nowhere to keep screenshots".to_owned())
+    };
     if !configured.is_empty() {
-        return match configured.strip_prefix("~/") {
+        let home = need_home()?;
+        return Ok(match configured.strip_prefix("~/") {
             Some(rest) => home.join(rest),
             None if configured == "~" => home,
             None => home.join(configured),
-        };
+        });
     }
-    if let Some(p) = std::env::var_os("XDG_PICTURES_DIR").filter(|p| !p.is_empty()) {
-        return PathBuf::from(p).join("Screenshots");
+    if let Some(p) = pictures {
+        return Ok(p.join("Screenshots"));
     }
-    let config = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|p| !p.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".config"));
+    let home = need_home()?;
+    let config = config.unwrap_or_else(|| home.join(".config"));
     if let Ok(dirs) = std::fs::read_to_string(config.join("user-dirs.dirs"))
         && let Some(p) = pictures_from_user_dirs(&dirs, &home)
     {
-        return p.join("Screenshots");
+        return Ok(p.join("Screenshots"));
     }
-    home.join("Pictures").join("Screenshots")
+    Ok(home.join("Pictures").join("Screenshots"))
 }
 
 /// `XDG_PICTURES_DIR="$HOME/Pictures"` of a `user-dirs.dirs`.
@@ -423,14 +437,32 @@ mod tests {
 
     #[test]
     fn the_configured_folder_is_the_homes_unless_absolute() {
-        let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| "/tmp".into()));
-        assert_eq!(folder("/srv/shots"), PathBuf::from("/srv/shots"));
-        assert_eq!(folder("~/Shots"), home.join("Shots"));
-        assert_eq!(folder("~"), home);
-        assert_eq!(folder("Shots/here"), home.join("Shots/here"));
-        assert_eq!(folder("  /srv/shots "), PathBuf::from("/srv/shots"));
+        let home = Some(PathBuf::from("/home/me"));
+        let f = |c: &str| folder_from(c, home.clone(), None, Some(PathBuf::from("/nonexistent")));
+        assert_eq!(f("/srv/shots"), Ok(PathBuf::from("/srv/shots")));
+        assert_eq!(f("~/Shots"), Ok(PathBuf::from("/home/me/Shots")));
+        assert_eq!(f("~"), Ok(PathBuf::from("/home/me")));
+        assert_eq!(f("Shots/here"), Ok(PathBuf::from("/home/me/Shots/here")));
+        assert_eq!(f("  /srv/shots "), Ok(PathBuf::from("/srv/shots")));
         // Empty: the pictures folder of the user (not the configured one).
-        assert!(folder("").ends_with("Screenshots"));
+        assert_eq!(f(""), Ok(PathBuf::from("/home/me/Pictures/Screenshots")));
+        assert_eq!(
+            folder_from("", home.clone(), Some(PathBuf::from("/p")), None),
+            Ok(PathBuf::from("/p/Screenshots"))
+        );
+    }
+
+    #[test]
+    fn without_a_home_screenshots_go_only_where_named_outright() {
+        let none = |c: &str| folder_from(c, None, None, None);
+        assert!(none("").unwrap_err().contains("no HOME"));
+        assert!(none("~/Shots").is_err());
+        assert!(none("Shots").is_err());
+        assert_eq!(none("/srv/shots"), Ok(PathBuf::from("/srv/shots")));
+        assert_eq!(
+            folder_from("", None, Some(PathBuf::from("/p")), None),
+            Ok(PathBuf::from("/p/Screenshots"))
+        );
     }
 
     #[test]
