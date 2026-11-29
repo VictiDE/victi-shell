@@ -954,6 +954,9 @@ def logout(s):
 
 def screenshot(s):
     folder = os.path.join(s.rt, "pictures", "Screenshots")
+    # Earlier screenshots' cards would offer their own Copy path.
+    s.msg("notifications", "clear")
+    s.until(lambda: s.layer("victi-notifications") is None, "no notification")
     reference = s.shot("shot-00-reference")
     path = s.msg("screenshot", "output")
     check(os.path.dirname(path) == folder and png_size(path) == (1280, 720), f"the output, saved to the pictures folder ({path})")
@@ -964,8 +967,9 @@ def screenshot(s):
     s.until(lambda: "image/png" in s.wl("wl-paste", "--list-types").decode(), "the screenshot on the clipboard")
     check(True, "the screenshot is on the clipboard as a PNG")
     s.settle()
-    layer = s.layer("victi-notifications")
-    s.click(*centre(s.zone("victi-notifications", label="Copy path")["box"], (layer["rect"][0], layer["rect"][1])))
+    # Pressed as a hand would through the scene (a click can land while the
+    # cards still glide into place).
+    s.say("victi-notifications", f"press {s.zone('victi-notifications', label='Copy path')['name']}")
     s.until(lambda: s.wl("wl-paste", "--no-newline").decode(errors="replace") == path, "Copy path to put the path on the clipboard")
     check(True, "Copy path puts the path on the clipboard")
 
@@ -1058,8 +1062,7 @@ def screenshot(s):
     # Open, from a notification: xdg-open is run with the file.
     s.until(lambda: s.zone("victi-notifications", label="Open") is not None, "a notification to open")
     s.settle()
-    layer = s.layer("victi-notifications")
-    s.click(*centre(s.zone("victi-notifications", label="Open")["box"], (layer["rect"][0], layer["rect"][1])))
+    s.say("victi-notifications", f"press {s.zone('victi-notifications', label='Open')['name']}")
     s.until(lambda: any(newest in l for l in s.ran("xdg-open")), "Open to run xdg-open with the file")
     check(True, "Open opens the screenshot (xdg-open)")
     subprocess.run([s.scaena, "--say", "victi-notifications", "emit clear_all"], env=s.env, capture_output=True, timeout=10)
