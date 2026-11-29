@@ -1,0 +1,203 @@
+// The lock screen, as `victi-lock` shows it (lock/src/scene.rs).
+//
+// victi-lock owns the session lock (ext-session-lock-v1), the keyboard and
+// the password; this scene only draws what it is told. It is shown on two
+// surfaces per monitor, both pieces of this one plane:
+//
+//   - the monitor's lock surface shows the backdrop of monitor k, at
+//     (k * 16384, 0), as big as the monitor: a dim solid colour with a soft
+//     light of the accent behind the card, the clock and the date;
+//   - a subsurface over its middle shows the card of monitor k, at
+//     (k * 16384 + 12288, 0), as big as the card: glass (CardGlass, drawn by
+//     limen over the backdrop below it), the user, the password field with a
+//     dot per character, a message line and the hints.
+//
+// The compositor shows nothing of the session while locked, so the backdrop
+// is the lock's own and the glass blurs only that.
+//
+// Facts victi-lock sets (besides the theme's, lib/theme.scn):
+//
+//   ow.K oh.K      monitor K's size (0: no monitor K), K = 0..3
+//   cx.K cy.K      where the card's top left corner is on monitor K
+//   cw ch          the card's size
+//   phase          entry | checking | failed | waiting | unlocked
+//   dots           how many characters the field holds
+//   caps           Caps Lock is on
+//   layouts        the keymap has more than one layout (then its name shows)
+//   text clock_text, date_text, message, layout_name, user_name
+//
+// Keyboard only: typing, Backspace, Enter, Escape. The field always has the
+// focus, and shows it with its ring. Reduced motion: the error ring changes
+// at once. High contrast: a black or white backdrop without the patches, an
+// opaque card with a full-strength border.
+
+language 0.9
+import "../lib/tokens.scn"
+import "../lib/materials.scn"
+
+scene Lock {
+    // Its size is the caller's: each surface is attached with its own.
+    surface { size: full, full }
+
+    include "../lib/theme.scn"
+
+    repeat k in 0..4 {
+        fact ow.$k = 0
+        fact oh.$k = 0
+        fact cx.$k = 0
+        fact cy.$k = 0
+    }
+    fact cw = 360
+    fact ch = 220
+    fact phase: entry | checking | failed | waiting | unlocked = entry
+    fact dots = 0
+    fact caps = false
+    fact layouts = false
+    text clock_text = "--:--"
+    text date_text = ""
+    text message = ""
+    text layout_name = ""
+    text user_name = ""
+
+    // ── colours ──────────────────────────────────────────────────
+    let backdrop = mix(if(scheme == light, #d9dee6, #0b0d11), if(scheme == light, #ffffff, #000000), high_contrast)
+    // A soft light of the accent behind the card, none in high contrast.
+    let glow = mix(accent, if(scheme == light, #ffffff, #8f6bff), 30%)
+    let glow_in = mix(backdrop, glow, 26% - 26% * high_contrast)
+    let glow_mid = mix(backdrop, glow, 13% - 13% * high_contrast)
+    let glow_out = mix(backdrop, glow, 4% - 4% * high_contrast)
+    let danger = mix(if(scheme == light, #b3261e, #ff8a80), if(scheme == light, #8c0000, #ff5c5c), high_contrast)
+    let warn = mix(if(scheme == light, #8a5a00, #ffd27a), if(scheme == light, #5c3c00, #ffe08a), high_contrast)
+
+    // ── the error state, through a spring unless motion is reduced ──
+    let wrong = phase == failed or phase == waiting
+    prop err = 0 ~motion_base
+    follow err = if(wrong, 1, 0)
+    let err_now = if(still, if(wrong, 1, 0), err)
+
+    // ── the card's insides, in the card's own coordinates ─────────
+    let fx = space_6
+    let fw = cw - 2 * space_6
+    let fh = field_height * font_size / 11
+    let fy = ch * 0.42
+    let dot_gap = 3 * dot_radius
+    let shown_dots = min(dots, 32)
+    let dot_x0 = fx + fw / 2 - (shown_dots - 1) * dot_gap / 2
+
+    repeat k in 0..4 {
+        // The backdrop of monitor k.
+        group {
+            move: k * 16384, 0
+            show: ow.$k > 0
+            body {
+                gradient: radial ow.$k * 0.5, oh.$k * 0.42 radius max(ow.$k, oh.$k) * 0.75, glow_in, glow_mid 35%, glow_out 70%, backdrop
+                box { from: 0, 0; size: ow.$k, oh.$k }
+            }
+        }
+        group {
+            move: k * 16384, 0
+            show: ow.$k > 0
+            text clock_text {
+                at: ow.$k / 2, cy.$k - space_6 - size_body * type_lead - space_2
+                anchor: center bottom
+                size: size_body * type_display
+                weight: weight_light
+                color: ink
+                family: font
+            }
+            text date_text {
+                at: ow.$k / 2, cy.$k - space_6
+                anchor: center bottom
+                size: size_body * type_lead
+                weight: weight_regular
+                color: ink
+                family: font
+                opacity: mix(80%, 100%, high_contrast)
+            }
+        }
+
+        // The card of monitor k.
+        group {
+            move: k * 16384 + 12288, 0
+            show: ow.$k > 0
+            CardGlass(cw, ch, radius_lg)
+            box {
+                from: 0, 0
+                size: cw, ch
+                corner: radius_lg
+                stroke: 1
+                color: ink
+                opacity: mix(16%, 100%, high_contrast)
+            }
+            text user_name {
+                at: cw / 2, space_6
+                anchor: center top
+                size: size_title
+                weight: weight_strong
+                color: ink
+                family: font
+            }
+
+            // The field, its focus ring (red when the password was wrong), the dots.
+            box { from: fx, fy; size: fw, fh; corner: radius_md; color: ink; opacity: mix(6%, 0%, high_contrast) }
+            box {
+                from: fx - focus_ring_gap, fy - focus_ring_gap
+                size: fw + 2 * focus_ring_gap, fh + 2 * focus_ring_gap
+                corner: radius_md + focus_ring_gap
+                stroke: focus_ring_width
+                color: mix(accent, danger, err_now)
+            }
+            repeat i in 0..32 {
+                ellipse { at: dot_x0 + i * dot_gap, fy + fh / 2; radius: dot_radius; color: ink; show: i < shown_dots }
+            }
+            text "Password" {
+                at: fx + space_3, fy + fh / 2
+                anchor: left center
+                size: size_body
+                color: ink
+                family: font
+                opacity: mix(opacity_muted, 100%, high_contrast)
+                show: dots == 0 and phase != checking
+            }
+            text layout_name {
+                at: fx + fw - space_3, fy + fh / 2
+                anchor: right center
+                size: size_small
+                color: ink
+                family: font
+                opacity: mix(opacity_muted, 100%, high_contrast)
+                show: layouts
+            }
+
+            // What happened, under the field.
+            text message {
+                at: cw / 2, fy + fh + space_3
+                anchor: center top
+                size: size_small
+                weight: weight_medium
+                color: mix(ink, danger, err_now)
+                family: font
+            }
+
+            // The bottom line: Caps Lock, or how to use it.
+            text "Caps Lock is on" {
+                at: cw / 2, ch - space_4
+                anchor: center bottom
+                size: size_small
+                weight: weight_medium
+                color: warn
+                family: font
+                show: caps
+            }
+            text "Enter unlocks · Escape clears" {
+                at: cw / 2, ch - space_4
+                anchor: center bottom
+                size: size_small
+                color: ink
+                family: font
+                opacity: mix(opacity_muted, 100%, high_contrast)
+                show: not caps
+            }
+        }
+    }
+}

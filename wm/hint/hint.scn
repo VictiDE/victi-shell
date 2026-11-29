@@ -43,7 +43,7 @@ scene Hint {
     group {
         opacity: on_now
         move: x_now, y_now
-        CardGlass(w_now, h_now, radius_sm, 0)
+        FloatGlass(w_now, h_now, radius_sm, 0)
         box { from: 0, 0; size: w_now, h_now; corner: radius_sm; color: accent; opacity: 55% }
         box { from: 0, 0; size: w_now, h_now; corner: radius_sm; stroke: 1.5 + high_contrast; color: accent }
     }

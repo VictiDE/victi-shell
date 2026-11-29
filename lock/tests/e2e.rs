@@ -1,0 +1,439 @@
+//! victi-lock end to end, under a headless limen: lock, a wrong password
+//! (the error is shown), the right one (unlocked, the session back), with
+//! pictures; and the real PAM saying no, after which killing victi-lock
+//! leaves the session locked.
+//!
+//! Built with the `test-auth` feature, which lets `VICTI_LOCK_TEST_PASSWORD`
+//! stand in for PAM. Needs the programs it drives:
+//!
+//!     VICTI_LIMEN=.../limen VICTI_STUB_CLIENT=.../stub-client \
+//!         cargo test --features test-auth --test e2e
+//!
+//! (from limen's `cargo build`). Without them the tests say so and pass.
+//! Software Vulkan works (`VK_ICD_FILENAMES=.../lvp_icd.json`). Pictures go
+//! to `target/e2e/`.
+
+use std::{
+    io::{BufRead, BufReader, Write},
+    os::unix::net::UnixStream,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+const TIMEOUT: Duration = Duration::from_secs(90);
+/// Test data, not anybody's password.
+const PASSWORD: &str = "correct horse";
+const SIZE: (u32, u32) = (1280, 720);
+
+struct Proc {
+    child: Child,
+    lines: Arc<Mutex<Vec<String>>>,
+}
+
+impl Proc {
+    fn spawn(mut command: Command) -> Self {
+        command.stdout(Stdio::piped()).stdin(Stdio::null());
+        let mut child = command.spawn().expect("spawning");
+        let out = child.stdout.take().unwrap();
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let sink = lines.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(out).lines().map_while(Result::ok) {
+                sink.lock().unwrap().push(line);
+            }
+        });
+        Self { child, lines }
+    }
+
+    fn has(&self, line: &str) -> bool {
+        self.lines.lock().unwrap().iter().any(|l| l == line)
+    }
+
+    fn lines(&self) -> Vec<String> {
+        self.lines.lock().unwrap().clone()
+    }
+
+    fn kill(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+
+    fn exited(&mut self) -> Option<std::process::ExitStatus> {
+        self.child.try_wait().ok().flatten()
+    }
+}
+
+impl Drop for Proc {
+    fn drop(&mut self) {
+        if self.exited().is_none() {
+            // SAFETY: a signal to our own child.
+            unsafe { libc_kill(self.child.id() as i32, 15) };
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while self.exited().is_none() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            self.kill();
+        }
+    }
+}
+
+unsafe extern "C" {
+    #[link_name = "kill"]
+    fn libc_kill(pid: i32, sig: i32) -> i32;
+}
+
+/// The programs, or `None` (the test is skipped).
+fn programs() -> Option<(PathBuf, PathBuf)> {
+    let limen = std::env::var_os("VICTI_LIMEN").map(PathBuf::from)?;
+    let stub = std::env::var_os("VICTI_STUB_CLIENT").map(PathBuf::from)?;
+    Some((limen, stub))
+}
+
+/// A session: headless limen with its debug socket, and a red window.
+struct Session {
+    dir: PathBuf,
+    socket: PathBuf,
+    debug: PathBuf,
+    name: String,
+    // Clients before the compositor.
+    _window: Proc,
+    _limen: Proc,
+}
+
+impl Session {
+    fn start(name: &str) -> Option<Self> {
+        let Some((limen_bin, stub)) = programs() else {
+            eprintln!("skipped: set VICTI_LIMEN and VICTI_STUB_CLIENT to limen's binaries");
+            return None;
+        };
+        let dir = PathBuf::from(format!("/tmp/victi-lock-e2e-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("config")).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let socket = dir.join("wayland");
+        let debug = dir.join("debug");
+        let mut limen = Command::new(limen_bin);
+        limen
+            .args(["--backend", "headless", "--fallback-placement", "--size"])
+            .arg(format!("{}x{}", SIZE.0, SIZE.1))
+            .arg("--socket")
+            .arg(&socket)
+            .arg("--debug-socket")
+            .arg(&debug)
+            .env("XDG_RUNTIME_DIR", &dir)
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("DBUS_SESSION_BUS_ADDRESS");
+        let limen = Proc::spawn(limen);
+        let deadline = Instant::now() + TIMEOUT;
+        while !limen.lines().iter().any(|l| l.starts_with("WAYLAND_DISPLAY=")) {
+            assert!(Instant::now() < deadline, "limen did not start");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let mut window = Command::new(stub);
+        window
+            .args(["--window", "red=ff0000"])
+            .env("XDG_RUNTIME_DIR", &dir)
+            .env("WAYLAND_DISPLAY", &socket);
+        let session = Self {
+            dir,
+            socket,
+            debug,
+            name: name.to_owned(),
+            _window: Proc::spawn(window),
+            _limen: limen,
+        };
+        session.wait("the window", |s| {
+            s["settled"] == true && s["windows"][0]["visible"] == true
+        });
+        Some(session)
+    }
+
+    fn request(&self, line: &str) -> serde_json::Value {
+        let mut stream = UnixStream::connect(&self.debug).expect("the debug socket");
+        writeln!(stream, "{line}").unwrap();
+        let mut reply = String::new();
+        BufReader::new(stream).read_line(&mut reply).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&reply).expect("JSON");
+        assert_eq!(value["ok"], true, "{line}: {reply}");
+        value
+    }
+
+    fn state(&self) -> serde_json::Value {
+        self.request("state")
+    }
+
+    fn wait(&self, what: &str, mut done: impl FnMut(&serde_json::Value) -> bool) {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let state = self.state();
+            if done(&state) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for {what}: {state}");
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    /// Waits until nothing changes on screen for a while.
+    fn quiet(&self) {
+        let mut frames = -1;
+        let mut since = Instant::now();
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let state = self.state();
+            let now = state["frames"].as_i64().unwrap_or(0);
+            if now != frames || state["settled"] != true {
+                frames = now;
+                since = Instant::now();
+            } else if since.elapsed() > Duration::from_millis(700) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "the screen never came to rest");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn key(&self, code: u32) {
+        self.request(&format!("key {code} press"));
+        self.request(&format!("key {code} release"));
+    }
+
+    fn type_text(&self, text: &str) {
+        for c in text.chars() {
+            self.key(keycode(c));
+        }
+    }
+
+    /// The last frame, saved as `target/e2e/<name>-<label>.png`.
+    fn picture(&self, label: &str) -> Picture {
+        let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/e2e");
+        std::fs::create_dir_all(&out).unwrap();
+        let path = out.join(format!("{}-{label}.png", self.name));
+        self.request(&format!("screenshot {}", path.display()));
+        Picture::read(&path)
+    }
+
+    fn lock(&self, extra_env: &[(&str, &str)], args: &[&str]) -> Proc {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_victi-lock"));
+        command
+            .arg("--scene")
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("lock.scn"))
+            .arg("--config-dir")
+            .arg(self.dir.join("config"))
+            .args(args)
+            .env("XDG_RUNTIME_DIR", &self.dir)
+            .env("WAYLAND_DISPLAY", &self.socket)
+            .env_remove("VICTI_LOCK_TEST_PASSWORD");
+        for (k, v) in extra_env {
+            command.env(k, v);
+        }
+        Proc::spawn(command)
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+struct Picture {
+    width: u32,
+    rgba: Vec<u8>,
+}
+
+impl Picture {
+    fn read(path: &Path) -> Self {
+        let decoder = png::Decoder::new(BufReader::new(std::fs::File::open(path).unwrap()));
+        let mut reader = decoder.read_info().unwrap();
+        let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut buf).unwrap();
+        assert_eq!(info.color_type, png::ColorType::Rgba);
+        buf.truncate(info.buffer_size());
+        Self { width: info.width, rgba: buf }
+    }
+
+    fn count(&self, f: impl Fn([u8; 3]) -> bool) -> usize {
+        self.rgba.chunks(4).filter(|p| f([p[0], p[1], p[2]])).count()
+    }
+
+    fn pixel(&self, x: u32, y: u32) -> [u8; 3] {
+        let i = ((y * self.width + x) * 4) as usize;
+        [self.rgba[i], self.rgba[i + 1], self.rgba[i + 2]]
+    }
+}
+
+/// The session's window colour.
+fn is_session_red(p: [u8; 3]) -> bool {
+    p[0] > 200 && p[1] < 40 && p[2] < 40
+}
+
+/// The lock's error colour (#ff8a80 in the dark scheme), loosely.
+fn is_danger(p: [u8; 3]) -> bool {
+    p[0] > 200 && (90..190).contains(&p[1]) && (80..180).contains(&p[2])
+}
+
+/// Linux key codes of the US layout.
+fn keycode(c: char) -> u32 {
+    const ROWS: [(&str, u32); 3] = [("qwertyuiop", 16), ("asdfghjkl", 30), ("zxcvbnm", 44)];
+    if c == ' ' {
+        return 57;
+    }
+    for (row, first) in ROWS {
+        if let Some(i) = row.find(c) {
+            return first + i as u32;
+        }
+    }
+    panic!("no key for {c:?}");
+}
+
+const KEY_ENTER: u32 = 28;
+const KEY_ESC: u32 = 1;
+
+fn wait_line(p: &Proc, line: &str) {
+    let deadline = Instant::now() + TIMEOUT;
+    while !p.has(line) {
+        assert!(Instant::now() < deadline, "victi-lock never said {line:?}: {:?}", p.lines());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Lock, a wrong password, the right one.
+#[test]
+fn lock_wrong_then_right_password() {
+    let Some(session) = Session::start("password") else {
+        return;
+    };
+    let before = session.picture("0-session");
+    assert!(before.count(is_session_red) > 100_000, "the window is not on screen");
+
+    let mut lock = session.lock(&[("VICTI_LOCK_TEST_PASSWORD", PASSWORD)], &["--lock-now"]);
+    wait_line(&lock, "locked");
+    session.wait("the lock surface drawn", |s| {
+        s["lock"]["confirmed"] == true && s["lock"]["surfaces"][0]["size"] == serde_json::json!([SIZE.0, SIZE.1])
+    });
+    session.quiet();
+    let locked = session.picture("1-locked");
+    assert_eq!(locked.count(is_session_red), 0, "the session shows through the lock");
+    // Not black: the lock's own backdrop and card are drawn.
+    assert!(locked.count(|p| p != [0, 0, 0]) > (SIZE.0 * SIZE.1 / 2) as usize);
+    assert_eq!(locked.count(is_danger), 0, "an error is shown before any try");
+
+    // Something typed, then cleared with Escape: nothing to submit.
+    session.type_text("abc");
+    session.quiet();
+    let typed = session.picture("2-typed");
+    session.key(KEY_ESC);
+    session.key(KEY_ENTER);
+    session.quiet();
+    assert!(!lock.has("checking"), "Enter on an empty field submitted");
+    let cleared = session.picture("3-cleared");
+    assert_ne!(typed.rgba, cleared.rgba, "the dots did not go with Escape");
+
+    session.type_text("wrong");
+    session.key(KEY_ENTER);
+    wait_line(&lock, "failed 1");
+    session.quiet();
+    let wrong = session.picture("4-wrong");
+    assert_eq!(wrong.count(is_session_red), 0);
+    assert!(wrong.count(is_danger) > 200, "the error is not shown");
+    assert!(session.state()["lock"]["locked"] == true);
+
+    session.type_text(PASSWORD);
+    session.key(KEY_ENTER);
+    wait_line(&lock, "unlocked");
+    let deadline = Instant::now() + TIMEOUT;
+    let status = loop {
+        if let Some(s) = lock.exited() {
+            break s;
+        }
+        assert!(Instant::now() < deadline, "victi-lock did not exit");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(status.success(), "victi-lock exited with {status}");
+    session.wait("the session back", |s| s["lock"]["locked"] == false && s["settled"] == true);
+    let after = session.picture("5-unlocked");
+    assert!(after.count(is_session_red) > 100_000, "the window did not come back");
+    assert_eq!(after.pixel(640, 360), before.pixel(640, 360));
+    // The password never reached the output.
+    assert!(lock.lines().iter().all(|l| !l.contains(PASSWORD) && !l.contains("wrong")));
+}
+
+/// The real PAM (service `vlock`, pam_unix alone, or `VICTI_LOCK_PAM_SERVICE`)
+/// turns a wrong password down; victi-lock killed then leaves the session
+/// locked and black.
+#[test]
+fn real_pam_says_no_and_a_dead_lock_stays_locked() {
+    let service = std::env::var("VICTI_LOCK_PAM_SERVICE").unwrap_or_else(|_| "vlock".to_owned());
+    if !Path::new("/etc/pam.d").join(&service).exists() {
+        eprintln!("skipped: no /etc/pam.d/{service}");
+        return;
+    }
+    let Some(session) = Session::start("pam") else {
+        return;
+    };
+    let mut lock = session.lock(&[], &["--pam-service", &service]);
+    wait_line(&lock, "locked");
+    session.wait("the lock surface drawn", |s| s["lock"]["surfaces"][0]["size"][0] == SIZE.0);
+    session.quiet();
+    session.type_text("not the password");
+    session.key(KEY_ENTER);
+    wait_line(&lock, "checking");
+    // pam_unix waits about two seconds after a wrong password; the screen
+    // keeps answering meanwhile (the debug socket is limen's, but the frames
+    // are the lock's).
+    wait_line(&lock, "failed 1");
+    session.quiet();
+    let wrong = session.picture("1-pam-wrong");
+    assert!(wrong.count(is_danger) > 200, "the error is not shown");
+
+    lock.kill();
+    session.wait("the lock client gone", |s| s["lock"]["client"] == false && s["settled"] == true);
+    session.quiet();
+    let dead = session.picture("2-lock-killed");
+    assert!(session.state()["lock"]["locked"] == true, "killing the lock unlocked the session");
+    assert_eq!(dead.count(|p| p != [0, 0, 0]), 0, "not black after the lock died");
+
+    // A new victi-lock takes over and is told `locked`.
+    let mut again = session.lock(&[], &["--pam-service", &service]);
+    wait_line(&again, "locked");
+    again.kill();
+}
+
+/// The shared settings reach the lock: light scheme, high contrast (a white
+/// backdrop without the light, an opaque card), a bigger font (a bigger
+/// card), reduced motion.
+#[test]
+fn settings_reach_the_lock() {
+    let Some(session) = Session::start("settings") else {
+        return;
+    };
+    std::fs::write(
+        session.dir.join("config/victi.toml"),
+        "version = 1\n[appearance]\nscheme = \"light\"\nhigh_contrast = true\nfont_size = 16\nreduced_motion = true\n",
+    )
+    .unwrap();
+    let mut lock = session.lock(&[("VICTI_LOCK_TEST_PASSWORD", PASSWORD)], &[]);
+    wait_line(&lock, "locked");
+    session.wait("the lock surface drawn", |s| s["lock"]["surfaces"][0]["size"][0] == SIZE.0);
+    session.quiet();
+    session.type_text("x");
+    session.key(KEY_ENTER);
+    wait_line(&lock, "failed 1");
+    session.quiet();
+    let picture = session.picture("1-high-contrast");
+    assert_eq!(picture.pixel(4, 4), [255, 255, 255], "the high-contrast backdrop is not white");
+    assert_eq!(picture.pixel(1270, 710), [255, 255, 255]);
+    // The card (opaque, white in the light scheme) is wider than at 11 pt:
+    // 360 * 16 / 11 = 524 px, centred.
+    let border = |x: u32| picture.pixel(x, 400) != [255, 255, 255];
+    assert!(border(640 - 524 / 2) || border(640 - 524 / 2 + 1), "no card edge where a 16 pt card has one");
+    assert!(picture.count(|p| p[0] > 120 && p[1] < 30 && p[2] < 30) > 100, "the error is not shown");
+    session.type_text(PASSWORD);
+    session.key(KEY_ENTER);
+    wait_line(&lock, "unlocked");
+    let _ = lock.exited();
+}

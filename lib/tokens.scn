@@ -38,6 +38,9 @@ library Tokens {
     let type_small   = 0.875
     let type_body    = 1
     let type_title   = 1.125
+    let type_display = 5        // the lock screen's clock
+    let type_lead    = 1.5      // a line under a display size (the date)
+    let weight_light   = 300
     let weight_regular = 400
     let weight_medium  = 500
     let weight_strong  = 600
@@ -52,6 +55,8 @@ library Tokens {
     let frame_title_height = 24   // the thin strip with the title
     let focus_ring_width  = 2
     let focus_ring_gap    = 1     // space between a thing and its focus ring
+    let field_height      = 40    // a text field, at the default font size
+    let dot_radius        = 4     // a hidden character in a password field
 
     // ── motion ───────────────────────────────────────────────────
     // Springs with damping = 2 * sqrt(stiffness): critically damped, they

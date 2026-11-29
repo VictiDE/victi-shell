@@ -41,7 +41,7 @@ scene Menu {
 
     group {
         opacity: shown_now
-        CardGlass(w, h, radius_lg, 0)
+        FloatGlass(w, h, radius_lg, 0)
 
         // The outline, as the frames have it.
         box { from: 0, 0; size: w, h; corner: radius_lg; stroke: 1 + high_contrast; color: ink; opacity: mix(14%, 100%, high_contrast) }
