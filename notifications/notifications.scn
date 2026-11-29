@@ -1,0 +1,291 @@
+// Notifications: the `org.freedesktop.Notifications` server (scaena's
+// `notifications` service: this process owns the bus name), the popups that
+// stack at the corner shell.toml names, and the notification centre.
+//
+// Popups: newest nearest the corner, at most `max_visible` at once (the rest
+// wait their turn), each for `timeout_ms` (0: until dismissed; critical ones
+// always stay). The pointer over the stack pauses every timer. A card says
+// its application (icon and name) and when, its title and body, the sender's
+// picture if it brought one, and up to three action buttons. A press on the
+// card is its default action; the cross (shown on hover) dismisses it; a
+// sideways swipe throws it away. Critical cards carry a danger stripe and
+// border, low ones a quieter title. A popup that times out stays in the
+// centre; one that is dismissed or acted on is gone.
+//
+// Do not disturb (`victi-shell msg notifications dnd`, or the centre's
+// switch): no popups except critical ones; everything still reaches the
+// centre. The centre (`victi-shell msg notifications centre`, or the bar's
+// bell) is a panel along the side of the corner, with every notification
+// kept, the switch and "Clear all"; it takes the keyboard while open (Up and
+// Down move, Enter acts, Delete dismisses, Escape closes).
+//
+// From the supervisor: the theme, and `corner`, `timeout_ms`, `max_visible`
+// from shell.toml. The supervisor follows `notif.count` (what waits unseen
+// in the centre) and `notif.dnd`, and shows them on the bars' bell.
+//
+// The surface is larger than the stack, for the cards' shadows and swipes,
+// and is only open while a popup shows: scaena gives it an input region of
+// the cards alone (limen does not honour input regions yet, see the README).
+
+language 0.9
+import "../lib/tokens.scn"
+import "../lib/materials.scn"
+import "../lib/glass.scn"
+import "../lib/controls.scn"
+import "../lib/icons.scn"
+
+scene Notifications {
+    surface {
+        size: 520, 720
+        anchor: corner
+        level: overlay
+        margin: 4
+        open: pops.count > 0 or leaving_any
+    }
+
+    permissions { services: "notifications", "notifications.*" }
+
+    include "../lib/theme.scn"
+
+    // ── from shell.toml, set by the supervisor ───────────────────
+    fact corner: top_left | top_right | bottom_left | bottom_right = top_right
+    fact timeout_ms = 5000
+    fact max_visible = 5
+    // ── told back to the supervisor (and so to the bars) ─────────
+    fact notif.count = 0
+    fact notif.dnd = false
+    // ── the logic's ──────────────────────────────────────────────
+    fact centre_open = false
+    fact leaving_any = false
+    fact centre_sel = 0
+    fact centre_side: left | right = right
+
+    // A notification, for a card. `icon` is the application's, `image` the
+    // sender's picture; `ago` is how long since it came; `fresh` the moment
+    // it arrives, `leaving` the moment it goes.
+    model pops max 20 {
+        id: number
+        app: text
+        title: text
+        body: text
+        icon: image 64, 64
+        image: image 128, 128
+        has_icon: bool
+        has_image: bool
+        has_body: bool
+        urgency: number = 1
+        ago: text
+        fresh: bool
+        leaving: bool
+        list actions max 3 { key: text; label: text }
+    }
+    model all max 40 {
+        id: number
+        app: text
+        title: text
+        body: text
+        icon: image 64, 64
+        image: image 128, 128
+        has_icon: bool
+        has_image: bool
+        has_body: bool
+        urgency: number = 1
+        ago: text
+        fresh: bool
+        leaving: bool
+        list actions max 3 { key: text; label: text }
+    }
+
+    // What the cards say back: which card (its place in its list) and what.
+    event pop_open ->           // (i): pressed: its default action
+    event pop_close ->          // (i): the cross
+    event pop_swipe ->          // (i): thrown away
+    event pop_action ->         // (8 i + k): its k-th button
+    event pops_hover ->         // (1 or 0): the pointer is over a card, or left it
+    event all_open ->
+    event all_close ->
+    event all_action ->
+    event all_hover ->
+    // From outside (`victi-shell msg notifications …`).
+    event dnd_toggle ->
+    event dnd_set ->
+    event centre_toggle ->
+    event clear_all ->
+
+    // ── measures ─────────────────────────────────────────────────
+    let surf_w = 520
+    let surf_h = 720
+    let card_w = round(min(note_width * max(ui, 1), surf_w - 2 * space_6))
+    let right_side = corner == top_right or corner == bottom_right
+    let bottom_side = corner == bottom_left or corner == bottom_right
+    // Where the stack goes: against the corner, with room for the shadows.
+    let stack_x = if(right_side, surf_w - card_w - space_3, space_3)
+    let stack_y = if(bottom_side, surf_h - space_3 - stack.height, space_2)
+
+    // ── a card ───────────────────────────────────────────────────
+    // `n` a record of `pops` or `all`; the events are that list's.
+    component NoteCard(n: record, opened: event, closed: event, swiped: event, acted: event, hovered: event, w: number, focus: number = 0, away: number = 1) {
+        let pad = round(14 * ui)
+        let icon_s = round(icon_sm * ui)
+        let pic = round(44 * ui)
+        let text_w = w - 2 * pad - if(n.has_image, pic + space_3, 0)
+        let critical = n.urgency > 1.5
+        let low = n.urgency < 0.5
+        let card_h = body.height + 2 * pad
+        size: w, card_h
+
+        // Arriving: from the side of the corner, fading in. Leaving: the same way out.
+        prop arrive = 1 ~motion_base
+        prop gone = 0 ~motion_fast
+        prop dx = 0 ~motion_base
+        on change n.fresh while n.fresh { arrive: 0 ~0ms; arrive: 1 after 30ms }
+        follow gone = if(n.leaving, 1, 0)
+        let a = if(still, 1, arrive)
+        let g = if(still, if(n.leaving, 1, 0), gone)
+        let lift = clamp(abs(dx) / 40, 0, 1)
+
+        group {
+            move: dx + away * (1 - a) * 48 + away * g * 40, 0
+            opacity: a * (1 - g) * clamp(1 - abs(dx) / (w * 0.9), 0, 1)
+
+            NoteGlass(w, card_h, radius_lg, lift)
+            // The card itself, under its buttons: pressed, its default action;
+            // dragged, it follows.
+            zone box card_hit { from: 0, 0; size: w, card_h; corner: radius_lg; cursor: pointer; role: item; label: "{n.app}: {n.title}" }
+            // Critical: a danger stripe inside the left edge, and the border in that colour.
+            box { from: 0, 0; size: w, card_h; corner: radius_lg; stroke: border_w + 0.5; color: tone_danger; opacity: if(critical, 1, 0) }
+            box { from: 5, pad; size: 3, card_h - 2 * pad; corner: 1; color: tone_danger; opacity: if(critical, 1, 0) }
+
+            column body {
+                at: pad, pad
+                gap: round(6 * ui)
+                // Who and when.
+                row {
+                    gap: space_2
+                    align: center
+                    group {
+                        size: icon_s, icon_s
+                        show: n.has_icon
+                        image n.icon { at: 0, 0; size: icon_s, icon_s }
+                    }
+                    text n.app { size: size_caption; weight: weight_medium; color: fg_2; family: font; width: text_w - 90 * ui; tight: true; lines: 1 }
+                    text "·" { size: size_caption; color: fg_3; family: font }
+                    text n.ago { size: size_caption; color: fg_3; family: font }
+                }
+                // What.
+                row {
+                    gap: space_3
+                    column {
+                        gap: round(2 * ui)
+                        text n.title { size: size_body; weight: if(low, weight_medium, weight_strong); color: if(low, fg_2, fg); family: font; width: text_w; lines: 2 }
+                        text n.body { size: size_small; color: fg_2; family: font; width: text_w; lines: 4; line_height: 1.3; show: n.has_body }
+                    }
+                    group {
+                        size: pic, pic
+                        show: n.has_image
+                        image n.image { at: 0, 0; size: pic, pic; fit: cover }
+                    }
+                }
+                // Its buttons.
+                row {
+                    gap: space_2
+                    show: n.actions.count > 0
+                    space 0
+                    for act in n.actions {
+                        Button(act.label, acted, n.index * 8 + act.index)
+                    }
+                }
+            }
+            FocusRing(w, card_h, radius_lg, focus)
+
+            // The cross, over the card, on hover.
+            group {
+                move: w - pad - 20 * ui + 6, pad - 6
+                opacity: max(card_hit.hover, close_hit.hover)
+                Plate(20 * ui, 20 * ui, 0.6 + 0.4 * close_hit.hover, close_hit.pressed)
+                group { move: 2 * ui, 2 * ui; IconClose(16 * ui, fg_2) }
+            }
+            zone box close_hit { from: w - pad - 20 * ui + 6, pad - 6; size: 20 * ui, 20 * ui; corner: radius_md; cursor: pointer; role: button; label: "Dismiss" }
+        }
+        on enter card_hit { emit hovered(1) }
+        on leave card_hit { emit hovered(0) }
+        on press card_hit { dx: 0 ~0ms }
+        on drag card_hit { dx: drag.dx ~0ms }
+        on release card_hit while abs(dx) < 6 { emit opened(n.index) }
+        on release card_hit while abs(dx) >= 6 and abs(dx) < w * 0.33 { dx: 0 }
+        on release card_hit while abs(dx) >= w * 0.33 { dx: sign(dx) * w * 1.2; emit swiped(n.index) }
+        on press close_hit { emit closed(n.index) }
+    }
+
+    // ── the popups ───────────────────────────────────────────────
+    column stack ~motion_base {
+        at: stack_x, stack_y
+        gap: space_2
+        for n in pops {
+            NoteCard(n, pop_open, pop_close, pop_swipe, pop_action, pops_hover, card_w, 0, if(right_side, 1, -1))
+        }
+    }
+
+    // ── the centre ───────────────────────────────────────────────
+    prop centre_t = 0 ~motion_slow
+    follow centre_t = if(centre_open, 1, 0)
+    let centre_in = if(still, if(centre_open, 1, 0), centre_t)
+    let panel_w = round(min(400 * max(ui, 1), 560))
+
+    surface centre {
+        size: 600, full
+        anchor: centre_side
+        level: overlay
+        margin: 4
+        keyboard: exclusive while centre_open
+        open: centre_in > 0.01
+
+        let px = if(centre_side == right, 600 - panel_w - space_2, space_2)
+        let ph = centre.height - 2 * space_2
+        group {
+            move: if(centre_side == right, 1, -1) * (1 - centre_in) * 40, 0
+            opacity: centre_in
+            group {
+                move: px, space_2
+                PanelGlass(panel_w, ph, radius_xl)
+            }
+
+            // Header: the title, do not disturb, clear all.
+            text "Notifications" { at: px + space_5, space_2 + space_5 + 12 * ui; anchor: left center; size: size_heading * 0.85; weight: weight_strong; color: fg; family: font }
+            row {
+                at: px + panel_w - space_5, space_2 + space_5 + 12 * ui
+                anchor: right middle
+                gap: space_2
+                align: center
+                text "Do not disturb" { size: size_small; color: fg_2; family: font }
+                Switch(notif.dnd, dnd_toggle, 0, "Do not disturb")
+            }
+            group {
+                move: px + space_5, space_2 + 2 * space_5 + 24 * ui
+                Separator(panel_w - 2 * space_5)
+            }
+
+            column centre_list {
+                at: px + space_4, space_2 + 2 * space_5 + 24 * ui + space_3
+                view: panel_w - 2 * space_4, ph - 4 * space_5 - 24 * ui - 40 * ui
+                gap: space_2
+                for n in all {
+                    NoteCard(n, all_open, all_close, all_close, all_action, all_hover, panel_w - 2 * space_4, if(centre_sel == n.index, 1, 0), if(centre_side == right, 1, -1))
+                }
+            }
+            text "No notifications" { at: px + panel_w / 2, ph / 2; anchor: center; size: size_body; color: fg_3; family: font; show: all.count == 0 }
+
+            row {
+                at: px + panel_w - space_5, space_2 + ph - space_4
+                anchor: right bottom
+                show: all.count > 0
+                Button("Clear all", clear_all, 0)
+            }
+        }
+        on key Escape { centre_open = false }
+        on key Down { centre_sel = min(centre_sel + 1, max(all.count - 1, 0)) }
+        on key Up { centre_sel = max(centre_sel - 1, 0) }
+        on key Return { emit all_open(centre_sel) }
+        on key Delete { emit all_close(centre_sel) }
+    }
+}
