@@ -1260,7 +1260,7 @@ fn a_dead_key_and_a_non_latin_layout_type_into_the_password() {
             .lines()
             .iter()
             .chain(greeter.errors().iter())
-            .all(|l| !l.contains("caf") && !l.contains('й'))
+            .all(|l| !l.contains(COMPOSED) && !l.contains("caf") && !l.contains('й'))
     );
 }
 
