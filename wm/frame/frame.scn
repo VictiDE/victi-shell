@@ -112,12 +112,17 @@ scene Frame {
 
         // The outline: the accent on the focused window, a faint ink line on
         // the others; strong in high contrast. A tiled window's border is all
-        // line, as wide as its inset, so focus reads at a glance.
+        // line, as wide as its inset, so focus reads at a glance. A stroke
+        // is centred on its shape's edge, so the shape is inset by half of
+        // it: the line lies wholly inside the outer box (nothing is drawn
+        // past it, as on a column scrolled to the screen's edge), and its
+        // inner edge is concentric with the content's clip.
+        let ring = if(titled, frame_border, frame.left) + high_contrast
         box {
-            from: r, r
-            size: ow, oh
-            corner: rad
-            stroke: if(titled, frame_border, frame.left) + high_contrast
+            from: r + ring / 2, r + ring / 2
+            size: max(ow - ring, 0), max(oh - ring, 0)
+            corner: max(rad - ring / 2, 0)
+            stroke: ring
             color: mix(ink, accent, lit_now)
             opacity: mix(mix(if(titled, 16%, 10%), 100%, lit_now), 100%, high_contrast)
         }
