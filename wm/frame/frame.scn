@@ -25,6 +25,15 @@
 //   frame.urgent     the window asks for attention: the outline in the
 //                    warning colour until it has focus
 //   bell (event)     the window rang the bell: the outline flashes
+//   frame.tabs       the window is one of a tabbed column's: how many tabs
+//                    (0 for none, at most 8); the title bar shows them all
+//                    between title_x0 and title_x1 instead of the title
+//   frame.tab_sel    which tab is this window (shown)
+//   frame.tab.N      each tab's title (text)
+//
+// A press on a tab says `wm_tab(N)`: metator shows and focuses that window.
+// (metator sends the tab facts only to a frame scene that declares
+// frame.tabs, so a frame scene without tabs keeps working.)
 //
 // The sizes that make the window's box are this scene's too: metator reads
 // them before it draws anything (the lets `frame_border_width`... below,
@@ -84,6 +93,11 @@ scene Frame {
     fact frame.min_x = 562
     fact frame.title_x0 = 20
     fact frame.title_x1 = 554
+    fact frame.tabs = 0
+    fact frame.tab_sel = 0
+    repeat t in 0..8 {
+        text frame.tab.$t = ""
+    }
 
     event bell
     event wm_close
@@ -92,6 +106,7 @@ scene Frame {
     event wm_move
     event wm_resize
     event wm_menu
+    event wm_tab
 
     // ── the outer box ───────────────────────────────────────────
     let r = frame.reach
@@ -159,6 +174,7 @@ scene Frame {
 
     // ── the title ───────────────────────────────────────────────
     let tw = max(frame.title_x1 - frame.title_x0, 0)
+    let tabbed = titled and frame.tabs > 0
     text frame.title {
         at: frame.title_x0 + tw / 2, r + frame.top / 2
         anchor: center
@@ -169,7 +185,38 @@ scene Frame {
         weight: mix(weight_medium, weight_strong, lit_now)
         color: ink
         family: font
-        opacity: if(titled, mix(mix(opacity_muted, 100%, lit_now), 100%, high_contrast), 0)
+        opacity: if(titled and not tabbed, mix(mix(opacity_muted, 100%, lit_now), 100%, high_contrast), 0)
+    }
+
+    // ── the tabs of a tabbed column ─────────────────────────────
+    // One equal part of the title's span each; the shown one is a lit
+    // pill, the others plain text. Their zones come after the title bar's,
+    // so a press on a tab picks it (a drag on the bar between them moves).
+    let tab_w = tw / max(frame.tabs, 1)
+    let tab_h = max(frame.top - 2 * frame_button_inset, 1)
+    repeat t in 0..8 {
+        let on = tabbed and t < frame.tabs
+        let sel = frame.tab_sel == t
+        let tx = frame.title_x0 + t * tab_w
+        box {
+            from: tx + 2, r + frame_button_inset
+            size: max(tab_w - 4, 0), tab_h
+            corner: radius_md
+            color: mix(ink, accent, lit_now)
+            opacity: if(on and sel, mix(12%, 22%, lit_now) + 10% * high_contrast, if(on, 4% + 6% * high_contrast, 0))
+        }
+        text frame.tab.$t {
+            at: tx + tab_w / 2, r + frame.top / 2
+            anchor: center
+            width: max(tab_w - 12, 0)
+            lines: 1
+            align: center
+            size: size_small
+            weight: if(sel, weight_strong, weight_medium)
+            color: ink
+            family: font
+            opacity: if(on, if(sel, 100%, mix(opacity_muted, 85%, high_contrast)), 0)
+        }
     }
 
     // ── the edges (resize) ──────────────────────────────────────
@@ -225,6 +272,18 @@ scene Frame {
     on press title_bar while armed { armed = false; emit wm_maximize }
     on still armed for 400ms while armed { armed = false }
     on press right title_bar { emit wm_menu }
+
+    repeat t in 0..8 {
+        zone box tab.$t {
+            from: frame.title_x0 + t * tab_w + 2, r + frame_button_inset
+            size: max(tab_w - 4, 0), tab_h
+            active: tabbed and t < frame.tabs
+            role: tab
+            label: frame.tab.$t
+            selected: frame.tab_sel == t
+        }
+        on press tab.$t { emit wm_tab(t) }
+    }
 
     // ── the buttons ─────────────────────────────────────────────
     // A button acts on release over it, so a press can still be taken back
