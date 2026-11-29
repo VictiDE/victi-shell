@@ -103,6 +103,13 @@ pub struct Timing {
     pub push_retry: Duration,
     /// How long a child gets to leave after SIGTERM before it is killed.
     pub grace: Duration,
+    /// How often a hosted scene asks its host whether it still has it, when
+    /// nothing else says to: a host that started again is noticed at once
+    /// (`STARTS`); this is for a scene the host gave up on, and for the
+    /// line `victi-shell msg status` shows. Each look costs a connection
+    /// and a thread in the host: once a minute, not every second (soak
+    /// a finding).
+    pub host_look: Duration,
 }
 
 impl Default for Timing {
@@ -112,6 +119,7 @@ impl Default for Timing {
             tick: Duration::from_millis(50),
             push_retry: Duration::from_millis(250),
             grace: Duration::from_secs(2),
+            host_look: Duration::from_secs(60),
         }
     }
 }
@@ -215,11 +223,6 @@ fn watch_child(child: &mut Child, spec: &GroupSpec, timing: &Timing, stop: &Stop
 /// How many processes the groups have started: a hosted scene looks at its
 /// host again when this moves (the host may have started anew, without it).
 static STARTS: AtomicU64 = AtomicU64::new(0);
-
-/// How often a hosted scene asks its host whether it still has it, when
-/// nothing else says to: a host that started again is noticed at once
-/// (`STARTS`); this is for a scene the host gave up on.
-const HOST_LOOK: Duration = Duration::from_secs(10);
 
 /// Rings the bell when the process `pid` (a child not yet waited for)
 /// exits, from a thread that sleeps on its pidfd until then. False if
@@ -331,7 +334,7 @@ fn run_hosted(spec: &GroupSpec, host: &str, timing: &Timing, stop: &Stop, say: &
         {
             pid.0.store(p.parse().unwrap_or(0), Ordering::SeqCst);
         }
-        let mut next_look = Instant::now() + HOST_LOOK;
+        let mut next_look = Instant::now() + timing.host_look;
         let mut starts = STARTS.load(Ordering::SeqCst);
         let watched = tend(spec, timing, stop, say, &mut || {
             let now = Instant::now();
@@ -345,7 +348,7 @@ fn run_hosted(spec: &GroupSpec, host: &str, timing: &Timing, stop: &Stop, say: &
                 next_look = now + timing.push_retry;
                 return (None, Some(next_look));
             };
-            next_look = now + HOST_LOOK;
+            next_look = now + timing.host_look;
             match list_line(&list, &spec.say_name) {
                 None => (Some(Watched::Lost), None),
                 Some(l) => {
@@ -572,6 +575,7 @@ mod tests {
             tick: Duration::from_millis(5),
             push_retry: Duration::from_millis(10),
             grace: Duration::from_millis(500),
+            host_look: Duration::from_millis(50),
         }
     }
 
