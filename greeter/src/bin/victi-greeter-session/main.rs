@@ -705,11 +705,15 @@ mod tests {
             String::from_utf8(c.output().unwrap().stdout).unwrap()
         };
         let env = run(false);
+        // limen's own variables are the two it gives its clients; others
+        // named LIMEN_ are the caller's settings (LIMEN_TEST_GPU of a test
+        // run, LIMEN_BIN of scaena's tests), not this test's to judge.
         for var in [
             "WAYLAND_DISPLAY=",
             "WAYLAND_SOCKET=",
             "DISPLAY=",
-            "LIMEN_",
+            "LIMEN_WM_DISPLAY=",
+            "LIMEN_SOCKET=",
             "DBUS_SESSION_BUS_ADDRESS=",
         ] {
             assert!(!env.lines().any(|l| l.starts_with(var)), "{var} inherited: {env}");
