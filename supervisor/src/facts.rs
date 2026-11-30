@@ -84,8 +84,30 @@ pub fn dock_lines(d: &DockConfig) -> Vec<String> {
         format!("fact dock.mag {}", d.magnification),
         format!("fact dock.hide {hide}"),
         format!("fact dock.launcher {}", d.launcher_button),
-        format!("text dock.pinned {}", serde_json::Value::from(d.pinned.clone())),
+        format!("text dock.pinned {}", json_strings(&d.pinned)),
     ]
+}
+
+/// A list of strings as a JSON array (this file is compiled into the lock and
+/// the greeter too, which have no JSON library).
+fn json_strings(list: &[String]) -> String {
+    let items: Vec<String> = list
+        .iter()
+        .map(|s| {
+            let mut q = String::from("\"");
+            for c in s.chars() {
+                match c {
+                    '"' => q.push_str("\\\""),
+                    '\\' => q.push_str("\\\\"),
+                    c if (c as u32) < 0x20 => q.push_str(&format!("\\u{:04x}", c as u32)),
+                    c => q.push(c),
+                }
+            }
+            q.push('"');
+            q
+        })
+        .collect();
+    format!("[{}]", items.join(","))
 }
 
 /// The notifications' settings.
@@ -232,6 +254,7 @@ mod tests {
         assert_eq!(lines[1], "fact dock.mag 1");
         assert_eq!(lines[2], "fact dock.hide never");
         assert_eq!(lines[4], "text dock.pinned [\"foot\",\"org.mozilla.firefox\"]");
+        assert_eq!(json_strings(&["a\"b\\c".into()]), "[\"a\\\"b\\\\c\"]");
     }
 
     #[test]
