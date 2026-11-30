@@ -50,6 +50,9 @@ const HELP: &str = "victi-greeter [options]
                         \"startx /usr/bin/env\"; \"\" lists no X sessions)
   --session-wrapper WORDS
                         put before every Wayland session's command (default: none)
+  --login-shell         run the session's command through the user's login
+                        shell ($SHELL --login), as SDDM does, so what their
+                        shell's profile sets is in the session
   --passwd FILE         read the accounts from this passwd-format file instead
                         of the system's database (for tests)
   --login-defs FILE     UID_MIN and UID_MAX (default: /etc/login.defs)
@@ -70,6 +73,7 @@ struct Cli {
     xsessions_dirs: Vec<PathBuf>,
     x11_wrapper: Vec<String>,
     session_wrapper: Vec<String>,
+    login_shell: bool,
     passwd: Option<PathBuf>,
     login_defs: PathBuf,
     accounts_dir: PathBuf,
@@ -97,6 +101,7 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
         xsessions_dirs: Vec::new(),
         x11_wrapper: sessions::Wrappers::default().x11,
         session_wrapper: Vec::new(),
+        login_shell: false,
         passwd: None,
         login_defs: PathBuf::from("/etc/login.defs"),
         accounts_dir: PathBuf::from("/var/lib/AccountsService"),
@@ -115,6 +120,7 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
             "--xsessions-dir" => cli.xsessions_dirs.push(PathBuf::from(value("--xsessions-dir")?)),
             "--x11-wrapper" => cli.x11_wrapper = words(&value("--x11-wrapper")?),
             "--session-wrapper" => cli.session_wrapper = words(&value("--session-wrapper")?),
+            "--login-shell" => cli.login_shell = true,
             "--passwd" => cli.passwd = Some(PathBuf::from(value("--passwd")?)),
             "--login-defs" => cli.login_defs = PathBuf::from(value("--login-defs")?),
             "--accounts-dir" => cli.accounts_dir = PathBuf::from(value("--accounts-dir")?),
@@ -280,6 +286,7 @@ fn main() -> ExitCode {
     let wrappers = sessions::Wrappers {
         wayland: cli.session_wrapper.clone(),
         x11: cli.x11_wrapper.clone(),
+        login_shell: cli.login_shell,
     };
     let mut dirs: Vec<(PathBuf, sessions::Kind)> = Vec::new();
     if cli.sessions_dirs.is_empty() && cli.xsessions_dirs.is_empty() {
@@ -367,6 +374,7 @@ mod tests {
             "",
             "--session-wrapper",
             "/usr/bin/env FOO=1",
+            "--login-shell",
             "--no-faces",
             "--no-power",
             "--linger",
@@ -377,6 +385,7 @@ mod tests {
         assert_eq!(cli.sessions_dirs, [PathBuf::from("/a"), PathBuf::from("/b")]);
         assert!(cli.x11_wrapper.is_empty());
         assert_eq!(cli.session_wrapper, ["/usr/bin/env", "FOO=1"]);
+        assert!(cli.login_shell);
         assert!(!cli.faces && !cli.power);
         assert_eq!(cli.linger, Duration::from_millis(100));
         assert!(parse_args(args(&["--linger", "soon"])).is_err());
