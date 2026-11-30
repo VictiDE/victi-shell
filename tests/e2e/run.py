@@ -865,6 +865,203 @@ def dots(s, path, label, scene=DOCK):
         return best
 
 
+def pinned_of(s):
+    """[dock] pinned as shell.toml has it now."""
+    import tomllib
+    with open(os.path.join(s.config, "shell.toml"), "rb") as f:
+        return tomllib.load(f).get("dock", {}).get("pinned", [])
+
+
+def dock_labels(s, scene=DOCK):
+    return [l.split(",")[0] for l, _ in dock_items(s, scene)]
+
+
+def dock_carry(s, start, to, during=None, scene=DOCK, steps=14, settle=True):
+    """Presses an item at its place at rest and carries it, in steps, to the
+    point `to` (screen coordinates, or a function of the item's centre);
+    `during(centre)` runs with the button still down; then lets go."""
+    s.pointer(SIZE[0] // 2, 300)
+    time.sleep(0.4)
+    _, box = dock_item(s, start, scene)
+    x0, y0 = centre(box, dock_origin(s, scene))
+    x1, y1 = to(x0, y0) if callable(to) else to
+    s.pointer(x0, y0)
+    time.sleep(0.2)
+    s.debug(f"button {BTN_LEFT} press")
+    time.sleep(0.1)
+    for i in range(1, steps + 1):
+        s.pointer(x0 + (x1 - x0) * i / steps, y0 + (y1 - y0) * i / steps)
+        time.sleep(0.03)
+    time.sleep(0.3)
+    if during is not None:
+        during((x0, y0))
+    s.debug(f"button {BTN_LEFT} release")
+    if settle:
+        time.sleep(0.6)
+
+
+def dock_carrying(s):
+    """Carrying items along the dock: a kept program to another place (both
+    outputs' docks follow), a click that stays a click, Escape and a drop far
+    above sending it back, a running program kept by carrying it across the
+    hairline, the launcher's button that does not move, Ctrl+arrows."""
+    W, H = SIZE
+    for w in s.metator_state()["windows"]:
+        s.wm_action("close-window", w["id"])
+    s.until(lambda: not s.metator_state()["windows"], "no windows")
+    three = SHELL_TOML + '[dock]\npinned = ["victi-dock-a", "victi-dock-b", "victi-dock-c"]\nhide = "never"\n'
+    s.write_config("shell.toml", three)
+    s.until(lambda: dock_labels(s) == ["Applications", "Dock A", "Dock B", "Dock C"], "three kept programs")
+    before = {o["name"] for o in s.state()["outputs"]}
+    s.debug("output-add 1920x1080+1280+0")
+    s.until(lambda: len(s.state()["outputs"]) == 2, "a second output")
+    second = next(o["name"] for o in s.state()["outputs"] if o["name"] not in before)
+    dock2 = f"victi-dock-{second}"
+    s.until(lambda: dock_labels(s, dock2) == ["Applications", "Dock A", "Dock B", "Dock C"], "the second dock's items", timeout=60)
+    shots = []
+
+    # A kept program carried past the next one's middle: the other makes room
+    # while it is carried; let go, the order is saved and both docks show it.
+    slot = dock_item(s, "Dock B")[1][0] - dock_item(s, "Dock A")[1][0]
+    b_rest = dock_item(s, "Dock B")[1][0]
+    seen = {}
+
+    def lifted(c):
+        seen["lifted"] = s.get(DOCK, "lifted")
+        seen["b"] = dock_item(s, "Dock B")[1][0]
+        seen["mag"] = [round(b[2], 1) for _, b in dock_items(s)]
+        shots.append(s.shot("dock-10-carried"))
+
+    dock_carry(s, "Dock A", lambda x, y: (x + slot * 1.3, y - 10), lifted)
+    check(seen["lifted"] == "true", f"pressed and moved, a kept program is carried ({seen['lifted']})")
+    check(abs(seen["b"] - (b_rest - slot)) <= 2, f"…Dock B made room, one place to the left ({seen['b']} from {b_rest})")
+    size = dock_item(s, "Applications")[1][2]
+    check(all(abs(w - size) <= 1 for w in seen["mag"]), f"…nothing magnified while it is carried ({seen['mag']})")
+    s.until(lambda: pinned_of(s) == ["victi-dock-b", "victi-dock-a", "victi-dock-c"], "the new order in shell.toml")
+    s.until(lambda: dock_labels(s) == ["Applications", "Dock B", "Dock A", "Dock C"], "the new order in the dock")
+    s.until(lambda: dock_labels(s, dock2) == ["Applications", "Dock B", "Dock A", "Dock C"], "…and in the other output's dock")
+    check(s.get(DOCK, "lifted") == "false" and s.get(DOCK, "landing") == "false", "…and it has landed")
+    check("hide = \"never\"" in open(os.path.join(s.config, "shell.toml")).read(), "…the rest of shell.toml kept")
+    s.until(lambda: "Dock A moved to place 2 of 3" in json.dumps(s.describe(DOCK)), "the move told to assistive technology")
+    check(True, "a kept program carried past another: [dock] pinned changed, both outputs' docks follow")
+    # Carried back to the front, over the launcher's button: it stops after it.
+    dock_carry(s, "Dock A", lambda x, y: (x - slot * 3, y))
+    s.until(lambda: pinned_of(s) == ["victi-dock-a", "victi-dock-b", "victi-dock-c"], "Dock A first again")
+    s.until(lambda: dock_labels(s) == ["Applications", "Dock A", "Dock B", "Dock C"], "…in the dock")
+    check(True, "carried over the launcher's button, it goes first among the kept, never before the button")
+
+    # A press held without moving (or moving less than the threshold) is a click.
+    _, box = dock_item(s, "Dock C")
+    x, y = centre(box, dock_origin(s))
+    s.pointer(W // 2, 300)
+    time.sleep(0.4)
+    s.pointer(x, y)
+    time.sleep(0.2)
+    s.debug(f"button {BTN_LEFT} press")
+    time.sleep(0.5)
+    s.pointer(x + 3, y + 2)
+    time.sleep(0.3)
+    check(s.get(DOCK, "lifted") == "false", "3 px is not a carry")
+    s.debug(f"button {BTN_LEFT} release")
+    s.until(lambda: len(windows_of(s, "victi-dock-c")) == 1, "Dock C started by a held press")
+    s.until(lambda: "running" in dock_item(s, "Dock C")[0], "Dock C running")
+    dock_click(s, "Dock A")
+    s.until(lambda: len(windows_of(s, "victi-dock-a")) == 1, "Dock A started by a click")
+    dock_click(s, "Dock C")
+    s.until(lambda: (s.metator_state()["focus"] or {}).get("app_id") == "victi-dock-c", "Dock C focused by a click")
+    check(pinned_of(s) == ["victi-dock-a", "victi-dock-b", "victi-dock-c"], "clicks move nothing")
+    check(True, "a press held without moving still starts or focuses on release")
+
+    # Escape while carrying: back to its place, nothing saved.
+    def escape(c):
+        seen["lifted"] = s.get(DOCK, "lifted")
+        s.keyboard_on(DOCK, "the dock to have the keyboard while carrying")
+        s.key("Escape")
+        s.until(lambda: s.get(DOCK, "lifted") == "false", "Escape to put it down")
+
+    dock_carry(s, "Dock A", lambda x, y: (x + slot * 2.3, y), escape)
+    check(seen["lifted"] == "true", "carried")
+    time.sleep(1.0)
+    check(pinned_of(s) == ["victi-dock-a", "victi-dock-b", "victi-dock-c"], f"Escape: nothing saved ({pinned_of(s)})")
+    check(dock_labels(s) == ["Applications", "Dock A", "Dock B", "Dock C"], f"…and the dock as it was ({dock_labels(s)})")
+    check(s.get(DOCK, "landing") == "false", "…back at its place")
+    check(not windows_of(s, "victi-dock-b") and (s.metator_state()["focus"] or {}).get("app_id") == "victi-dock-c",
+          "…and the release after it is not a click")
+    # Let go well above the dock: back to its place too (it is not removed).
+    def far(c):
+        seen["out"] = s.get(DOCK, "drag_out")
+        shots.append(s.shot("dock-11-carried-far-above"))
+
+    dock_carry(s, "Dock B", lambda x, y: (x + slot * 0.6, y - size * 2.6), far)
+    check(seen["out"] == "true", f"far above the strip ({seen['out']})")
+    time.sleep(1.0)
+    check(pinned_of(s) == ["victi-dock-a", "victi-dock-b", "victi-dock-c"], f"let go far above: nothing changes, nothing removed ({pinned_of(s)})")
+    check(dock_labels(s) == ["Applications", "Dock A", "Dock B", "Dock C"], "…in the dock either")
+    check(True, "Escape, or letting go far above the dock, sends it back")
+
+    # A running program not kept, carried across the hairline: kept there.
+    s.write_config("shell.toml", SHELL_TOML + '[dock]\npinned = ["victi-dock-a", "victi-dock-c"]\nhide = "never"\n')
+    s.until(lambda: dock_labels(s) == ["Applications", "Dock A", "Dock C"], "two kept")
+    s.window("victi-dock-b", "8f5f2f")
+    s.until(lambda: dock_labels(s) == ["Applications", "Dock A", "Dock C", "Dock B"], "Dock B running, after the hairline")
+    c_box = dock_item(s, "Dock C")[1]
+    b_box = dock_item(s, "Dock B")[1]
+    # Among the running ones it does nothing.
+    dock_carry(s, "Dock B", lambda x, y: (x + slot * 0.8, y))
+    time.sleep(0.5)
+    check(pinned_of(s) == ["victi-dock-a", "victi-dock-c"], "carried along the running ones, it is not kept")
+    def across(c):
+        seen["lifted"] = s.get(DOCK, "lifted")
+        shots.append(s.shot("dock-12-running-carried-into-kept"))
+
+    to_x = dock_origin(s)[0] + c_box[0] + c_box[2] * 0.3
+    dock_carry(s, "Dock B", lambda x, y: (to_x, y), across)
+    check(seen["lifted"] == "true", "a running program not kept is carried")
+    s.until(lambda: pinned_of(s) == ["victi-dock-a", "victi-dock-b", "victi-dock-c"], "Dock B kept between A and C")
+    s.until(lambda: dock_labels(s) == ["Applications", "Dock A", "Dock B", "Dock C"], "…in the dock, no hairline left")
+    check("running" in dock_item(s, "Dock B")[0], "…still running")
+    s.until(lambda: dock_labels(s, dock2) == ["Applications", "Dock A", "Dock B", "Dock C"], "…and in the other output's dock")
+    check(True, "a running program carried into the kept ones is kept at that place")
+
+    # The launcher's button does not move, and carried it is not a click.
+    seen.clear()
+
+    def launcher(c):
+        seen["lifted"] = s.get(DOCK, "lifted")
+
+    dock_carry(s, "Applications", lambda x, y: (x + slot * 2.5, y), launcher)
+    check(seen["lifted"] == "false", "the launcher's button is not carried")
+    time.sleep(0.6)
+    check(dock_labels(s)[0] == "Applications" and pinned_of(s) == ["victi-dock-a", "victi-dock-b", "victi-dock-c"],
+          "…it stays first, nothing changes")
+    check(s.layer("victi-launcher") is None, "…and pressed and moved, it does not open the launcher")
+    check(True, "the launcher's button cannot be moved")
+
+    # The keyboard: Ctrl+Right moves the item with the ring, which follows it.
+    s.msg("dock", "focus")
+    s.until(lambda: s.get(DOCK, "kb") == "true", "the dock to take the keyboard")
+    s.keyboard_on(DOCK, "the dock to have the keyboard")
+    s.key("Right")
+    s.until(lambda: s.get(DOCK, "kb_pos") == "1", "the ring on Dock A")
+    s.chord("LeftCtrl", "Right")
+    s.until(lambda: pinned_of(s) == ["victi-dock-b", "victi-dock-a", "victi-dock-c"], "Ctrl+Right moves Dock A one place")
+    s.until(lambda: dock_labels(s) == ["Applications", "Dock B", "Dock A", "Dock C"], "…in the dock")
+    s.until(lambda: s.get(DOCK, "kb_pos") == "2", "…and the ring follows it")
+    s.chord("LeftCtrl", "Left")
+    s.until(lambda: pinned_of(s) == ["victi-dock-a", "victi-dock-b", "victi-dock-c"], "Ctrl+Left back")
+    s.key("Escape")
+    s.until(lambda: s.get(DOCK, "kb") == "false", "Escape to give the keyboard back")
+    check(True, "Ctrl+Left and Ctrl+Right move a kept program")
+
+    extra = os.environ.get("VICTI_E2E_DRAG_SHOTS")
+    if extra:
+        os.makedirs(extra, exist_ok=True)
+        for p in shots:
+            shutil.copy(p, extra)
+    s.debug(f"output-remove {second}")
+    s.until(lambda: s.layer(dock2) is None, "the second dock gone with its output")
+
+
 def dock(s):
     """The dock: on each output, its items (launcher, kept, running), starting,
     focusing, its dots, its menu and submenu, Open at Login, Quit (polite, then
@@ -1204,6 +1401,8 @@ def dock(s):
     s.debug(f"output-remove {second}")
     s.until(lambda: s.layer(dock2) is None, "the second dock gone with its output")
     check(True, "a dock per output, as they come and go")
+
+    dock_carrying(s)
 
     for w in s.metator_state()["windows"]:
         s.wm_action("close-window", w["id"])
