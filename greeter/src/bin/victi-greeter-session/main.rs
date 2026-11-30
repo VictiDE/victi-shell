@@ -10,7 +10,8 @@
 //! frame (the login screen) on the monitors at exit for the session's limen
 //! to take over (limen's docs/drm.md, "Hand-over between compositors"). A
 //! greeter that crashes ends limen with 128 + the signal; the wrapper exits
-//! with that and greetd starts it again.
+//! with that, greetd 0.10 exits as well, and systemd starts greetd again
+//! (`Restart=always` in greetd.service).
 //!
 //! **Apart** (an older limen, or `--no-kiosk`): the wrapper starts limen on
 //! a socket of its own, waits for it, starts the greeter, and stops limen
@@ -364,8 +365,10 @@ fn run_kiosk(cli: &Cli, limen_path: &Path, dir: &Path) -> Result<ExitCode, Strin
             }
             Ok(Some(status)) => {
                 // The greeter's status (128 + a signal that ended it), or
-                // limen's own failure: greetd starts the greeter again.
-                eprintln!("victi-greeter-session: limen exited ({status}); greetd starts the login screen again");
+                // limen's own failure. greetd 0.10 then exits too ("greeter
+                // exited without creating a session") and its service
+                // manager starts it again (greetd.service: Restart=always).
+                eprintln!("victi-greeter-session: limen exited ({status}): the login screen ended without a login");
                 return Ok(exit_code(status));
             }
             Ok(None) => {}
