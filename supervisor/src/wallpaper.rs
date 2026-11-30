@@ -22,7 +22,11 @@
 //! copies stay in the cache (named after the file's path, size and time and
 //! the output's size), so the next login shows them without decoding the
 //! file again. What is in the cache for a picture no output shows any more
-//! goes.
+//! goes, but not before a minute has passed since a scene was told it
+//! ([`KEEP_TOLD`]): a scene told one picture and then another at once may
+//! still be loading the first, and scaena remembers a picture it could not
+//! load (a file gone) for as long as the scene runs, so the same copy made
+//! again later would never be shown there.
 //!
 //! The base is `[wallpaper]` of `shell.toml` (read through victi-config, and
 //! live: a change applies at once). A choice made at run time (`victi-shell
@@ -34,9 +38,10 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use victi_config::{WallpaperConfig, WallpaperFit, WallpaperMode, WallpaperOutput};
@@ -431,6 +436,10 @@ pub fn make(job: &Job, source: &Image, cache: &Path) -> Result<PathBuf, String> 
     Ok(path)
 }
 
+/// How long the copies of a picture stay in the cache after a scene was
+/// last told one of them, once no output shows it.
+pub const KEEP_TOLD: Duration = Duration::from_secs(60);
+
 /// The wallpapers of the running shell.
 pub struct Wallpapers {
     inner: Mutex<Inner>,
@@ -442,6 +451,8 @@ pub struct Wallpapers {
     told_missing: AtomicBool,
     feeds: Mutex<HashMap<String, Arc<Feed>>>,
     work: Sender<u64>,
+    /// [`KEEP_TOLD`] in milliseconds (shorter in the tests).
+    keep_told_ms: AtomicU64,
 }
 
 struct Inner {
@@ -498,6 +509,7 @@ impl Wallpapers {
             told_missing: AtomicBool::new(false),
             feeds: Mutex::new(HashMap::new()),
             work: tx,
+            keep_told_ms: AtomicU64::new(KEEP_TOLD.as_millis() as u64),
         });
         let weak = Arc::downgrade(&w);
         std::thread::Builder::new()
@@ -649,9 +661,62 @@ impl Wallpapers {
     }
 }
 
+/// Removes the copies of the pictures no output shows (`used`: their
+/// files' keys, [`Job::source_key`]), except those of a picture told to a
+/// scene less than `keep` ago (`told`); returns when to look at those again.
+fn sweep(cache: &Path, used: &HashSet<String>, told: &HashMap<String, Instant>, keep: Duration) -> Option<Instant> {
+    let dir = std::fs::read_dir(cache).ok()?;
+    let mut again: Option<Instant> = None;
+    for f in dir.flatten() {
+        let name = f.file_name().to_string_lossy().into_owned();
+        let key = name.split('-').next().unwrap_or_default();
+        if used.contains(key) {
+            continue;
+        }
+        match told.get(key) {
+            Some(at) if at.elapsed() < keep => {
+                let due = *at + keep;
+                again = Some(again.map_or(due, |a| a.min(due)));
+            }
+            _ => {
+                let _ = std::fs::remove_file(f.path());
+            }
+        }
+    }
+    again
+}
+
 fn worker(me: Weak<Wallpapers>, rx: Receiver<u64>) {
     let mut decoded: Option<(PathBuf, std::time::SystemTime, Arc<Image>)> = None;
-    while let Ok(mut generation) = rx.recv() {
+    // When a scene was last told each picture's copy, by the file's key.
+    let mut told: HashMap<String, Instant> = HashMap::new();
+    // What the last whole pass showed (its generation, the files' keys), and
+    // when the copies kept for a while are looked at again.
+    let mut shown: Option<(u64, HashSet<String>)> = None;
+    let mut sweep_at: Option<Instant> = None;
+    loop {
+        let asked = match sweep_at {
+            Some(at) => match rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
+                Ok(g) => Some(g),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => return,
+            },
+            None => match rx.recv() {
+                Ok(g) => Some(g),
+                Err(_) => return,
+            },
+        };
+        let Some(mut generation) = asked else {
+            // Only the cleaning put off; with a newer pass coming, that one cleans.
+            let Some(w) = me.upgrade() else { return };
+            let keep = Duration::from_millis(w.keep_told_ms.load(Ordering::Relaxed));
+            sweep_at = match &shown {
+                Some((g, used)) if w.current(*g) => sweep(&w.cache, used, &told, keep),
+                _ => None,
+            };
+            told.retain(|_, at| at.elapsed() < keep);
+            continue;
+        };
         // Only the latest asks.
         while let Ok(g) = rx.try_recv() {
             generation = g;
@@ -703,6 +768,7 @@ fn worker(me: Weak<Wallpapers>, rx: Receiver<u64>) {
                     ];
                     lines.extend(colour_lines(bg));
                     lines.push(TOLD.into());
+                    told.insert(job.source_key(), Instant::now());
                     let feeds = w.feeds.lock().unwrap();
                     if let Some(f) = feeds.get(&job.output) {
                         f.set(lines.clone());
@@ -727,20 +793,16 @@ fn worker(me: Weak<Wallpapers>, rx: Receiver<u64>) {
                 libc::malloc_trim(0);
             }
         }
-        // The copies of a picture no output shows leave the cache; those of
-        // one still shown stay at every size (an output unplugged and
-        // plugged in again). Not before the outputs are known: at the start
-        // that would be all of them, and the next login would decode again.
-        if w.current(generation)
-            && !outputs.is_empty()
-            && let Ok(dir) = std::fs::read_dir(&w.cache)
-        {
-            for f in dir.flatten() {
-                let name = f.file_name().to_string_lossy().into_owned();
-                if !used.iter().any(|k| name.starts_with(&format!("{k}-"))) {
-                    let _ = std::fs::remove_file(f.path());
-                }
-            }
+        // The copies of a picture no output shows leave the cache (a minute
+        // after a scene was last told one: [`KEEP_TOLD`]); those of one
+        // still shown stay at every size (an output unplugged and plugged in
+        // again). Not before the outputs are known: at the start that would
+        // be all of them, and the next login would decode again.
+        if w.current(generation) && !outputs.is_empty() {
+            let keep = Duration::from_millis(w.keep_told_ms.load(Ordering::Relaxed));
+            sweep_at = sweep(&w.cache, &used, &told, keep);
+            told.retain(|_, at| at.elapsed() < keep);
+            shown = Some((generation, used));
         }
     }
 }
@@ -1147,6 +1209,42 @@ mod tests {
         let tide = dir.path().join("share/victi/wallpapers").join(DEFAULT_PICTURE);
         std::fs::write(&tide, b"x").unwrap();
         assert_eq!(default_picture(&scenes, None), Some(tide));
+    }
+
+    /// A picture a scene was told stays in the cache a while after another
+    /// choice: the scene may still be loading it, and a file gone is one
+    /// scaena would not show there again, even made anew. Then it goes.
+    #[test]
+    fn a_picture_just_told_is_not_taken_from_the_cache_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src.png");
+        Image::filled(64, 32, [200, 10, 10]).save_png(&src, true).unwrap();
+        let (cache, state) = cache_and_state(dir.path());
+        let w = Wallpapers::new(cache.clone(), state, None);
+        w.keep_told_ms.store(1500, Ordering::Relaxed);
+        let feed = w.feed(Some("DP-1"));
+        w.set_outputs(vec![output("DP-1", 0, (40, 20), Transform::Normal, (40, 20))]);
+        w.order(&Order::Picture {
+            path: src.display().to_string(),
+            fit: None,
+            output: None,
+        })
+        .unwrap();
+        let made = picture_said(&feed);
+        // Another choice at once: the copy is kept a while…
+        w.order(&Order::Generated { output: None }).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        assert_eq!(feed.snapshot().1, ["fact wall.kind generated", TOLD]);
+        assert!(made.is_file(), "the copy just told is not taken away at once");
+        // …and then goes, with nothing else asked.
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while made.exists() {
+            assert!(
+                std::time::Instant::now() < end,
+                "the copy of a picture not shown stays for good"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
     }
 
     #[test]
