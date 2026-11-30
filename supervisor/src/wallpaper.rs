@@ -1,10 +1,14 @@
 //! The wallpaper: what each output's wallpaper scene shows, and the
 //! pictures it shows, made here at each output's own pixels.
 //!
-//! A choice is the shell's own (a soft gradient in the accent's family,
-//! drawn by the scene, `wallpaper/wallpaper.scn`), a plain colour, or a
-//! picture with a fit (cover, contain, center, tile). One choice for every
-//! output, or one per output; with `span`, one picture across all of them.
+//! A choice is the picture VictiDE ships (`victi-tide.png`, the default:
+//! see [`default_picture`] for where it is found), the shell's own (a soft
+//! gradient in the accent's family, drawn by the scene,
+//! `wallpaper/wallpaper.scn`), a plain colour, or a picture with a fit
+//! (cover, contain, center, tile). One choice for every output, or one per
+//! output; with `span`, one picture across all of them. Where the shipped
+//! picture is not there (a checkout without it, a stripped install), the
+//! default is the shell's own gradient, and the log says so once.
 //!
 //! A picture is never handed to a scene as it is: it is decoded once here,
 //! fitted (cut, scaled, letterboxed, tiled) to the output's size in pixels
@@ -14,6 +18,11 @@
 //! fractional too, on a turned output too, and the scene holds a picture the
 //! size of its output, not of the file. The work runs on a thread of its
 //! own; until it is done the scene keeps what it shows, and then cross-fades.
+//! The decoded file is let go as soon as every output has its copy, and the
+//! copies stay in the cache (named after the file's path, size and time and
+//! the output's size), so the next login shows them without decoding the
+//! file again. What is in the cache for a picture no output shows any more
+//! goes.
 //!
 //! The base is `[wallpaper]` of `shell.toml` (read through victi-config, and
 //! live: a change applies at once). A choice made at run time (`victi-shell
@@ -25,6 +34,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -36,12 +46,48 @@ use crate::feed::Feed;
 use crate::picture::{Fit, Image, Rect, fit_to, parse_hex};
 use crate::wl::OutputInfo;
 
+/// The picture VictiDE ships as its wallpaper, by its file name.
+pub const DEFAULT_PICTURE: &str = "victi-tide.png";
+
+/// Where the shipped pictures are, in order: beside the scenes
+/// (`PREFIX/share/victi/scenes` → `PREFIX/share/victi/wallpapers`), in them
+/// (a victi-shell checkout as the scenes: `victi-shell/wallpapers`), beside
+/// this program (`PREFIX/bin/victi-shell` → `PREFIX/share/victi/wallpapers`),
+/// the system's.
+pub fn picture_dirs(scenes: &Path, exe: Option<&Path>) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some(share) = scenes.parent() {
+        out.push(share.join("wallpapers"));
+    }
+    out.push(scenes.join("wallpapers"));
+    if let Some(prefix) = exe.and_then(|e| e.parent()).and_then(|bin| bin.parent()) {
+        out.push(prefix.join("share/victi/wallpapers"));
+    }
+    out.push(PathBuf::from("/usr/share/victi/wallpapers"));
+    out
+}
+
+/// The shipped default picture, if it is in one of those places.
+pub fn default_picture(scenes: &Path, exe: Option<&Path>) -> Option<PathBuf> {
+    picture_dirs(scenes, exe)
+        .into_iter()
+        .map(|d| d.join(DEFAULT_PICTURE))
+        .find(|p| p.is_file())
+}
+
 /// What one output shows.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Choice {
+    /// The picture VictiDE ships ([`DEFAULT_PICTURE`]), with a fit; the
+    /// shell's own where it is not there.
+    Default {
+        #[serde(default)]
+        fit: String,
+        #[serde(default)]
+        background: String,
+    },
     /// The shell's own.
-    #[default]
     Generated,
     Color {
         color: String,
@@ -55,6 +101,15 @@ pub enum Choice {
         #[serde(default)]
         background: String,
     },
+}
+
+impl Default for Choice {
+    fn default() -> Choice {
+        Choice::Default {
+            fit: Fit::default().name().to_owned(),
+            background: String::new(),
+        }
+    }
 }
 
 /// Every choice, as it is kept.
@@ -79,23 +134,40 @@ fn expand_home(path: &str) -> String {
 impl Choice {
     /// What one output's `shell.toml` choice says.
     pub fn from_config(o: &WallpaperOutput) -> Choice {
+        let fit = match o.fit {
+            WallpaperFit::Cover => Fit::Cover,
+            WallpaperFit::Contain => Fit::Contain,
+            WallpaperFit::Center => Fit::Center,
+            WallpaperFit::Tile => Fit::Tile,
+        }
+        .name()
+        .to_owned();
+        let background = o.background.map(|c| c.to_string()).unwrap_or_default();
         match o.mode {
+            WallpaperMode::Default => Choice::Default { fit, background },
             WallpaperMode::Generated => Choice::Generated,
             WallpaperMode::Color => Choice::Color {
                 color: o.color.to_string(),
             },
             WallpaperMode::Picture => Choice::Picture {
                 path: expand_home(&o.path),
-                fit: match o.fit {
-                    WallpaperFit::Cover => Fit::Cover,
-                    WallpaperFit::Contain => Fit::Contain,
-                    WallpaperFit::Center => Fit::Center,
-                    WallpaperFit::Tile => Fit::Tile,
-                }
-                .name()
-                .to_owned(),
-                background: o.background.map(|c| c.to_string()).unwrap_or_default(),
+                fit,
+                background,
             },
+        }
+    }
+
+    /// What it shows: the shipped picture as a picture of that file, or the
+    /// shell's own without one.
+    fn resolved(&self, picture: Option<&Path>) -> Choice {
+        match (self, picture) {
+            (Choice::Default { fit, background }, Some(p)) => Choice::Picture {
+                path: p.display().to_string(),
+                fit: fit.clone(),
+                background: background.clone(),
+            },
+            (Choice::Default { .. }, None) => Choice::Generated,
+            (c, _) => c.clone(),
         }
     }
 }
@@ -124,6 +196,27 @@ impl Saved {
 
     pub fn for_output(&self, name: &str) -> &Choice {
         self.outputs.get(name).unwrap_or(&self.all)
+    }
+
+    /// The same, with the shipped picture as the file it is (see
+    /// [`Choice::resolved`]).
+    fn resolved(&self, picture: Option<&Path>) -> Saved {
+        Saved {
+            all: self.all.resolved(picture),
+            outputs: self
+                .outputs
+                .iter()
+                .map(|(o, c)| (o.clone(), c.resolved(picture)))
+                .collect(),
+            span: self.span,
+        }
+    }
+
+    /// Whether any output is to show the shipped picture.
+    fn wants_default(&self) -> bool {
+        std::iter::once(&self.all)
+            .chain(self.outputs.values())
+            .any(|c| matches!(c, Choice::Default { .. }))
     }
 
     /// Applies an order; the message for the one who gave it.
@@ -164,6 +257,10 @@ impl Saved {
                 Ok(String::new())
             }
             Order::Default { output } => {
+                set(self, output, Choice::default());
+                Ok(String::new())
+            }
+            Order::Generated { output } => {
                 set(self, output, Choice::Generated);
                 Ok(String::new())
             }
@@ -171,12 +268,21 @@ impl Saved {
                 self.span = *on;
                 Ok(String::new())
             }
-            Order::Show | Order::Reset => Ok(self.describe()),
+            Order::Show | Order::Reset => Ok(self.describe(None)),
         }
     }
 
-    pub fn describe(&self) -> String {
+    /// In words; `picture` is where the shipped picture is (`None`: not there).
+    pub fn describe(&self, picture: Option<&Path>) -> String {
         let one = |c: &Choice| match c {
+            Choice::Default { fit, .. } => match picture {
+                Some(p) => format!(
+                    "VictiDE's own picture, {} ({})",
+                    p.display(),
+                    Fit::parse(fit).unwrap_or_default().name()
+                ),
+                None => format!("VictiDE's own picture, which is not installed ({DEFAULT_PICTURE}): the shell's own"),
+            },
             Choice::Generated => "the shell's own".to_owned(),
             Choice::Color { color } => color.clone(),
             Choice::Picture { path, fit, .. } => {
@@ -204,16 +310,23 @@ fn colour_lines(rgb: [u8; 3]) -> Vec<String> {
         .collect()
 }
 
+/// The last line of everything a scene is told: once the scene hears it,
+/// every line before it has arrived (facts reach the scene's logic through
+/// its render thread, texts straight away, so a fact said last is heard
+/// last), and the logic looks at them all at once.
+const TOLD: &str = "fact wall.told true";
+
 /// What a scene is told for a choice that needs no picture made.
 pub fn plain_lines(choice: &Choice) -> Option<Vec<String>> {
     match choice {
-        Choice::Generated => Some(vec!["fact wall.kind generated".into()]),
+        Choice::Generated => Some(vec!["fact wall.kind generated".into(), TOLD.into()]),
         Choice::Color { color } => {
             let mut l = vec!["fact wall.kind color".into()];
             l.extend(colour_lines(parse_hex(color).unwrap_or([0x1e, 0x21, 0x27])));
+            l.push(TOLD.into());
             Some(l)
         }
-        Choice::Picture { .. } => None,
+        Choice::Picture { .. } | Choice::Default { .. } => None,
     }
 }
 
@@ -230,14 +343,21 @@ pub struct Job {
 }
 
 impl Job {
-    /// The cache file's name: everything that makes the picture.
-    pub fn cache_name(&self) -> String {
+    /// What the file is: its path, size and time.
+    fn source_key(&self) -> String {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.path.hash(&mut h);
         if let Ok(m) = std::fs::metadata(&self.path) {
             m.len().hash(&mut h);
             m.modified().ok().hash(&mut h);
         }
+        format!("{:016x}", h.finish())
+    }
+
+    /// The cache file's name: everything that makes the picture, the file's
+    /// part first (what the cache is cleaned by).
+    pub fn cache_name(&self) -> String {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
         self.fit.name().hash(&mut h);
         self.background.hash(&mut h);
         self.px.hash(&mut h);
@@ -246,7 +366,13 @@ impl Job {
                 v.to_bits().hash(&mut h);
             }
         }
-        format!("{:016x}-{}x{}.png", h.finish(), self.px.0, self.px.1)
+        format!(
+            "{}-{:016x}-{}x{}.png",
+            self.source_key(),
+            h.finish(),
+            self.px.0,
+            self.px.1
+        )
     }
 }
 
@@ -284,7 +410,7 @@ pub fn jobs(saved: &Saved, outputs: &[OutputInfo]) -> Vec<Job> {
 
 /// The mean colour of a picture, a little darker: what is round a contained one.
 fn mean_colour(img: &Image) -> [u8; 3] {
-    let t = img.resized(1, 1);
+    let t = img.scaled_part(0.0, 0.0, f64::from(img.width), f64::from(img.height), 1, 1);
     [t.rgba[0], t.rgba[1], t.rgba[2]].map(|c| (f64::from(c) * 0.8) as u8)
 }
 
@@ -294,7 +420,12 @@ pub fn make(job: &Job, source: &Image, cache: &Path) -> Result<PathBuf, String> 
     if path.is_file() {
         return Ok(path);
     }
-    let bg = job.background.unwrap_or_else(|| mean_colour(source));
+    // A covered output (or a spanning picture) has nothing round it.
+    let bg = match (job.background, job.fit, job.place) {
+        (Some(c), _, _) => c,
+        (None, Fit::Cover, _) | (None, _, Some(_)) => [0, 0, 0],
+        (None, _, None) => mean_colour(source),
+    };
     let out = fit_to(source, job.px, job.fit, bg, job.place);
     out.save_png(&path, false)?;
     Ok(path)
@@ -305,6 +436,10 @@ pub struct Wallpapers {
     inner: Mutex<Inner>,
     cache: PathBuf,
     state_file: Option<PathBuf>,
+    /// The shipped picture, where it was found at the start.
+    picture: Option<PathBuf>,
+    /// Whether the log has said the shipped picture is missing.
+    told_missing: AtomicBool,
     feeds: Mutex<HashMap<String, Arc<Feed>>>,
     work: Sender<u64>,
 }
@@ -342,7 +477,9 @@ impl Inner {
 const NO_OUTPUT: &str = "";
 
 impl Wallpapers {
-    pub fn new(cache: PathBuf, state_file: Option<PathBuf>) -> Arc<Wallpapers> {
+    /// `picture`: the shipped default picture ([`default_picture`]), `None`
+    /// where it is not installed.
+    pub fn new(cache: PathBuf, state_file: Option<PathBuf>, picture: Option<PathBuf>) -> Arc<Wallpapers> {
         let chosen: Option<Chosen> = state_file
             .as_ref()
             .and_then(|p| std::fs::read_to_string(p).ok())
@@ -357,6 +494,8 @@ impl Wallpapers {
             }),
             cache,
             state_file,
+            picture,
+            told_missing: AtomicBool::new(false),
             feeds: Mutex::new(HashMap::new()),
             work: tx,
         });
@@ -435,7 +574,7 @@ impl Wallpapers {
                     } else {
                         "from [wallpaper] of shell.toml"
                     };
-                    return Ok(format!("{}\n({from})", i.effective().describe()));
+                    return Ok(format!("{}\n({from})", i.effective().describe(self.picture.as_deref())));
                 }
                 Order::Reset => {
                     i.chosen = None;
@@ -469,13 +608,26 @@ impl Wallpapers {
         Ok(answer)
     }
 
+    /// What the outputs show, the shipped picture as its file (or, missing,
+    /// the shell's own, said once).
+    fn shown(&self, i: &Inner) -> Saved {
+        let saved = i.effective();
+        if self.picture.is_none() && saved.wants_default() && !self.told_missing.swap(true, Ordering::SeqCst) {
+            eprintln!(
+                "victi-shell: wallpaper: the default picture {DEFAULT_PICTURE} is not installed \
+                 (share/victi/wallpapers/ beside the scenes): showing the shell's own gradient"
+            );
+        }
+        saved.resolved(self.picture.as_deref())
+    }
+
     /// What each output's scene should show: the plain choices at once, the
     /// pictures through the worker.
     fn refresh(&self) {
         let (generation, saved, outputs) = {
             let mut i = self.inner.lock().unwrap();
             i.generation += 1;
-            (i.generation, i.effective(), i.outputs.clone())
+            (i.generation, self.shown(&i), i.outputs.clone())
         };
         let feeds = self.feeds.lock().unwrap();
         for (name, feed) in feeds.iter() {
@@ -507,7 +659,7 @@ fn worker(me: Weak<Wallpapers>, rx: Receiver<u64>) {
         let Some(w) = me.upgrade() else { return };
         let (saved, outputs) = {
             let i = w.inner.lock().unwrap();
-            (i.effective(), i.outputs.clone())
+            (w.shown(&i), i.outputs.clone())
         };
         let mut used = HashSet::new();
         for job in jobs(&saved, &outputs) {
@@ -538,9 +690,9 @@ fn worker(me: Weak<Wallpapers>, rx: Receiver<u64>) {
                 Some(src) => make(&job, src, &w.cache),
                 None => Ok(cached),
             };
+            used.insert(job.source_key());
             match made {
                 Ok(path) => {
-                    used.insert(path.clone());
                     if !w.current(generation) {
                         break;
                     }
@@ -550,6 +702,7 @@ fn worker(me: Weak<Wallpapers>, rx: Receiver<u64>) {
                         format!("text wall.path {}", crate::say::one_line(&path.display().to_string())),
                     ];
                     lines.extend(colour_lines(bg));
+                    lines.push(TOLD.into());
                     let feeds = w.feeds.lock().unwrap();
                     if let Some(f) = feeds.get(&job.output) {
                         f.set(lines.clone());
@@ -563,14 +716,28 @@ fn worker(me: Weak<Wallpapers>, rx: Receiver<u64>) {
                 Err(e) => eprintln!("victi-shell: wallpaper for {}: {e}", job.output),
             }
         }
-        // The decoded file is let go: a wallpaper changes seldom.
-        decoded = None;
-        // What is no longer shown leaves the cache.
+        // The decoded file is let go: a wallpaper changes seldom. And the
+        // memory it took goes back to the system (glibc keeps what a thread
+        // freed for that thread otherwise: some 20 MB for the rest of the
+        // session after one 3840 × 2160 picture).
+        if decoded.take().is_some() {
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            // SAFETY: malloc_trim only gives back memory nothing holds.
+            unsafe {
+                libc::malloc_trim(0);
+            }
+        }
+        // The copies of a picture no output shows leave the cache; those of
+        // one still shown stay at every size (an output unplugged and
+        // plugged in again). Not before the outputs are known: at the start
+        // that would be all of them, and the next login would decode again.
         if w.current(generation)
+            && !outputs.is_empty()
             && let Ok(dir) = std::fs::read_dir(&w.cache)
         {
             for f in dir.flatten() {
-                if !used.contains(&f.path()) {
+                let name = f.file_name().to_string_lossy().into_owned();
+                if !used.iter().any(|k| name.starts_with(&format!("{k}-"))) {
                     let _ = std::fs::remove_file(f.path());
                 }
             }
@@ -606,7 +773,7 @@ mod tests {
                 color: "#102030".into()
             }
         );
-        assert_eq!(s.for_output("HDMI-A-1"), &Choice::Generated);
+        assert_eq!(s.for_output("HDMI-A-1"), &Choice::default());
         // A choice for all outputs replaces the outputs' own.
         s.apply(&Order::Default { output: None }).unwrap();
         assert!(s.outputs.is_empty());
@@ -648,7 +815,10 @@ mod tests {
 
     #[test]
     fn plain_choices_are_lines() {
-        assert_eq!(plain_lines(&Choice::Generated).unwrap(), ["fact wall.kind generated"]);
+        assert_eq!(
+            plain_lines(&Choice::Generated).unwrap(),
+            ["fact wall.kind generated", TOLD]
+        );
         assert_eq!(
             plain_lines(&Choice::Color {
                 color: "#ff0000".into()
@@ -658,7 +828,8 @@ mod tests {
                 "fact wall.kind color",
                 "fact wall.r 1.0000",
                 "fact wall.g 0.0000",
-                "fact wall.b 0.0000"
+                "fact wall.b 0.0000",
+                TOLD
             ]
         );
     }
@@ -700,9 +871,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("src.png");
         Image::filled(64, 32, [200, 10, 10]).save_png(&src, true).unwrap();
-        let w = Wallpapers::new(dir.path().join("cache"), Some(dir.path().join("state/wallpaper.json")));
+        let w = Wallpapers::new(
+            dir.path().join("cache"),
+            Some(dir.path().join("state/wallpaper.json")),
+            None,
+        );
         let feed = w.feed(Some("DP-1"));
-        assert_eq!(feed.snapshot().1, ["fact wall.kind generated"]);
+        assert_eq!(feed.snapshot().1, ["fact wall.kind generated", TOLD]);
         w.set_outputs(vec![output("DP-1", 0, (40, 20), Transform::Normal, (20, 10))]);
         w.order(&Order::Picture {
             path: src.display().to_string(),
@@ -721,7 +896,11 @@ mod tests {
         assert_eq!((made.width, made.height), (40, 20));
         assert!(dir.path().join("state/wallpaper.json").is_file(), "the choice is kept");
         // Kept across a restart.
-        let again = Wallpapers::new(dir.path().join("cache"), Some(dir.path().join("state/wallpaper.json")));
+        let again = Wallpapers::new(
+            dir.path().join("cache"),
+            Some(dir.path().join("state/wallpaper.json")),
+            None,
+        );
         assert!(matches!(
             again.inner.lock().unwrap().effective().all,
             Choice::Picture { .. }
@@ -799,9 +978,9 @@ mod tests {
     fn the_scene_follows_shell_toml_live() {
         let dir = tempfile::tempdir().unwrap();
         let (cache, state) = cache_and_state(dir.path());
-        let w = Wallpapers::new(cache, state);
+        let w = Wallpapers::new(cache, state, None);
         let feed = w.feed(Some("DP-1"));
-        assert_eq!(feed.snapshot().1, ["fact wall.kind generated"]);
+        assert_eq!(feed.snapshot().1, ["fact wall.kind generated", TOLD]);
         w.set_outputs(vec![output("DP-1", 0, (40, 20), Transform::Normal, (40, 20))]);
         w.set_config(config("[wallpaper]\nmode = \"color\"\ncolor = \"#ff0000\""));
         assert_eq!(
@@ -810,7 +989,8 @@ mod tests {
                 "fact wall.kind color",
                 "fact wall.r 1.0000",
                 "fact wall.g 0.0000",
-                "fact wall.b 0.0000"
+                "fact wall.b 0.0000",
+                TOLD
             ]
         );
         w.set_config(config(
@@ -818,7 +998,7 @@ mod tests {
         ));
         assert!(feed.snapshot().1.contains(&"fact wall.g 1.0000".to_owned()));
         w.set_config(WallpaperConfig::default());
-        assert_eq!(feed.snapshot().1, ["fact wall.kind generated"]);
+        assert_eq!(feed.snapshot().1, ["fact wall.kind generated", TOLD]);
         assert!(
             !dir.path().join("state/wallpaper.json").exists(),
             "shell.toml is not copied to the state file"
@@ -830,7 +1010,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (cache, state) = cache_and_state(dir.path());
         let state_file = dir.path().join("state/wallpaper.json");
-        let w = Wallpapers::new(cache.clone(), state.clone());
+        let w = Wallpapers::new(cache.clone(), state.clone(), None);
         let feed = w.feed(None);
         let red = "[wallpaper]\nmode = \"color\"\ncolor = \"#ff0000\"";
         w.set_config(config(red));
@@ -850,12 +1030,12 @@ mod tests {
         assert!(feed.snapshot().1.contains(&"fact wall.b 1.0000".to_owned()));
         assert!(state_file.is_file());
         // It holds over a restart while shell.toml is as it was ...
-        let again = Wallpapers::new(cache.clone(), state.clone());
+        let again = Wallpapers::new(cache.clone(), state.clone(), None);
         let feed2 = again.feed(None);
         again.set_config(config(red));
         assert!(feed2.snapshot().1.contains(&"fact wall.b 1.0000".to_owned()));
         // ... and goes when the [wallpaper] of shell.toml was edited meanwhile.
-        let third = Wallpapers::new(cache.clone(), state.clone());
+        let third = Wallpapers::new(cache.clone(), state.clone(), None);
         let feed3 = third.feed(None);
         third.set_config(config("[wallpaper]\nmode = \"color\"\ncolor = \"#00ff00\""));
         assert!(
@@ -868,8 +1048,8 @@ mod tests {
         w.set_config(config("[wallpaper]\nmode = \"color\"\ncolor = \"#00ffff\""));
         assert!(feed.snapshot().1.contains(&"fact wall.g 1.0000".to_owned()));
         // A new choice, and `reset`.
-        w.order(&Order::Default { output: None }).unwrap();
-        assert_eq!(feed.snapshot().1, ["fact wall.kind generated"]);
+        w.order(&Order::Generated { output: None }).unwrap();
+        assert_eq!(feed.snapshot().1, ["fact wall.kind generated", TOLD]);
         assert!(state_file.is_file());
         w.order(&Order::Reset).unwrap();
         assert!(!state_file.exists());
@@ -894,7 +1074,7 @@ mod tests {
             r##"{"all":{"kind":"color","color":"#112233"},"outputs":{},"span":false}"##,
         )
         .unwrap();
-        let w = Wallpapers::new(cache, state);
+        let w = Wallpapers::new(cache, state, None);
         let feed = w.feed(None);
         w.set_config(config("[wallpaper]\nmode = \"color\"\ncolor = \"#ff0000\""));
         assert!(
@@ -911,7 +1091,7 @@ mod tests {
     fn a_missing_picture_is_a_runtime_matter_not_a_failure_to_start() {
         let dir = tempfile::tempdir().unwrap();
         let (cache, state) = cache_and_state(dir.path());
-        let w = Wallpapers::new(cache, state);
+        let w = Wallpapers::new(cache, state, None);
         let feed = w.feed(Some("DP-1"));
         w.set_outputs(vec![output("DP-1", 0, (40, 20), Transform::Normal, (40, 20))]);
         w.set_config(config(
@@ -919,12 +1099,161 @@ mod tests {
         ));
         // The scene keeps what it shows; nothing was made.
         std::thread::sleep(std::time::Duration::from_millis(200));
-        assert_eq!(feed.snapshot().1, ["fact wall.kind generated"]);
+        assert_eq!(feed.snapshot().1, ["fact wall.kind generated", TOLD]);
         assert!(
             !dir.path()
                 .join("cache")
                 .read_dir()
                 .is_ok_and(|mut d| d.next().is_some())
         );
+    }
+
+    /// Waits for the scene's feed to name a picture, and gives its path.
+    fn picture_said(feed: &Feed) -> PathBuf {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if let Some(p) = feed.snapshot().1.iter().find_map(|l| l.strip_prefix("text wall.path ")) {
+                return PathBuf::from(p);
+            }
+            assert!(std::time::Instant::now() < end, "no picture: {:?}", feed.snapshot().1);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn the_shipped_picture_is_where_the_shell_is_installed_or_checked_out() {
+        let dirs = picture_dirs(
+            Path::new("/opt/v/share/victi/scenes"),
+            Some(Path::new("/x/bin/victi-shell")),
+        );
+        assert_eq!(
+            dirs,
+            [
+                PathBuf::from("/opt/v/share/victi/wallpapers"),
+                "/opt/v/share/victi/scenes/wallpapers".into(),
+                "/x/share/victi/wallpapers".into(),
+                "/usr/share/victi/wallpapers".into(),
+            ]
+        );
+        // This checkout has it, as the e2e test runs it (`--scenes` the checkout).
+        let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let found = default_picture(checkout, None).expect("wallpapers/victi-tide.png in the checkout");
+        assert_eq!(found, checkout.join("wallpapers").join(DEFAULT_PICTURE));
+        // An installed tree: beside the scenes.
+        let dir = tempfile::tempdir().unwrap();
+        let scenes = dir.path().join("share/victi/scenes");
+        std::fs::create_dir_all(&scenes).unwrap();
+        std::fs::create_dir_all(dir.path().join("share/victi/wallpapers")).unwrap();
+        let tide = dir.path().join("share/victi/wallpapers").join(DEFAULT_PICTURE);
+        std::fs::write(&tide, b"x").unwrap();
+        assert_eq!(default_picture(&scenes, None), Some(tide));
+    }
+
+    #[test]
+    fn by_default_every_output_shows_the_shipped_picture_covering_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let tide = dir.path().join(DEFAULT_PICTURE);
+        Image::filled(64, 32, [10, 120, 110]).save_png(&tide, true).unwrap();
+        let (cache, state) = cache_and_state(dir.path());
+        let w = Wallpapers::new(cache, state, Some(tide.clone()));
+        let feeds = [w.feed(Some("DP-1")), w.feed(Some("DP-2"))];
+        w.set_outputs(vec![
+            output("DP-1", 0, (40, 20), Transform::Normal, (40, 20)),
+            output("DP-2", 40, (30, 30), Transform::Normal, (30, 30)),
+        ]);
+        // No [wallpaper] of the user's: shell.toml's defaults.
+        w.set_config(config(""));
+        for (feed, size) in feeds.iter().zip([(40, 20), (30, 30)]) {
+            let made = Image::open(&picture_said(feed)).unwrap();
+            assert_eq!(
+                (made.width, made.height),
+                size,
+                "made at the output's pixels, covering it"
+            );
+            assert_eq!(&made.rgba[..4], &[10, 120, 110, 255]);
+        }
+        let said = w.order(&Order::Show).unwrap();
+        assert!(
+            said.contains("VictiDE's own picture") && said.contains("(cover)"),
+            "{said}"
+        );
+        // `generated` in the file keeps the gradient.
+        w.set_config(config("[wallpaper]\nmode = \"generated\""));
+        assert_eq!(feeds[0].snapshot().1, ["fact wall.kind generated", TOLD]);
+        // `msg wallpaper default` is the shipped picture, `generated` the
+        // gradient, and `reset` goes back to the file.
+        w.order(&Order::Default {
+            output: Some("DP-2".into()),
+        })
+        .unwrap();
+        picture_said(&feeds[1]);
+        assert_eq!(feeds[0].snapshot().1, ["fact wall.kind generated", TOLD]);
+        w.order(&Order::Reset).unwrap();
+        assert_eq!(feeds[1].snapshot().1, ["fact wall.kind generated", TOLD]);
+        w.set_config(config(""));
+        w.order(&Order::Generated { output: None }).unwrap();
+        assert_eq!(feeds[0].snapshot().1, ["fact wall.kind generated", TOLD]);
+        w.order(&Order::Reset).unwrap();
+        picture_said(&feeds[0]);
+    }
+
+    #[test]
+    fn without_the_shipped_picture_the_default_is_the_gradient() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cache, state) = cache_and_state(dir.path());
+        let w = Wallpapers::new(cache, state, None);
+        let feed = w.feed(Some("DP-1"));
+        w.set_outputs(vec![output("DP-1", 0, (40, 20), Transform::Normal, (40, 20))]);
+        w.set_config(config(""));
+        assert_eq!(feed.snapshot().1, ["fact wall.kind generated", TOLD]);
+        assert!(w.told_missing.load(Ordering::SeqCst), "said in the log");
+        assert!(w.order(&Order::Show).unwrap().contains("not installed"));
+        // Said once only.
+        w.set_config(config("[wallpaper]\nfit = \"contain\""));
+        assert_eq!(feed.snapshot().1, ["fact wall.kind generated", TOLD]);
+    }
+
+    #[test]
+    fn the_next_login_finds_the_pictures_made_and_does_not_decode_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let tide = dir.path().join(DEFAULT_PICTURE);
+        Image::filled(64, 32, [10, 120, 110]).save_png(&tide, true).unwrap();
+        let (cache, state) = cache_and_state(dir.path());
+        let outputs = || vec![output("DP-1", 0, (40, 20), Transform::Normal, (40, 20))];
+        let first = Wallpapers::new(cache.clone(), state.clone(), Some(tide.clone()));
+        let feed = first.feed(Some("DP-1"));
+        first.set_outputs(outputs());
+        let made = picture_said(&feed);
+        drop((first, feed));
+        // A copy of another picture, and of this one at a size no output has now.
+        let stale = cache.join("0123456789abcdef-0000000000000000-8x8.png");
+        Image::filled(8, 8, [0; 3]).save_png(&stale, true).unwrap();
+        let name = made.file_name().unwrap().to_string_lossy().into_owned();
+        let other_size = cache.join(name.replacen("-40x20.png", "-99x99.png", 1));
+        assert_ne!(other_size, made);
+        std::fs::copy(&made, &other_size).unwrap();
+        let before = std::fs::metadata(&made).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+
+        // The next login: nothing is known of the outputs at first.
+        let next = Wallpapers::new(cache.clone(), state, Some(tide));
+        let feed = next.feed(Some("DP-1"));
+        next.set_config(config(""));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(made.is_file(), "the copies are not let go before the outputs are known");
+        next.set_outputs(outputs());
+        assert_eq!(picture_said(&feed), made);
+        assert_eq!(
+            std::fs::metadata(&made).unwrap().modified().unwrap(),
+            before,
+            "the copy made at the last login is shown as it is"
+        );
+        // Cleaning: the other picture's copy goes, this one's stay.
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while stale.exists() {
+            assert!(std::time::Instant::now() < end, "the copy of a picture not shown stays");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(other_size.is_file(), "this picture's copy at another size stays");
     }
 }

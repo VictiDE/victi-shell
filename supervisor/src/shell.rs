@@ -244,6 +244,8 @@ impl Shell {
             .map(|d| d.join("victi-shell/wallpaper"))
             .unwrap_or_else(|| paths.own.join("wallpaper"));
         let wall_state = user_dir("XDG_STATE_HOME", ".local/state").map(|d| d.join("victi-shell/wallpaper.json"));
+        let exe = std::env::current_exe().ok();
+        let wall_picture = crate::wallpaper::default_picture(&paths.scenes, exe.as_deref());
         let config = ShellConfig::default();
         let appearance = Appearance::default();
         Arc::new_cyclic(|me| Shell {
@@ -267,7 +269,7 @@ impl Shell {
             inboxes: Mutex::new(HashMap::new()),
             wake: (Mutex::new(0), Condvar::new()),
             me: me.clone(),
-            walls: Wallpapers::new(wall_cache, wall_state),
+            walls: Wallpapers::new(wall_cache, wall_state, wall_picture),
             session_info: Arc::new(Feed::default()),
             osd_settings: Arc::new(Feed::new(facts::osd_lines(&victi_config::OsdConfig::default()))),
             tuned: Mutex::new(None),

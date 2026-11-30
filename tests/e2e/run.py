@@ -31,9 +31,11 @@ pipewire-pulse + wireplumber of the test's own with every hardware monitor
 off and a null sink as the only output. At the end the test fails if any
 process with that runtime directory is still alive.
 
-The features after them (see `features`): the wallpaper (the shell's own,
-a picture in each fit, a colour, the cross-fade and its cut with reduced
-motion, a second output turned and at a fractional scale), the on-screen
+The features after them (see `features`): the wallpaper (VictiDE's own
+picture by default, the shell's own gradient when shell.toml says
+`generated`, a picture in each fit, a colour, the cross-fade and its cut
+with reduced motion, `msg wallpaper reset` back to the default, a second
+output turned and at a fractional scale), the on-screen
 display (the volume keys, a change made elsewhere, mute, Caps Lock, the
 layout, no backlight), the keyboard's layouts (the bar's label, a click
 switching to the next, the display showing it, a switch made in limen),
@@ -769,18 +771,56 @@ def fades(s, scene, seconds=2.5):
     return seen
 
 
+# The picture VictiDE ships, the default, in this checkout (as --scenes is).
+DEFAULT_PICTURE = os.path.join(REPO, "wallpapers", "victi-tide.png")
+# Where the shipped picture is looked at: away from the bar and any card.
+TIDE_POINTS = [(160, 160), (640, 200), (1100, 400), (300, 600), (900, 650)]
+
+
+def tide_expected():
+    """The shipped picture as the shell makes it for a 1280 × 720 output:
+    covered, each pixel the mean of the 3 × 3 square it stands for."""
+    from PIL import Image
+    with Image.open(DEFAULT_PICTURE) as im:
+        assert im.size == (3840, 2160), im.size
+        small = im.convert("RGB").reduce(3)
+    return [small.getpixel(p) for p in TIDE_POINTS]
+
+
+def shows_tide(s, name, want):
+    got = [s.pixel(s.shot(name), x, y) for x, y in TIDE_POINTS]
+    return all(near(g, w, 6) for g, w in zip(got, want)), got
+
+
 def wallpaper(s):
     # The desktop of an empty workspace.
     s.wm_action("focus-workspace", "9")
     s.until(lambda: not any(w["visible"] for w in s.windows()), "an empty workspace")
     check(s.layer(WALL) is not None and s.layer(WALL)["layer"] == "background", "the wallpaper is a background layer surface")
     s.until(lambda: s.layer(WALL)["rect"] == [0, 0, 1280, 720], "the wallpaper to cover the whole output, under the bar")
-    check(text_of(s, WALL, "wall.kind") == "generated", "the shell's own wallpaper by default")
+    # A fresh session (no [wallpaper] in shell.toml): VictiDE's own picture, covering the output.
+    check(text_of(s, WALL, "wall.kind") == "picture", "VictiDE's own picture by default")
+    cache = os.path.join(s.rt, "cache", "victi-shell", "wallpaper")
+    made = text_of(s, WALL, "wall.path")
+    check(made.startswith(cache) and png_size(made) == (1280, 720),
+          f"made at the output's pixels in the cache ({made})")
+    want = tide_expected()
+    s.settle()
+    s.until(lambda: shows_tide(s, "wall-00-default", want)[0], "the default picture on screen")
+    check(True, f"the default picture, covering the output, pixel for pixel ({shows_tide(s, 'wall-00-default', want)[1]})")
+    shown = s.msg("wallpaper")
+    check("VictiDE's own picture" in shown and "victi-tide.png (cover)" in shown, f"`msg wallpaper` names it ({shown!r})")
+
+    # A file that says mode = "generated" keeps the shell's own gradient.
+    s.write_config("shell.toml", SHELL_TOML + '[wallpaper]\nmode = "generated"\n')
+    s.until(lambda: text_of(s, WALL, "wall.kind") == "generated", "mode = \"generated\" to reach the wallpaper")
+    time.sleep(1.5)
     s.settle()
     shot = s.shot("wall-01-generated")
     points = [s.pixel(shot, x, y) for x, y in [(160, 120), (1120, 200), (700, 680), (60, 640), (640, 360)]]
     check(len({p for p in points}) >= 4 and max(max(p) for p in points) > 60,
-          f"it is a gradient of several colours, not one flat colour ({points})")
+          f"mode = \"generated\": a gradient of several colours, not one flat colour ({points})")
+    check(not shows_tide(s, "wall-01-generated", want)[0], "and not the default picture")
 
     pic = os.path.join(s.rt, "quarters.png")
     quadrants(pic)
@@ -789,7 +829,6 @@ def wallpaper(s):
             "the picture, covering the output", timeout=30)
     shot = s.shot("wall-02-cover")
     check(near(s.pixel(shot, 960, 200), GREEN) and near(s.pixel(shot, 320, 560), BLUE), "cover: each quarter where it belongs")
-    cache = os.path.join(s.rt, "cache", "victi-shell", "wallpaper")
     sizes = [png_size(os.path.join(cache, f)) for f in os.listdir(cache)]
     check((1280, 720) in sizes and (4000, 3000) not in sizes,
           f"the scene is given the picture at the output's pixels, not the file's ({sizes})")
@@ -812,7 +851,7 @@ def wallpaper(s):
     # With reduced motion, a cut.
     s.write_config("victi.toml", "version = 1\n[appearance]\nreduced_motion = true\n")
     s.until(lambda: s.get(WALL, "reduced_motion") == "true", "reduced motion to reach the wallpaper")
-    s.msg("wallpaper", "default")
+    s.msg("wallpaper", "generated")
     seen = fades(s, WALL)
     check(not any(0.02 < v < 0.98 for v in seen), f"with reduced motion the change is a cut ({sorted(set(round(v, 2) for v in seen))})")
     s.write_config("victi.toml", "version = 1\n")
@@ -888,7 +927,20 @@ def wallpaper(s):
     s.debug(f"output-remove {second}")
     s.until(lambda: len(s.state()["outputs"]) == 1, "the second output gone")
     s.until(lambda: s.layer(f"victi-wallpaper-{second}") is None, "its wallpaper gone")
+
+    # `msg wallpaper default`, then `reset`: back to what shell.toml says,
+    # which (no [wallpaper] in it) is VictiDE's own picture again.
+    s.msg("wallpaper", "generated")
+    s.until(lambda: text_of(s, WALL, "wall.kind") == "generated", "the shell's own on `msg wallpaper generated`")
     s.msg("wallpaper", "default")
+    s.until(lambda: shows_tide(s, "wall-07-msg-default", want)[0], "the default picture on `msg wallpaper default`", timeout=30)
+    s.write_config("shell.toml", SHELL_TOML)
+    s.msg("wallpaper", "set", pic)
+    s.until(lambda: near(s.pixel(s.shot("wall-08-set"), 320, 200), RED), "the picture once more", timeout=30)
+    s.msg("wallpaper", "reset")
+    s.until(lambda: shows_tide(s, "wall-09-reset", want)[0], "the default picture after `msg wallpaper reset`", timeout=30)
+    check("from [wallpaper] of shell.toml" in s.msg("wallpaper"), "reset: what shell.toml says again")
+    check(True, "`msg wallpaper default` and `reset` bring back VictiDE's own picture")
     s.wm_action("focus-workspace", "1")
 
 
@@ -1506,7 +1558,7 @@ def features_gallery(s, name):
     """The wallpaper, the on-screen display, the session menu, the screenshot
     tool and the clipboard history in one theme."""
     s.msg("notifications", "clear")
-    # The shell's own wallpaper, on an empty workspace.
+    # The wallpaper (VictiDE's own picture, the default), on an empty workspace.
     s.wm_action("focus-workspace", "9")
     s.until(lambda: not any(w["visible"] for w in s.windows()), "an empty workspace")
     time.sleep(1.5)

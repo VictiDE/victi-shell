@@ -110,7 +110,9 @@ impl Image {
         if (w, h) == (self.width, self.height) {
             return self.clone();
         }
-        let src = image::RgbaImage::from_raw(self.width, self.height, self.rgba.clone()).expect("a whole picture");
+        // Read where it is: no copy of the pixels first.
+        let src = image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(self.width, self.height, &self.rgba[..])
+            .expect("a whole picture");
         // Smaller: Catmull-Rom keeps it sharp; larger: Triangle avoids rings.
         let filter = if w < self.width {
             FilterType::CatmullRom
@@ -119,6 +121,53 @@ impl Image {
         };
         let out = image::imageops::resize(&src, w.max(1), h.max(1), filter);
         Image::new(out.width(), out.height(), out.into_raw())
+    }
+
+    /// The part from (x, y), rw × rh (in its pixels, fractions allowed, held
+    /// to the picture), scaled to exactly w × h.
+    ///
+    /// Made smaller (a wallpaper on any output smaller than its file), each
+    /// pixel is the mean of the area of the picture it stands for, read
+    /// straight from the picture a row at a time: no copy of the part, no
+    /// buffer the size of the picture (`imageops::resize` keeps one of
+    /// floats, 66 MB for a 3840 × 2160 picture made 1080 rows high). Made
+    /// larger, the part is cut out and [`Image::resized`].
+    pub fn scaled_part(&self, x: f64, y: f64, rw: f64, rh: f64, w: u32, h: u32) -> Image {
+        let (w, h) = (w.max(1), h.max(1));
+        let x0 = x.clamp(0.0, f64::from(self.width) - 1.0);
+        let y0 = y.clamp(0.0, f64::from(self.height) - 1.0);
+        let rw = rw.min(f64::from(self.width) - x0).max(1.0);
+        let rh = rh.min(f64::from(self.height) - y0).max(1.0);
+        if rw < f64::from(w) || rh < f64::from(h) {
+            return region(self, x0, y0, rw, rh).resized(w, h);
+        }
+        let cols = spans(x0, rw, w, self.width);
+        let rows = spans(y0, rh, h, self.height);
+        let stride = self.width as usize * 4;
+        let mut out = Vec::with_capacity(w as usize * h as usize * 4);
+        // One source row made w wide, and the sum of those for one row out.
+        let mut line = vec![0f32; w as usize * 4];
+        let mut sum = vec![0f32; w as usize * 4];
+        for (top, weights) in &rows {
+            sum.iter_mut().for_each(|v| *v = 0.0);
+            for (k, wy) in weights.iter().enumerate() {
+                let src = &self.rgba[(top + k) * stride..(top + k + 1) * stride];
+                for ((left, wx), acc) in cols.iter().zip(line.as_chunks_mut::<4>().0) {
+                    let mut px = [0f32; 4];
+                    for (wv, p) in wx.iter().zip(src[left * 4..].as_chunks::<4>().0) {
+                        for (v, &c) in px.iter_mut().zip(p) {
+                            *v += wv * f32::from(c);
+                        }
+                    }
+                    *acc = px;
+                }
+                for (s, l) in sum.iter_mut().zip(&line) {
+                    *s += wy * l;
+                }
+            }
+            out.extend(sum.iter().map(|v| v.round().clamp(0.0, 255.0) as u8));
+        }
+        Image::new(w, h, out)
     }
 
     /// No larger than max_w × max_h, the same shape.
@@ -233,7 +282,6 @@ impl Rect {
 /// picture is fitted to this output alone.
 pub fn fit_to(src: &Image, px: (u32, u32), fit: Fit, background: [u8; 3], place: Option<(Rect, Rect)>) -> Image {
     let (tw, th) = (px.0.max(1), px.1.max(1));
-    let mut out = Image::filled(tw, th, background);
     let (sw, sh) = (src.width as f64, src.height as f64);
     if let Some((me, all)) = place {
         // The whole layout covered (in logical pixels), then this output's
@@ -243,19 +291,21 @@ pub fn fit_to(src: &Image, px: (u32, u32), fit: Fit, background: [u8; 3], place:
         let (ox, oy) = (all.x - (cw - all.w) / 2.0, all.y - (ch - all.h) / 2.0);
         let sx = (me.x - ox) / k;
         let sy = (me.y - oy) / k;
-        let part = region(src, sx, sy, me.w / k, me.h / k);
-        return part.resized(tw, th);
+        return src.scaled_part(sx, sy, me.w / k, me.h / k, tw, th);
     }
+    // Covered whole: no background to make.
+    if fit == Fit::Cover {
+        let k = (tw as f64 / sw).max(th as f64 / sh);
+        let (vw, vh) = (tw as f64 / k, th as f64 / k);
+        return src.scaled_part((sw - vw) / 2.0, (sh - vh) / 2.0, vw, vh, tw, th);
+    }
+    let mut out = Image::filled(tw, th, background);
     match fit {
-        Fit::Cover => {
-            let k = (tw as f64 / sw).max(th as f64 / sh);
-            let (vw, vh) = (tw as f64 / k, th as f64 / k);
-            region(src, (sw - vw) / 2.0, (sh - vh) / 2.0, vw, vh).resized(tw, th)
-        }
+        Fit::Cover => unreachable!("covered above"),
         Fit::Contain => {
             let k = (tw as f64 / sw).min(th as f64 / sh);
             let (w, h) = (((sw * k).round() as u32).max(1), ((sh * k).round() as u32).max(1));
-            let scaled = src.resized(w.min(tw), h.min(th));
+            let scaled = src.scaled_part(0.0, 0.0, sw, sh, w.min(tw), h.min(th));
             out.paste(
                 &scaled,
                 (tw as i64 - scaled.width as i64) / 2,
@@ -284,6 +334,31 @@ pub fn fit_to(src: &Image, px: (u32, u32), fit: Fit, background: [u8; 3], place:
             out
         }
     }
+}
+
+/// For each of `n` pixels out, the first pixel in of the span `from`,
+/// `len` long (in pixels in, `len >= n`), and the weight of each pixel in
+/// it: the share of it the span covers, the weights adding up to one.
+fn spans(from: f64, len: f64, n: u32, limit: u32) -> Vec<(usize, Vec<f32>)> {
+    let step = len / f64::from(n);
+    (0..n)
+        .map(|i| {
+            let a = from + f64::from(i) * step;
+            let b = (a + step).min(f64::from(limit));
+            let first = a.floor() as usize;
+            let last = ((b.ceil() as usize).max(first + 1)).min(limit as usize);
+            let mut weights: Vec<f32> = (first..last)
+                .map(|p| (b.min(p as f64 + 1.0) - a.max(p as f64)).max(0.0) as f32)
+                .collect();
+            let total: f32 = weights.iter().sum();
+            if total > 0.0 {
+                weights.iter_mut().for_each(|v| *v /= total);
+            } else {
+                weights = vec![1.0];
+            }
+            (first, weights)
+        })
+        .collect()
 }
 
 /// The part of `src` from (x, y), w × h, in its pixels (fractions rounded
@@ -387,6 +462,43 @@ mod tests {
         assert_eq!((right.width, right.height), (200, 200));
         assert_eq!(at(&left, 50, 50)[0], 255, "the left output is all red");
         assert_eq!(at(&right, 100, 100)[2], 255, "the right one all blue");
+    }
+
+    #[test]
+    fn made_smaller_each_pixel_is_the_mean_of_its_area() {
+        // Exactly half: every pixel out is the mean of a 2 × 2 square.
+        let mut rgba = Vec::new();
+        for y in 0..4u32 {
+            for x in 0..4u32 {
+                rgba.extend_from_slice(&[(x * 60) as u8, (y * 60) as u8, 100, 255]);
+            }
+        }
+        let img = Image::new(4, 4, rgba);
+        let half = img.scaled_part(0.0, 0.0, 4.0, 4.0, 2, 2);
+        assert_eq!(at(&half, 0, 0), [30, 30, 100, 255]);
+        assert_eq!(at(&half, 1, 1), [150, 150, 100, 255]);
+        // A third, and a part of it: still the right halves.
+        let src = halves(300, 90);
+        let third = src.scaled_part(0.0, 0.0, 300.0, 90.0, 100, 30);
+        assert_eq!((third.width, third.height), (100, 30));
+        assert_eq!(at(&third, 10, 10), [255, 0, 0, 255]);
+        assert_eq!(at(&third, 90, 10), [0, 0, 255, 255]);
+        // 300 / 7 is no whole number of pixels: the middle one is half each.
+        let mid = at(&src.scaled_part(0.0, 0.0, 300.0, 90.0, 7, 3), 3, 1);
+        assert!(
+            mid[0] > 60 && mid[2] > 60,
+            "where the halves meet, between them: {mid:?}"
+        );
+        // The mean of the whole picture.
+        let one = src.scaled_part(0.0, 0.0, 300.0, 90.0, 1, 1);
+        assert!(at(&one, 0, 0)[0].abs_diff(128) <= 1 && at(&one, 0, 0)[2].abs_diff(128) <= 1);
+        // A part that reaches past the picture is held to it.
+        let right = src.scaled_part(250.0, 0.0, 100.0, 90.0, 10, 9);
+        assert_eq!(at(&right, 5, 4), [0, 0, 255, 255]);
+        // Made larger, as before.
+        let big = halves(10, 10).scaled_part(0.0, 0.0, 10.0, 10.0, 40, 40);
+        assert_eq!((big.width, big.height), (40, 40));
+        assert_eq!(at(&big, 2, 2)[0], 255);
     }
 
     #[test]

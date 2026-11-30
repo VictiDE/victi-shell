@@ -4,6 +4,16 @@
 -- one still covers it), `go` fades the old one out, `swap` makes the new one
 -- the top. Changes that come during a fade wait for its end; only the last
 -- of them is shown.
+--
+-- The supervisor ends every batch of lines with `fact wall.told true`, and
+-- the logic looks only then: facts reach it through the render thread and
+-- texts straight away, so looking a moment after the first line (as it once
+-- did, 30 ms) could see a new path with the old kind, or, at the start, the
+-- scene's own defaults (the gradient) as if they had been said.
+--
+-- Before the supervisor has said anything the scene shows a plain colour
+-- (the scene's own `wall.r/g/b`), not the gradient: the first plain choice
+-- is put on top at once (a cut), the first picture fades in over the colour.
 
 local top = 0 -- which slot is on top (the scene's `top_1`)
 local busy = false
@@ -21,7 +31,8 @@ local function said()
     }
 end
 
-local shown = said()
+-- What is shown; nil until the supervisor has said.
+local shown = nil
 
 local function same(a, b)
     if a.kind ~= b.kind then
@@ -56,15 +67,24 @@ local function done()
 end
 
 change = function()
+    if not fact["wall.told"] then
+        return
+    end
     local w = said()
     if w.kind == "picture" and (w.path == nil or w.path == "") then
         return
     end
-    if same(w, shown) then
+    if shown ~= nil and same(w, shown) then
         return
     end
     if busy then
         waiting = true
+        return
+    end
+    if shown == nil and w.kind ~= "picture" then
+        -- The first word, nothing to load: shown at once.
+        shown = w
+        put(top, w)
         return
     end
     busy = true
@@ -82,22 +102,16 @@ change = function()
     end)
 end
 
--- The supervisor says several lines at once: look once they are all in.
-local pending = false
-local function soon()
-    if pending then
-        return
-    end
-    pending = true
-    after(30, function()
-        pending = false
-        change()
-    end)
-end
+-- The supervisor's batch is all in once its last line is.
+on("fact:wall.told", function()
+    change()
+end)
 
-for _, name in ipairs({ "fact:wall.kind", "fact:wall.r", "fact:wall.g", "fact:wall.b", "text:wall.path" }) do
-    on(name, soon)
-end
-
--- What it shows from the start: the shell's own, until told otherwise.
-put(0, shown)
+-- What it shows from the start: the plain colour, until told otherwise.
+put(0, {
+    kind = "color",
+    r = fact["wall.r"],
+    g = fact["wall.g"],
+    b = fact["wall.b"],
+    path = "",
+})
