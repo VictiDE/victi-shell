@@ -78,6 +78,11 @@ fn remove_dead_socket_at(path: &std::path::Path, old_name: bool) {
     }
 }
 
+/// Whether something answers on the socket of `name` now.
+pub fn answers(name: &str) -> bool {
+    socket_path(name).is_ok_and(|p| UnixStream::connect(p).is_ok())
+}
+
 /// Straight down the socket: one connection per batch, the lines in order.
 pub struct SocketSay;
 
@@ -222,9 +227,19 @@ mod tests {
             std::os::unix::fs::symlink(format!("wayland-9/{name}.sock"), &old).unwrap();
             (path, old, listener)
         };
-        // One whose scene is gone (its listener closed, the file left).
-        let (dead, dead_old, listener) = socket("victi-bar-OUT-2");
-        drop(listener);
+        // What a scene that is gone leaves: a socket file nobody listens on.
+        // Not by dropping a listener: a child another test forks meanwhile
+        // holds a copy of every descriptor until it execs, and a listener
+        // dropped then still takes connections through it. A datagram
+        // socket's file refuses a stream, whoever holds it.
+        let gone = |name: &str| {
+            let (path, old, listener) = socket(name);
+            drop(listener);
+            std::fs::remove_file(&path).unwrap();
+            drop(std::os::unix::net::UnixDatagram::bind(&path).unwrap());
+            (path, old)
+        };
+        let (dead, dead_old) = gone("victi-bar-OUT-2");
         remove_dead_socket_at(&dead, true);
         assert!(dead.symlink_metadata().is_err());
         assert!(!dead.with_extension("display").exists());
@@ -235,13 +250,12 @@ mod tests {
         assert!(live.exists() && live.with_extension("display").exists());
         assert!(live_old.symlink_metadata().is_ok());
         // A link at the old name to another display's socket stays.
-        let (gone, _, listener) = socket("victi-launcher");
-        drop(listener);
+        let (launcher, _) = gone("victi-launcher");
         let other = root.path().join("victi-launcher.sock");
         std::fs::remove_file(&other).unwrap();
         std::os::unix::fs::symlink("wayland-1/victi-launcher.sock", &other).unwrap();
-        remove_dead_socket_at(&gone, true);
-        assert!(gone.symlink_metadata().is_err());
+        remove_dead_socket_at(&launcher, true);
+        assert!(launcher.symlink_metadata().is_err());
         assert!(other.symlink_metadata().is_ok());
     }
 

@@ -32,7 +32,8 @@ pub enum Kind {
     Screenshot,
     Clipboard,
     Component(String),
-    /// A `scaena host` that runs scenes (its say name).
+    /// A `scaena host` that runs scenes (its role: `victi-host`; each start
+    /// of it answers to a name of its own, `group::host_name`).
     Host(String),
 }
 
@@ -86,10 +87,11 @@ pub struct Planned {
 
 impl Planned {
     /// scaena's arguments for it: a process's, or what `add` gives a host
-    /// for it (the same options); a host's own.
+    /// for it (the same options); a host's own, but for its name, which
+    /// each start of it gets anew (`group::host_name`).
     pub fn args(&self) -> Vec<OsString> {
-        if let Kind::Host(name) = &self.kind {
-            return vec!["host".into(), "--answer-as".into(), name.into()];
+        if let Kind::Host(_) = &self.kind {
+            return vec!["host".into()];
         }
         let mut args: Vec<OsString> = vec!["--scene".into(), self.scene.clone().into()];
         if let Kind::Bar(Some(output)) | Kind::Wallpaper(Some(output)) | Kind::Dock(Some(output)) = &self.kind {
@@ -600,7 +602,8 @@ mod tests {
             Hosting::Hosts,
         );
         assert_eq!(keys(&p)[..2], ["host:victi-host", "host:victi-host-private"]);
-        assert_eq!(p[0].args(), ["host", "--answer-as", "victi-host"]);
+        assert_eq!(p[0].args(), ["host"]);
+        assert_eq!(p[0].say_name, "victi-host");
         let host = |key: &str| p.iter().find(|p| p.key == key).unwrap().host.clone();
         assert_eq!(host("bar:DP-1").as_deref(), Some(HOST));
         assert_eq!(host("wallpaper:DP-1").as_deref(), Some(HOST));

@@ -30,6 +30,7 @@ use crate::scenefile;
 use crate::screenshot::{self, Shots};
 use crate::wallpaper::Wallpapers;
 use crate::wl::OutputInfo;
+use crate::wl::selection::Keeper;
 use crate::wl::watch::{Content, Keeps, Listener, Watch};
 
 /// Where things are.
@@ -82,6 +83,12 @@ pub struct Shell {
     theme: Arc<Feed>,
     bar_settings: Arc<Feed>,
     notification_settings: Arc<Feed>,
+    /// Do not disturb for the notifications scene (`fact notif.dnd`): at
+    /// start `[notifications] do_not_disturb`; then what the scene says it
+    /// is (`msg notifications dnd`, the centre's switch), so a scene or a
+    /// host that starts again keeps the state of the session; an edit of
+    /// the key in shell.toml sets it again.
+    dnd: Arc<Feed>,
     /// What the notifications scene says that the bars show (count, do not disturb).
     relay: Arc<Feed>,
     relay_values: Mutex<(String, String)>,
@@ -129,9 +136,9 @@ pub struct Shell {
     /// The clipboard history, and what its picker is told.
     history: Mutex<History>,
     clip_feed: Arc<Feed>,
-    /// The entry the clipboard holds now, if it is one of the history's:
-    /// offered again when the clipboard is emptied (its owner went away).
-    clip_current: Mutex<Option<u64>>,
+    /// What each program's selection was kept as, for putting it back when
+    /// its owner goes away (`wl::selection`).
+    clip_keeper: Mutex<Keeper>,
     /// The Wayland connection of the outputs and the clipboard.
     watch: Mutex<Option<Arc<Watch>>>,
     notifier: Mutex<Option<Arc<Notifier>>>,
@@ -185,6 +192,10 @@ pub fn osd_layout_lines(before: Option<&Keyboard>, now: Option<&Keyboard>) -> Ve
     }
 }
 
+/// What of a bar is traced at debug: its calendar, its tray menu and its
+/// tooltip opening and closing (`fact cal_open true` …).
+const BAR_TRACED: [&str; 3] = ["cal_open", "menu_open", "tip_open"];
+
 /// The settings window's program, found on the session's `PATH`.
 const SETTINGS: &str = "victi-settings";
 
@@ -211,15 +222,15 @@ impl Listener for Heard {
         }
     }
 
-    fn copied(&self, mime: String, bytes: Vec<u8>, _offered: Vec<String>) {
+    fn copied(&self, generation: u64, mime: String, bytes: Vec<u8>, _offered: Vec<String>) {
         if let Some(shell) = self.0.upgrade() {
-            shell.keep_copied(&mime, bytes);
+            shell.keep_copied(generation, &mime, bytes);
         }
     }
 
-    fn skipped(&self, _offered: Vec<String>) {
+    fn skipped(&self, generation: u64, _offered: Vec<String>) {
         if let Some(shell) = self.0.upgrade() {
-            *shell.clip_current.lock().unwrap() = None;
+            shell.clip_read(generation, None);
         }
     }
 
@@ -239,12 +250,13 @@ impl Listener for Heard {
         }
     }
 
-    fn emptied(&self) {
+    fn emptied(&self, since: u64, of: u64) {
         let Some(shell) = self.0.upgrade() else { return };
-        // The owner went away: what it had copied stays on the clipboard.
-        let id = *shell.clip_current.lock().unwrap();
-        if let Some(id) = id {
-            shell.offer_entry(id);
+        // The owner went away: what it had copied stays on the clipboard
+        // (once its read is done, if it is not yet).
+        let restore = shell.clip_keeper.lock().unwrap().emptied(since, of);
+        if let Some((since, id)) = restore {
+            shell.restore_entry(since, id);
         }
     }
 }
@@ -270,6 +282,7 @@ impl Shell {
             theme: Arc::new(Feed::new(facts::theme_lines(&appearance))),
             bar_settings: Arc::new(Feed::default()),
             notification_settings: Arc::new(Feed::new(facts::notification_lines(&config.notifications))),
+            dnd: Arc::new(Feed::new(facts::dnd_lines(config.notifications.do_not_disturb))),
             relay: Arc::new(Feed::default()),
             relay_values: Mutex::new(("0".into(), "false".into())),
             no_wm: Arc::new(Feed::new(vec!["fact wm.present false".into()])),
@@ -297,7 +310,7 @@ impl Shell {
             shots: Shots::new(shots_dir),
             history: Mutex::new(History::new(clipboard::Limits::default())),
             clip_feed: Arc::new(Feed::new(vec!["fact clip.count 0".into(), "text clip.list []".into()])),
-            clip_current: Mutex::new(None),
+            clip_keeper: Mutex::new(Keeper::default()),
             watch: Mutex::new(None),
             notifier: Mutex::new(None),
             faults: crate::faults::Faults::default(),
@@ -348,6 +361,9 @@ impl Shell {
         let before = std::mem::replace(&mut self.settings.lock().unwrap().0, config.clone());
         self.walls.set_config(config.wallpaper.clone());
         self.clipboard_settings(&before.clipboard, &config.clipboard);
+        if before.notifications.do_not_disturb != config.notifications.do_not_disturb {
+            self.set_dnd(config.notifications.do_not_disturb);
+        }
         self.refresh_settings();
     }
 
@@ -371,13 +387,10 @@ impl Shell {
                 .lock()
                 .unwrap()
                 .entries_where(|e| !now.enabled || matches!(e.kind, ClipKind::Picture(..)));
+            // An entry no longer in the history is never put back.
             for id in ids {
                 self.history.lock().unwrap().remove(id);
                 let _ = std::fs::remove_file(dir.join(format!("{id}.png")));
-            }
-            let mut current = self.clip_current.lock().unwrap();
-            if current.is_some_and(|id| self.history.lock().unwrap().get(id).is_none()) {
-                *current = None;
             }
         }
         if !gone.is_empty() || before != now {
@@ -642,21 +655,33 @@ impl Shell {
                         eprintln!("victi-shell: metator: action {}: {e}", words.join(" "));
                         return;
                     }
+                    crate::debug!("metator: action {} sent", words.join(" "));
                 }
             }
             // Pressed on one output's bar: the centre and the session menu
             // open on that output (opened any other way, where the pointer is).
             ("notifications", ["centre"]) => {
-                self.deliver(
+                let n = self.deliver(
                     &Target::Notifications,
                     &crate::control::here_lines(output, "centre_toggle"),
                 );
+                crate::debug!("the centre's toggle queued for {n} notifications scene(s)");
             }
             ("session", ["menu"]) => {
-                self.deliver(&Target::SessionMenu, &crate::control::here_lines(output, "toggle"));
+                let n = self.deliver(&Target::SessionMenu, &crate::control::here_lines(output, "toggle"));
+                crate::debug!("the session menu's toggle queued for {n} scene(s)");
             }
             _ => eprintln!("victi-shell: a bar asked for something unknown: {request}"),
         }
+    }
+
+    /// `[notifications] do_not_disturb` set or changed in shell.toml: the
+    /// state from now on (a running scene is told at once, the way `msg
+    /// notifications dnd` tells it, which also sends what waits to pop up
+    /// to the centre); a scene that starts later is told by its feed.
+    fn set_dnd(&self, on: bool) {
+        self.dnd.set(facts::dnd_lines(on));
+        self.deliver(&Target::Notifications, &[format!("emit dnd_set {}", u8::from(on))]);
     }
 
     /// What the notifications scene says that the bars show.
@@ -666,6 +691,8 @@ impl Shell {
             v.0 = n.to_owned();
         } else if let Some(d) = say::fact_value(line, "notif.dnd") {
             v.1 = d.to_owned();
+            // The session's state now: kept for a scene that starts again.
+            self.dnd.set(facts::dnd_lines(d == "true"));
         } else {
             return;
         }
@@ -807,6 +834,7 @@ impl Shell {
                 Ok(seen
                     .into_iter()
                     .map(|(k, gave_up, pid, host, say_name, is_host)| {
+                        let name = pid.name();
                         let state = if gave_up {
                             "given up".to_owned()
                         } else if pid.get() == 0 {
@@ -817,12 +845,21 @@ impl Shell {
                                 .get(host)
                                 .and_then(|l| group::list_line(l.as_deref()?, &say_name))
                                 .map_or_else(|| pid.line(), str::to_owned);
-                            format!("{line} (in {host}, pid {})", pid.get())
+                            let other = if !name.is_empty() && name != say_name {
+                                format!(" · answers as {name}: another program has {say_name}")
+                            } else {
+                                String::new()
+                            };
+                            format!("{line} (in {host}, pid {}){other}", pid.get())
+                        } else if is_host && name.is_empty() {
+                            format!("pid {}, waiting for it to answer", pid.get())
+                        } else if is_host {
+                            format!("pid {} · answers as {name}", pid.get())
                         } else {
                             format!("pid {}", pid.get())
                         };
                         let faults = self.faults.status_words(&k, &say_name, is_host);
-                        format!("{k}: {state}{faults}")
+                        format!("{k}: {state}{}{faults}", pid.note())
                     })
                     .collect::<Vec<_>>()
                     .join("\n"))
@@ -1224,21 +1261,42 @@ impl Shell {
         }
     }
 
-    /// A selection somebody made, read by the watch.
-    fn keep_copied(&self, mime: &str, bytes: Vec<u8>) {
+    /// A selection somebody made (of generation `generation`), read by the watch.
+    fn keep_copied(&self, generation: u64, mime: &str, bytes: Vec<u8>) {
         let kind = if mime.starts_with("image/") {
             match Image::decode(&bytes) {
                 Ok(img) => ClipKind::Picture(img.width, img.height),
-                Err(_) => {
-                    *self.clip_current.lock().unwrap() = None;
-                    return;
-                }
+                Err(_) => return self.clip_read(generation, None),
             }
         } else {
             ClipKind::Text
         };
         let id = self.remember(kind, mime, bytes);
-        *self.clip_current.lock().unwrap() = id;
+        self.clip_read(generation, id);
+    }
+
+    /// The selection of generation `generation` was read and kept as `id` (or not
+    /// kept): if its owner has gone meanwhile, it goes back now.
+    fn clip_read(&self, generation: u64, id: Option<u64>) {
+        let restore = self.clip_keeper.lock().unwrap().read(generation, id);
+        if let Some((since, id)) = restore {
+            self.restore_entry(since, id);
+        }
+    }
+
+    /// Entry `id` back on the clipboard, empty since `since`, if it still is.
+    fn restore_entry(&self, since: u64, id: u64) {
+        let entry = self.history.lock().unwrap().get(id).cloned();
+        let (Some(e), Some(w)) = (entry, self.watch.lock().unwrap().clone()) else {
+            return;
+        };
+        w.restore(
+            since,
+            Content {
+                types: e.types(),
+                bytes: e.bytes.clone(),
+            },
+        );
     }
 
     /// Into the history (with a preview for a picture); its id.
@@ -1269,7 +1327,6 @@ impl Shell {
         let (Some(e), Some(w)) = (entry, self.watch.lock().unwrap().clone()) else {
             return;
         };
-        *self.clip_current.lock().unwrap() = Some(id);
         w.offer(Content {
             types: e.types(),
             bytes: e.bytes.clone(),
@@ -1290,7 +1347,6 @@ impl Shell {
         for id in ids {
             let _ = std::fs::remove_file(dir.join(format!("{id}.png")));
         }
-        *self.clip_current.lock().unwrap() = None;
         self.clip_changed();
     }
 
@@ -1312,11 +1368,6 @@ impl Shell {
                 if let Ok(id) = id.parse::<u64>() {
                     self.history.lock().unwrap().remove(id);
                     let _ = std::fs::remove_file(self.paths.own.join("clipboard").join(format!("{id}.png")));
-                    let mut current = self.clip_current.lock().unwrap();
-                    if *current == Some(id) {
-                        *current = None;
-                    }
-                    drop(current);
                     self.clip_changed();
                 }
             }
@@ -1665,6 +1716,7 @@ impl Shell {
             Kind::Notifications => vec![
                 self.theme.clone(),
                 self.notification_settings.clone(),
+                self.dnd.clone(),
                 self.primary_output.clone(),
                 self.current_output.clone(),
             ],
@@ -1694,25 +1746,45 @@ impl Shell {
         match kind {
             Kind::Bar(output) => {
                 let output = output.clone();
+                let mut prefixes = vec!["shell.req".to_owned()];
+                // At debug, the bar's popups opening and closing, beside its
+                // requests: a click that does nothing can be told from one
+                // whose popup closed at once (found in a soak run).
+                if crate::log::debug_on() {
+                    prefixes.extend(BAR_TRACED.iter().map(|p| (*p).to_owned()));
+                }
                 Some(Follow {
-                    prefixes: vec!["shell.req".into()],
+                    prefixes,
                     heard: Arc::new(move |line| {
-                        if let (Some(shell), Some(v)) = (me.upgrade(), say::text_value(line, "shell.req"))
-                            && !v.is_empty()
-                        {
-                            shell.bar_request(output.as_deref(), &v);
+                        let Some(shell) = me.upgrade() else { return };
+                        match say::text_value(line, "shell.req") {
+                            Some(v) if !v.is_empty() => {
+                                crate::debug!("bar {}: asks \"{v}\"", output.as_deref().unwrap_or("-"));
+                                shell.bar_request(output.as_deref(), &v);
+                            }
+                            Some(_) => {}
+                            None => crate::debug!("bar {}: {line}", output.as_deref().unwrap_or("-")),
                         }
                     }),
                 })
             }
-            Kind::Notifications => Some(Follow {
-                prefixes: vec!["notif.count".into(), "notif.dnd".into()],
-                heard: Arc::new(move |line| {
-                    if let Some(shell) = me.upgrade() {
-                        shell.notifications_said(line);
-                    }
-                }),
-            }),
+            Kind::Notifications => {
+                let mut prefixes = vec!["notif.count".to_owned(), "notif.dnd".to_owned()];
+                if crate::log::debug_on() {
+                    prefixes.push("centre_open".into());
+                }
+                Some(Follow {
+                    prefixes,
+                    heard: Arc::new(move |line| {
+                        if line.starts_with("fact centre_open") {
+                            crate::debug!("notifications: {line}");
+                        }
+                        if let Some(shell) = me.upgrade() {
+                            shell.notifications_said(line);
+                        }
+                    }),
+                })
+            }
             Kind::Dock(output) => {
                 let output = output.clone();
                 Some(Follow {
@@ -1777,6 +1849,10 @@ impl Shell {
                     }
                 }) as group::OnFault
             }),
+            host_role: match &p.kind {
+                Kind::Host(role) => Some(role.clone()),
+                _ => None,
+            },
         }
     }
 
@@ -1889,7 +1965,7 @@ impl Shell {
                 if let Some(h) = r.handle.take() {
                     let _ = h.join();
                 }
-                eprintln!("victi-shell: {key}: stopped");
+                crate::debug!("{key}: stopped");
             }
         }
         // Start what is missing.
@@ -1953,13 +2029,15 @@ impl Shell {
         if !self.learning_output() {
             return;
         }
+        // By the name it answers to now (its own, unless another program had it).
         let bar = self
             .groups
             .lock()
             .unwrap()
             .iter()
             .find(|(_, r)| r.kind == Kind::Bar(None) && r.pid.get() != 0)
-            .map(|_| "victi-bar".to_owned());
+            .map(|(_, r)| r.pid.name())
+            .filter(|n| !n.is_empty());
         if let Some(bar) = bar
             && let Ok(name) = say::ask(&bar, "get screen.name")
         {
@@ -2011,6 +2089,47 @@ mod tests {
         let t = std::time::Instant::now();
         assert!(!shell.sleep(seen, Duration::from_secs(20)));
         assert!(t.elapsed() < Duration::from_secs(5));
+    }
+
+    fn bare_shell(dir: &Path) -> Arc<Shell> {
+        Shell::new(
+            Paths {
+                scenes: dir.into(),
+                scaena: "true".into(),
+                own: dir.into(),
+            },
+            Arc::new(Stop::default()),
+            Arc::new(crate::say::SocketSay),
+            Timing::default(),
+        )
+    }
+
+    /// `[notifications] do_not_disturb` is the state at start; what the
+    /// person switches while the session runs stays (a scene that starts
+    /// again is told it) until the key itself is edited.
+    #[test]
+    fn do_not_disturb_starts_from_the_settings_and_follows_the_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let shell = bare_shell(dir.path());
+        let dnd = || shell.dnd.snapshot().1;
+        assert_eq!(dnd(), ["fact notif.dnd false"]);
+        let mut config = ShellConfig::default();
+        config.notifications.do_not_disturb = true;
+        shell.set_shell_config(config.clone());
+        assert_eq!(dnd(), ["fact notif.dnd true"]);
+        // Switched off in the centre (or by `msg notifications dnd off`).
+        shell.notifications_said("fact notif.dnd false");
+        assert_eq!(dnd(), ["fact notif.dnd false"]);
+        // Another key edited: the session's state stays.
+        config.notifications.timeout_ms = 9000;
+        shell.set_shell_config(config.clone());
+        assert_eq!(dnd(), ["fact notif.dnd false"]);
+        // The key edited: it applies.
+        config.notifications.do_not_disturb = false;
+        shell.set_shell_config(config.clone());
+        config.notifications.do_not_disturb = true;
+        shell.set_shell_config(config);
+        assert_eq!(dnd(), ["fact notif.dnd true"]);
     }
 
     fn kb(layouts: &[&str], layout: u32) -> Keyboard {

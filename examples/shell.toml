@@ -41,6 +41,11 @@ position = "top-right"
 timeout_ms = 5000
 # Popups shown at once (1 to 20); the rest wait.
 max_visible = 5
+# Do not disturb when the session starts (and whenever this key is edited):
+# every popup but critical ones held back, all of them still in the centre.
+# `victi-shell msg notifications dnd` and the centre's switch change it for
+# the running session only; they do not write it here.
+do_not_disturb = false
 
 [launcher]
 enabled = true
