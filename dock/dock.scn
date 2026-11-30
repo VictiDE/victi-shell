@@ -49,9 +49,25 @@
 //
 // Keyboard: `victi-shell msg dock focus` (the event `kb_enter`) gives the
 // dock the keyboard: Left and Right move the ring, Enter or Space presses,
-// Up (or the Menu key) opens the item's menu, Escape gives the keyboard back.
+// Up (or the Menu key) opens the item's menu, Escape gives the keyboard back,
+// Ctrl+Left and Ctrl+Right move a kept program one place (Ctrl+Left on the
+// first running program after the hairline keeps it, last).
 // In the menu: Up and Down, Right opens Options, Left or Escape closes it,
 // Enter chooses, Escape closes.
+//
+// Presses act when the button goes up. A kept program pressed and moved more
+// than 6 px is carried (`lifted`): it grows a little, casts a shadow, follows
+// the pointer along the strip (and a little up and down), and the other kept
+// programs make room as it passes their middles; let go, it glides to its
+// place (`landing`), dock.luau asks for the new order (`move ID PLACE`) and
+// the order that comes back from the supervisor is the commit: the item's
+// `key` lands at another index, which ends the landing. A running program
+// not kept is carried the same way but only does something across the
+// hairline: let go among the kept, it is kept there (`pin ID PLACE`). The
+// launcher's button and the running programs among themselves do not move.
+// Escape, or letting go more than 1.5 icons above the strip, sends it back.
+// While one is carried the magnification is off (it eases out over its
+// 120 ms): the slots it is measured against stay where they are drawn.
 
 language 0.9
 import "../lib/tokens.scn"
@@ -67,7 +83,8 @@ scene Dock {
         anchor: bottom
         level: top
         reserve: 76 while dock.hide == never    // @dock-reserve
-        keyboard: exclusive while kb
+        // While one is carried too, for Escape.
+        keyboard: exclusive while kb or lifted
     }
 
     permissions { services: "apps", "apps.launch" }
@@ -95,16 +112,43 @@ scene Dock {
     // The items, as dock.luau makes them: kind 0 a program, 1 the launcher's
     // button, 2 the hairline between the kept and the others. `n` is how
     // many windows it has on this monitor, `say` what assistive technology
-    // is told.
-    model items max 48 { kind: number; name: text; say: text; icon: image 77, 77; has_icon: bool; n: number; focused: bool; pinned: bool }   // @dock-icon
+    // is told. `key` is the program's own number, the same in every order
+    // (-2 for the launcher's button and the hairline); `movable`, that it
+    // can be carried (kept, or running with a desktop entry to keep).
+    model items max 48 { kind: number; name: text; say: text; icon: image 77, 77; has_icon: bool; n: number; focused: bool; pinned: bool; key: number = -2; movable: bool }   // @dock-icon
     event item_press ->             // (i)
     event item_middle ->            // (i)
     event item_menu ->              // (i)
+    event item_drop ->              // (from * 100 + to): let go; to == from sends it back
+    event item_nudge ->             // (i * 2 + 1 right, + 0 left): Ctrl+arrow
+    event land_back                 // the logic: the new order did not come, back to its place
+    event drag_cancel
+    // What the last move was, for assistive technology (`said`, below).
+    text dock.said = ""
+    fact said_on = false
 
     // ── the keyboard ─────────────────────────────────────────────
     fact kb = false
     fact kb_pos = 0                 // the item with the ring
     event kb_enter
+
+    // ── carrying an item ─────────────────────────────────────────
+    fact moved = false              // the press went further than a click
+    fact lifted = false             // an item is carried
+    fact landing = false            // let go: on its way, until the new order (or none) comes
+    fact drag_key = -1              // the carried program's `key`
+    fact drag_from = -1             // the record whose zone was pressed
+    fact drag_g0 = 0                // its middle at rest when it was lifted (the strip's coordinates)
+    fact drag_out = false           // more than 1.5 icons above the strip: let go there, it goes back
+    fact drop_t = -1                // the place it was let go at
+    prop gx = 0                     // the carried item's middle, from the strip's first item at rest
+    // Let go, it is drawn at its place plus this, which glides to 0: the
+    // place may still move (the hairline folding away or coming back).
+    prop gl = 0 ~200ms
+    follow gl = 0
+    prop gy = 0 ~200ms              // and how far below its row (negative: above)
+    prop lift_t = 0 ~160ms
+    follow lift_t = if(lifted, 1, 0)
 
     // ── sizes ────────────────────────────────────────────────────
     let W = screen.width
@@ -127,16 +171,25 @@ scene Dock {
     let dot = max(3, round(s * 0.08))
     let strip_h = s + 2 * pad + dot
 
+    // The hairline folds away (`sep_vis` 0) while the one running program
+    // not kept is carried into the kept ones: once it is kept there is no
+    // hairline, and the strip has already narrowed to what it will be.
+    prop sep_vis = 1 ~200ms
+    fact sep_fold = false           // set below, where what is carried is known
+    let sep_v = if(still, if(sep_fold, 0, 1), sep_vis)
     // At rest: where each item's middle is, from the strip's first item.
     let wf[48]
+    let gf[48]                      // the gap after it
     let restc[48]
     let fits[48]
     let rest_run = 0
     repeat i in 0..48 {
-        wf[i] = if(items[i].kind == 2, 0.3, 1) * s
+        let is_sep = items[i].kind == 2
+        wf[i] = if(is_sep, 0.3 * sep_v, 1) * s
+        gf[i] = if(is_sep, sep_v, 1) * gap
         fits[i] = i < n and 2 * pad + rest_run + wf[i] <= avail + 0.5
         restc[i] = rest_run + wf[i] / 2
-        rest_run += fits[i] * (wf[i] + gap)
+        rest_run += fits[i] * (wf[i] + gf[i])
     }
     let rest_w = 2 * pad + max(rest_run - gap, 0)
     let rest_left = (W - rest_w) / 2
@@ -144,7 +197,7 @@ scene Dock {
     // ── showing and hiding ───────────────────────────────────────
     fact summoned = false           // brought up by the pointer at the edge
     fact menu_open = false
-    let want = kb or menu_open or (not dock.fullscreen and (dock.hide == never or summoned or (dock.hide == under_windows and not dock.covered)))
+    let want = kb or menu_open or lifted or landing or (not dock.fullscreen and (dock.hide == never or summoned or (dock.hide == under_windows and not dock.covered)))
     prop up_t = 1 ~motion_base
     follow up_t = if(want, 1, 0)
     let up = if(still, if(want, 1, 0), up_t)
@@ -158,7 +211,7 @@ scene Dock {
     fact over = false               // the pointer is on the dock
     let mag_on = dock.mag > 1.001 and not still
     prop eng_t = 0 ~120ms
-    follow eng_t = if(over and mag_on and not menu_open and up > 0.99, 1, 0)
+    follow eng_t = if(over and mag_on and not menu_open and up > 0.99 and not lifted and not landing, 1, 0)
     let eng = if(mag_on, eng_t, 0)
     // The pointer in the strip's coordinates at rest.
     let px = cursor.x - rest_left - pad
@@ -173,7 +226,7 @@ scene Dock {
     let run = 0
     repeat i in 0..48 {
         xs[i] = run
-        run += fits[i] * (wf[i] + gap) * sc[i]
+        run += fits[i] * (wf[i] + gf[i]) * sc[i]
     }
     let strip_w = 2 * pad + max(run - gap * sc[max(n - 1, 0)], 0)
     let strip_left = (W - strip_w) / 2
@@ -182,6 +235,51 @@ scene Dock {
     // What the supervisor is told (windows covering it are measured against it).
     on change round(rest_w) { dock.box_w = round(rest_w) }
     on change round(strip_h + margin) { dock.box_h = round(strip_h + margin) }
+
+    // ── carrying: where it goes, and who makes room ──────────────
+    // The carried item is found by its key, so it is still itself when the
+    // new order comes back and it is at another index.
+    let di = -1
+    let kept_n = 0
+    let sep_i = -1
+    repeat i in 0..48 {
+        di = if(i < n and drag_key >= 0 and items[i].key == drag_key, i, di)
+        kept_n += (i < n and items[i].kind == 0 and items[i].pinned)
+        sep_i = if(i < n and items[i].kind == 2, i, sep_i)
+    }
+    let carrying = (lifted or landing) and di >= 0
+    let kept_lo = if(n > 0 and items[0].kind == 1, 1, 0)   // nothing goes before the launcher's button
+    let d_pinned = items[di].pinned
+    // The kept ones whose middle at rest it has passed: its place among them.
+    let passed = 0
+    repeat i in 0..48 {
+        passed += (i >= kept_lo and i < kept_lo + kept_n and i != di and restc[i] < gx)
+    }
+    // A running one becomes kept only left of the hairline's middle (or,
+    // with nothing kept, past the left edge of the first running one).
+    let into_kept = if(sep_i >= 0, gx < restc[sep_i] - wf[sep_i] / 2 + 0.15 * s, gx < restc[kept_lo] - s / 2)
+    let t_live = if(drag_out or di < 0, di, if(d_pinned or into_kept, kept_lo + passed, di))
+    let tt = if(lifted, t_live, drop_t)
+    // Where its middle lands at a place: that place's left edge going left,
+    // its right edge going right (the hairline is narrower than an icon).
+    let land_live = if(t_live > di, restc[t_live] + wf[t_live] / 2 - s / 2, restc[t_live] - wf[t_live] / 2 + s / 2)
+    let land_drop = if(drop_t > di, restc[drop_t] + wf[drop_t] / 2 - s / 2, restc[drop_t] - wf[drop_t] / 2 + s / 2)
+    // The others: those between its place and where it is shift by its width.
+    let fp = s + gap
+    let oxv[48]
+    repeat i in 0..48 {
+        prop ox.$i = 0 ~200ms
+        let target = if(carrying and i != di, if(tt < di and i >= tt and i < di, fp, if(tt > di and i > di and i <= tt, -fp, 0)), 0)
+        follow ox.$i = target
+        oxv[i] = if(still, target, ox[i])
+    }
+    on change carrying and not d_pinned and sep_i >= 0 and sep_i == n - 2 and tt < di { sep_fold = carrying and not d_pinned and sep_i >= 0 and sep_i == n - 2 and tt < di }
+    follow sep_vis = if(sep_fold, 0, 1)
+    // How far up and down it may go: a little, and never out of the surface.
+    let gy_min = -max(min(s * 0.5, base_y - s * 1.12 - 4), 0)
+    let gy_max = round(s * 0.15)
+    let gxd = if(landing, land_drop + if(still, 0, gl), gx)
+    let gyd = if(still and landing, 0, gy)
 
     // ── the keyboard's stops ─────────────────────────────────────
     let next_stop = -1
@@ -195,7 +293,11 @@ scene Dock {
     }
 
     // ── what catches the pointer ─────────────────────────────────
-    // Under everything: the edge strip, while the dock is down.
+    // What was moved last, told to assistive technology (dock.luau sets it
+    // when a new order lands, and clears it after a while). Under everything.
+    zone box said { from: rest_left, strip_top; size: max(rest_w, 1), strip_h; role: region; label: dock.said; active: said_on and up > 0.5 }
+
+    // Under the rest: the edge strip, while the dock is down.
     zone box edge { from: rest_left, surf_h - 2; size: max(rest_w, 48), 2; role: region; label: "Show the dock"; agent: no
                     active: up < 0.5 and dock.hide != never }
     // The dock as one thing: its strip down to the edge, and while it is
@@ -209,6 +311,24 @@ scene Dock {
     // The menu closed with the pointer elsewhere: the dock goes too.
     on change menu_open while menu_open and not over { summoned = false }
 
+    // An item's face: the launcher's button, or a program's icon from the
+    // icon theme (without one, a window on a plate).
+    component DockFace(r: record, sz: number) {
+        size: sz, sz
+        group {
+            show: r.kind == 1
+            box { from: 0, 0; size: sz, sz; corner: round(sz * 0.22); color: fg; opacity: if(contrast_on, 0%, 10%) }
+            box { from: 0, 0; size: sz, sz; corner: round(sz * 0.22); stroke: border_w; color: fg; opacity: if(contrast_on, 100%, 0%) }
+            group { move: sz * 0.25, sz * 0.25; IconApps(sz * 0.5, fg_2) }
+        }
+        image r.icon { at: 0, 0; size: sz, sz; show: r.kind == 0 and r.has_icon }
+        group {
+            show: r.kind == 0 and not r.has_icon
+            box { from: sz * 0.06, sz * 0.06; size: sz * 0.88, sz * 0.88; corner: round(sz * 0.2); color: fg; opacity: if(contrast_on, 100%, 14%) }
+            group { move: sz * 0.25, sz * 0.25; IconWindow(sz * 0.5, if(contrast_on, solid_plate, fg_2)) }
+        }
+    }
+
     // ── the strip ────────────────────────────────────────────────
     group {
         show: up > 0.005 and n > 0
@@ -221,39 +341,57 @@ scene Dock {
                 let k = it.index
                 let z = sc[k]
                 let iw = wf[k] * z
-                let x0 = strip_left + pad + xs[k]
+                let x0 = strip_left + pad + xs[k] + oxv[k]
                 let is_sep = it.kind == 2
+                let away = carrying and k == di     // drawn as the carried one, below
                 show: fits[it.index]
                 // The hairline between the kept programs and the others.
                 box { from: x0 + iw / 2 - border_w / 2, strip_top + pad + s * 0.15; size: border_w, s * 0.7; color: edge
-                      opacity: if(is_sep, edge_alpha * 1.6, 0) }
+                      opacity: if(is_sep, edge_alpha * 1.6 * sep_v, 0) }
                 group {
                     show: not is_sep
                     move: x0, base_y - s * z
                     let sz = s * z
-                    // Hover and press without magnification; with it, the size says it.
-                    Plate(sz, sz, ihit.hover * (1 - eng), ihit.pressed, 0, round(sz * 0.22))
-                    // The launcher's button.
                     group {
-                        show: it.kind == 1
-                        box { from: 0, 0; size: sz, sz; corner: round(sz * 0.22); color: fg; opacity: if(contrast_on, 0%, 10%) }
-                        box { from: 0, 0; size: sz, sz; corner: round(sz * 0.22); stroke: border_w; color: fg; opacity: if(contrast_on, 100%, 0%) }
-                        group { move: sz * 0.25, sz * 0.25; IconApps(sz * 0.5, fg_2) }
+                        show: not away
+                        // Hover and press without magnification; with it, the size says it.
+                        Plate(sz, sz, ihit.hover * (1 - eng) * (1 - carrying), ihit.pressed * (1 - moved), 0, round(sz * 0.22))
+                        DockFace(it, sz)
+                        FocusRing(sz, sz, round(sz * 0.22), if(kb and kb_pos == k, 1, 0))
                     }
-                    // A program's icon, from the icon theme; without one, a
-                    // window on a plate.
-                    image it.icon { at: 0, 0; size: sz, sz; show: it.kind == 0 and it.has_icon }
-                    group {
-                        show: it.kind == 0 and not it.has_icon
-                        box { from: sz * 0.06, sz * 0.06; size: sz * 0.88, sz * 0.88; corner: round(sz * 0.2); color: fg; opacity: if(contrast_on, 100%, 14%) }
-                        group { move: sz * 0.25, sz * 0.25; IconWindow(sz * 0.5, if(contrast_on, solid_plate, fg_2)) }
-                    }
-                    FocusRing(sz, sz, round(sz * 0.22), if(kb and kb_pos == k, 1, 0))
-                    zone box ihit { from: 0, 0; size: sz, sz + pad + dot; corner: round(sz * 0.22); cursor: pointer
+                    zone box ihit { from: 0, 0; size: sz, sz + pad + dot; corner: round(sz * 0.22); cursor: if(lifted, grabbing, pointer)
                                     role: button; label: it.say; selected: it.focused }
-                    on press ihit { emit item_press(k) }
+                    // A click is a press let go without carrying anything.
+                    on press ihit { moved = false }
+                    on release ihit while not moved { emit item_press(k) }
                     on press middle ihit { emit item_middle(k) }
                     on press right ihit { emit item_menu(k) }
+                    // Past 6 px it is not a click; a kept one (or a running
+                    // one that can be kept) is lifted.
+                    on drag ihit while not moved and length(drag.dx, drag.dy) > 6 { moved = true }
+                    on drag ihit while not moved and not lifted and not landing and not menu_open and it.movable and length(drag.dx, drag.dy) > 6 {
+                        lifted = true
+                        drag_key = it.key
+                        drag_from = k
+                        drag_g0 = restc[k]
+                        drag_out = false
+                        gx: restc[k] + drag.dx ~0ms
+                        gy: clamp(drag.dy, gy_min, gy_max) ~0ms
+                    }
+                    on drag ihit while lifted and drag_from == k {
+                        gx: drag_g0 + drag.dx ~0ms
+                        gy: clamp(drag.dy, gy_min, gy_max) ~0ms
+                        drag_out = pointer.y < strip_top - 1.5 * s
+                    }
+                    on release ihit while lifted and drag_from == k and drag_out { emit drag_cancel }
+                    on release ihit while lifted and drag_from == k and not drag_out {
+                        lifted = false
+                        landing = true
+                        drop_t = t_live
+                        gl: gx - land_live ~0ms
+                        gy: 0
+                        emit item_drop(di * 100 + t_live)
+                    }
                 }
                 // Its windows on this monitor: a dot each, up to four, the
                 // focused program's in the accent.
@@ -264,11 +402,68 @@ scene Dock {
                     box { at: x0 + iw / 2 - row_w / 2 + dd / 2 + d * dd * 1.8, strip_bottom - (pad + dot) / 2
                           size: dd, dd; corner: dd / 2
                           color: if(it.focused, if(contrast_on, fg, accent), fg_2)
-                          opacity: if(d < nd and not is_sep, if(it.focused, 100%, 75%), 0) }
+                          opacity: if(d < nd and not is_sep and not away, if(it.focused, 100%, 75%), 0) }
+                }
+            }
+        }
+        // The carried one, over the others: a little larger, with a shadow,
+        // its dots following it along the strip. Let go far above the strip,
+        // it fades a little: it will go back.
+        for it in items {
+            group {
+                show: carrying and it.index == di
+                let lt = if(still, lifted, lift_t)
+                let gz = 1 + 0.12 * lt
+                let gsz = s * gz
+                let gcx = rest_left + pad + gxd
+                group {
+                    move: gcx - gsz / 2, base_y - gsz + gyd
+                    opacity: if(drag_out and lifted, 55%, 100%)
+                    group {
+                        blur: 6
+                        opacity: lt * if(contrast_on, 0, 1)
+                        box { from: gsz * 0.1, gsz * 0.16; size: gsz * 0.8, gsz * 0.84; corner: round(gsz * 0.22); color: #000000; opacity: 45% }
+                    }
+                    DockFace(it, gsz)
+                }
+                let nd = min(it.n, 4)
+                let row_w = nd * dot + max(nd - 1, 0) * dot * 0.8
+                repeat d in 0..4 {
+                    box { at: gcx - row_w / 2 + dot / 2 + d * dot * 1.8, strip_bottom - (pad + dot) / 2
+                          size: dot, dot; corner: dot / 2
+                          color: if(it.focused, if(contrast_on, fg, accent), fg_2)
+                          opacity: if(d < nd, if(it.focused, 100%, 75%), 0) * (1 - lt * 0.5) }
                 }
             }
         }
     }
+
+    // ── carrying: the end of it ──────────────────────────────────
+    // Escape, or let go far above: back to its place.
+    on key Escape while lifted { emit drag_cancel }
+    on drag_cancel while lifted {
+        lifted = false
+        landing = true
+        drop_t = di
+        gl: gx - restc[di] ~0ms
+        gy: 0
+        emit item_drop(di * 100 + di)
+    }
+    // The new order came: it is at its place at another index. What made
+    // room is put back at once (the order now says where everything is).
+    on change di while landing {
+        landing = false
+        repeat j in 0..48 { ox.$j: 0 ~0ms }
+    }
+    // The new order did not come: back to where it was.
+    on land_back while landing {
+        gl: land_drop + gl - restc[di] ~0ms
+        drop_t = di
+    }
+    // What it was carried by went away (the program closed): it is dropped
+    // where it was.
+    on change di while lifted and di < 0 { lifted = false }
+    on change n while lifted and drag_from >= n { emit drag_cancel }
 
     // ── the keyboard ─────────────────────────────────────────────
     on kb_enter { kb = true; summoned = true; kb_pos = max(first_stop, 0) }
@@ -279,7 +474,9 @@ scene Dock {
     on key space while kb and not menu_open { emit item_press(kb_pos) }
     on key Up while kb and not menu_open { emit item_menu(kb_pos) }
     on key Menu while kb and not menu_open { emit item_menu(kb_pos) }
-    on key Escape while kb and not menu_open { kb = false; summoned = false }
+    on key Escape while kb and not menu_open and not lifted { kb = false; summoned = false }
+    on key Ctrl+Left while kb and not menu_open and not lifted and not landing { emit item_nudge(kb_pos * 2) }
+    on key Ctrl+Right while kb and not menu_open and not lifted and not landing { emit item_nudge(kb_pos * 2 + 1) }
 
     // ── the menu ─────────────────────────────────────────────────
     // One popup holds the menu and its Options submenu side by side (the

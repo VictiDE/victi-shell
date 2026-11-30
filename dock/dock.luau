@@ -19,7 +19,8 @@
 --                       its workspace), or, focused already, the next
 --   launch              this output takes the focus, so what starts next opens here
 --   launcher            the launcher, on this output
---   pin ID [PLACE] · unpin ID          [dock] pinned of shell.toml
+--   pin ID [PLACE] · unpin ID · move ID PLACE
+--                       [dock] pinned of shell.toml (PLACE from 0)
 --   menu APP ID|-       the window list and Open at Login for the menu
 --                       (`text dock.menu_wins`, `fact dock.auto`, `emit menu_ready`)
 --   window WINDOW       focus that window
@@ -153,6 +154,23 @@ local programs = {}
 local mode = "tiling"
 local items = {} -- what each model record stands for
 
+-- Each program's own number (the model's `key`): the scene finds a carried
+-- item by it, whatever index the order puts it at. A kept program and the
+-- same program running and then kept are one: both by its desktop id.
+local keys, next_key = {}, 0
+local function key_of(name)
+    if keys[name] == nil then
+        keys[name] = next_key
+        next_key += 1
+    end
+    return keys[name]
+end
+
+-- A new order on its way: who moved, and to which place among the kept
+-- (from 1), for assistive technology and for the keyboard's ring to follow.
+local moved_key, moved_place, ring_follows = nil, 0, false
+local said_seq = 0
+
 local function parse(raw, default)
     if raw == nil or raw == "" then
         return default
@@ -207,8 +225,9 @@ local function rebuild()
         local p = running_of[lower(id)]
         local name = display_name(e) or id
         local n = p and p.n or 0
+        local key = key_of(lower(e and e.id or id))
         add(
-            { kind = 0, desktop = e and e.id or id, entry = e, app_id = p and p.app_id, pinned = true, name = name },
+            { kind = 0, desktop = e and e.id or id, pin_id = id, entry = e, app_id = p and p.app_id, pinned = true, name = name, key = key },
             {
                 kind = 0,
                 name = name,
@@ -218,6 +237,8 @@ local function rebuild()
                 n = n,
                 focused = p ~= nil and p.focused == true,
                 pinned = true,
+                key = key,
+                movable = true,
             }
         )
     end
@@ -233,8 +254,9 @@ local function rebuild()
     for _, p in ipairs(others) do
         local e = entry_of(p.app_id)
         local name = display_name(e) or (p.app_id ~= "" and p.app_id or "Window")
+        local key = key_of(e and lower(e.id) or ("app:" .. p.app_id))
         add(
-            { kind = 0, desktop = e and e.id or nil, entry = e, app_id = p.app_id, pinned = false, name = name },
+            { kind = 0, desktop = e and e.id or nil, entry = e, app_id = p.app_id, pinned = false, name = name, key = key },
             {
                 kind = 0,
                 name = name,
@@ -244,10 +266,41 @@ local function rebuild()
                 n = p.n,
                 focused = p.focused == true,
                 pinned = false,
+                key = key,
+                movable = e ~= nil,
             }
         )
     end
     model.items = rows
+    -- The program moved last has landed: say where, and move the ring with it.
+    if moved_key ~= nil then
+        local kept, at = 0, nil
+        for i, m in ipairs(items) do
+            if m.kind == 0 and m.pinned then
+                kept += 1
+                if m.key == moved_key and kept == moved_place then
+                    at = { i = i, place = kept, name = m.name }
+                end
+            end
+        end
+        if at ~= nil then
+            moved_key = nil
+            if ring_follows then
+                fact.kb_pos = at.i - 1
+                ring_follows = false
+            end
+            said_seq += 1
+            local mine = said_seq
+            text["dock.said"] = at.name .. " moved to place " .. at.place .. " of " .. kept
+            fact.said_on = true
+            after(8000, function()
+                if mine == said_seq then
+                    fact.said_on = false
+                    text["dock.said"] = ""
+                end
+            end)
+        end
+    end
     local names = {}
     for _, m in ipairs(items) do
         if m.entry then
@@ -261,7 +314,15 @@ local function rebuild()
     end
 end
 
+-- While a dropped item glides to its place the new order waits: it lands
+-- first, then the order catches up with where it already is.
+local holding, held = false, nil
+
 local function take_pinned(raw)
+    if holding then
+        held = raw
+        return
+    end
     pinned = parse(raw, {})
     rebuild()
 end
@@ -551,5 +612,99 @@ end)
 on("fact:menu_open", function(open)
     if not open then
         owner = nil
+    end
+end)
+
+-- ── moving programs in the dock ──────────────────────────────────
+-- How long a dropped item takes to land (the scene's `gl` spring, 200 ms).
+local LAND = 240
+
+-- Where the kept programs start: after the launcher's button.
+local function kept_lo()
+    return (items[1] and items[1].kind == 1) and 1 or 0
+end
+
+local function kept_count()
+    local k = 0
+    for _, m in ipairs(items) do
+        if m.kind == 0 and m.pinned then
+            k += 1
+        end
+    end
+    return k
+end
+
+-- Asks for a program to be put at a place among the kept ones (from 0):
+-- moved if it is kept, kept there if not. False if there is nothing to ask.
+local function put_at(meta, place)
+    if meta.pinned then
+        request("move", meta.pin_id, place)
+    elseif meta.desktop ~= nil then
+        request("pin", meta.desktop, place)
+    else
+        return false
+    end
+    moved_key, moved_place = meta.key, place + 1
+    return true
+end
+
+local drop_seq = 0
+
+on("item_drop", function(code)
+    local from, to = code // 100, code % 100
+    local meta = items[from + 1]
+    drop_seq += 1
+    local mine = drop_seq
+    local function landed()
+        if mine == drop_seq then
+            fact.landing = false
+        end
+    end
+    if meta == nil or meta.kind ~= 0 or to == from or not put_at(meta, to - kept_lo()) then
+        -- Back to its place: nothing to wait for but the glide.
+        after(LAND, landed)
+        return
+    end
+    holding = true
+    after(LAND, function()
+        holding = false
+        if held ~= nil then
+            local raw = held
+            held = nil
+            take_pinned(raw)
+        end
+    end)
+    -- The supervisor answers at once; if no new order comes, it goes back.
+    after(3000, function()
+        if mine == drop_seq and fact.landing then
+            moved_key = nil
+            emit("land_back")
+            after(LAND, landed)
+        end
+    end)
+end)
+
+-- Ctrl+Left and Ctrl+Right on the item with the ring: a kept one swaps with
+-- its neighbour; the first running one after the hairline is kept, last.
+on("item_nudge", function(code)
+    local i, right = code // 2, code % 2 == 1
+    local meta = items[i + 1]
+    if meta == nil or meta.kind ~= 0 then
+        return
+    end
+    local lo, kept = kept_lo(), kept_count()
+    local place
+    if meta.pinned then
+        place = (i - lo) + (right and 1 or -1)
+        if place < 0 or place >= kept then
+            return
+        end
+    elseif not right and items[i] ~= nil and items[i].kind == 2 then
+        place = kept
+    else
+        return
+    end
+    if put_at(meta, place) then
+        ring_follows = true
     end
 end)
