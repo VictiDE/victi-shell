@@ -308,7 +308,17 @@ class Session:
                 p.wait(5)
             except subprocess.TimeoutExpired:
                 p.kill()
-        left = self.leftovers()
+        # A grandchild may still be on its way out when its parent has been
+        # reaped: Xwayland, xwayland-satellite's child, ends once the
+        # satellite (which limen stops and waits for) has gone, a moment
+        # later. Gone within 5 s is not left behind.
+        begun = time.time()
+        left = was = self.leftovers()
+        while left and time.time() < begun + 5:
+            time.sleep(0.1)
+            left = self.leftovers()
+        if was and not left:
+            print(f"  note: {[c for _, c in was]} went {time.time() - begun:.1f} s after the session stopped", flush=True)
         for pid, _ in left:
             try:
                 os.kill(pid, signal.SIGKILL)
