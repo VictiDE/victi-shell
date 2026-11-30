@@ -21,7 +21,9 @@
 // Down move, Enter acts, Delete dismisses, Escape closes).
 //
 // From the supervisor: the theme, and `corner`, `timeout_ms`, `max_visible`
-// from shell.toml. The supervisor follows `notif.count` (what waits unseen
+// from shell.toml; `notif.dnd`, do not disturb as the session has it (at
+// start `[notifications] do_not_disturb`, and `emit dnd_set` when that key
+// is edited). The supervisor follows `notif.count` (what waits unseen
 // in the centre) and `notif.dnd`, and shows them on the bars' bell.
 //
 // The surface is larger than the stack, for the cards' shadows and swipes,

@@ -83,6 +83,11 @@ pub fn notification_lines(n: &NotificationsConfig) -> Vec<String> {
     ]
 }
 
+/// Do not disturb for the notifications scene.
+pub fn dnd_lines(on: bool) -> Vec<String> {
+    vec![format!("fact notif.dnd {on}")]
+}
+
 /// A line of the control protocol ends at a newline, so a value must not hold
 /// one: whatever follows it would be read as another command.
 fn one_line(s: &str) -> String {
