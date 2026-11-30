@@ -716,8 +716,17 @@ fn worker(me: Weak<Wallpapers>, rx: Receiver<u64>) {
                 Err(e) => eprintln!("victi-shell: wallpaper for {}: {e}", job.output),
             }
         }
-        // The decoded file is let go: a wallpaper changes seldom.
-        decoded = None;
+        // The decoded file is let go: a wallpaper changes seldom. And the
+        // memory it took goes back to the system (glibc keeps what a thread
+        // freed for that thread otherwise: some 20 MB for the rest of the
+        // session after one 3840 × 2160 picture).
+        if decoded.take().is_some() {
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            // SAFETY: malloc_trim only gives back memory nothing holds.
+            unsafe {
+                libc::malloc_trim(0);
+            }
+        }
         // The copies of a picture no output shows leave the cache; those of
         // one still shown stay at every size (an output unplugged and
         // plugged in again). Not before the outputs are known: at the start
