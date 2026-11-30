@@ -815,7 +815,10 @@ mod tests {
 
     #[test]
     fn plain_choices_are_lines() {
-        assert_eq!(plain_lines(&Choice::Generated).unwrap(), ["fact wall.kind generated", TOLD]);
+        assert_eq!(
+            plain_lines(&Choice::Generated).unwrap(),
+            ["fact wall.kind generated", TOLD]
+        );
         assert_eq!(
             plain_lines(&Choice::Color {
                 color: "#ff0000".into()
@@ -868,7 +871,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("src.png");
         Image::filled(64, 32, [200, 10, 10]).save_png(&src, true).unwrap();
-        let w = Wallpapers::new(dir.path().join("cache"), Some(dir.path().join("state/wallpaper.json")), None);
+        let w = Wallpapers::new(
+            dir.path().join("cache"),
+            Some(dir.path().join("state/wallpaper.json")),
+            None,
+        );
         let feed = w.feed(Some("DP-1"));
         assert_eq!(feed.snapshot().1, ["fact wall.kind generated", TOLD]);
         w.set_outputs(vec![output("DP-1", 0, (40, 20), Transform::Normal, (20, 10))]);
@@ -889,7 +896,11 @@ mod tests {
         assert_eq!((made.width, made.height), (40, 20));
         assert!(dir.path().join("state/wallpaper.json").is_file(), "the choice is kept");
         // Kept across a restart.
-        let again = Wallpapers::new(dir.path().join("cache"), Some(dir.path().join("state/wallpaper.json")), None);
+        let again = Wallpapers::new(
+            dir.path().join("cache"),
+            Some(dir.path().join("state/wallpaper.json")),
+            None,
+        );
         assert!(matches!(
             again.inner.lock().unwrap().effective().all,
             Choice::Picture { .. }
@@ -1101,12 +1112,7 @@ mod tests {
     fn picture_said(feed: &Feed) -> PathBuf {
         let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
-            if let Some(p) = feed
-                .snapshot()
-                .1
-                .iter()
-                .find_map(|l| l.strip_prefix("text wall.path "))
-            {
+            if let Some(p) = feed.snapshot().1.iter().find_map(|l| l.strip_prefix("text wall.path ")) {
                 return PathBuf::from(p);
             }
             assert!(std::time::Instant::now() < end, "no picture: {:?}", feed.snapshot().1);
@@ -1116,7 +1122,10 @@ mod tests {
 
     #[test]
     fn the_shipped_picture_is_where_the_shell_is_installed_or_checked_out() {
-        let dirs = picture_dirs(Path::new("/opt/v/share/victi/scenes"), Some(Path::new("/x/bin/victi-shell")));
+        let dirs = picture_dirs(
+            Path::new("/opt/v/share/victi/scenes"),
+            Some(Path::new("/x/bin/victi-shell")),
+        );
         assert_eq!(
             dirs,
             [
@@ -1156,17 +1165,27 @@ mod tests {
         w.set_config(config(""));
         for (feed, size) in feeds.iter().zip([(40, 20), (30, 30)]) {
             let made = Image::open(&picture_said(feed)).unwrap();
-            assert_eq!((made.width, made.height), size, "made at the output's pixels, covering it");
+            assert_eq!(
+                (made.width, made.height),
+                size,
+                "made at the output's pixels, covering it"
+            );
             assert_eq!(&made.rgba[..4], &[10, 120, 110, 255]);
         }
         let said = w.order(&Order::Show).unwrap();
-        assert!(said.contains("VictiDE's own picture") && said.contains("(cover)"), "{said}");
+        assert!(
+            said.contains("VictiDE's own picture") && said.contains("(cover)"),
+            "{said}"
+        );
         // `generated` in the file keeps the gradient.
         w.set_config(config("[wallpaper]\nmode = \"generated\""));
         assert_eq!(feeds[0].snapshot().1, ["fact wall.kind generated", TOLD]);
         // `msg wallpaper default` is the shipped picture, `generated` the
         // gradient, and `reset` goes back to the file.
-        w.order(&Order::Default { output: Some("DP-2".into()) }).unwrap();
+        w.order(&Order::Default {
+            output: Some("DP-2".into()),
+        })
+        .unwrap();
         picture_said(&feeds[1]);
         assert_eq!(feeds[0].snapshot().1, ["fact wall.kind generated", TOLD]);
         w.order(&Order::Reset).unwrap();

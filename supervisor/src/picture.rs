@@ -485,7 +485,10 @@ mod tests {
         assert_eq!(at(&third, 90, 10), [0, 0, 255, 255]);
         // 300 / 7 is no whole number of pixels: the middle one is half each.
         let mid = at(&src.scaled_part(0.0, 0.0, 300.0, 90.0, 7, 3), 3, 1);
-        assert!(mid[0] > 60 && mid[2] > 60, "where the halves meet, between them: {mid:?}");
+        assert!(
+            mid[0] > 60 && mid[2] > 60,
+            "where the halves meet, between them: {mid:?}"
+        );
         // The mean of the whole picture.
         let one = src.scaled_part(0.0, 0.0, 300.0, 90.0, 1, 1);
         assert!(at(&one, 0, 0)[0].abs_diff(128) <= 1 && at(&one, 0, 0)[2].abs_diff(128) <= 1);
