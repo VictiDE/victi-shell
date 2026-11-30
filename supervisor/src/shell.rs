@@ -16,6 +16,7 @@ use victi_config::{Appearance, SessionAction, ShellConfig};
 
 use crate::clipboard::{self, History, Kind as ClipKind};
 use crate::control::{Power, ShotMode, Target};
+use crate::copies::Copies;
 use crate::exec;
 use crate::facts;
 use crate::feed::{Feed, Inbox};
@@ -133,6 +134,9 @@ pub struct Shell {
     /// The copy of the on-screen display's and the session menu's scenes with
     /// `[osd] step` and `[session] countdown` in their logic, and what it holds.
     tuned: Mutex<Option<(scenefile::Tuning, PathBuf)>>,
+    /// The copies of scenes with the settings written in (the bar, the
+    /// dock, the tuned overlays), kept while a scene reads them (`copies`).
+    copies: Copies,
     /// A screenshot being picked.
     shots: Shots,
     /// The clipboard history, and what its picker is told.
@@ -328,6 +332,7 @@ impl Shell {
         let wall_picture = crate::wallpaper::default_picture(&paths.scenes, exe.as_deref());
         let config = ShellConfig::default();
         let appearance = Appearance::default();
+        let copies = Copies::new(paths.own.clone());
         Arc::new_cyclic(|me| Shell {
             paths,
             stop,
@@ -361,6 +366,7 @@ impl Shell {
             session_info: Arc::new(Feed::default()),
             osd_settings: Arc::new(Feed::new(facts::osd_lines(&victi_config::OsdConfig::default()))),
             tuned: Mutex::new(None),
+            copies,
             shots: Shots::new(shots_dir),
             history: Mutex::new(History::new(clipboard::Limits::default())),
             clip_feed: Arc::new(Feed::new(vec!["fact clip.count 0".into(), "text clip.list []".into()])),
@@ -477,25 +483,20 @@ impl Shell {
             countdown: config.session.countdown,
         };
         let mut tuned = self.tuned.lock().unwrap();
+        // An old copy goes once nothing reads it (`copies`), not here.
         if tuning == scenefile::Tuning::SCENES {
-            if let Some((_, old)) = tuned.take() {
-                let _ = std::fs::remove_dir_all(old);
-            }
+            *tuned = None;
             return;
         }
         if tuned.as_ref().is_none_or(|(t, _)| *t != tuning) {
             // A path of its own for each tuning: the scene's path is part of
             // what tells a running scene from a changed one.
-            let dir = self
-                .paths
-                .own
-                .join(format!("scenes-tuned-{}-{}", tuning.osd_step, tuning.countdown));
-            match scenefile::prepare_tuned(&self.paths.scenes, &dir, tuning) {
-                Ok(dir) => {
-                    if let Some((_, old)) = tuned.replace((tuning, dir)) {
-                        let _ = std::fs::remove_dir_all(old);
-                    }
-                }
+            let name = format!("scenes-tuned-{}-{}", tuning.osd_step, tuning.countdown);
+            match self
+                .copies
+                .make(&name, |dir| scenefile::prepare_tuned(&self.paths.scenes, dir, tuning))
+            {
+                Ok(dir) => *tuned = Some((tuning, dir)),
                 Err(e) => {
                     eprintln!("victi-shell: [osd] step and [session] countdown not applied: {e}");
                     *tuned = None;
@@ -524,15 +525,11 @@ impl Shell {
         {
             return Some(path.clone());
         }
-        let dir = self.paths.own.join(format!("scenes-{height}"));
-        match scenefile::prepare_bar(&self.paths.scenes, &dir, height) {
+        // The old copy goes once no bar reads it (`copies`), not here.
+        match self.copies.make(&format!("scenes-{height}"), |dir| {
+            scenefile::prepare_bar(&self.paths.scenes, dir, height)
+        }) {
             Ok(path) => {
-                if let Some((_, old)) = prepared.take() {
-                    // The old copy: `…/scenes-H/bar/bar.scn` → `…/scenes-H`.
-                    if let Some(root) = old.parent().and_then(Path::parent) {
-                        let _ = std::fs::remove_dir_all(root);
-                    }
-                }
                 *prepared = Some((height, path.clone()));
                 Some(path)
             }
@@ -554,19 +551,20 @@ impl Shell {
         {
             return Some(path.clone());
         }
-        let dir = self.paths.own.join(format!(
+        // Written whole before any dock is told of it, and the old copy goes
+        // only once no dock reads it (`copies`): removed here, before the
+        // docks that ran from it were stopped, each of them reloaded a scene
+        // whose files were gone, and a dock told of a copy a later change had
+        // already removed was refused by its host.
+        let name = format!(
             "scenes-dock-{}-{}",
             config.icon_size,
             (config.magnification * 100.0).round()
-        ));
-        match scenefile::prepare_dock(&self.paths.scenes, &dir, config.icon_size, config.magnification) {
+        );
+        match self.copies.make(&name, |dir| {
+            scenefile::prepare_dock(&self.paths.scenes, dir, config.icon_size, config.magnification)
+        }) {
             Ok(path) => {
-                if let Some((_, old)) = prepared.take()
-                    && let Some(root) = old.parent().and_then(Path::parent)
-                    && root != dir
-                {
-                    let _ = std::fs::remove_dir_all(root);
-                }
                 *prepared = Some((key, path.clone()));
                 Some(path)
             }
@@ -2140,6 +2138,7 @@ impl Shell {
             planned.retain(|p| !matches!(p.kind, Kind::Dock(_)));
         }
         self.use_tuned_scenes(&config, &mut planned);
+        self.copies.planned(planned.iter().map(|p| p.scene.as_path()));
         let hosting = plan::hosting(&config, std::env::var("VICTI_SHELL_HOST").ok().as_deref());
         let planned = plan::with_hosts(planned, hosting);
 
@@ -2203,6 +2202,15 @@ impl Shell {
                 })),
             };
             groups.insert(p.key.clone(), running);
+        }
+        // The copies no scene runs from any more, and no plan has named for a
+        // while: what was stopped above has let go of them.
+        let running: Vec<&std::ffi::OsStr> = groups
+            .values()
+            .flat_map(|r| r.signature.1.iter().map(|a| a.as_os_str()))
+            .collect();
+        for gone in self.copies.sweep(running.iter().map(Path::new)) {
+            crate::debug!("{} removed: no scene reads it", gone.display());
         }
     }
 

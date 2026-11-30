@@ -12,6 +12,7 @@
 
 mod clipboard;
 mod control;
+mod copies;
 mod display;
 mod dock;
 mod exec;
