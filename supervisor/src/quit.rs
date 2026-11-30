@@ -104,7 +104,12 @@ impl Procs for ProcFs {
         use std::os::unix::fs::MetadataExt;
         let dir = self.0.join(pid.to_string());
         let stat = fs::read_to_string(dir.join("stat")).ok()?;
-        let start = stat_fields(&stat)?.get(19)?.parse().ok()?;
+        let f = stat_fields(&stat)?;
+        // A zombie has ended: it only waits for its parent to hear of it.
+        if matches!(f.first(), Some(&"Z") | Some(&"X")) {
+            return None;
+        }
+        let start = f.get(19)?.parse().ok()?;
         let uid = fs::metadata(&dir).ok()?.uid();
         let comm = fs::read_to_string(dir.join("comm")).ok()?.trim().to_owned();
         Some(Proc { pid, start, uid, comm })
@@ -1014,7 +1019,18 @@ pub mod tests {
         );
         assert_eq!(fs_.cmdline(4242), ["/usr/bin/prog", "--flag", "a b"]);
         assert_eq!(fs_.pids(), [4242]);
+
         assert!(fs_.read(4243).is_none(), "missing /proc entry");
+        // A zombie has ended.
+        let z = root.path().join("4244");
+        fs::create_dir_all(&z).unwrap();
+        fs::write(
+            z.join("stat"),
+            "4244 (gone) Z 77 4244 4240 0 -1 4194304 1 0 0 0 0 0 0 0 20 0 1 0 123457 0 0\n",
+        )
+        .unwrap();
+        fs::write(z.join("comm"), "gone\n").unwrap();
+        assert!(fs_.read(4244).is_none(), "a zombie");
         // The real one: this test's own process.
         let real = ProcFs::default();
         let me = real.read(std::process::id()).unwrap();

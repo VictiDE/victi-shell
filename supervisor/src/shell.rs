@@ -1688,7 +1688,7 @@ impl Shell {
         for p in &plan.first {
             term(p, &mut signalled);
         }
-        wait(&plan.first, 8);
+        wait(&signalled, 8);
         if window_open() {
             eprintln!("victi-shell: dock: quit {app}: a window of it is open again: the rest is left alone");
             return Ok(());
