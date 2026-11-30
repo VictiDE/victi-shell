@@ -2028,10 +2028,12 @@ def bar_copies(s):
     check(any(c.startswith(f"scenes-{height}") for c in copies) and any(c.startswith(tuned) for c in copies),
           f"the bars and the overlays run from the last copies, which are there ({copies})")
     check(not any(c.endswith(".part") for c in copies), f"no copy is left half written ({copies})")
-    s.write_config("shell.toml", SHELL_TOML)
-    s.until(lambda: s.get(BAR, "bar_h") == "40", "the bar back at its height")
     s.debug(f"output-remove {second}")
     s.until(lambda: s.layer(bar2) is None, "the second bar gone with its output")
+    s.write_config("shell.toml", SHELL_TOML)
+    # The bar started again from a copy at its height, and laid out.
+    s.until(lambda: f"/scenes-{height}/bar/" not in s.msg("status") and "/scenes-40" in s.msg("status")
+            and s.zone(BAR, name="session_hit") is not None, "the bar back at its height", timeout=60)
 
 
 # ── the features: wallpaper, on-screen display, session menu, screenshots, clipboard ──
