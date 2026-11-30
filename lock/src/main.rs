@@ -47,6 +47,10 @@ const HELP: &str = "victi-lock [options]
   --idle-after SECONDS  with --daemon: idle time before locking
                         (default: [lock] idle_after in shell.toml, 300; 0
                         there means never)
+  --keep-warm SECONDS   after an unlock, keep the lock screen ready on the
+                        graphics card this long, so a lock soon after shows
+                        sooner; 0 lets go of it at once (default: [lock]
+                        keep_warm in shell.toml, 60)
   --lock-before-sleep   with --daemon: lock before the system sleeps
   --no-lock-before-sleep
                         (default: [lock] lock_before_sleep in shell.toml, on)
@@ -72,6 +76,7 @@ struct Cli {
     daemon: bool,
     /// What the command line said; `None` leaves it to shell.toml's `[lock]`.
     idle_after: Option<Duration>,
+    keep_warm: Option<Duration>,
     lock_before_sleep: Option<bool>,
     scene: Option<PathBuf>,
     config_dir: Option<PathBuf>,
@@ -89,6 +94,7 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
         lock_now: false,
         daemon: false,
         idle_after: None,
+        keep_warm: None,
         lock_before_sleep: None,
         scene: None,
         config_dir: None,
@@ -109,6 +115,15 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
                     return Err("--idle-after must be at least 1".into());
                 }
                 cli.idle_after = Some(Duration::from_secs(secs));
+            }
+            "--keep-warm" => {
+                let v = value("--keep-warm")?;
+                let secs: u64 = v
+                    .parse()
+                    .ok()
+                    .filter(|s| *s <= 3600)
+                    .ok_or_else(|| format!("--keep-warm takes seconds, 0 to 3600, not '{v}'"))?;
+                cli.keep_warm = Some(Duration::from_secs(secs));
             }
             "--lock-before-sleep" => cli.lock_before_sleep = Some(true),
             "--no-lock-before-sleep" => cli.lock_before_sleep = Some(false),
@@ -474,6 +489,7 @@ fn run(
             scene: scene.clone(),
             appearance: theme::load(config_dir),
             user: user.to_owned(),
+            keep_warm: cli.keep_warm.unwrap_or_else(|| lock_config(config_dir).keep_warm_for()),
         };
         match client.lock(&settings, checker, triggers) {
             Ok(app::Ended::Unlocked) => {}
@@ -538,6 +554,13 @@ mod tests {
             panic!()
         };
         assert!(cli.daemon && cli.lock_now);
+        assert_eq!(cli.keep_warm, None);
+        let Ok(Parsed::Run(cli)) = parse_args(args(&["--keep-warm", "0"])) else {
+            panic!()
+        };
+        assert_eq!(cli.keep_warm, Some(Duration::ZERO));
+        assert!(parse_args(args(&["--keep-warm", "3601"])).is_err());
+        assert!(parse_args(args(&["--keep-warm", "soon"])).is_err());
     }
 
     #[test]
