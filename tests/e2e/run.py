@@ -1916,6 +1916,59 @@ def dock_copies(s):
     s.until(lambda: s.layer(dock2) is None, "the second dock gone with its output")
 
 
+def bar_copies(s):
+    """The copies of the bar's scene with its height written in
+    (`scenes-HEIGHT`) and of the tuned overlays (`scenes-tuned-STEP-COUNTDOWN`:
+    the on-screen display and the session menu), on two outputs, as
+    `[bar] height`, `[osd] step` and `[session] countdown` change five times a
+    moment apart: no scene reads a copy that is gone. Before the supervisor's
+    `copies`, each new height removed the copy the running bars read, and a
+    soak walk's log had `reload · the scene stays as it was: … cannot read
+    …/scenes-40/bar/bar.scn: No such file or directory` fifteen times (found in a soak
+    run). Both bars end at the last height, the overlays at the last
+    tuning, each from a copy that is there."""
+    BAR = "victi-bar-HEADLESS-1"
+    shell_log = os.path.join(s.out, "shell.log")
+    said = len(open(shell_log).read())
+    before = {o["name"] for o in s.state()["outputs"]}
+    s.debug("output-add 1280x720+1280+0")
+    s.until(lambda: len(s.state()["outputs"]) == 2, "a second output")
+    second = next(o["name"] for o in s.state()["outputs"] if o["name"] not in before)
+    bar2 = f"victi-bar-{second}"
+    s.until(lambda: s.on_output(bar2) == second, "a bar on the second output", timeout=60)
+    steps = [(44, 2, 20), (52, 3, 21), (40, 4, 22), (60, 5, 23), (48, 6, 24)]
+    for height, step, countdown in steps:
+        s.write_config("shell.toml", SHELL_TOML.replace("[bar]\n", f"[bar]\nheight = {height}\n")
+                       + f"[osd]\nstep = {step}\n[session]\ncountdown = {countdown}\n")
+        time.sleep(0.15)
+    height, step, countdown = steps[-1]
+    for scene in (BAR, bar2):
+        s.until(lambda: s.get(scene, "bar_h") == str(height)
+                and (s.layer(scene) or {}).get("rect", [0, 0, 0, 0])[3] == height,
+                f"{scene} at the last height", timeout=60)
+    tuned = f"scenes-tuned-{step}-{countdown}"
+    s.until(lambda: s.msg("status").count(f"/scenes-{height}/bar/bar.scn") >= 2
+            and f"/{tuned}/osd/osd.scn" in s.msg("status") and f"/{tuned}/session/session.scn" in s.msg("status"),
+            "both bars and the tuned overlays started from the last copies", timeout=60)
+    time.sleep(3)
+    log = open(shell_log).read()[said:]
+    gone = [l for l in log.splitlines() if "scenes-" in l and ("cannot read" in l or "No such file" in l)]
+    stays = [l for l in log.splitlines() if "the scene stays as it was" in l]
+    refused = [l for l in log.splitlines() if "refused it" in l]
+    check(not gone and not stays and not refused,
+          f"no bar or tuned overlay read a copy that was gone while the settings changed five times on two outputs ({(gone + stays + refused)[:4]})")
+    own = [d for d in os.listdir(s.rt) if d.startswith("victi-shell-")]
+    copies = sorted(c for d in own if os.path.isdir(os.path.join(s.rt, d))
+                    for c in os.listdir(os.path.join(s.rt, d)) if c.lstrip(".").startswith("scenes-"))
+    check(any(c.startswith(f"scenes-{height}") for c in copies) and any(c.startswith(tuned) for c in copies),
+          f"the bars and the overlays run from the last copies, which are there ({copies})")
+    check(not any(c.endswith(".part") for c in copies), f"no copy is left half written ({copies})")
+    s.write_config("shell.toml", SHELL_TOML)
+    s.until(lambda: s.get(BAR, "bar_h") == "40", "the bar back at its height")
+    s.debug(f"output-remove {second}")
+    s.until(lambda: s.layer(bar2) is None, "the second bar gone with its output")
+
+
 # ── the features: wallpaper, on-screen display, session menu, screenshots, clipboard ──
 
 WALL = "victi-wallpaper-HEADLESS-1"
@@ -2897,6 +2950,8 @@ def features(s):
     outputs(s)
     print("what is summoned, where the pointer is:", flush=True)
     pointer_outputs(s)
+    print("the bar's copies:", flush=True)
+    bar_copies(s)
     print("session menu:", flush=True)
     session(s)
     print("settings:", flush=True)
