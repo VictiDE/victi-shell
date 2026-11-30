@@ -16,6 +16,7 @@
 //! outputs and the clipboard share one that lives as long as the shell.
 
 pub mod capture;
+pub mod selection;
 mod shm;
 pub mod upright;
 pub mod watch;
