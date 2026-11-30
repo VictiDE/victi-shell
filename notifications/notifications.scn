@@ -35,9 +35,10 @@ import "../lib/controls.scn"
 import "../lib/icons.scn"
 
 scene Notifications {
-    // Each surface goes to the primary output (told by the supervisor as
-    // `out.primary`) when it has something to show, the centre to a bar's
-    // output when its bell opened it (`out.here`): `screens:` follows a text
+    // The popups go to the primary output (told by the supervisor as
+    // `out.primary`) when they have something to show; the centre to the
+    // output the person is on when a key or `msg` opens it (`out.current`),
+    // to a bar's output when its bell opened it (`out.here`): `screens:` follows a text
     // set then. Closed (`open:` false) scaena takes the layer
     // surface off the screen, so nothing of it covers the windows.
     surface {
@@ -69,6 +70,7 @@ scene Notifications {
     // Where the surfaces go (see above); the last output they showed on,
     // while they are closed.
     text out.primary = ""
+    text out.current = ""           // the output the person is on (the pointer's)
     text out.here = ""              // the output whose bell opened the centre
     text notif.where = ""
     text centre.where = ""
@@ -253,7 +255,7 @@ scene Notifications {
     let centre_in = if(still, if(centre_open, 1, 0), centre_t)
     // Where the centre opens is chosen as it opens (`while` reads it as it
     // was), never while it closes.
-    on centre_toggle while not centre_open { centre.where = out.primary }
+    on centre_toggle while not centre_open { centre.where = out.current }
     on centre_toggle_here while not centre_open { centre.where = out.here }
     let panel_w = round(min(400 * max(ui, 1), 560))
 

@@ -1,7 +1,8 @@
 // The session menu: lock, log out, suspend, hibernate, restart, power off,
 // and Settings at the left end of the row.
 //
-// It covers the primary output on the overlay level (over the bar too) with
+// It covers the output the pointer is on (`out.current`, which the
+// supervisor says just before it opens it) on the overlay level (over the bar too) with
 // a frosted backdrop and a row of tiles, and takes the keyboard while open:
 // Left and Right (or Tab) choose, Enter or Space acts, Escape goes back and
 // then closes. It opens from a bar's power button (on that bar's output:
@@ -51,7 +52,7 @@ scene SessionMenu {
 
     service clock { time: text = ""; date: text = "" }
 
-    text out.primary = ""           // the supervisor's: the primary output
+    text out.current = ""           // the supervisor's: the output the person is on
     text out.here = ""              // the output whose power button opened it
     text session.where = ""
 
