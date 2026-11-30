@@ -3192,6 +3192,8 @@ def lock_keys(s):
     s.until(lambda: s.get(BAR, "kbd.many") == "true" and s.zone(BAR, name="kbd_hit") is not None, "the layout in the bar")
     check(s.get(BAR, "kbd.caps") == "true" and s.zone(BAR, name="caps_hit") is None,
           "two layouts and Caps Lock on: the layout's button, with the sign in it")
+    label = s.zone(BAR, name="kbd_hit").get("label")
+    check(label == "Keyboard layout: English (US), Caps Lock on", f"its name says Caps Lock ({label!r})")
     time.sleep(0.5)
     check(s.layer(OSD) is None, "a layout added shows no Caps Lock on the display (it did not change)")
     s.settle()

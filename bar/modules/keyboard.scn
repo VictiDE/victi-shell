@@ -37,7 +37,7 @@ part Keyboard {
         group {
             show: kbd.many
             zone box kbd_hit { from: 0, 0; size: m_keyboard.width, item_h; corner: radius_md; cursor: pointer; role: button
-                               label: "Keyboard layout: {kbd.name}"; value: pick(kbd.caps, "", "Caps Lock on") }
+                               label: pick(kbd.caps, "Keyboard layout: {kbd.name}", "Keyboard layout: {kbd.name}, Caps Lock on") }
         }
         // With one layout there is nothing to press: the sign only says so.
         group {
