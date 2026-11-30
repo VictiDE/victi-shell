@@ -1215,11 +1215,18 @@ def dock_with_metator(s):
     check(True, "the dock goes while metator's switcher is open on its output, and comes back")
 
     # A window under another one fullscreen: a press on its program shows it.
+    # metator (0.2.4) keeps the fullscreen window fullscreen in its own place
+    # (its column, the strip's whole width) below the others while focus is
+    # elsewhere, and it covers the output again when focused; it leaves
+    # fullscreen only for a window of its own column, or when it is a free
+    # one (metator/docs/ipc.md, "The dock's actions"). Dock A's windows are
+    # columns of their own.
     s.wm_action("focus-window", b)
     s.until(lambda: focus() == b, "Dock B focused")
     s.wm_action("toggle-fullscreen")
     s.until(lambda: windows_of(s, "victi-dock-b")[0]["fullscreen"], "Dock B fullscreen")
     s.until(lambda: not dock_up(s), "the dock away under it")
+    s.until(lambda: s.get(DOCK, "dock.fullscreen") == "true", "the dock told a fullscreen window covers its output")
     s.wm_action("focus-workspace", "2")
     s.until(lambda: dock_up(s), "the dock up on an empty workspace")
     dock_click(s, "Dock A")
@@ -1227,8 +1234,21 @@ def dock_with_metator(s):
     st = s.metator_state()
     fb = [w for w in st["windows"] if w["id"] == b][0]
     fa = [w for w in st["windows"] if w["id"] == focus()][0]
-    check(not fb["fullscreen"], "the fullscreen window of Dock B left fullscreen")
+    check(fb["fullscreen"] and fb["workspace"] == 1,
+          f"the fullscreen window of Dock B stays fullscreen, in its own place ({fb})")
     check(fa["visible"] and fa["workspace"] == 1, f"…and Dock A's window is shown, on its workspace ({fa})")
+    out = [o for o in st["outputs"] if o["name"] == "HEADLESS-1"][0]
+    check(fb["rect"] != out["rect"], f"…Dock B's window no longer covers the output ({fb['rect']}, the output {out['rect']})")
+
+    def lw(ident):
+        return [w for w in s.windows() if w.get("identifier") == ident][0]
+    s.until(lambda: lw(fa["id"])["focused"] and lw(fa["id"])["stack"] > lw(b)["stack"],
+            "Dock A's window focused and above the fullscreen one in limen's order")
+    check(True, "…Dock A's window has the keyboard and is above Dock B's in limen's order")
+    s.until(lambda: s.get(DOCK, "dock.fullscreen") == "false",
+            "the dock told no fullscreen window covers its output any more")
+    s.until(lambda: dock_up(s), "the dock back (hide = never) while nothing covers the output")
+    check(True, "the dock comes back: a fullscreen window that focus left covers nothing")
     s.settle()
     path = s.shot("dock-15-over-fullscreen")
     ar = fa["content"]
@@ -1236,6 +1256,15 @@ def dock_with_metator(s):
     check(abs(px[0] - 0x2f) + abs(px[1] - 0x5f) + abs(px[2] - 0x8f) < 40,
           f"…on screen: its colour where it is ({px})")
     check(True, "a press on a program whose window is under another fullscreen one shows it")
+
+    # Back to Dock B: it covers the output again, still fullscreen, and the
+    # dock goes away again.
+    dock_click(s, "Dock B")
+    s.until(lambda: focus() == b, "Dock B focused from the dock")
+    s.until(lambda: windows_of(s, "victi-dock-b")[0]["rect"] == out["rect"], "Dock B's window over the whole output again")
+    check(windows_of(s, "victi-dock-b")[0]["fullscreen"], "a press on Dock B brings its fullscreen window back over the output")
+    s.until(lambda: not dock_up(s), "the dock away under it again")
+    check(True, "…and the dock goes away under it again")
 
     # The first program kept while another runs: the hairline unfolds.
     for w in s.metator_state()["windows"]:
