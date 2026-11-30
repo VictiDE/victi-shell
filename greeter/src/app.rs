@@ -160,7 +160,9 @@ impl Client {
             registry_queue_init::<Wl>(&connection).map_err(|e| format!("reading the compositor's globals: {e}"))?;
         let qh = queue.handle();
         let globals = bind(&list, &qh)?;
-        let host = Host::new(&connection).map_err(|e| format!("scaena on the connection: {e}"))?;
+        // scaena binds what it needs through our registry: a second one would
+        // stay in the compositor for as long as the connection lives.
+        let host = Host::with_globals(&connection, &list).map_err(|e| format!("scaena on the connection: {e}"))?;
         let mut wl = Wl {
             outputs: Vec::new(),
             inbox: Inbox::default(),
