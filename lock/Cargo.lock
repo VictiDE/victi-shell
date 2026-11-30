@@ -2783,6 +2783,7 @@ dependencies = [
  "victi-config",
  "wayland-client",
  "wayland-protocols",
+ "wayland-protocols-wlr",
  "xkbcommon",
  "zbus",
 ]
