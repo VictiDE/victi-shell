@@ -1840,7 +1840,9 @@ def dock(s):
     s.until(lambda: s.on_output(dock2) == second, "a dock on the second output", timeout=60)
     s.until(lambda: dock_item(s, "Dock A", dock2) is not None, "its items", timeout=30)
     check("running" not in dock_item(s, "Dock A", dock2)[0], "a program running on the other output is not running here")
-    check("running" in dock_item(s, "Dock A")[0], "…and still is on its own")
+    # (This output's dock may be starting again for the new sizes: waited for.)
+    s.until(lambda: "running" in (dock_item(s, "Dock A") or ("",))[0], "Dock A running on its own output", timeout=30)
+    check(True, "…and still is on its own")
     rect2 = s.layer(dock2)["rect"]
     check(rect2[2] == 720, f"on a turned output at 1.5, as wide as it is in logical pixels ({rect2})")
     s.settle()
