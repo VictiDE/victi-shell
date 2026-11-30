@@ -152,14 +152,14 @@ impl Image {
             sum.iter_mut().for_each(|v| *v = 0.0);
             for (k, wy) in weights.iter().enumerate() {
                 let src = &self.rgba[(top + k) * stride..(top + k + 1) * stride];
-                for ((left, wx), acc) in cols.iter().zip(line.chunks_exact_mut(4)) {
+                for ((left, wx), acc) in cols.iter().zip(line.as_chunks_mut::<4>().0) {
                     let mut px = [0f32; 4];
-                    for (wv, p) in wx.iter().zip(src[left * 4..].chunks_exact(4)) {
+                    for (wv, p) in wx.iter().zip(src[left * 4..].as_chunks::<4>().0) {
                         for (v, &c) in px.iter_mut().zip(p) {
                             *v += wv * f32::from(c);
                         }
                     }
-                    acc.copy_from_slice(&px);
+                    *acc = px;
                 }
                 for (s, l) in sum.iter_mut().zip(&line) {
                     *s += wy * l;
