@@ -1006,6 +1006,21 @@ def dock(s):
     menu_click(s, "Keep in Dock")
     s.until(lambda: "victi-dock-b" in toml(), "Dock B kept again")
     check(True, "Remove from Dock and Keep in Dock write [dock] pinned")
+    # A program that is not running: Open, Options; removed, it goes at once.
+    open_menu(s, "Dock C")
+    rows = [r for r, _ in menu_rows(s)]
+    check(rows[:2] == ["Open", "Options (submenu)"] and "Quit" not in rows, f"not running: Open, Options ({rows})")
+    menu_click(s, "Open")
+    s.until(lambda: len(windows_of(s, "victi-dock-c")) == 1, "Open to start it")
+    check(True, "Open starts it")
+    s.wm_action("close-window", windows_of(s, "victi-dock-c")[0]["id"])
+    s.until(lambda: "running" not in dock_item(s, "Dock C")[0], "Dock C not running again")
+    open_menu(s, "Dock C")
+    s.pointer(*centre(menu_zone(s, "Options (submenu)")["box"], menu_origin(s)))
+    s.until(lambda: menu_zone(s, "Remove from Dock") is not None, "the submenu")
+    menu_click(s, "Remove from Dock")
+    s.until(lambda: dock_item(s, "Dock C") is None, "Dock C gone from the dock")
+    check("victi-dock-c" not in toml(), "a program not running, removed, leaves the dock at once")
     # Minimize All Windows: stacking only.
     s.wm_action("toggle-mode")
     s.until(lambda: s.metator_state()["mode"] == "stacking", "stacking")
