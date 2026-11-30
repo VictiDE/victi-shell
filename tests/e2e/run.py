@@ -1699,6 +1699,8 @@ def supervisor_killed(s):
             p.kill()
             p.wait(10)
         s.procs = [(f"shell-killed-{i}" if n == "shell" else n, p) for n, p in s.procs]
+        # Its log kept beside the next one's.
+        os.replace(os.path.join(s.out, "shell.log"), os.path.join(s.out, f"shell-killed-{i}.log"))
         shell = s.spawn("shell", argv)
         s.until(lambda: "host:victi-host: pid" in s.msg("status") and " answers as " in s.msg("status"),
                 "a new supervisor's hosts answering", timeout=60)
