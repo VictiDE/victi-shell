@@ -1951,12 +1951,11 @@ def key_let_go_late(s):
     """Clicks on the bar's clock, tray item or bell that
     did nothing. Found: Escape closes the calendar on its press; when the
     key is let go after the popup is gone (it often is under load), the
-    release reaches no surface of the bar's, and scaena's key repeat
-    (smithay-client-toolkit's, client-side) goes on repeating Escape: every
-    popup the bar opens afterwards closes some 40 ms after it opened, until
-    the bar starts again. scaena's to fix (stop a repeat when the surface
-    with the keyboard goes, or on an `enter` whose keys do not hold it);
-    said here as a NOTE, not failed, until it is."""
+    release reaches no surface of the bar's, and scaena's key repeat went on
+    repeating Escape: every popup the bar opened afterwards closed some 40 ms
+    after it opened, until the bar started again. Fixed in scaena (a3f33ff:
+    keys held on a surface that goes are let go): the calendar opens again
+    and stays open."""
     BAR = "victi-bar-HEADLESS-1"
     z = s.zone(BAR, name="clock_hit")
     bar = s.bar_layer()["rect"]
@@ -1969,14 +1968,12 @@ def key_let_go_late(s):
     s.debug(f"key {KEYS['Escape']} release")
     time.sleep(0.5)
     s.click(x, y)
+    s.until(lambda: s.get(BAR, "cal_open") == "true", "the calendar opened again after an Escape let go once it had closed")
     time.sleep(1.0)
-    if s.get(BAR, "cal_open") == "true":
-        print("  ok  the calendar opens again after an Escape let go once it had closed", flush=True)
-        s.key("Escape")
-        s.until(lambda: s.get(BAR, "cal_open") == "false", "the calendar closed")
-    else:
-        print("  NOTE: after an Escape let go once the calendar had closed, the calendar closes as soon as it opens "
-              "(scaena keeps repeating the key whose release went to no surface of its own: a soak run)", flush=True)
+    check(s.get(BAR, "cal_open") == "true",
+          "the calendar opens again after an Escape let go once it had closed, and stays open (no Escape repeated)")
+    s.key("Escape")
+    s.until(lambda: s.get(BAR, "cal_open") == "false", "the calendar closed")
     # The bar's host started again: its keyboard is new (supervisor_killed does it anyway).
 
 
