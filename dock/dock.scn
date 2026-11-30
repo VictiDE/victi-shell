@@ -18,8 +18,9 @@
 //     wm.present          bool         metator answers
 //     text dock.wm        JSON         {"programs": [{"app_id", "n", "focused", "minimized"}], "mode"}
 //     dock.covered        bool         a window on this output's shown workspace
-//                                      overlaps the strip at rest (or one is full screen)
-//     dock.fullscreen     bool         one is full screen here
+//                                      overlaps the strip at rest (or one covers it full screen)
+//     dock.fullscreen     bool         a full-screen window covers this output (one
+//                                      focus left, below the others, does not)
 //     dock.overlay        bool         metator's switcher, overview or a window's
 //                                      menu is open here
 //

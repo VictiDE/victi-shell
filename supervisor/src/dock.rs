@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use crate::metator::{State, WindowGeom};
+use crate::metator::{Output, State, WindowGeom};
 
 // ── programs ────────────────────────────────────────────────────────────
 
@@ -110,9 +110,9 @@ pub fn share(state: &State, output: &str, seen: &Seen) -> String {
 
 /// Whether a window on `output` overlaps the dock's rectangle at rest
 /// (`box_w` × `box_h` at the bottom of the output's usable area, centred;
-/// what the dock reports), and whether one there is full screen. A dock
-/// that has not said its size yet is taken as a band 96 px high across the
-/// output.
+/// what the dock reports), and whether a full-screen window covers the
+/// output now ([`covers_output`]). A dock that has not said its size yet is
+/// taken as a band 96 px high across the output.
 pub fn covered(state: &State, output: &str, box_w: f64, box_h: f64) -> (bool, bool) {
     let Some(o) = state.outputs.iter().find(|o| o.name == output) else {
         return (false, false);
@@ -131,12 +131,38 @@ pub fn covered(state: &State, output: &str, box_w: f64, box_h: f64) -> (bool, bo
         .iter()
         .filter(|win| win.output == output && win.visible && !win.minimized)
     {
-        full |= win.fullscreen;
+        full |= covers_output(win, o);
         if let Some(r) = win.rect {
             cover |= overlaps(&r, &dock);
         }
     }
     (cover || full, full)
+}
+
+/// Whether a full-screen window covers its output now. metator keeps a
+/// window full screen while focus is elsewhere on its workspace, shown in
+/// its own place below the other windows (its column, its free geometry:
+/// metator/docs/architecture.md, "Maximize and fullscreen"); it covers the
+/// output only while its workspace's focus is on it (or a dialog of it), and
+/// then it is drawn over the whole output, the bar's zone included: its
+/// `rect` starts at the output's corner and is the output, or, for a client
+/// that took a smaller size, reaches past the usable area. In its own place
+/// it is cut to the usable area (a column scrolled away is `null`).
+pub fn covers_output(win: &WindowGeom, output: &Output) -> bool {
+    if !win.fullscreen || !win.visible || win.minimized {
+        return false;
+    }
+    let Some(r) = win.rect else {
+        return false;
+    };
+    let o = output.rect;
+    if r == o {
+        return true;
+    }
+    let area = output.usable_area.unwrap_or(o);
+    let inside =
+        r[0] >= area[0] && r[1] >= area[1] && r[0] + r[2] <= area[0] + area[2] && r[1] + r[3] <= area[1] + area[3];
+    r[0] == o[0] && r[1] == o[1] && !inside
 }
 
 fn overlaps(a: &[f64; 4], b: &[f64; 4]) -> bool {
@@ -866,11 +892,45 @@ mod tests {
         s.windows[1].minimized = false;
         s.windows[1].visible = false;
         assert_eq!(covered(&s, "DP-1", 400.0, 80.0), (false, false));
-        // Full screen hides it whatever it covers.
+        // A full-screen window covering the output hides it, wherever the
+        // rest is: drawn over the whole output, or from its corner past the
+        // usable area (a client that took a smaller size).
         s.windows[1].visible = true;
         s.windows[1].fullscreen = true;
-        s.windows[1].rect = Some([0.0, 0.0, 10.0, 10.0]);
+        s.windows[1].rect = Some([0.0, 0.0, 1920.0, 1080.0]);
         assert_eq!(covered(&s, "DP-1", 400.0, 80.0), (true, true));
+        s.windows[1].rect = Some([0.0, 0.0, 1600.0, 900.0]);
+        assert_eq!(covered(&s, "DP-1", 400.0, 80.0), (true, true));
+        // Another output's windows are not this dock's.
+        assert_eq!(covered(&s, "HDMI-A-1", 400.0, 80.0), (false, false));
+        assert_eq!(covered(&s, "DP-9", 400.0, 80.0), (false, false));
+    }
+
+    #[test]
+    fn a_full_screen_window_focus_left_does_not_hide_the_dock() {
+        // metator 0.2.4: focus gone to another window of its workspace, a
+        // full-screen window stays full screen in its own place, below the
+        // others, cut to the usable area; it covers nothing then.
+        let mut s = state();
+        s.windows[0].rect = Some([8.0, 48.0, 900.0, 400.0]);
+        s.windows[2].rect = Some([8.0, 456.0, 900.0, 400.0]);
+        s.windows[1].fullscreen = true;
+        // Its column, the strip's whole width, scrolled a screen away: no rect.
+        s.windows[1].rect = None;
+        assert_eq!(covered(&s, "DP-1", 400.0, 80.0), (false, false));
+        // Half scrolled in, cut to the usable area: it overlaps the dock
+        // (under_windows), but covers nothing.
+        s.windows[1].rect = Some([960.0, 40.0, 960.0, 1040.0]);
+        assert_eq!(covered(&s, "DP-1", 400.0, 80.0), (true, false));
+        // In its own place away from the dock (a free one): nothing.
+        s.windows[1].rect = Some([1500.0, 48.0, 400.0, 400.0]);
+        assert_eq!(covered(&s, "DP-1", 400.0, 80.0), (false, false));
+        // Focus back on it: it covers the output again.
+        s.windows[1].rect = Some([0.0, 0.0, 1920.0, 1080.0]);
+        assert_eq!(covered(&s, "DP-1", 400.0, 80.0), (true, true));
+        // Minimized or on a workspace not shown: nothing.
+        s.windows[1].visible = false;
+        assert_eq!(covered(&s, "DP-1", 400.0, 80.0), (false, false));
         // Another output's windows are not this dock's.
         assert_eq!(covered(&s, "HDMI-A-1", 400.0, 80.0), (false, false));
         assert_eq!(covered(&s, "DP-9", 400.0, 80.0), (false, false));
