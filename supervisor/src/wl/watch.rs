@@ -35,6 +35,11 @@ use super::{Client, ClipEvent, Offer, OutputInfo, Source};
 /// Offered with everything the shell puts on the clipboard.
 pub const OWN_TYPE: &str = "application/x-victi-shell-clipboard";
 
+/// How long an empty clipboard stays empty before its last entry is put
+/// back: a program that copies just as another quits (the usual race) has
+/// made its copy by then, and the restore is not made.
+const RESTORE_AFTER: Duration = Duration::from_millis(60);
+
 /// The most a selection is read up to, and how long its owner gets.
 const READ_PATIENCE: Duration = Duration::from_secs(3);
 
@@ -258,6 +263,10 @@ fn run(conn: Connection, listener: Arc<dyn Listener>, rx: Receiver<Command>, wak
     let mut serial = 0u64;
     let mut current_offer: Option<Offer> = None;
     let mut selection: Selection<Content> = Selection::default();
+    // A restore on its way: for the empty selection of that number, not
+    // before that time, then after the answer to that sync.
+    let mut restoring: Option<(u64, Instant, Option<u64>)> = None;
+    let mut syncs = 0u64;
     loop {
         queue.dispatch_pending(&mut client).map_err(|e| e.to_string())?;
 
@@ -359,16 +368,35 @@ fn run(conn: Connection, listener: Arc<dyn Listener>, rx: Receiver<Command>, wak
                 Err(TryRecvError::Disconnected) => return Ok(()),
             }
         }
-        if selection.wants() {
-            // What the compositor has sent meanwhile first: a copy it took
-            // already cancels the restore (the loop looks again).
-            drain(&conn, &mut queue, &mut client)?;
-            if !client.clip_events.is_empty() {
-                continue;
-            }
-            if let Some(content) = selection.due() {
-                crate::debug!("the clipboard is empty since its program quit: its last entry put back");
-                set(content, &mut ours);
+        // A restore: a moment after the clipboard went empty, then a round
+        // trip (everything the compositor took before it, a copy too, has
+        // come back by its answer, held in no buffer of the compositor's),
+        // then what came meanwhile read, and only if nothing did, the set.
+        let mut wait: Option<Duration> = None;
+        match (selection.waiting_since(), restoring) {
+            (None, _) => restoring = None,
+            (Some(since), Some((s, _, _))) if s != since => restoring = None,
+            _ => {}
+        }
+        if let Some(since) = selection.waiting_since() {
+            let (_, not_before, sync) = restoring.get_or_insert((since, Instant::now() + RESTORE_AFTER, None));
+            let now = Instant::now();
+            if now < *not_before {
+                wait = Some(*not_before - now);
+            } else if sync.is_none() {
+                syncs += 1;
+                conn.display().sync(&qh, syncs);
+                *sync = Some(syncs);
+            } else if sync.is_some_and(|n| client.synced >= n) {
+                drain(&conn, &mut queue, &mut client)?;
+                if !client.clip_events.is_empty() {
+                    continue;
+                }
+                restoring = None;
+                if let Some(content) = selection.due() {
+                    crate::debug!("the clipboard is empty since its program quit: its last entry put back");
+                    set(content, &mut ours);
+                }
             }
         }
 
@@ -386,10 +414,12 @@ fn run(conn: Connection, listener: Arc<dyn Listener>, rx: Receiver<Command>, wak
                     revents: 0,
                 },
             ];
-            // No timeout: an order pokes the pipe, and the `Watch` going
-            // closes it (the order channel is then found disconnected).
+            // No timeout but a restore's moment: an order pokes the pipe,
+            // and the `Watch` going closes it (the order channel is then
+            // found disconnected).
             // SAFETY: two pollfds on this stack frame.
-            let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
+            let timeout = wait.map_or(-1, |w| w.as_millis().clamp(1, 1000) as i32);
+            let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout) };
             if n > 0 && fds[0].revents != 0 {
                 match guard.read() {
                     Ok(_) => {}

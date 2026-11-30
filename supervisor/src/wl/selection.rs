@@ -12,14 +12,17 @@
 //! So each `selection` event gets a number (its generation). The shell asks
 //! for a restore *since* the generation of the empty selection, and the
 //! watch makes it only while that is still the last event and nobody owns
-//! the selection; any later selection cancels it. Right before it sets the
-//! selection, the watch reads whatever the compositor has sent meanwhile
-//! (`watch::drain`), so a copy the compositor has already taken is seen
-//! first. What no client can see is a copy that reaches the compositor
-//! between that read and the shell's own request: ext-data-control has no
-//! "set only if still empty". If that happens, the events come in the
-//! order "their selection, then ours": the watch says so in the log
-//! ([`After::Replaced`]).
+//! the selection; any later selection cancels it. It waits a moment first
+//! (`watch::RESTORE_AFTER`, 60 ms: a program that copies as another quits
+//! has done so by then), then makes a round trip to the compositor (a copy
+//! it took before that is in the events before the answer, not in a buffer
+//! of the compositor's), reads what came, and sets the selection only if
+//! nothing did. What no client can see is a copy that reaches the
+//! compositor between that answer and the shell's own request:
+//! ext-data-control has no "set only if still empty". If that happens, the
+//! events come in the order "their selection, then ours": the watch says so
+//! in the log ([`After::Replaced`]). (Without the moment and the round
+//! trip, 2 of 30 races of tests/e2e's `clipboard races` were lost so.)
 
 /// Who a `selection` event says owns the clipboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,6 +141,13 @@ impl<C> Selection<C> {
             self.pending = Some((since, content));
         }
         ok
+    }
+
+    /// The empty selection a restore waits for, while it is still right.
+    pub fn waiting_since(&self) -> Option<u64> {
+        self.wants()
+            .then(|| self.pending.as_ref().map(|(since, _)| *since))
+            .flatten()
     }
 
     /// Whether a restore waits (the watch then reads what has come first).

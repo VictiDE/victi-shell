@@ -463,7 +463,9 @@ impl Relay {
                 while lines.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
                     let text = String::from_utf8_lossy(&line);
                     let text = text.trim_end_matches(['\n', '\r']);
-                    eprintln!("{text}");
+                    if crate::log::debug_on() || !routine_warning(text) {
+                        eprintln!("{text}");
+                    }
                     if let Some(scene) = crate::faults::culprit(text) {
                         *c.lock().unwrap() = Some(scene.to_owned());
                     }
@@ -483,6 +485,22 @@ impl Relay {
         let _ = self.done.recv_timeout(wait);
         self.culprit.lock().unwrap().take()
     }
+}
+
+/// What scaena says as a warning on its standard error that is routine for
+/// the shell: a scene that is closed until it is asked for (the launcher,
+/// the on-screen display, the session menu, the clipboard history, the
+/// notifications) asks for no monitor yet (`screens` empty), and each of
+/// its starts says it is "waiting for one to appear". Said at debug only.
+fn routine_warning(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix("warning: none of the monitors asked for (") else {
+        return false;
+    };
+    let Some(list) = rest.split(") is plugged in").next() else {
+        return false;
+    };
+    let list = list.trim_start_matches('[').trim_end_matches(']');
+    !list.is_empty() && list.split(", ").all(|w| w == "Named([])")
 }
 
 /// A child's standard output: said again on ours only at debug, but for a
@@ -1703,6 +1721,20 @@ mod tests {
         let mut unique = names.clone();
         unique.dedup();
         assert_eq!(unique.len(), names.len(), "a name used twice: {names:?}");
+    }
+
+    #[test]
+    fn a_closed_scenes_wait_for_a_monitor_is_routine() {
+        assert!(routine_warning(
+            "warning: none of the monitors asked for ([Named([])]) is plugged in; waiting for one to appear"
+        ));
+        assert!(routine_warning(
+            "warning: none of the monitors asked for ([Named([]), Named([])]) is plugged in; waiting for one to appear"
+        ));
+        assert!(!routine_warning(
+            "warning: none of the monitors asked for ([Named([\"DP-1\"])]) is plugged in; waiting for one to appear"
+        ));
+        assert!(!routine_warning("warning: something else"));
     }
 
     #[test]
