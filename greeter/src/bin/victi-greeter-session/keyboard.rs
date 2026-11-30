@@ -5,8 +5,12 @@
 //! directory and reads it whole (outputs and all). Otherwise the layouts
 //! come from what systemd-localed keeps for X11 and Wayland compositors
 //! (`/etc/X11/xorg.conf.d/00-keyboard.conf`, written by `localectl
-//! set-x11-keymap`), and the wrapper writes a `limen.toml` of its own with
-//! just those.
+//! set-x11-keymap`): a limen with kiosk mode reads that file itself when
+//! its `limen.toml` names no layout, so it is pointed at the system's
+//! directory all the same (and reads its `victi.toml` there too). For an
+//! older limen, or a keyboard file named on the command line (tests), the
+//! wrapper writes a `limen.toml` of its own with just those layouts, next
+//! to a copy of the system's `victi.toml`.
 
 use std::path::Path;
 
@@ -71,16 +75,20 @@ pub fn limen_toml(x: &Xkb) -> String {
 }
 
 /// Where limen's settings are for the login screen: the system's
-/// directory if it has a `limen.toml`; else `private`, with one written
-/// from localed's keyboard file.
-pub fn limen_config(system: &Path, localed: &Path, private: &Path) -> std::io::Result<std::path::PathBuf> {
-    if system.join("limen.toml").is_file() {
+/// directory if it has a `limen.toml`, or if `localed` is `None` (limen reads
+/// localed's file itself); else `private`, with a `limen.toml` written from
+/// that keyboard file and the system's `victi.toml` copied beside it.
+pub fn limen_config(system: &Path, localed: Option<&Path>, private: &Path) -> std::io::Result<std::path::PathBuf> {
+    let Some(localed) = localed.filter(|_| !system.join("limen.toml").is_file()) else {
         return Ok(system.to_owned());
-    }
+    };
     let xkb = std::fs::read_to_string(localed)
         .map(|t| from_xorg(&t))
         .unwrap_or_default();
     std::fs::write(private.join("limen.toml"), limen_toml(&xkb))?;
+    if let Ok(shared) = std::fs::read(system.join("victi.toml")) {
+        std::fs::write(private.join("victi.toml"), shared)?;
+    }
     Ok(private.to_owned())
 }
 
@@ -154,18 +162,27 @@ EndSection
         std::fs::create_dir_all(&private).unwrap();
         let localed = dir.path().join("00-keyboard.conf");
         std::fs::write(&localed, LOCALED).unwrap();
-        assert_eq!(limen_config(&system, &localed, &private).unwrap(), private);
+        std::fs::write(system.join("victi.toml"), "version = 1\n[appearance]\nhigh_contrast = true\n").unwrap();
+        assert_eq!(limen_config(&system, Some(&localed), &private).unwrap(), private);
         assert!(
             std::fs::read_to_string(private.join("limen.toml"))
                 .unwrap()
                 .contains("us,de")
         );
+        // The system's appearance goes with it, for limen's own high contrast.
+        assert!(
+            std::fs::read_to_string(private.join("victi.toml"))
+                .unwrap()
+                .contains("high_contrast = true")
+        );
+        // A limen that reads localed's file itself gets the system's directory.
+        assert_eq!(limen_config(&system, None, &private).unwrap(), system);
         std::fs::write(system.join("limen.toml"), "version = 1\n").unwrap();
-        assert_eq!(limen_config(&system, &localed, &private).unwrap(), system);
+        assert_eq!(limen_config(&system, Some(&localed), &private).unwrap(), system);
         // No localed file: the default layout.
         let other = dir.path().join("other");
         std::fs::create_dir_all(&other).unwrap();
-        limen_config(&dir.path().join("none"), &dir.path().join("none.conf"), &other).unwrap();
+        limen_config(&dir.path().join("none"), Some(&dir.path().join("none.conf")), &other).unwrap();
         assert!(
             std::fs::read_to_string(other.join("limen.toml"))
                 .unwrap()

@@ -1264,6 +1264,34 @@ fn a_dead_key_and_a_non_latin_layout_type_into_the_password() {
     );
 }
 
+/// The full-screen zone that closes a menu when pressed outside it
+/// (`outside` in greeter.scn) is not on the bus: no button holds the clock,
+/// none spans the monitor, none is inactive (it was all three).
+fn no_click_catcher(nodes: &[serde_json::Value]) {
+    let words = |n: &serde_json::Value| format!("{} {} {}", n["name"], n["description"], n["text"]);
+    let is_clock = |w: &str| {
+        let b = w.as_bytes();
+        (0..b.len().saturating_sub(4)).any(|i| {
+            b[i].is_ascii_digit() && b[i + 1].is_ascii_digit() && b[i + 2] == b':' && b[i + 3].is_ascii_digit() && b[i + 4].is_ascii_digit()
+        })
+    };
+    assert!(
+        nodes.iter().any(|n| is_clock(&words(n))),
+        "the clock is not told: {nodes:?}"
+    );
+    // AT-SPI names the role "button" (older versions "push button").
+    for n in nodes.iter().filter(|n| n["role"] == "button" || n["role"] == "push button") {
+        assert!(!is_clock(&words(n)), "a button holds the clock: {n}");
+        let width = n["window"][2].as_i64().unwrap_or(0);
+        assert!(width < 1280, "a button spans the monitor: {n}");
+        assert!(
+            n["states"].as_array().is_some_and(|s| s.iter().any(|s| s == "enabled")),
+            "an inactive button is told: {n}"
+        );
+    }
+    assert!(!nodes.iter().any(|n| n["name"] == "outside"), "{nodes:?}");
+}
+
 /// The login screen is read by a screen reader: one window of the
 /// greeter's, "Login", with the people to pick, the bar's buttons named, the
 /// prompt naming the password field, the layout in use and what went wrong,
@@ -1339,6 +1367,7 @@ fn the_login_screen_is_read_over_at_spi_and_tells_no_password() {
         ["Alice Liddell"],
         "the selected person is not the focus: {list:?}"
     );
+    no_click_catcher(&list);
     // The focus follows the greeter's ring: Tab to the bar's first button,
     // Escape back to the list.
     d.key(KEY_TAB);
@@ -1349,6 +1378,15 @@ fn the_login_screen_is_read_over_at_spi_and_tells_no_password() {
         ["Session: VictiDE"],
         "the focus did not move to the bar: {bar:?}"
     );
+    // A menu open: the click-catcher behind it is active now, and still
+    // not told; the menu's rows are.
+    d.key(KEY_ENTER);
+    wait_line(&greeter, "menu sessions");
+    let menu = buses.tree_until(&dir, "Login", |n| has(n, "Plasma (Wayland)"));
+    assert!(has(&menu, "Plasma (Wayland)"), "the menu is not told: {menu:?}");
+    no_click_catcher(&menu);
+    d.key(KEY_ESC);
+    wait_count(&greeter, "menu none", 2);
     d.key(KEY_ESC);
     wait_line(&greeter, "focus main");
     let back = buses.tree_until(&dir, "Login", |n| focus(n) == ["Alice Liddell"]);
