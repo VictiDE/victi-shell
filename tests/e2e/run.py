@@ -1899,6 +1899,7 @@ def dock(s):
     dock_with_metator(s)
     dock_menus(s)
     dock_copies(s)
+    dock_overlay_back(s)
 
     for w in s.metator_state()["windows"]:
         s.wm_action("close-window", w["id"])
@@ -1953,6 +1954,125 @@ def dock_copies(s):
     check(not any(c.endswith(".part") for c in copies), f"no copy is left half written ({copies})")
     s.debug(f"output-remove {second}")
     s.until(lambda: s.layer(dock2) is None, "the second dock gone with its output")
+
+
+class OverviewWatch:
+    """metator's `overlays` events as they come, each with when it came."""
+
+    def __init__(self, s):
+        import glob
+        import threading
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.connect(glob.glob(os.path.join(s.rt, "metator-*.sock"))[0])
+        self.sock.sendall(b"subscribe\n")
+        self.events = []
+        threading.Thread(target=self.read, args=(self.sock.makefile("r"),), daemon=True).start()
+
+    def read(self, f):
+        try:
+            for line in f:
+                v = json.loads(line)
+                ov = v.get("overlays") if v.get("event") == "overlays" else (v.get("state") or {}).get("overlays")
+                if ov is not None:
+                    self.events.append((time.time(), ov["overview"]["open"]))
+        except (OSError, ValueError):
+            pass
+
+    def closed_after(self, t):
+        return next((at for at, open_ in self.events if at >= t and not open_), None)
+
+    def close(self):
+        self.sock.close()
+
+
+def dock_overlay_back(s):
+    """The dock back after metator's overview closes, timed from metator
+    saying it closed to the dock's strip taking the pointer again: at most
+    600 ms on lavapipe, also after its output was given another size and
+    scale (where `dock.overlay` was seen true 5 s after the
+    overview had closed: there the overview had not closed, an Escape pressed
+    before its scene had the keyboard went to no one)."""
+    s.write_config("shell.toml", SHELL_TOML + '[dock]\nhide = "never"\n')
+    if not windows_of(s, "victi-dock-a"):
+        s.window("victi-dock-a", "2f5f8f")
+    s.until(lambda: dock_up(s), "the dock up")
+    watch = OverviewWatch(s)
+    took = []
+    try:
+        for spec in (None, "1600x900@1.5:transform=normal", None, "1024x768@1.25:transform=normal", None):
+            if spec:
+                s.debug(f"output-set HEADLESS-1 {spec}")
+                time.sleep(1)
+            s.until(lambda: dock_up(s), "the dock up before the overview")
+            s.wm_action("toggle-overview")
+            s.until(lambda: s.get(DOCK, "dock.overlay") == "true" and not dock_up(s), "the dock away under the overview")
+            time.sleep(0.5)
+            asked = time.time()
+            s.wm_action("toggle-overview")
+            s.until(lambda: watch.closed_after(asked) is not None, "metator to say the overview closed", timeout=10)
+            while not dock_up(s) and time.time() - asked < 10:
+                time.sleep(0.02)
+            took.append(round((time.time() - watch.closed_after(asked)) * 1000))
+    finally:
+        watch.close()
+        s.debug(f"output-set HEADLESS-1 {SIZE[0]}x{SIZE[1]}@1:transform=normal")
+    check(max(took) <= 600, f"the dock back within 600 ms of the overview closing, also after its output changed ({took} ms)")
+    s.write_config("shell.toml", SHELL_TOML)
+
+
+def bar_copies(s):
+    """The copies of the bar's scene with its height written in
+    (`scenes-HEIGHT`) and of the tuned overlays (`scenes-tuned-STEP-COUNTDOWN`:
+    the on-screen display and the session menu), on two outputs, as
+    `[bar] height`, `[osd] step` and `[session] countdown` change five times a
+    moment apart: no scene reads a copy that is gone. Before the supervisor's
+    `copies`, each new height removed the copy the running bars read, and a
+    soak walk's log had `reload · the scene stays as it was: … cannot read
+    …/scenes-40/bar/bar.scn: No such file or directory` fifteen times (found in a soak
+    run). Both bars end at the last height, the overlays at the last
+    tuning, each from a copy that is there."""
+    BAR = "victi-bar-HEADLESS-1"
+    shell_log = os.path.join(s.out, "shell.log")
+    said = len(open(shell_log).read())
+    before = {o["name"] for o in s.state()["outputs"]}
+    s.debug("output-add 1280x720+1280+0")
+    s.until(lambda: len(s.state()["outputs"]) == 2, "a second output")
+    second = next(o["name"] for o in s.state()["outputs"] if o["name"] not in before)
+    bar2 = f"victi-bar-{second}"
+    s.until(lambda: s.on_output(bar2) == second, "a bar on the second output", timeout=60)
+    steps = [(44, 2, 20), (52, 3, 21), (40, 4, 22), (60, 5, 23), (48, 6, 24)]
+    for height, step, countdown in steps:
+        s.write_config("shell.toml", SHELL_TOML.replace("[bar]\n", f"[bar]\nheight = {height}\n")
+                       + f"[osd]\nstep = {step}\n[session]\ncountdown = {countdown}\n")
+        time.sleep(0.15)
+    height, step, countdown = steps[-1]
+    for scene in (BAR, bar2):
+        s.until(lambda: s.get(scene, "bar_h") == str(height)
+                and (s.layer(scene) or {}).get("rect", [0, 0, 0, 0])[3] == height,
+                f"{scene} at the last height", timeout=60)
+    tuned = f"scenes-tuned-{step}-{countdown}"
+    s.until(lambda: s.msg("status").count(f"/scenes-{height}/bar/bar.scn") >= 2
+            and f"/{tuned}/osd/osd.scn" in s.msg("status") and f"/{tuned}/session/session.scn" in s.msg("status"),
+            "both bars and the tuned overlays started from the last copies", timeout=60)
+    time.sleep(3)
+    log = open(shell_log).read()[said:]
+    gone = [l for l in log.splitlines() if "scenes-" in l and ("cannot read" in l or "No such file" in l)]
+    stays = [l for l in log.splitlines() if "the scene stays as it was" in l]
+    refused = [l for l in log.splitlines() if "refused it" in l]
+    check(not gone and not stays and not refused,
+          f"no bar or tuned overlay read a copy that was gone while the settings changed five times on two outputs ({(gone + stays + refused)[:4]})")
+    own = [d for d in os.listdir(s.rt) if d.startswith("victi-shell-")]
+    copies = sorted(c for d in own if os.path.isdir(os.path.join(s.rt, d))
+                    for c in os.listdir(os.path.join(s.rt, d)) if c.lstrip(".").startswith("scenes-"))
+    check(any(c.startswith(f"scenes-{height}") for c in copies) and any(c.startswith(tuned) for c in copies),
+          f"the bars and the overlays run from the last copies, which are there ({copies})")
+    check(not any(c.endswith(".part") for c in copies), f"no copy is left half written ({copies})")
+    s.debug(f"output-remove {second}")
+    s.until(lambda: s.layer(bar2) is None, "the second bar gone with its output")
+    s.write_config("shell.toml", SHELL_TOML)
+    # The bar started again from a copy at its height, and laid out.
+    s.until(lambda: f"/scenes-{height}/bar/" not in s.msg("status") and "/scenes-40" in s.msg("status")
+            and s.zone(BAR, name="session_hit") is not None, "the bar back at its height", timeout=60)
 
 
 # ── the features: wallpaper, on-screen display, session menu, screenshots, clipboard ──
@@ -2936,6 +3056,8 @@ def features(s):
     outputs(s)
     print("what is summoned, where the pointer is:", flush=True)
     pointer_outputs(s)
+    print("the bar's copies:", flush=True)
+    bar_copies(s)
     print("session menu:", flush=True)
     session(s)
     print("settings:", flush=True)
