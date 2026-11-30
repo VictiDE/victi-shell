@@ -16,6 +16,7 @@
 //! outputs and the clipboard share one that lives as long as the shell.
 
 pub mod capture;
+pub mod selection;
 mod shm;
 pub mod upright;
 pub mod watch;
@@ -24,7 +25,7 @@ use std::os::fd::OwnedFd;
 use std::sync::Mutex;
 
 use wayland_client::globals::GlobalListContents;
-use wayland_client::protocol::{wl_buffer, wl_output, wl_registry, wl_seat, wl_shm, wl_shm_pool};
+use wayland_client::protocol::{wl_buffer, wl_callback, wl_output, wl_registry, wl_seat, wl_shm, wl_shm_pool};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop, event_created_child};
 use wayland_protocols::ext::data_control::v1::client::{
     ext_data_control_device_v1, ext_data_control_manager_v1, ext_data_control_offer_v1, ext_data_control_source_v1,
@@ -196,6 +197,8 @@ pub struct Client {
     pub(crate) toplevels: Vec<Toplevel>,
     pub(crate) jobs: Vec<Job>,
     pub(crate) clip_events: Vec<ClipEvent>,
+    /// The last `wl_display.sync` answered (its number).
+    pub(crate) synced: u64,
 }
 
 impl Client {
@@ -260,6 +263,22 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Client {
                 }
             }
             _ => {}
+        }
+    }
+}
+
+/// A `wl_display.sync` answered: everything the compositor sent before it has come.
+impl Dispatch<wl_callback::WlCallback, u64> for Client {
+    fn event(
+        state: &mut Self,
+        _: &wl_callback::WlCallback,
+        event: wl_callback::Event,
+        n: &u64,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_callback::Event::Done { .. } = event {
+            state.synced = state.synced.max(*n);
         }
     }
 }

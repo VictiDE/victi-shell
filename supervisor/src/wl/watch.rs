@@ -8,10 +8,14 @@
 //! is offered, else text) on a thread of its own, so a slow or stuck owner
 //! never holds the loop, and handed to the listener with the types it was
 //! offered in, which say whether it may be kept (see clipboard.rs). The
-//! listener can put an entry back on the clipboard ([`Watch::offer`]): this
+//! listener can put an entry on the clipboard ([`Watch::offer`]): this
 //! connection then owns the selection and serves it as long as nobody
 //! copies something else. Its offers carry a type of their own
-//! ([`OWN_TYPE`]), so what it offers is not read back as new.
+//! ([`OWN_TYPE`]), so what it offers is not read back as new. When the
+//! owner of a selection goes away, the listener hears it with the
+//! selection's number and asks for its entry back ([`Watch::restore`]),
+//! which is put back only if nothing happened to the clipboard since
+//! (`selection.rs`).
 
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
@@ -25,10 +29,16 @@ use wayland_client::{Connection, QueueHandle};
 use wayland_protocols::ext::data_control::v1::client::{ext_data_control_device_v1, ext_data_control_manager_v1};
 use wayland_protocols_wlr::data_control::v1::client::{zwlr_data_control_device_v1, zwlr_data_control_manager_v1};
 
+use super::selection::{After, Seen, Selection};
 use super::{Client, ClipEvent, Offer, OutputInfo, Source};
 
 /// Offered with everything the shell puts on the clipboard.
 pub const OWN_TYPE: &str = "application/x-victi-shell-clipboard";
+
+/// How long an empty clipboard stays empty before its last entry is put
+/// back: a program that copies just as another quits (the usual race) has
+/// made its copy by then, and the restore is not made.
+const RESTORE_AFTER: Duration = Duration::from_millis(60);
 
 /// The most a selection is read up to, and how long its owner gets.
 const READ_PATIENCE: Duration = Duration::from_secs(3);
@@ -53,13 +63,17 @@ impl Keeps {
 /// What the watch tells the shell.
 pub trait Listener: Send + Sync {
     fn outputs(&self, outputs: Vec<OutputInfo>);
-    /// A selection was read: in `mime`, out of the `offered` types.
-    fn copied(&self, mime: String, bytes: Vec<u8>, offered: Vec<String>);
-    /// A selection that is not read: the types it was offered in say it is
-    /// secret (a password manager's), or no type of it is kept.
-    fn skipped(&self, offered: Vec<String>);
-    /// The clipboard is empty: emptied, or its owner went away.
-    fn emptied(&self);
+    /// The selection of generation `generation` was read: in `mime`, out of the
+    /// `offered` types.
+    fn copied(&self, generation: u64, mime: String, bytes: Vec<u8>, offered: Vec<String>);
+    /// The selection of generation `generation` is not kept: the types it was
+    /// offered in say it is secret (a password manager's), no type of it is
+    /// kept, or it could not be read.
+    fn skipped(&self, generation: u64, offered: Vec<String>);
+    /// The clipboard is empty since `since`: its owner went away, and its
+    /// selection was `of`. [`Watch::restore`] with `since` puts back what
+    /// it had copied, unless the clipboard changed meanwhile.
+    fn emptied(&self, since: u64, of: u64);
     /// What is kept of a new selection.
     fn keeps(&self) -> Keeps;
 }
@@ -73,6 +87,7 @@ pub struct Content {
 
 enum Command {
     Offer(Content),
+    Restore(u64, Content),
 }
 
 /// The running watch.
@@ -85,6 +100,14 @@ impl Watch {
     /// Makes `content` the clipboard's selection.
     pub fn offer(&self, content: Content) {
         let _ = self.tx.send(Command::Offer(content));
+        self.poke();
+    }
+
+    /// Puts `content` back on a clipboard that is empty since generation
+    /// `since` ([`Listener::emptied`]): only if it still is, and nothing
+    /// else happened to it since.
+    pub fn restore(&self, since: u64, content: Content) {
+        let _ = self.tx.send(Command::Restore(since, content));
         self.poke();
     }
 
@@ -239,6 +262,11 @@ fn run(conn: Connection, listener: Arc<dyn Listener>, rx: Receiver<Command>, wak
     let mut ours: Option<(u64, Source, Content)> = None;
     let mut serial = 0u64;
     let mut current_offer: Option<Offer> = None;
+    let mut selection: Selection<Content> = Selection::default();
+    // A restore on its way: for the empty selection of that number, not
+    // before that time, then after the answer to that sync.
+    let mut restoring: Option<(u64, Instant, Option<u64>)> = None;
+    let mut syncs = 0u64;
     loop {
         queue.dispatch_pending(&mut client).map_err(|e| e.to_string())?;
 
@@ -258,22 +286,29 @@ fn run(conn: Connection, listener: Arc<dyn Listener>, rx: Receiver<Command>, wak
                         old.destroy();
                     }
                     let Some(offer) = offer else {
-                        // Our own selection replaced by nothing is not "emptied" by somebody.
-                        if ours.is_none() {
-                            listener.emptied();
+                        // Its owner went: the listener may want it back.
+                        if let After::Emptied { since, of } = selection.seen(Seen::Nothing) {
+                            listener.emptied(since, of);
                         }
                         continue;
                     };
                     let offered = offer.mimes();
                     if offered.iter().any(|t| t == OWN_TYPE) {
+                        if let After::Replaced { theirs } = selection.seen(Seen::Ours) {
+                            eprintln!(
+                                "victi-shell: the clipboard: the entry put back after its program quit replaced a copy made in that moment (selection {theirs}): the compositor took the copy first, and data-control cannot put back only if still empty"
+                            );
+                        }
                         current_offer = Some(offer);
                         continue;
                     }
+                    selection.seen(Seen::Theirs);
+                    let generation = selection.generation();
                     match chosen_type(&offered, listener.keeps()) {
                         Some(mime) if !crate::clipboard::is_secret(&offered) => {
-                            read_offer(&conn, &offer, mime, offered, listener.clone());
+                            read_offer(&conn, &offer, generation, mime, offered, listener.clone());
                         }
-                        _ => listener.skipped(offered),
+                        _ => listener.skipped(generation, offered),
                     }
                     current_offer = Some(offer);
                 }
@@ -306,22 +341,62 @@ fn run(conn: Connection, listener: Arc<dyn Listener>, rx: Receiver<Command>, wak
             }
         }
 
+        let mut set = |content: Content, ours: &mut Option<(u64, Source, Content)>| {
+            if let Some(d) = &device {
+                serial += 1;
+                let mut types = content.types.clone();
+                types.push(OWN_TYPE.to_owned());
+                let source = d.source(serial, &types, &qh);
+                d.set(Some(&source));
+                if let Some((_, old, _)) = ours.replace((serial, source, content)) {
+                    old.destroy();
+                }
+            }
+        };
         loop {
             match rx.try_recv() {
                 Ok(Command::Offer(content)) => {
-                    if let Some(d) = &device {
-                        serial += 1;
-                        let mut types = content.types.clone();
-                        types.push(OWN_TYPE.to_owned());
-                        let source = d.source(serial, &types, &qh);
-                        d.set(Some(&source));
-                        if let Some((_, old, _)) = ours.replace((serial, source, content)) {
-                            old.destroy();
-                        }
+                    selection.offered();
+                    set(content, &mut ours);
+                }
+                Ok(Command::Restore(since, content)) => {
+                    if !selection.restore(since, content) {
+                        crate::debug!("the clipboard changed since it went empty ({since}): nothing put back");
                     }
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return Ok(()),
+            }
+        }
+        // A restore: a moment after the clipboard went empty, then a round
+        // trip (everything the compositor took before it, a copy too, has
+        // come back by its answer, held in no buffer of the compositor's),
+        // then what came meanwhile read, and only if nothing did, the set.
+        let mut wait: Option<Duration> = None;
+        match (selection.waiting_since(), restoring) {
+            (None, _) => restoring = None,
+            (Some(since), Some((s, _, _))) if s != since => restoring = None,
+            _ => {}
+        }
+        if let Some(since) = selection.waiting_since() {
+            let (_, not_before, sync) = restoring.get_or_insert((since, Instant::now() + RESTORE_AFTER, None));
+            let now = Instant::now();
+            if now < *not_before {
+                wait = Some(*not_before - now);
+            } else if sync.is_none() {
+                syncs += 1;
+                conn.display().sync(&qh, syncs);
+                *sync = Some(syncs);
+            } else if sync.is_some_and(|n| client.synced >= n) {
+                drain(&conn, &mut queue, &mut client)?;
+                if !client.clip_events.is_empty() {
+                    continue;
+                }
+                restoring = None;
+                if let Some(content) = selection.due() {
+                    crate::debug!("the clipboard is empty since its program quit: its last entry put back");
+                    set(content, &mut ours);
+                }
             }
         }
 
@@ -339,10 +414,12 @@ fn run(conn: Connection, listener: Arc<dyn Listener>, rx: Receiver<Command>, wak
                     revents: 0,
                 },
             ];
-            // No timeout: an order pokes the pipe, and the `Watch` going
-            // closes it (the order channel is then found disconnected).
+            // No timeout but a restore's moment: an order pokes the pipe,
+            // and the `Watch` going closes it (the order channel is then
+            // found disconnected).
             // SAFETY: two pollfds on this stack frame.
-            let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
+            let timeout = wait.map_or(-1, |w| w.as_millis().clamp(1, 1000) as i32);
+            let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout) };
             if n > 0 && fds[0].revents != 0 {
                 match guard.read() {
                     Ok(_) => {}
@@ -362,21 +439,53 @@ fn run(conn: Connection, listener: Arc<dyn Listener>, rx: Receiver<Command>, wak
     }
 }
 
-/// Asks the owner for the selection in `mime` and reads it on a thread.
-fn read_offer(conn: &Connection, offer: &Offer, mime: String, offered: Vec<String>, listener: Arc<dyn Listener>) {
-    let Ok((read, write)) = pipe() else { return };
+/// What has come from the compositor and not been read yet, read and
+/// dispatched now, without waiting.
+fn drain(conn: &Connection, queue: &mut wayland_client::EventQueue<Client>, client: &mut Client) -> Result<(), String> {
+    conn.flush().map_err(|e| e.to_string())?;
+    queue.dispatch_pending(client).map_err(|e| e.to_string())?;
+    if let Some(guard) = queue.prepare_read() {
+        let mut p = libc::pollfd {
+            fd: guard.connection_fd().as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one pollfd on this stack frame; no waiting.
+        if unsafe { libc::poll(&mut p, 1, 0) } > 0 {
+            match guard.read() {
+                Ok(_) => {}
+                Err(wayland_client::backend::WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(e) => return Err(e.to_string()),
+            }
+        } else {
+            drop(guard);
+        }
+    }
+    queue.dispatch_pending(client).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Asks the owner for the selection (of generation `generation`) in `mime` and
+/// reads it on a thread; the listener hears of it either way.
+fn read_offer(
+    conn: &Connection,
+    offer: &Offer,
+    generation: u64,
+    mime: String,
+    offered: Vec<String>,
+    listener: Arc<dyn Listener>,
+) {
+    let Ok((read, write)) = pipe() else {
+        listener.skipped(generation, offered);
+        return;
+    };
     offer.receive(&mime, write.as_fd());
     let _ = conn.flush();
     drop(write);
     let limit = crate::clipboard::MAX_ENTRY_BYTES;
-    std::thread::spawn(move || {
-        if let Some(bytes) = read_all(read, limit) {
-            if !bytes.is_empty() {
-                listener.copied(mime, bytes, offered);
-            }
-        } else {
-            listener.skipped(offered);
-        }
+    std::thread::spawn(move || match read_all(read, limit) {
+        Some(bytes) if !bytes.is_empty() => listener.copied(generation, mime, bytes, offered),
+        _ => listener.skipped(generation, offered),
     });
 }
 

@@ -48,6 +48,10 @@ pub struct GroupSpec {
     /// over a Wayland protocol error (`faults.rs`). Its standard error is
     /// read for that (and said again on ours).
     pub on_fault: Option<OnFault>,
+    /// For a scene host, its role (`victi-host`): each start gets a name
+    /// of its own (`victi-host.PID.N`, [`host_name`]), and the address it
+    /// says it took is what the scenes in it use ([`host_now`]).
+    pub host_role: Option<String>,
 }
 
 /// What hears the scene a host named as it left over a protocol error.
@@ -118,6 +122,13 @@ pub struct Timing {
     /// costs a connection and a thread in the host, and woke the shell
     /// once a minute per scene before.
     pub host_look: Duration,
+    /// How long a new scene host gets to say where it listens and answer
+    /// there; one that does not is stopped and started again under a new
+    /// name, after [`Timing::ready_backoff`] (doubling up to
+    /// [`Timing::ready_backoff_max`] while it goes on; never given up).
+    pub host_ready: Duration,
+    pub ready_backoff: Duration,
+    pub ready_backoff_max: Duration,
 }
 
 impl Default for Timing {
@@ -128,23 +139,120 @@ impl Default for Timing {
             push_retry: Duration::from_millis(250),
             grace: Duration::from_secs(2),
             host_look: Duration::from_secs(60),
+            host_ready: Duration::from_secs(20),
+            ready_backoff: Duration::from_secs(1),
+            ready_backoff_max: Duration::from_secs(30),
         }
     }
 }
 
-/// The pid of a group's running child, 0 when none (for `victi-shell msg
-/// status`); for a hosted scene, the host's, and its `list` line.
+/// What `victi-shell msg status` says of a group: the pid of its running
+/// child, 0 when none (for a hosted scene, the host's), the host's `list`
+/// line of a hosted scene, the name it answers to now (a host's, or a
+/// scene's when its own was taken), and a note (a host that did not answer).
 #[derive(Default)]
-pub struct Pid(AtomicU32, Mutex<String>);
+pub struct Pid {
+    pid: AtomicU32,
+    line: Mutex<String>,
+    name: Mutex<String>,
+    note: Mutex<String>,
+}
 
 impl Pid {
     pub fn get(&self) -> u32 {
-        self.0.load(Ordering::SeqCst)
+        self.pid.load(Ordering::SeqCst)
+    }
+
+    fn set(&self, pid: u32) {
+        self.pid.store(pid, Ordering::SeqCst);
     }
 
     /// What the host says of a hosted scene (`running gen 2 up 31.2s restarts 1 …`).
     pub fn line(&self) -> String {
-        self.1.lock().unwrap().clone()
+        self.line.lock().unwrap().clone()
+    }
+
+    /// The name it answers to now; empty until it does.
+    pub fn name(&self) -> String {
+        self.name.lock().unwrap().clone()
+    }
+
+    fn set_name(&self, name: &str) {
+        *self.name.lock().unwrap() = name.to_owned();
+    }
+
+    /// What is wrong with it, if anything (` · did not answer …`).
+    pub fn note(&self) -> String {
+        self.note.lock().unwrap().clone()
+    }
+}
+
+/// Where a scene host answers: the name it took and its socket, its pid.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostNow {
+    pub name: String,
+    pub path: std::path::PathBuf,
+    pub pid: u32,
+}
+
+/// The hosts that answer now, by role: set once a host has said where it
+/// listens and answered there, taken away when it exits.
+static HOSTS: Mutex<Vec<(String, HostNow)>> = Mutex::new(Vec::new());
+
+/// Where the host of that role answers now, if it does.
+pub fn host_now(role: &str) -> Option<HostNow> {
+    HOSTS
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(r, _)| r == role)
+        .map(|(_, h)| h.clone())
+}
+
+fn publish_host(role: &str, now: HostNow) {
+    let mut hosts = HOSTS.lock().unwrap();
+    hosts.retain(|(r, _)| r != role);
+    hosts.push((role.to_owned(), now));
+}
+
+fn withdraw_host(role: &str, pid: u32) {
+    HOSTS.lock().unwrap().retain(|(r, h)| !(r == role && h.pid == pid));
+}
+
+/// A new name for a host of that role: `ROLE.PID.N`, this supervisor's pid
+/// and a count of its starts. No other process of the session has it (a
+/// dead supervisor's hosts had their own pid in theirs), so a host never
+/// meets a namesake that is still leaving (found in a soak run).
+pub fn host_name(role: &str) -> String {
+    static STARTS: AtomicU32 = AtomicU32::new(1);
+    format!(
+        "{role}.{}.{}",
+        std::process::id(),
+        STARTS.fetch_add(1, Ordering::SeqCst)
+    )
+}
+
+/// The child dies with the supervisor: SIGTERM when the thread that started
+/// it ends (a group's thread lives as long as its child; a killed
+/// supervisor takes every thread with it). A scene host then lets its
+/// scenes go at once rather than when it notices, and the successor finds
+/// less still leaving (`rundir::take_over`).
+fn die_with_parent(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    let parent = std::process::id() as libc::pid_t;
+    // SAFETY: between fork and exec only async-signal-safe calls (prctl,
+    // getppid), no allocation, no lock.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM as libc::c_ulong) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // The supervisor died between the fork and the prctl.
+            if libc::getppid() != parent {
+                return Err(std::io::Error::other("the supervisor is gone"));
+            }
+            Ok(())
+        });
     }
 }
 
@@ -154,6 +262,7 @@ pub fn run_group(spec: &GroupSpec, timing: &Timing, stop: &Stop, say: &Arc<dyn S
         return run_hosted(spec, host, timing, stop, say, pid);
     }
     let mut backoff = Backoff::new(timing.policy);
+    let mut not_ready = 0u32;
     loop {
         if stop.is_set() {
             return Outcome::Stopped;
@@ -161,26 +270,127 @@ pub fn run_group(spec: &GroupSpec, timing: &Timing, stop: &Stop, say: &Arc<dyn S
         let started = Instant::now();
         let mut command = Command::new(&spec.program);
         command.args(&spec.args);
+        // A host's name for this start; a scene process answers to its own.
+        let name = match &spec.host_role {
+            Some(role) => {
+                let n = host_name(role);
+                command.args(["--answer-as", &n]);
+                n
+            }
+            None => spec.say_name.clone(),
+        };
+        // Where a press on a scene's surface lands, said by scaena.
+        if crate::log::debug_on() && std::env::var_os("PLEAMAR_DEBUG_ZONES").is_none() {
+            command.env("PLEAMAR_DEBUG_ZONES", "1");
+        }
+        // Read: a host says there where it listens; the rest of it said
+        // again at debug (scaena's word on each surface, frame and start).
+        command.stdout(Stdio::piped());
         if spec.on_fault.is_some() {
             command.stderr(Stdio::piped());
         }
+        die_with_parent(&mut command);
         let ran_for = match command.spawn() {
             Ok(mut child) => {
-                eprintln!("victi-shell: {}: started (pid {})", spec.name, child.id());
+                let id = child.id();
+                crate::rundir::OWN.started(id);
+                if spec.host_role.is_some() {
+                    crate::debug!("{}: started (pid {id}) as {name}", spec.name);
+                } else {
+                    eprintln!("victi-shell: {}: started (pid {id})", spec.name);
+                }
+                let out = Out::start(&mut child);
                 let relay = spec.on_fault.is_some().then(|| Relay::start(&mut child));
-                pid.0.store(child.id(), Ordering::SeqCst);
+                pid.set(id);
                 // A host that came back: the scenes it lost look at once.
                 STARTS.fetch_add(1, Ordering::SeqCst);
                 BELL.ring();
-                let watched = watch_child(&mut child, spec, timing, stop, say);
-                pid.0.store(0, Ordering::SeqCst);
+                let ready = match &spec.host_role {
+                    Some(role) => {
+                        let ready = wait_ready(&mut child, &out, &name, timing, stop);
+                        if let Ready::Up(now) = &ready {
+                            crate::rundir::OWN.up(id);
+                            not_ready = 0;
+                            *pid.note.lock().unwrap() = String::new();
+                            pid.set_name(&now.name);
+                            crate::debug!("{}: answers as {} (pid {id})", spec.name, now.name);
+                            publish_host(role, now.clone());
+                            // The scenes waiting for it look now.
+                            STARTS.fetch_add(1, Ordering::SeqCst);
+                            BELL.ring();
+                        }
+                        ready
+                    }
+                    None => {
+                        crate::rundir::OWN.up(id);
+                        pid.set_name(&name);
+                        Ready::Up(HostNow {
+                            name: name.clone(),
+                            path: std::path::PathBuf::new(),
+                            pid: id,
+                        })
+                    }
+                };
+                let target = match &ready {
+                    Ready::Up(now) => now.name.clone(),
+                    _ => name.clone(),
+                };
+                let watched = match ready {
+                    Ready::Up(_) => watch_child(&mut child, spec, &target, timing, stop, say),
+                    Ready::Stopped => {
+                        terminate(&mut child, timing.grace);
+                        Watched::Stopped
+                    }
+                    Ready::Exited(status) => Watched::Exited(status),
+                    Ready::Silent => {
+                        not_ready += 1;
+                        let note = format!(
+                            " · did not answer within {} s {}, started again under a new name",
+                            timing.host_ready.as_secs(),
+                            times(not_ready)
+                        );
+                        eprintln!(
+                            "victi-shell: {}: {name} did not answer within {} s: stopping it and starting another",
+                            spec.name,
+                            timing.host_ready.as_secs()
+                        );
+                        *pid.note.lock().unwrap() = note;
+                        terminate(&mut child, timing.grace);
+                        Watched::Silent
+                    }
+                };
+                if let Some(role) = &spec.host_role {
+                    withdraw_host(role, id);
+                }
+                pid.set(0);
+                pid.set_name("");
+                crate::rundir::OWN.gone(id);
                 // Gone: its socket files go too (a scene that a signal
                 // ended leaves them); also those of the name it takes when
                 // another answers to its own (`NAME-PID`).
-                crate::say::remove_dead_socket(&spec.say_name);
-                crate::say::remove_dead_socket(&format!("{}-{}", spec.say_name, child.id()));
+                crate::say::remove_dead_socket(&name);
+                crate::say::remove_dead_socket(&format!("{name}-{id}"));
+                if target != name {
+                    crate::say::remove_dead_socket(&target);
+                }
                 match watched {
                     Watched::Stopped => return Outcome::Stopped,
+                    Watched::Silent => {
+                        // Never given up: without its host the shell has nothing.
+                        let wait = timing
+                            .ready_backoff
+                            .saturating_mul(1 << (not_ready - 1).min(16))
+                            .min(timing.ready_backoff_max);
+                        eprintln!(
+                            "victi-shell: {}: starting it again in {} ms",
+                            spec.name,
+                            wait.as_millis()
+                        );
+                        if stop.wait(wait) {
+                            return Outcome::Stopped;
+                        }
+                        continue;
+                    }
                     Watched::Exited(status) => {
                         eprintln!("victi-shell: {}: exited ({status})", spec.name);
                         // The host said whose error it was just before it left.
@@ -253,7 +463,9 @@ impl Relay {
                 while lines.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
                     let text = String::from_utf8_lossy(&line);
                     let text = text.trim_end_matches(['\n', '\r']);
-                    eprintln!("{text}");
+                    if crate::log::debug_on() || !routine_warning(text) {
+                        eprintln!("{text}");
+                    }
                     if let Some(scene) = crate::faults::culprit(text) {
                         *c.lock().unwrap() = Some(scene.to_owned());
                     }
@@ -275,6 +487,143 @@ impl Relay {
     }
 }
 
+/// What scaena says as a warning on its standard error that is routine for
+/// the shell: a scene that is closed until it is asked for (the launcher,
+/// the on-screen display, the session menu, the clipboard history, the
+/// notifications) asks for no monitor yet (`screens` empty), and each of
+/// its starts says it is "waiting for one to appear". Said at debug only.
+fn routine_warning(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix("warning: none of the monitors asked for (") else {
+        return false;
+    };
+    let Some(list) = rest.split(") is plugged in").next() else {
+        return false;
+    };
+    let list = list.trim_start_matches('[').trim_end_matches(']');
+    !list.is_empty() && list.split(", ").all(|w| w == "Named([])")
+}
+
+/// A child's standard output: said again on ours only at debug, but for a
+/// host's own word on its scenes (`host   · NAME: started`, `failed`,
+/// `given up` …), which is kept at any level; and where a host says it
+/// listens (`host   · listening on PATH`).
+struct Out {
+    listening: std::sync::mpsc::Receiver<std::path::PathBuf>,
+}
+
+/// What of a host's standard output is information (said at any level):
+/// its own lines, but for the routine ones of a scene added or a file
+/// compiled.
+fn kept_at_info(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix("host").map(str::trim_start) else {
+        return false;
+    };
+    let Some(rest) = rest.strip_prefix('·').map(str::trim_start) else {
+        return false;
+    };
+    !(rest.starts_with("listening on ")
+        || rest.contains(" compiled in ")
+        || rest.ends_with(": removed")
+        || (rest.contains(": started (run ") && rest.ends_with(')')))
+}
+
+impl Out {
+    fn start(child: &mut Child) -> Out {
+        let (tx, listening) = std::sync::mpsc::channel();
+        if let Some(out) = child.stdout.take() {
+            let spawned = std::thread::Builder::new().name("stdout".into()).spawn(move || {
+                use std::io::BufRead;
+                let mut lines = std::io::BufReader::new(out);
+                let mut line = Vec::new();
+                while lines.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+                    let text = String::from_utf8_lossy(&line);
+                    let text = text.trim_end_matches(['\n', '\r']);
+                    if let Some(path) = text
+                        .strip_prefix("host")
+                        .map(str::trim_start)
+                        .and_then(|r| r.strip_prefix('·'))
+                        .map(str::trim_start)
+                        .and_then(|r| r.strip_prefix("listening on "))
+                    {
+                        let _ = tx.send(std::path::PathBuf::from(path.trim()));
+                    }
+                    if crate::log::debug_on() || kept_at_info(text) {
+                        println!("{text}");
+                    }
+                    line.clear();
+                }
+            });
+            if let Err(e) = spawned {
+                eprintln!("victi-shell: no thread to read a child's output: {e}");
+            }
+        }
+        Out { listening }
+    }
+}
+
+/// How a new host started.
+enum Ready {
+    /// It answers there.
+    Up(HostNow),
+    Stopped,
+    Exited(String),
+    /// It did not say where it listens, or did not answer there, in time.
+    Silent,
+}
+
+/// Waits for a new host to say where it listens and to answer `hello`
+/// there as itself (its pid): only then do its scenes go to it.
+fn wait_ready(child: &mut Child, out: &Out, name: &str, timing: &Timing, stop: &Stop) -> Ready {
+    let end = Instant::now() + timing.host_ready;
+    let mut path: Option<std::path::PathBuf> = None;
+    loop {
+        if stop.is_set() {
+            return Ready::Stopped;
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => return Ready::Exited(status.to_string()),
+            Ok(None) => {}
+            Err(e) => return Ready::Exited(format!("cannot be waited for: {e}")),
+        }
+        if Instant::now() >= end {
+            return Ready::Silent;
+        }
+        if path.is_none() {
+            match out.listening.recv_timeout(Duration::from_millis(50)) {
+                Ok(p) => path = Some(p),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                // Its output closed: its exit is seen above soon.
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => std::thread::sleep(Duration::from_millis(50)),
+            }
+        }
+        if let Some(p) = &path {
+            let pid = child.id();
+            let me = host_order(&p.display().to_string(), "hello")
+                .is_ok_and(|hello| hello.contains(&format!(" pid {pid} ")) || hello.contains(&format!(" pid {pid}\n")));
+            if me {
+                let taken = p
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| name.to_owned());
+                if taken != name {
+                    eprintln!("victi-shell: the host {name} answers as {taken}: its name was taken");
+                }
+                return Ready::Up(HostNow {
+                    name: taken,
+                    path: p.clone(),
+                    pid,
+                });
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+/// "once", "2 times".
+fn times(n: u32) -> String {
+    if n == 1 { "once".into() } else { format!("{n} times") }
+}
+
 enum Watched {
     Stopped,
     Exited(String),
@@ -282,14 +631,24 @@ enum Watched {
     Lost,
     /// A hosted scene the host gave up on.
     GaveUp,
+    /// A host that did not answer in time.
+    Silent,
 }
 
 /// Looks after a running child: pushes its feeds, says its inbox, follows
-/// it once it answers, notices when it exits, and ends it when asked to stop.
-fn watch_child(child: &mut Child, spec: &GroupSpec, timing: &Timing, stop: &Stop, say: &Arc<dyn Say>) -> Watched {
+/// it once it answers (as `target`), notices when it exits, and ends it
+/// when asked to stop.
+fn watch_child(
+    child: &mut Child,
+    spec: &GroupSpec,
+    target: &str,
+    timing: &Timing,
+    stop: &Stop,
+    say: &Arc<dyn Say>,
+) -> Watched {
     // Its exit rings the bell; without that, it is looked at every tick.
     let told = ring_on_exit(child.id());
-    let result = tend(spec, timing, stop, say, &mut || match child.try_wait() {
+    let result = tend(spec, target, timing, stop, say, &mut || match child.try_wait() {
         Ok(Some(status)) => (Some(Watched::Exited(status.to_string())), None),
         Ok(None) => (None, (!told).then(|| Instant::now() + timing.tick)),
         Err(e) => (Some(Watched::Exited(format!("cannot be waited for: {e}"))), None),
@@ -332,14 +691,17 @@ fn ring_on_exit(pid: u32) -> bool {
         .is_ok()
 }
 
-/// One order to a host (its say name, or a socket's path), one answer
-/// (every line it answers).
+/// One order to a host (its role, whose address is the one its group
+/// found, [`host_now`]; or a socket's path), one answer (every line it
+/// answers). A role whose host does not answer yet is `NotFound`.
 pub fn host_order(host: &str, line: &str) -> std::io::Result<String> {
     use std::io::{Read, Write};
     let path = if host.starts_with('/') {
         std::path::PathBuf::from(host)
     } else {
-        crate::say::socket_path(host)?
+        host_now(host)
+            .map(|h| h.path)
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "it does not answer yet"))?
     };
     let mut s = std::os::unix::net::UnixStream::connect(path)?;
     s.set_read_timeout(Some(Duration::from_secs(10)))?;
@@ -479,18 +841,26 @@ fn run_hosted_in(
     let mut backoff = Backoff::new(timing.policy);
     let args: Vec<String> = spec.args.iter().map(|a| host_word(&a.to_string_lossy())).collect();
     let add = format!("add {} {}", spec.say_name, args.join(" "));
-    let mut told_waiting = false;
+    // Since when it waits for its host, and whether that was said.
+    let mut waiting: Option<(Instant, bool)> = None;
     loop {
         if stop.is_set() {
             return Outcome::Stopped;
         }
-        // Until the host answers, as for a process that is not up yet.
+        // The host it is added to: this very start of it.
+        let host_then = host_now(host);
+        // Until the host answers, as for a process that is not up yet: a
+        // moment while it starts is routine; a long wait is said.
         let answer = match host_order(host, &add) {
             Ok(a) => a,
             Err(e) => {
-                if !told_waiting {
-                    told_waiting = true;
-                    eprintln!("victi-shell: {}: waiting for {host}: {e}", spec.name);
+                let (since, said) = waiting.get_or_insert_with(|| {
+                    crate::debug!("{}: waiting for {host}: {e}", spec.name);
+                    (Instant::now(), false)
+                });
+                if !*said && since.elapsed() > Duration::from_secs(30) {
+                    *said = true;
+                    eprintln!("victi-shell: {}: still waiting for {host} after 30 s: {e}", spec.name);
                 }
                 if stop.wait(timing.push_retry) {
                     return Outcome::Stopped;
@@ -498,7 +868,9 @@ fn run_hosted_in(
                 continue;
             }
         };
-        told_waiting = false;
+        if waiting.take().is_some_and(|(_, said)| said) {
+            eprintln!("victi-shell: {}: {host} answers again", spec.name);
+        }
         if !answer.starts_with("ok") {
             // A wrong order (a missing file, a bad option): given up like a
             // program that cannot start.
@@ -516,21 +888,48 @@ fn run_hosted_in(
                 }
             }
         }
-        eprintln!("victi-shell: {}: {answer} in {host}", spec.name);
-        if let Ok(hello) = host_order(host, "hello")
-            && let Some(p) = hello.split(" pid ").nth(1).and_then(|r| r.split_whitespace().next())
-        {
-            pid.0.store(p.parse().unwrap_or(0), Ordering::SeqCst);
+        // The name its socket took: its own, unless another program has
+        // that one (`… it answers as NAME-PID: NAME is taken …`); then the
+        // feeds, the inbox and the follow go there, and its own is taken
+        // back once it is free.
+        let target = answers_as(&answer).unwrap_or(&spec.say_name).to_owned();
+        if target == spec.say_name {
+            crate::debug!("{}: {answer} in {host}", spec.name);
+        } else {
+            eprintln!(
+                "victi-shell: {}: in {host} it answers as {target}: another program has {}",
+                spec.name, spec.say_name
+            );
+        }
+        pid.set_name(&target);
+        match &host_then {
+            Some(h) => pid.set(h.pid),
+            None => {
+                if let Ok(hello) = host_order(host, "hello")
+                    && let Some(p) = hello.split(" pid ").nth(1).and_then(|r| r.split_whitespace().next())
+                {
+                    pid.set(p.parse().unwrap_or(0));
+                }
+            }
         }
         // What the host's look said last, when this scene was added.
         let mut seen = look.number();
         let mut starts = STARTS.load(Ordering::SeqCst);
         // A look of its own that is due: after a host started again, until it answers.
         let mut retry: Option<Instant> = None;
-        let watched = tend(spec, timing, stop, say, &mut || {
+        let watched = tend(spec, &target, timing, stop, say, &mut || {
             let now = Instant::now();
             let started = STARTS.load(Ordering::SeqCst);
-            let list = if started != starts || retry.is_some_and(|t| now >= t) {
+            // Another start of the host than the one it was added to: lost
+            // with the one that went.
+            let host_is = host_now(host);
+            if let (Some(then), Some(is)) = (&host_then, &host_is)
+                && then.pid != is.pid
+            {
+                return (Some(Watched::Lost), None);
+            }
+            let down = host_is.is_none() && !host.starts_with('/');
+            let list = if started != starts || retry.is_some_and(|t| now >= t) || down {
                 // A host may have started anew, without it: asked at once.
                 starts = started;
                 match host_order(host, "list") {
@@ -548,6 +947,15 @@ fn run_hosted_in(
                 match look.newer_than(seen) {
                     Some((n, list)) => {
                         seen = n;
+                        // Its own name back, once the program that had it is gone.
+                        if target != spec.say_name && !crate::say::answers(&spec.say_name) {
+                            eprintln!(
+                                "victi-shell: {}: {} is free again: adding it under it",
+                                spec.name, spec.say_name
+                            );
+                            let _ = host_order(host, &format!("remove {}", spec.say_name));
+                            return (Some(Watched::Lost), None);
+                        }
                         list
                     }
                     None => return (None, retry),
@@ -556,7 +964,7 @@ fn run_hosted_in(
             match list_line(&list, &spec.say_name) {
                 None => (Some(Watched::Lost), None),
                 Some(l) => {
-                    *pid.1.lock().unwrap() = l.to_owned();
+                    *pid.line.lock().unwrap() = l.to_owned();
                     (l.starts_with("given-up").then_some(Watched::GaveUp), retry)
                 }
             }
@@ -565,19 +973,31 @@ fn run_hosted_in(
             Watched::Stopped => {
                 let _ = host_order(host, &format!("remove {}", spec.say_name));
                 crate::say::remove_dead_socket(&spec.say_name);
-                pid.0.store(0, Ordering::SeqCst);
+                pid.set(0);
+                pid.set_name("");
                 return Outcome::Stopped;
             }
             Watched::GaveUp => {
                 eprintln!("victi-shell: {}: {host} gave it up", spec.name);
                 return Outcome::GaveUp;
             }
-            Watched::Lost | Watched::Exited(_) => {
-                eprintln!("victi-shell: {}: {host} no longer has it: adding it again", spec.name);
-                pid.0.store(0, Ordering::SeqCst);
+            Watched::Lost | Watched::Exited(_) | Watched::Silent => {
+                // The host started again: routine, its own start is said.
+                crate::debug!("{}: {host} no longer has it: adding it again", spec.name);
+                pid.set(0);
+                pid.set_name("");
             }
         }
     }
+}
+
+/// The name a host's `add` answer says the scene's socket took instead of
+/// its own (`ok added NAME (started; it answers as NAME-PID: NAME is taken
+/// by another program)`).
+pub fn answers_as(answer: &str) -> Option<&str> {
+    let rest = answer.split("it answers as ").nth(1)?;
+    let name = rest.split([':', ' ', ')']).next()?;
+    (!name.is_empty()).then_some(name)
 }
 
 /// What `tend`'s check says: whether the scene has gone (how), and when to
@@ -588,7 +1008,14 @@ type Check<'a> = dyn FnMut() -> (Option<Watched>, Option<Instant>) + 'a;
 /// asks `check` whether it is still there whenever the bell rings or the
 /// check's own time comes; returns when it is not, or when the group is
 /// asked to stop. Between those it sleeps.
-fn tend(spec: &GroupSpec, timing: &Timing, stop: &Stop, say: &Arc<dyn Say>, check: &mut Check) -> Watched {
+fn tend(
+    spec: &GroupSpec,
+    target: &str,
+    timing: &Timing,
+    stop: &Stop,
+    say: &Arc<dyn Say>,
+    check: &mut Check,
+) -> Watched {
     let started = Instant::now();
     let mut pushed: Vec<Option<u64>> = vec![None; spec.feeds.len()];
     let mut last_attempt: Option<Instant> = None;
@@ -629,8 +1056,11 @@ fn tend(spec: &GroupSpec, timing: &Timing, stop: &Stop, say: &Arc<dyn Say>, chec
             if lines.is_empty() {
                 lines.push("hello".into());
             }
-            match say.say(&spec.say_name, &lines) {
+            match say.say(target, &lines) {
                 Ok(()) => {
+                    if !orders.is_empty() {
+                        crate::debug!("{}: said to it: {}", spec.name, orders.join(" | "));
+                    }
                     answered = true;
                     for ((v, _), p) in snapshots.iter().zip(pushed.iter_mut()) {
                         if *v > 0 {
@@ -654,7 +1084,7 @@ fn tend(spec: &GroupSpec, timing: &Timing, stop: &Stop, say: &Arc<dyn Say>, chec
             && follower.is_none()
             && let Some(f) = &spec.follow
         {
-            let (scene, f, alive, following) = (spec.say_name.clone(), f.clone(), alive.clone(), following.clone());
+            let (scene, f, alive, following) = (target.to_owned(), f.clone(), alive.clone(), following.clone());
             let name = spec.name.clone();
             follower = std::thread::Builder::new()
                 .name(format!("follow-{name}"))
@@ -766,6 +1196,7 @@ mod tests {
             follow: None,
             hosted: None,
             on_fault: None,
+            host_role: None,
         }
     }
 
@@ -785,6 +1216,9 @@ mod tests {
             push_retry: Duration::from_millis(10),
             grace: Duration::from_millis(500),
             host_look: Duration::from_millis(50),
+            host_ready: Duration::from_secs(5),
+            ready_backoff: Duration::from_millis(20),
+            ready_backoff_max: Duration::from_millis(100),
         }
     }
 
@@ -1236,6 +1670,71 @@ mod tests {
         );
         assert!(gap(3) >= 1600, "the wait did not grow: {} ms", gap(3));
         assert!(heard.lock().unwrap().len() >= 4);
+    }
+
+    /// A host that never says where it listens is stopped after
+    /// `host_ready` and started again under a new name, with a growing
+    /// wait, and the status says so; it is never given up.
+    #[test]
+    fn a_host_that_does_not_answer_is_started_again_under_a_new_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("runs");
+        let mut spec = sh(
+            "silent-host",
+            &format!("echo \"$0 $*\" >> {}; exec sleep 30", log.display()),
+            vec![],
+        );
+        spec.args.push("x".into());
+        spec.host_role = Some("test-silent".into());
+        let mut timing = fast();
+        timing.host_ready = Duration::from_millis(300);
+        timing.policy.max_quick_failures = 1;
+        let stop = Arc::new(Stop::default());
+        let pid = Arc::new(Pid::default());
+        let handle = spawn_group(
+            spec,
+            timing,
+            stop.clone(),
+            Arc::new(Recorder::default()),
+            pid.clone(),
+            || {},
+        );
+        let runs = || {
+            std::fs::read_to_string(&log)
+                .map(|s| s.lines().map(str::to_owned).collect::<Vec<_>>())
+                .unwrap_or_default()
+        };
+        wait_until("four starts", || runs().len() >= 4);
+        assert!(pid.note().contains("did not answer within"), "{}", pid.note());
+        assert!(host_now("test-silent").is_none());
+        stop.trigger();
+        assert_eq!(handle.join().unwrap(), Outcome::Stopped);
+        let names: Vec<String> = runs()
+            .iter()
+            .map(|l| l.rsplit(' ').next().unwrap().to_owned())
+            .collect();
+        let me = std::process::id();
+        assert!(
+            names.iter().all(|n| n.starts_with(&format!("test-silent.{me}."))),
+            "{names:?}"
+        );
+        let mut unique = names.clone();
+        unique.dedup();
+        assert_eq!(unique.len(), names.len(), "a name used twice: {names:?}");
+    }
+
+    #[test]
+    fn a_closed_scenes_wait_for_a_monitor_is_routine() {
+        assert!(routine_warning(
+            "warning: none of the monitors asked for ([Named([])]) is plugged in; waiting for one to appear"
+        ));
+        assert!(routine_warning(
+            "warning: none of the monitors asked for ([Named([]), Named([])]) is plugged in; waiting for one to appear"
+        ));
+        assert!(!routine_warning(
+            "warning: none of the monitors asked for ([Named([\"DP-1\"])]) is plugged in; waiting for one to appear"
+        ));
+        assert!(!routine_warning("warning: something else"));
     }
 
     #[test]

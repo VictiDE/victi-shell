@@ -1805,6 +1805,146 @@ def restart(s):
         hosted(s)
 
 
+def clipboard_race(s):
+    """A program that owned the clipboard quits and
+    another copies at once; the shell's restore of the first must never
+    replace the second's copy. And copy, quit, paste gives what was copied
+    (the quitting program's own entry, not the one before it)."""
+    CLIP = "victi-clipboard"
+    s.msg("clipboard", "clear")
+
+    def owner(text):
+        return subprocess.Popen(["wl-copy", "--foreground", text], env=s.env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    # Copy, quit, paste: at once, before the shell may have read it.
+    for i in range(5):
+        a = owner(f"copied then quit {i}")
+        s.until(lambda: s.wl("wl-paste", "--no-newline") == f"copied then quit {i}".encode(), "the copy on the clipboard")
+        a.kill()
+        a.wait(5)
+        s.until(lambda: s.wl("wl-paste", "--no-newline") == f"copied then quit {i}".encode(),
+                "the quitting program's copy back on the clipboard", timeout=10)
+    check(True, "copy, quit, paste gives what was copied (5 of 5)")
+
+    # Two programs racing: A quits, B copies straight after.
+    lost = []
+    for i in range(30):
+        a = owner(f"first {i}")
+        s.until(lambda: s.wl("wl-paste", "--no-newline") == f"first {i}".encode(), "A's copy")
+        a.kill()
+        b = owner(f"second {i}")
+        a.wait(5)
+        time.sleep(0.3)
+        got = [s.wl("wl-paste", "--no-newline") for _ in range(3)]
+        if any(g != f"second {i}".encode() for g in got):
+            lost.append((i, got))
+        b.kill()
+        b.wait(5)
+    check(not lost, f"a copy made as its predecessor quit is never replaced by the restore (30 races; lost: {lost})")
+    s.msg("clipboard", "clear")
+    for pid, comm in s.leftovers():
+        if comm == "wl-copy":
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+
+
+def dnd_setting(s):
+    """[notifications] do_not_disturb is the state at start and on an edit
+    of the key; what is switched while the session runs stays until then."""
+    BAR = "victi-bar-HEADLESS-1"
+    NOTES = "victi-notifications"
+    s.msg("notifications", "clear")
+    s.write_config("shell.toml", SHELL_TOML.replace("[notifications]\n", "[notifications]\ndo_not_disturb = true\n"))
+    s.until(lambda: s.get(NOTES, "notif.dnd") == "true", "do not disturb on from shell.toml")
+    s.until(lambda: s.get(BAR, "notif.dnd") == "true", "the bar's bell saying so")
+    subprocess.run(["notify-send", "-a", "Mail", "Held back", "by the setting"], env=s.env, timeout=10)
+    time.sleep(1.5)
+    check(s.layer(NOTES) is None, "no popup while shell.toml says do not disturb")
+    # Switched off while the session runs: it stays off over another edit.
+    s.msg("notifications", "dnd", "off")
+    s.until(lambda: s.get(NOTES, "notif.dnd") == "false", "do not disturb switched off")
+    s.write_config("shell.toml", SHELL_TOML.replace("[notifications]\n", "[notifications]\ndo_not_disturb = true\nmax_visible = 4\n"))
+    time.sleep(2)
+    check(s.get(NOTES, "notif.dnd") == "false", "an edit of another key keeps the switch of the session")
+    # Switched on again, then the key edited to false: the edit applies.
+    s.msg("notifications", "dnd", "on")
+    s.until(lambda: s.get(NOTES, "notif.dnd") == "true", "do not disturb on again")
+    s.write_config("shell.toml", SHELL_TOML.replace("[notifications]\n", "[notifications]\ndo_not_disturb = false\n"))
+    s.until(lambda: s.get(NOTES, "notif.dnd") == "false", "the key edited to false applies")
+    s.write_config("shell.toml", SHELL_TOML)
+    s.msg("notifications", "clear")
+    check(True, "do_not_disturb is the state at start and on an edit; the switch is the session's")
+
+
+def key_let_go_late(s):
+    """Clicks on the bar's clock, tray item or bell that
+    did nothing. Found: Escape closes the calendar on its press; when the
+    key is let go after the popup is gone (it often is under load), the
+    release reaches no surface of the bar's, and scaena's key repeat
+    (smithay-client-toolkit's, client-side) goes on repeating Escape: every
+    popup the bar opens afterwards closes some 40 ms after it opened, until
+    the bar starts again. scaena's to fix (stop a repeat when the surface
+    with the keyboard goes, or on an `enter` whose keys do not hold it);
+    said here as a NOTE, not failed, until it is."""
+    BAR = "victi-bar-HEADLESS-1"
+    z = s.zone(BAR, name="clock_hit")
+    bar = s.bar_layer()["rect"]
+    x, y = centre(z["box"], (bar[0], bar[1]))
+    s.click(x, y)
+    s.until(lambda: s.get(BAR, "cal_open") == "true", "the calendar")
+    s.debug(f"key {KEYS['Escape']} press")
+    s.until(lambda: s.get(BAR, "cal_open") == "false", "the calendar closed by Escape's press")
+    time.sleep(0.3)
+    s.debug(f"key {KEYS['Escape']} release")
+    time.sleep(0.5)
+    s.click(x, y)
+    time.sleep(1.0)
+    if s.get(BAR, "cal_open") == "true":
+        print("  ok  the calendar opens again after an Escape let go once it had closed", flush=True)
+        s.key("Escape")
+        s.until(lambda: s.get(BAR, "cal_open") == "false", "the calendar closed")
+    else:
+        print("  NOTE: after an Escape let go once the calendar had closed, the calendar closes as soon as it opens "
+              "(scaena keeps repeating the key whose release went to no surface of its own: a soak run)", flush=True)
+    # The bar's host started again: its keyboard is new (supervisor_killed does it anyway).
+
+
+def supervisor_killed(s):
+    """The supervisor killed (SIGKILL) at random moments,
+    its hosts still busy leaving; the next one must bring the whole shell
+    back every time: the bar, the notifications, two hosts of its own."""
+    import random
+    BAR = "victi-bar-HEADLESS-1"
+    argv = next(p.args for n, p in s.procs if n == "shell")
+    for i in range(5):
+        old = [(n, p) for n, p in s.procs if n == "shell"]
+        time.sleep(random.uniform(0, 2.5))
+        for n, p in old:
+            p.kill()
+            p.wait(10)
+        s.procs = [(f"shell-killed-{i}" if n == "shell" else n, p) for n, p in s.procs]
+        # Its log kept beside the next one's.
+        os.replace(os.path.join(s.out, "shell.log"), os.path.join(s.out, f"shell-killed-{i}.log"))
+        shell = s.spawn("shell", argv)
+        s.until(lambda: "host:victi-host: pid" in s.msg("status") and " answers as " in s.msg("status"),
+                "a new supervisor's hosts answering", timeout=60)
+        s.until(lambda: s.zone(BAR, label="Workspace 1") is not None, "the bar back with its workspaces", timeout=60)
+        status = s.msg("status")
+        check("another program has" not in status, f"every scene under its own name (kill {i + 1})")
+        hosts = [pid for pid, comm in s.leftovers() if comm == "scaena"
+                 and open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[1] == str(shell.pid)]
+        others = [pid for pid, comm in s.leftovers() if comm == "scaena" and pid not in hosts]
+        check(len(hosts) == 2 and not others, f"two hosts, the new supervisor's, and no other (kill {i + 1}: {hosts}, {others})")
+        subprocess.run(["notify-send", "-a", "Mail", "After a supervisor kill", f"number {i + 1}"], env=s.env, timeout=10)
+        s.until(lambda: s.layer("victi-notifications") is not None, "a notification card", timeout=30)
+        s.msg("notifications", "clear")
+        s.until(lambda: s.layer("victi-notifications") is None, "the card cleared", timeout=15)
+    check(True, "a supervisor killed 5 times at random moments comes back whole each time")
+
+
 def ids(s):
     """Each mapped layer surface's id, by namespace."""
     return {l["namespace"]: l["id"] for l in s.state()["layers"] if l.get("mapped")}
@@ -2044,6 +2184,14 @@ def main():
             gallery(s)
         print("restart:", flush=True)
         restart(s)
+        print("clipboard races:", flush=True)
+        clipboard_race(s)
+        print("do not disturb from shell.toml:", flush=True)
+        dnd_setting(s)
+        print("a key let go after its popup closed:", flush=True)
+        key_let_go_late(s)
+        print("the supervisor killed:", flush=True)
+        supervisor_killed(s)
     except Failure as e:
         failed = e
         try:
