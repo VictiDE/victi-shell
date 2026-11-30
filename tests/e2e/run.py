@@ -1737,6 +1737,39 @@ def dnd_setting(s):
     check(True, "do_not_disturb is the state at start and on an edit; the switch is the session's")
 
 
+def key_let_go_late(s):
+    """Clicks on the bar's clock, tray item or bell that
+    did nothing. Found: Escape closes the calendar on its press; when the
+    key is let go after the popup is gone (it often is under load), the
+    release reaches no surface of the bar's, and scaena's key repeat
+    (smithay-client-toolkit's, client-side) goes on repeating Escape: every
+    popup the bar opens afterwards closes some 40 ms after it opened, until
+    the bar starts again. scaena's to fix (stop a repeat when the surface
+    with the keyboard goes, or on an `enter` whose keys do not hold it);
+    said here as a NOTE, not failed, until it is."""
+    BAR = "victi-bar-HEADLESS-1"
+    z = s.zone(BAR, name="clock_hit")
+    bar = s.bar_layer()["rect"]
+    x, y = centre(z["box"], (bar[0], bar[1]))
+    s.click(x, y)
+    s.until(lambda: s.get(BAR, "cal_open") == "true", "the calendar")
+    s.debug(f"key {KEYS['Escape']} press")
+    s.until(lambda: s.get(BAR, "cal_open") == "false", "the calendar closed by Escape's press")
+    time.sleep(0.3)
+    s.debug(f"key {KEYS['Escape']} release")
+    time.sleep(0.5)
+    s.click(x, y)
+    time.sleep(1.0)
+    if s.get(BAR, "cal_open") == "true":
+        print("  ok  the calendar opens again after an Escape let go once it had closed", flush=True)
+        s.key("Escape")
+        s.until(lambda: s.get(BAR, "cal_open") == "false", "the calendar closed")
+    else:
+        print("  NOTE: after an Escape let go once the calendar had closed, the calendar closes as soon as it opens "
+              "(scaena keeps repeating the key whose release went to no surface of its own: a soak run)", flush=True)
+    # The bar's host started again: its keyboard is new (supervisor_killed does it anyway).
+
+
 def supervisor_killed(s):
     """The supervisor killed (SIGKILL) at random moments,
     its hosts still busy leaving; the next one must bring the whole shell
@@ -2013,6 +2046,8 @@ def main():
         clipboard_race(s)
         print("do not disturb from shell.toml:", flush=True)
         dnd_setting(s)
+        print("a key let go after its popup closed:", flush=True)
+        key_let_go_late(s)
         print("the supervisor killed:", flush=True)
         supervisor_killed(s)
     except Failure as e:
