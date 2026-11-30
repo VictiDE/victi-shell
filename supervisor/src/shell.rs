@@ -1590,14 +1590,18 @@ impl Shell {
         Ok(())
     }
 
-    /// Quits a program: asks every window of it to close (every output and
-    /// workspace), waits for them to go, and only then, if its processes are
-    /// still there (a program that stays in the tray), ends them with
-    /// SIGTERM. A window still open after the wait (a program asking to save
-    /// first) stops it there: nothing is signalled. See `dock::may_signal`
-    /// for which processes may be.
+    /// Quits a program: finds which processes are the program (`quit`:
+    /// its windows' clients, also an X11 window's, through the X server, and
+    /// a Flatpak's sandbox; its tray items' owners; the rest of its session
+    /// or its descendants), asks every window of it to close (every output
+    /// and workspace), waits for them to go, and only then, if the program
+    /// is still there (one that stays in the tray), ends it with SIGTERM:
+    /// first its own processes, then, once they have ended or after a
+    /// while, what is left of it. A window still open after the wait (a
+    /// program asking to save first), or open again, stops it there:
+    /// nothing (more) is signalled. Never SIGKILL.
     fn quit_program(&self, app: &str, desktop: Option<&str>) -> Result<(), String> {
-        use crate::dock::{self, Procs};
+        use crate::quit::{self, Plan};
         let state = self.wm_state().ok_or("no window manager")?;
         let windows: Vec<(String, Option<u32>)> = state
             .windows
@@ -1608,29 +1612,25 @@ impl Shell {
         if windows.is_empty() {
             return Err(format!("{app} has no windows"));
         }
+        let procs = quit::ProcFs::default();
+        let guard = quit::Guard::here();
         // Recorded before anything closes: the pids and when they started,
         // so a pid that comes round to another process is never signalled.
-        let procs = dock::ProcFs::default();
-        let window_pids: Vec<u32> = windows.iter().filter_map(|(_, p)| *p).collect();
-        let mut recorded: Vec<dock::Proc> = Vec::new();
-        let tray = dock::tray_items();
-        let mut pids = window_pids.clone();
-        for p in dock::tray_pids(&tray, &window_pids, app, desktop) {
-            if !pids.contains(&p) {
-                pids.push(p);
-            }
+        let facts = self.quit_facts(&state, app, desktop, &procs);
+        let plan = Plan::make(&facts, &procs, &guard);
+        for note in &plan.notes {
+            eprintln!("victi-shell: dock: quit {app}: {note}");
         }
-        for pid in pids {
-            if !recorded.iter().any(|r| r.pid == pid)
-                && let Some(p) = procs.read(pid)
-            {
-                recorded.push(p);
-            }
-        }
-        if windows.iter().any(|(_, p)| p.is_none()) {
-            eprintln!(
-                "victi-shell: dock: quit {app}: limen does not say whose some of its windows are (a sandbox): those are only closed"
-            );
+        if !facts.x11.is_empty() {
+            let x: Vec<String> = facts
+                .x11
+                .iter()
+                .map(|w| match w.pid {
+                    Some(p) => format!("{:#x} pid {p} by {}", w.id, w.how),
+                    None => format!("{:#x} no pid", w.id),
+                })
+                .collect();
+            eprintln!("victi-shell: dock: quit {app}: its X11 windows: {}", x.join(", "));
         }
         for (id, _) in &windows {
             self.wm_act(&["close-window".into(), id.clone()])?;
@@ -1653,25 +1653,139 @@ impl Shell {
             );
             return Ok(());
         }
-        let me = std::process::id();
-        // SAFETY: getuid has no failure mode and touches nothing.
-        let uid = unsafe { libc::getuid() };
-        for p in recorded {
-            if !dock::still_same(&procs, &p) {
-                continue;
+        let window_open = || {
+            self.wm_state()
+                .is_some_and(|s| s.windows.iter().any(|w| w.app_id == app))
+        };
+        let term = |p: &quit::Proc, signalled: &mut Vec<quit::Proc>| {
+            if !quit::still_same(&procs, p) || signalled.contains(p) {
+                return;
             }
-            match dock::may_signal(&procs, &p, me, uid) {
+            match quit::may_signal(&procs, p, &guard) {
                 Ok(()) => {
-                    // SAFETY: kill(2) with a pid checked above and SIGTERM.
+                    // SAFETY: kill(2) with a pid checked above (same start
+                    // time and owner, allowed) and SIGTERM.
                     let r = unsafe { libc::kill(p.pid as libc::pid_t, libc::SIGTERM) };
                     if r == 0 {
                         eprintln!("victi-shell: dock: quit {app}: SIGTERM to {} ({})", p.pid, p.comm);
+                        signalled.push(p.clone());
                     }
                 }
                 Err(why) => eprintln!("victi-shell: dock: quit {app}: {why}"),
             }
+        };
+        let wait = |what: &[quit::Proc], secs: u64| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(secs);
+            while what.iter().any(|p| quit::still_same(&procs, p))
+                && std::time::Instant::now() < deadline
+                && !self.stop.is_set()
+            {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        };
+        // Its own processes first, and time to end the rest themselves.
+        let mut signalled: Vec<quit::Proc> = Vec::new();
+        for p in &plan.first {
+            term(p, &mut signalled);
+        }
+        wait(&plan.first, 8);
+        if window_open() {
+            eprintln!("victi-shell: dock: quit {app}: a window of it is open again: the rest is left alone");
+            return Ok(());
+        }
+        // Then what is left of it.
+        let rest: Vec<quit::Proc> = plan
+            .members(&procs, &guard)
+            .into_iter()
+            .filter(|p| !signalled.contains(p))
+            .collect();
+        for p in &rest {
+            term(p, &mut signalled);
+        }
+        wait(&plan.members(&procs, &guard), 3);
+        let still: Vec<String> = plan
+            .members(&procs, &guard)
+            .iter()
+            .map(|p| format!("{} ({})", p.pid, p.comm))
+            .collect();
+        if !still.is_empty() {
+            eprintln!(
+                "victi-shell: dock: quit {app}: still running after SIGTERM (not killed): {}",
+                still.join(", ")
+            );
         }
         Ok(())
+    }
+
+    /// What `quit_program` needs to know of a program before its windows
+    /// close: its windows' pids, its X11 windows' clients, its tray items,
+    /// the other programs' clients, the Flatpak instances.
+    fn quit_facts(
+        &self,
+        state: &State,
+        app: &str,
+        desktop: Option<&str>,
+        procs: &dyn crate::quit::Procs,
+    ) -> crate::quit::Facts {
+        use crate::quit::{self, Facts, Names};
+        let entry = desktop
+            .zip(crate::dock::Dirs::from_env())
+            .and_then(|(d, dirs)| crate::dock::desktop_file(&dirs, d))
+            .and_then(|p| std::fs::read_to_string(p).ok());
+        let mut names = Names::new(app, desktop, entry.as_deref());
+        let (mine, others): (Vec<_>, Vec<_>) = state.windows.iter().partition(|w| w.app_id == app);
+        let window_pids: Vec<Option<u32>> = mine.iter().map(|w| w.pid).collect();
+        let titles: Vec<String> = mine.iter().map(|w| w.title.clone()).collect();
+        let bridged = |pid: &Option<u32>| {
+            pid.and_then(|p| procs.read(p))
+                .is_some_and(|p| p.comm == "xwayland-satell" || p.comm == "Xwayland")
+        };
+        let mut other_pids: Vec<u32> = others
+            .iter()
+            .filter(|w| !bridged(&w.pid))
+            .filter_map(|w| w.pid)
+            .collect();
+        // X11 windows: asked of the X server, only when there are some.
+        let mut x11 = Vec::new();
+        if state.windows.iter().any(|w| bridged(&w.pid)) {
+            match crate::x11::Display::open() {
+                Ok(d) => {
+                    for w in crate::x11::windows(&d, &crate::x11::hostname()) {
+                        if w.is_of(app, names.wm_class.as_deref(), &titles) {
+                            x11.push(w);
+                        } else if let Some(p) = w.pid {
+                            other_pids.push(p);
+                        }
+                    }
+                }
+                Err(e) => eprintln!(
+                    "victi-shell: dock: quit {app}: {e}: its X11 windows' clients are not known, they are only closed"
+                ),
+            }
+        }
+        for w in &x11 {
+            names.add(&w.class);
+            names.add(&w.instance);
+        }
+        let mut known: Vec<u32> = window_pids.iter().flatten().copied().collect();
+        known.extend(x11.iter().filter_map(|w| w.pid));
+        let items = quit::tray_items();
+        let tray = quit::tray_pids(&items, &known, app, desktop);
+        let other_tray: Vec<u32> = items.iter().map(|i| i.pid).filter(|p| !tray.contains(p)).collect();
+        let flatpak = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(|d| crate::flatpak::instances(std::path::Path::new(&d)))
+            .unwrap_or_default();
+        Facts {
+            app: app.to_owned(),
+            desktop: desktop.map(str::to_owned),
+            names,
+            window_pids,
+            x11,
+            tray,
+            other_tray,
+            others: other_pids,
+            flatpak,
+        }
     }
 
     /// `victi-shell msg dock …`.
