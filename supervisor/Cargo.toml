@@ -30,5 +30,10 @@ zbus = "5"
 # victi-settings edits it (the same toml_edit).
 toml_edit = "0.25"
 
+# Quit of an X11 program: which client owns a window (the X-Resource
+# extension's client ids, else `_NET_WM_PID`), over the session's X display.
+# Pure Rust, no libxcb needed.
+x11rb = { version = "0.13", default-features = false, features = ["res"] }
+
 [dev-dependencies]
 tempfile = "3"
