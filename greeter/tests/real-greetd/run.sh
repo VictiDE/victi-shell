@@ -37,11 +37,16 @@ unshare -rm true 2>/dev/null || { echo "run.sh: no unprivileged user namespaces 
 
 w=$(mktemp -d "${TMPDIR:-/tmp}/victi-real-greetd.XXXXXX")
 pid=
+# shellcheck disable=SC2329 # called from the trap
 cleanup() {
+    # greetd's process group: greetd and the session workers that have not
+    # started a session (greetd 0.10 leaves the worker of a conversation in
+    # progress behind when it exits; under systemd the unit's cgroup goes
+    # with it, here the group does).
     if [ -n "$pid" ]; then
-        kill -TERM "$pid" 2>/dev/null || true
+        kill -TERM -- "-$pid" 2>/dev/null || true
         sleep 1
-        kill -KILL "$pid" 2>/dev/null || true
+        kill -KILL -- "-$pid" 2>/dev/null || true
     fi
     if [ -n "$keep" ]; then
         mkdir -p "$keep"
@@ -105,10 +110,10 @@ user = "root"
 command = "/usr/bin/env $vk XDG_RUNTIME_DIR=$w/xdg PATH=/usr/local/bin:/usr/bin:/bin $bindir/victi-greeter-session --backend headless --limen $limen --greeter $bindir/victi-greeter --config-dir $w/etc --keyboard-file $w/kbd.conf --limen-arg --size --limen-arg 1280x720 --limen-arg --debug-socket --limen-arg $w/debug -- --state-dir $w/state --passwd $w/passwd --login-defs $w/login.defs --accounts-dir $w/accounts --sessions-dir $w/sessions --no-power --login-shell"
 EOF
 
-# greetd in its namespace; its output (and, with no VT, the greeter's,
-# which inherits it) in greetd.log.
+# greetd in its namespace, in a process group of its own; its output (and,
+# with no VT, the greeter's, which inherits it) in greetd.log.
 # shellcheck disable=SC2016
-unshare --user --map-root-user --mount sh -c '
+setsid unshare --user --map-root-user --mount sh -c '
     mount --bind "$1/pam.d" /etc/pam.d && mount --bind "$1/run" /run &&
     exec env LD_PRELOAD="$1/shim.so" "$2" --config "$1/config.toml"' sh "$w" "$greetd" \
     > "$w/greetd.log" 2>&1 &
