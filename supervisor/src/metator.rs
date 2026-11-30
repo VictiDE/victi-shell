@@ -10,9 +10,11 @@
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 
 /// Where metator listens, from the environment.
@@ -35,41 +37,60 @@ pub fn socket_name(display: &Path) -> Option<String> {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Workspace {
+    #[serde(deserialize_with = "field::index")]
     pub index: u32,
+    #[serde(deserialize_with = "field::id")]
     pub id: u64,
+    #[serde(deserialize_with = "field::active")]
     pub active: bool,
+    #[serde(deserialize_with = "field::occupied")]
     pub occupied: bool,
+    #[serde(deserialize_with = "field::urgent")]
     pub urgent: bool,
+    #[serde(deserialize_with = "field::focused")]
     pub focused: bool,
+    #[serde(deserialize_with = "field::windows")]
     pub windows: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Output {
+    #[serde(deserialize_with = "field::name")]
     pub name: String,
+    #[serde(deserialize_with = "field::focused")]
     pub focused: bool,
     /// The compositor's primary output (limen.toml `[[output]] primary`, else
     /// the one at the layout's origin). A metator from before it was said
     /// leaves it out: false everywhere.
+    #[serde(deserialize_with = "field::primary")]
     pub primary: bool,
     /// The pointer is on it, as metator last heard from limen (with every
     /// update, a key binding's press among them). A metator from before it
     /// was said leaves it out: false everywhere.
+    #[serde(deserialize_with = "field::pointer")]
     pub pointer: bool,
+    #[serde(deserialize_with = "field::rect")]
     pub rect: [f64; 4],
     /// What is left beside the bar (and any other exclusive zone).
+    #[serde(deserialize_with = "field::usable_area")]
     pub usable_area: Option<[f64; 4]>,
+    #[serde(deserialize_with = "field::workspaces")]
     pub workspaces: Vec<Workspace>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Focus {
+    #[serde(deserialize_with = "field::window")]
     pub window: String,
+    #[serde(deserialize_with = "field::app_id")]
     pub app_id: String,
+    #[serde(deserialize_with = "field::title")]
     pub title: String,
+    #[serde(deserialize_with = "field::output")]
     pub output: String,
+    #[serde(deserialize_with = "field::workspace")]
     pub workspace: u32,
 }
 
@@ -79,29 +100,42 @@ pub struct Focus {
 #[serde(default)]
 pub struct WindowGeom {
     /// limen's identifier (`id` in the state, as `focus.window`).
-    #[serde(alias = "id")]
+    #[serde(alias = "id", deserialize_with = "field::window")]
     pub window: String,
+    #[serde(deserialize_with = "field::app_id")]
     pub app_id: String,
+    #[serde(deserialize_with = "field::title")]
     pub title: String,
+    #[serde(deserialize_with = "field::output")]
     pub output: String,
     /// The box drawn on screen, frame included, in global logical pixels
     /// (`null` while it has no place).
+    #[serde(deserialize_with = "field::rect")]
     pub rect: Option<[f64; 4]>,
     /// The window's own surface inside its frame.
+    #[serde(deserialize_with = "field::content")]
     pub content: Option<[f64; 4]>,
     /// On screen now.
+    #[serde(deserialize_with = "field::visible")]
     pub visible: bool,
+    #[serde(deserialize_with = "field::floating")]
     pub floating: bool,
+    #[serde(deserialize_with = "field::always_on_top")]
     pub always_on_top: bool,
+    #[serde(deserialize_with = "field::minimized")]
     pub minimized: bool,
+    #[serde(deserialize_with = "field::fullscreen")]
     pub fullscreen: bool,
     /// The `id` of its workspace.
+    #[serde(deserialize_with = "field::workspace_id")]
     pub workspace_id: Option<u64>,
     /// Its client's process, as limen read it from the connection (`null`
     /// for a sandboxed client; an X11 window's is xwayland-satellite's).
+    #[serde(deserialize_with = "field::pid")]
     pub pid: Option<u32>,
     /// When it last took focus, as metator's count of focus changes: larger
     /// is more recent, 0 never (a metator from before it was said: 0 for all).
+    #[serde(deserialize_with = "field::focused_at")]
     pub focused_at: u64,
     /// Its place from the bottom: metator lists tiled windows, then free
     /// ones; the ones kept on top above all. Worked out, not said.
@@ -138,17 +172,25 @@ fn stack(windows: &mut [WindowGeom]) {
     }
 }
 
-/// The keyboard's layouts (`keyboard` in metator's state and its event):
-/// their names as xkb says them, the active one's index from 0 and its name.
-/// Caps Lock and Num Lock are not in metator's protocol.
+/// The keyboard (`keyboard` in metator's state and its event): its layouts'
+/// names as xkb says them, the active one's index from 0 and its name, and
+/// whether Caps Lock and Num Lock are on (a metator from before they were
+/// said leaves them out: off).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct Keyboard {
+    #[serde(deserialize_with = "field::layouts")]
     pub layouts: Vec<String>,
     /// The active layout's index in `layouts`.
+    #[serde(deserialize_with = "field::layout")]
     pub layout: u32,
     /// The active layout's name (`English (US)`).
+    #[serde(deserialize_with = "field::name")]
     pub name: String,
+    #[serde(deserialize_with = "field::caps_lock")]
+    pub caps_lock: bool,
+    #[serde(deserialize_with = "field::num_lock")]
+    pub num_lock: bool,
 }
 
 impl Keyboard {
@@ -266,7 +308,9 @@ pub fn short_labels(names: &[String]) -> Vec<String> {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct Overlay {
+    #[serde(deserialize_with = "field::open")]
     pub open: bool,
+    #[serde(deserialize_with = "field::output")]
     pub output: Option<String>,
 }
 
@@ -276,21 +320,93 @@ pub struct Overlay {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct Overlays {
+    #[serde(deserialize_with = "field::switcher")]
     pub switcher: Overlay,
+    #[serde(deserialize_with = "field::overview")]
     pub overview: Overlay,
+    #[serde(deserialize_with = "field::menu")]
     pub menu: Overlay,
 }
 
+/// metator's state, as much of it as the shell reads. Every field is read on
+/// its own ([`field`]): one that is missing, or that a newer metator says in
+/// another form, is taken as unset (with a warning, once) and the rest of the
+/// message still counts; fields the shell does not know are ignored.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct State {
+    #[serde(deserialize_with = "field::mode")]
     pub mode: String,
+    #[serde(deserialize_with = "field::layout")]
     pub layout: String,
+    #[serde(deserialize_with = "field::outputs")]
     pub outputs: Vec<Output>,
+    #[serde(deserialize_with = "field::focus")]
     pub focus: Option<Focus>,
+    #[serde(deserialize_with = "field::windows")]
     pub windows: Vec<WindowGeom>,
+    #[serde(deserialize_with = "field::keyboard")]
     pub keyboard: Option<Keyboard>,
+    #[serde(deserialize_with = "field::overlays")]
     pub overlays: Overlays,
+}
+
+/// Reads one field of metator's state: its value if it has the form the
+/// shell knows, else the field's default. A field said in another form is
+/// warned about once per name (the next metator may say it so on every
+/// event): a past release dropped the whole state over one field whose type
+/// changed.
+fn lenient<'de, D, T>(d: D, name: &'static str) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned + Default,
+{
+    let v = Value::deserialize(d)?;
+    match serde_json::from_value::<T>(v) {
+        Ok(t) => Ok(t),
+        Err(e) => {
+            warn_once(name, &e);
+            Ok(T::default())
+        }
+    }
+}
+
+/// The names of the fields warned about so far.
+static WARNED: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+fn warn_once(name: &'static str, e: &serde_json::Error) {
+    let mut warned = WARNED.lock().unwrap_or_else(|p| p.into_inner());
+    if !warned.contains(&name) {
+        warned.push(name);
+        eprintln!("victi-shell: metator's `{name}` is not in a form this shell reads ({e}); it is taken as unset");
+    }
+}
+
+/// Whether a field of that name was warned about (tests).
+#[cfg(test)]
+fn warned(name: &str) -> bool {
+    WARNED.lock().unwrap_or_else(|p| p.into_inner()).contains(&name)
+}
+
+/// One reader per field name, for `#[serde(deserialize_with = "field::NAME")]`,
+/// so the warning can name the field.
+mod field {
+    macro_rules! lenient {
+        ($($name:ident)*) => {$(
+            pub fn $name<'de, D, T>(d: D) -> Result<T, D::Error>
+            where
+                D: serde::Deserializer<'de>,
+                T: serde::de::DeserializeOwned + Default,
+            {
+                super::lenient(d, stringify!($name))
+            }
+        )*};
+    }
+    lenient!(
+        active always_on_top app_id caps_lock content floating focus focused focused_at fullscreen id index keyboard
+        layout layouts menu minimized mode name num_lock occupied open output outputs overlays overview pid pointer
+        primary rect switcher title urgent usable_area visible window windows workspace workspace_id workspaces
+    );
 }
 
 impl State {
@@ -633,6 +749,7 @@ mod tests {
                 layouts: vec!["English (US)".into(), "Russian".into()],
                 layout: 1,
                 name: "Russian".into(),
+                ..Keyboard::default()
             })
         );
         let k = s.keyboard.clone().unwrap();
@@ -663,6 +780,7 @@ mod tests {
             layouts: names,
             layout: 2,
             name: "English (Dvorak)".into(),
+            ..Keyboard::default()
         };
         assert_eq!(k.label(), "EN2");
         // An index past the list: the name's own label.
@@ -670,6 +788,7 @@ mod tests {
             layouts: vec!["English (US)".into()],
             layout: 5,
             name: "German".into(),
+            ..Keyboard::default()
         };
         assert_eq!(k.label(), "DE");
         assert!(!k.switches(), "one layout: nothing to switch to");
@@ -832,6 +951,112 @@ mod tests {
         s.outputs[0].focused = false;
         s.outputs[2].focused = true;
         assert_eq!(s.focus_moves_to("DP-1"), ["focus-output-left", "focus-output-left"]);
+    }
+
+    /// What metator 0.2.3 said when the shell subscribed (taken from the
+    /// released metator, `us,ru`, no window): no `pointer`, no `overlays`,
+    /// no `focused_at`, no Caps Lock.
+    const STATE_0_2_3: &str = r#"{"event":"state","state":{"attention":[],"focus":null,"keyboard":{"layout":0,"layouts":["English (US)","Russian"],"name":"English (US)"},"layout":"columns","layouts":["columns","master-stack","monocle","grid","spiral","dwindle"],"mode":"tiling","outputs":[{"focused":true,"name":"HEADLESS-1","primary":true,"rect":[0,0,800,600],"usable_area":[0,0,800,600],"workspaces":[{"active":true,"focused":false,"id":0,"index":1,"layout":"columns","layout_state":{"count":0,"tabbed":false},"name":null,"occupied":false,"urgent":false,"window_ids":[],"windows":0}]}],"version":1,"windows":[]}}"#;
+
+    /// What the metator of 0.2.4 says (metator/docs/ipc.md): the keyboard's
+    /// lock keys, the switches, the overlays, the windows' `focused_at`, the
+    /// pointer's output, and fields the shell does not read.
+    const STATE_0_2_4: &str = r#"{"event":"state","state":{"version":1,"mode":"tiling","layout":"columns",
+        "layouts":["columns","master-stack","monocle","grid","spiral","dwindle"],
+        "outputs":[{"name":"DP-1","focused":true,"primary":true,"pointer":true,"rect":[0,0,1920,1080],"usable_area":[0,40,1920,1040],
+            "workspaces":[{"index":1,"id":0,"active":true,"occupied":true,"urgent":false,"focused":true,"windows":1,
+                "layout":"monocle","layout_state":{"index":1,"count":1,"tabbed":false},"name":"web","window_ids":["limen-window-7"]}]}],
+        "focus":{"window":"limen-window-7","app_id":"foot","title":"~","output":"DP-1","workspace":1,"floating":false,"maximized":false,"fullscreen":false},
+        "attention":[],
+        "windows":[{"id":"limen-window-7","app_id":"foot","title":"~","output":"DP-1","workspace":1,"workspace_id":0,
+            "rect":[8,48,948,1024],"content":[10,50,944,1020],"visible":true,"focused":true,"tiled":true,"floating":false,
+            "maximized":false,"fullscreen":false,"minimized":false,"urgent":false,"always_on_top":false,"all_workspaces":false,
+            "snapped":null,"tabbed":false,"scratchpad":false,"pid":4711,"focused_at":12}],
+        "keyboard":{"layouts":["English (US)","Russian"],"layout":1,"name":"Russian","caps_lock":true,"num_lock":false},
+        "switches":{"lid":null,"tablet_mode":false},
+        "settling":{"limit":8,"windows":{}},
+        "overlays":{"switcher":{"open":false,"output":null},"overview":{"open":true,"output":"DP-1","apps":[],"name":null},
+            "menu":{"open":false,"output":null,"window":null}}}}"#;
+
+    #[test]
+    fn the_state_of_0_2_3_is_read() {
+        let mut s = State::default();
+        assert!(s.apply(STATE_0_2_3));
+        assert_eq!(s.mode, "tiling");
+        assert_eq!(s.output_names(), ["HEADLESS-1"]);
+        assert_eq!(s.outputs[0].usable_area, Some([0.0, 0.0, 800.0, 600.0]));
+        assert!(s.outputs[0].primary && !s.outputs[0].pointer, "no pointer said: on no output");
+        let k = s.keyboard.clone().unwrap();
+        assert_eq!((k.label(), k.caps_lock, k.num_lock), ("EN".to_owned(), false, false));
+        assert_eq!(s.overlays, Overlays::default());
+        assert_eq!(s.current_output().unwrap().name, "HEADLESS-1");
+        // Its keyboard event, and a window without `focused_at`.
+        assert!(s.apply(r#"{"event":"keyboard","keyboard":{"layout":1,"layouts":["English (US)","Russian"],"name":"Russian"}}"#));
+        assert_eq!(s.keyboard.as_ref().unwrap().label(), "RU");
+        assert!(s.apply(r#"{"event":"windows","windows":[{"id":"w1","app_id":"foot","rect":[0,0,10,10],"visible":true,"pid":7}]}"#));
+        assert_eq!((s.windows[0].focused_at, s.windows[0].pid), (0, Some(7)));
+    }
+
+    #[test]
+    fn the_state_of_0_2_4_is_read() {
+        let mut s = State::default();
+        assert!(s.apply(&STATE_0_2_4.replace('\n', "")));
+        assert_eq!(s.output_names(), ["DP-1"]);
+        assert!(s.outputs[0].pointer);
+        assert_eq!(s.focus.as_ref().unwrap().app_id, "foot");
+        assert_eq!(s.windows[0].focused_at, 12);
+        let k = s.keyboard.clone().unwrap();
+        assert_eq!((k.label(), k.caps_lock, k.num_lock), ("RU".to_owned(), true, false));
+        assert!(s.overlay_on("DP-1"));
+        // Its events: the keyboard with its locks, and the switches (which
+        // the shell does not read: not an event for it).
+        assert!(s.apply(
+            r#"{"event":"keyboard","keyboard":{"layouts":["English (US)","Russian"],"layout":1,"name":"Russian","caps_lock":false,"num_lock":true}}"#
+        ));
+        let k = s.keyboard.clone().unwrap();
+        assert!(!k.caps_lock && k.num_lock);
+        assert!(!s.apply(r#"{"event":"switches","switches":{"lid":true,"tablet_mode":null}}"#));
+        assert_eq!(s.keyboard, Some(k), "nothing else changed");
+    }
+
+    #[test]
+    fn a_field_in_another_form_is_taken_as_unset_and_the_rest_kept() {
+        // A newer metator saying fields in forms this shell does not know:
+        // each of them is unset, everything else is read.
+        let changed = STATE_0_2_4
+            .replace('\n', "")
+            .replace(r#""pointer":true"#, r#""pointer":"yes""#)
+            .replace(r#""caps_lock":true"#, r#""caps_lock":{"on":true}"#)
+            .replace(r#""focused_at":12"#, r#""focused_at":-3.5"#)
+            .replace(r#""usable_area":[0,40,1920,1040]"#, r#""usable_area":{"x":0}"#)
+            .replace(r#""overview":{"open":true"#, r#""overview":{"open":1"#);
+        let mut s = State::default();
+        assert!(s.apply(&changed), "the state is not dropped");
+        assert_eq!(s.output_names(), ["DP-1"]);
+        assert!(s.outputs[0].focused && !s.outputs[0].pointer);
+        assert_eq!(s.outputs[0].usable_area, None);
+        assert_eq!(s.outputs[0].rect, [0.0, 0.0, 1920.0, 1080.0]);
+        assert_eq!(s.outputs[0].workspaces.len(), 1);
+        assert_eq!(s.focus.as_ref().unwrap().title, "~");
+        assert_eq!((s.windows[0].focused_at, s.windows[0].pid), (0, Some(4711)));
+        let k = s.keyboard.as_ref().unwrap();
+        assert_eq!((k.label(), k.caps_lock), ("RU".to_owned(), false));
+        assert!(!s.overlays.overview.open && s.overlays.overview.output.as_deref() == Some("DP-1"));
+        for name in ["pointer", "caps_lock", "focused_at", "usable_area", "open"] {
+            assert!(warned(name), "{name} warned about");
+        }
+        assert!(!warned("rect"));
+        // A whole part in another form: that part unset, the rest kept.
+        let mut s = State::default();
+        assert!(s.apply(
+            r#"{"event":"state","state":{"mode":"tiling","keyboard":"English","outputs":[{"name":"DP-1","workspaces":7}],"overlays":[]}}"#
+        ));
+        assert_eq!((s.mode.as_str(), s.keyboard.is_none()), ("tiling", true));
+        assert!(s.outputs[0].workspaces.is_empty());
+        // Events too.
+        assert!(s.apply(r#"{"event":"keyboard","keyboard":{"layouts":"us","layout":0,"name":"English (US)","caps_lock":true}}"#));
+        let k = s.keyboard.as_ref().unwrap();
+        assert!(k.layouts.is_empty() && k.caps_lock && k.name == "English (US)");
     }
 
     #[test]
