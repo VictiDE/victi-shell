@@ -14,8 +14,8 @@
 //
 // Do not disturb (`victi-shell msg notifications dnd`, or the centre's
 // switch): no popups except critical ones; everything still reaches the
-// centre. The centre (`victi-shell msg notifications centre`, on the primary
-// output, or a bar's bell, on that bar's output) is a panel along the side
+// centre. The centre (`victi-shell msg notifications centre`, on the output
+// the pointer is on, `out.current`, or a bar's bell, on that bar's output) is a panel along the side
 // of the corner, with every notification
 // kept, the switch and "Clear all"; it takes the keyboard while open (Up and
 // Down move, Enter acts, Delete dismisses, Escape closes).

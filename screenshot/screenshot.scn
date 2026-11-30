@@ -3,8 +3,8 @@
 //
 // `victi-shell msg screenshot [region|window|output]`: the supervisor
 // captures every output the moment the order comes (supervisor/src/
-// screenshot.rs) and tells this scene the frozen frame of the output with
-// the focus; the scene shows it under its veil, so nothing moves while the
+// screenshot.rs) and tells this scene the frozen frame of the output the
+// pointer is on (else the one with the focus); the scene shows it under its veil, so nothing moves while the
 // pick is made, and what is picked is cut from that very capture. The whole
 // output is taken at once, without this scene.
 //

@@ -12,9 +12,11 @@ enabled = true
 position = "top"
 # Logical pixels (16 to 256); a large font makes the bar taller.
 height = 40
-# "all", or a list of output names: ["DP-1", "eDP-1"]. What shows on one
-# monitor only (notifications, the on-screen display, the launcher, the
-# session menu) goes to the primary one: limen.toml's [[output]] primary.
+# "all", or a list of output names: ["DP-1", "eDP-1"]. What shows by itself
+# on one monitor only (the notification popups, the on-screen display) goes
+# to the primary one: limen.toml's [[output]] primary. What a person summons
+# (the launcher, the session menu, the clipboard history, the notification
+# centre) opens on the output the pointer is on.
 outputs = "all"
 # What each side shows, in order. Known modules: workspaces, title, clock,
 # tray, battery, network, volume. A module may appear once. A module whose
