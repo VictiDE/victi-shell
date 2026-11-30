@@ -32,6 +32,11 @@
 //                                          -1 for none
 //   ws.K.name (text), ws.K.named           a workspace's name from the
 //                                          settings, shown instead of its number
+//   ov.app_filter (text), ov.app_filtering opened for one program (the dock's
+//                                          "Show all windows"): only its
+//                                          windows, from every workspace of
+//                                          the output; its name, shown in a
+//                                          pill at the top right
 //
 // With reduced motion nothing slides or fades: the windows go straight to
 // the grid (metator turns their motion off for it) and this appears at once.
@@ -84,6 +89,8 @@ scene Overview {
     fact ws.drop = -1
     text ov.filter = ""
     fact ov.filtering = false
+    text ov.app_filter = ""
+    fact ov.app_filtering = false
     repeat k in 0..10 {
         fact ws.$k.x = 0
         fact ws.$k.y = 0
@@ -301,6 +308,39 @@ scene Overview {
                 weight: weight_strong
                 color: on_veil
                 family: font
+            }
+        }
+
+        // The program the overview was opened for (the dock's "Show all
+        // windows"), in a pill at the top right, across from the filter:
+        // only its windows are in the grid, from every workspace.
+        let ax = ov.w - ov_margin - 150 * ui
+        group {
+            show: ov.app_filtering
+            box {
+                at: ax, fy
+                size: 300 * ui, ov_pill_h * ui
+                corner: radius_lg
+                color: accent
+                opacity: mix(85%, 100%, high_contrast)
+            }
+            text ov.app_filter {
+                at: ax, fy
+                anchor: center
+                width: 280 * ui
+                lines: 1
+                align: center
+                size: size_body
+                weight: weight_strong
+                color: on_accent
+                family: font
+            }
+            zone box app {
+                from: ax - 150 * ui, fy - ov_pill_h * ui / 2
+                size: 300 * ui, ov_pill_h * ui
+                active: ov.app_filtering
+                role: region
+                label: ov.app_filter
             }
         }
     }
