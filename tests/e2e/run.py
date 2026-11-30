@@ -1860,6 +1860,7 @@ def dock(s):
     dock_with_metator(s)
     dock_menus(s)
     dock_copies(s)
+    dock_overlay_back(s)
 
     for w in s.metator_state()["windows"]:
         s.wm_action("close-window", w["id"])
@@ -1914,6 +1915,70 @@ def dock_copies(s):
     check(not any(c.endswith(".part") for c in copies), f"no copy is left half written ({copies})")
     s.debug(f"output-remove {second}")
     s.until(lambda: s.layer(dock2) is None, "the second dock gone with its output")
+
+
+class OverviewWatch:
+    """metator's `overlays` events as they come, each with when it came."""
+
+    def __init__(self, s):
+        import glob
+        import threading
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.connect(glob.glob(os.path.join(s.rt, "metator-*.sock"))[0])
+        self.sock.sendall(b"subscribe\n")
+        self.events = []
+        threading.Thread(target=self.read, args=(self.sock.makefile("r"),), daemon=True).start()
+
+    def read(self, f):
+        try:
+            for line in f:
+                v = json.loads(line)
+                ov = v.get("overlays") if v.get("event") == "overlays" else (v.get("state") or {}).get("overlays")
+                if ov is not None:
+                    self.events.append((time.time(), ov["overview"]["open"]))
+        except (OSError, ValueError):
+            pass
+
+    def closed_after(self, t):
+        return next((at for at, open_ in self.events if at >= t and not open_), None)
+
+    def close(self):
+        self.sock.close()
+
+
+def dock_overlay_back(s):
+    """The dock back after metator's overview closes, timed from metator
+    saying it closed to the dock's strip taking the pointer again: at most
+    600 ms on lavapipe, also after its output was given another size and
+    scale (where `dock.overlay` was seen true 5 s after the
+    overview had closed: there the overview had not closed, an Escape pressed
+    before its scene had the keyboard went to no one)."""
+    s.write_config("shell.toml", SHELL_TOML + '[dock]\nhide = "never"\n')
+    if not windows_of(s, "victi-dock-a"):
+        s.window("victi-dock-a", "2f5f8f")
+    s.until(lambda: dock_up(s), "the dock up")
+    watch = OverviewWatch(s)
+    took = []
+    try:
+        for spec in (None, "1600x900@1.5:transform=normal", None, "1024x768@1.25:transform=normal", None):
+            if spec:
+                s.debug(f"output-set HEADLESS-1 {spec}")
+                time.sleep(1)
+            s.until(lambda: dock_up(s), "the dock up before the overview")
+            s.wm_action("toggle-overview")
+            s.until(lambda: s.get(DOCK, "dock.overlay") == "true" and not dock_up(s), "the dock away under the overview")
+            time.sleep(0.5)
+            asked = time.time()
+            s.wm_action("toggle-overview")
+            s.until(lambda: watch.closed_after(asked) is not None, "metator to say the overview closed", timeout=10)
+            while not dock_up(s) and time.time() - asked < 10:
+                time.sleep(0.02)
+            took.append(round((time.time() - watch.closed_after(asked)) * 1000))
+    finally:
+        watch.close()
+        s.debug(f"output-set HEADLESS-1 {SIZE[0]}x{SIZE[1]}@1:transform=normal")
+    check(max(took) <= 600, f"the dock back within 600 ms of the overview closing, also after its output changed ({took} ms)")
+    s.write_config("shell.toml", SHELL_TOML)
 
 
 def bar_copies(s):
