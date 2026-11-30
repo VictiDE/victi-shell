@@ -2097,6 +2097,7 @@ mod tests {
                 scenes: dir.into(),
                 scaena: "true".into(),
                 own: dir.into(),
+                config_dir: None,
             },
             Arc::new(Stop::default()),
             Arc::new(crate::say::SocketSay),
