@@ -48,7 +48,9 @@ bus of the test's own (fake_login1.py: nothing can be turned off), Settings
 screenshot tool (the output, a dragged region, a region from the keyboard,
 a window, Escape, the notification's actions, the clipboard) and the
 clipboard history (text, a picture, a secret that is not kept, the picker,
-the owner going away, locking).
+the owner going away, locking). Last, after the restarts: Caps Lock and Num
+Lock pressed in limen (the display on each change, the bar's Caps Lock
+sign, nothing shown by a metator started again with Caps Lock on).
 
 Needs python3 with PIL (pictures), dbus-python and PyGObject (the tray item,
 sni_item.py, fake_login1.py), dbus-daemon, notify-send, pipewire,
@@ -77,6 +79,7 @@ KEYS = {
     "u": 22, "v": 47, "w": 17, "x": 45, "y": 21, "z": 44, " ": 57,
     "Return": 28, "Escape": 1, "Up": 103, "Down": 108, "Left": 105, "Right": 106, "Tab": 15,
     "LeftMeta": 125, "LeftCtrl": 29, "LeftShift": 42, "LeftAlt": 56, "Delete": 111, "BackSpace": 14,
+    "Caps_Lock": 58, "Num_Lock": 69,
 }
 BTN_LEFT, BTN_RIGHT, BTN_MIDDLE = 0x110, 0x111, 0x112
 # What is on screen while nothing is open (the dock's surface stays mapped
@@ -1837,7 +1840,9 @@ def dock(s):
     s.until(lambda: s.on_output(dock2) == second, "a dock on the second output", timeout=60)
     s.until(lambda: dock_item(s, "Dock A", dock2) is not None, "its items", timeout=30)
     check("running" not in dock_item(s, "Dock A", dock2)[0], "a program running on the other output is not running here")
-    check("running" in dock_item(s, "Dock A")[0], "…and still is on its own")
+    # (This output's dock may be starting again for the new sizes: waited for.)
+    s.until(lambda: "running" in (dock_item(s, "Dock A") or ("",))[0], "Dock A running on its own output", timeout=30)
+    check(True, "…and still is on its own")
     rect2 = s.layer(dock2)["rect"]
     check(rect2[2] == 720, f"on a turned output at 1.5, as wide as it is in logical pixels ({rect2})")
     s.settle()
@@ -3152,6 +3157,96 @@ def supervisor_killed(s):
     check(True, "a supervisor killed 5 times at random moments comes back whole each time")
 
 
+def lock_keys(s):
+    """Caps Lock and Num Lock, as limen tells metator (the window-management
+    protocol's keyboard_locks) and metator the shell (`keyboard.caps_lock`,
+    `num_lock`): pressed through limen's debug socket, the on-screen display
+    says each change, the bar shows a Caps Lock sign while it is on (with
+    one layout, the sign alone); the state metator says at its start is no
+    change, so a metator started again with Caps Lock on shows nothing."""
+    BAR = "victi-bar-HEADLESS-1"
+    kbd = lambda: s.metator_state().get("keyboard") or {}
+    s.write_config("limen.toml", LIMEN_TOML)
+    s.until(lambda: kbd().get("layouts") == ["English (US)"], "metator to say one layout")
+    s.until(lambda: kbd().get("caps_lock") is False, "metator to say Caps Lock is off")
+    s.until(lambda: s.layer(OSD) is None, "no on-screen display", timeout=8)
+    check(s.get(BAR, "kbd.caps") == "false" and s.zone(BAR, name="caps_hit") is None
+          and s.zone(BAR, name="kbd_hit") is None, "one layout and Caps Lock off: nothing of the keyboard in the bar")
+    s.say(OSD, "fact hold_ms 60000")
+    s.key("Caps_Lock")
+    s.until(lambda: kbd().get("caps_lock") is True, "metator to say Caps Lock is on")
+    s.until(lambda: s.layer(OSD) is not None and text_of(s, OSD, "osd.label") == "Caps Lock"
+            and text_of(s, OSD, "osd.value") == "On", "the display to say Caps Lock is on")
+    s.until(lambda: s.get(BAR, "kbd.caps") == "true" and s.zone(BAR, name="caps_hit") is not None,
+            "the bar's Caps Lock sign")
+    check(s.zone(BAR, name="kbd_hit") is None and s.zone(BAR, name="caps_hit").get("label") == "Caps Lock on",
+          "Caps Lock on: the display says so, the bar shows the sign alone (one layout, no label)")
+    vol, bell = s.zone(BAR, name="vol_hit"), s.zone(BAR, name="bell_hit")
+    caps = s.zone(BAR, name="caps_hit")
+    check(vol["box"][0] < caps["box"][0] < bell["box"][0], "the sign sits where the layout does, before the bell")
+    s.settle()
+    s.shot("caps-01-on")
+    audit(s, BAR, "the bar with the Caps Lock sign")
+    s.say(OSD, "fact hold_ms 1600", "fact shown false")
+    s.until(lambda: s.layer(OSD) is None, "the display to go", timeout=8)
+    # Two layouts: the label and the sign together; the layout is pressed as
+    # before. (A new keymap may start with Caps Lock off: the bar follows
+    # what metator says, and it is pressed on again.)
+    s.write_config("limen.toml", LIMEN_TOML.replace('"us"', '"us,ru"'))
+    s.until(lambda: s.get(BAR, "kbd.many") == "true" and s.zone(BAR, name="kbd_hit") is not None, "the layout in the bar")
+    s.until(lambda: s.get(BAR, "kbd.caps") == str(kbd().get("caps_lock")).lower(), "the bar to follow Caps Lock")
+    if kbd().get("caps_lock") is False:
+        s.key("Caps_Lock")
+        s.until(lambda: kbd().get("caps_lock") is True and s.get(BAR, "kbd.caps") == "true", "Caps Lock on again")
+    s.until(lambda: s.zone(BAR, name="caps_hit") is None, "the sign alone gone")
+    label = s.zone(BAR, name="kbd_hit").get("label")
+    check(label == "Keyboard layout: English (US), Caps Lock on",
+          f"two layouts and Caps Lock on: the layout's button, its name saying Caps Lock ({label!r})")
+    s.say(OSD, "fact hold_ms 1600", "fact shown false")
+    s.until(lambda: s.layer(OSD) is None, "the display to go", timeout=8)
+    s.settle()
+    s.shot("caps-02-two-layouts")
+    s.say(OSD, "fact hold_ms 60000")
+    s.key("Caps_Lock")
+    s.until(lambda: kbd().get("caps_lock") is False, "metator to say Caps Lock is off")
+    s.until(lambda: s.layer(OSD) is not None and text_of(s, OSD, "osd.label") == "Caps Lock"
+            and text_of(s, OSD, "osd.value") == "Off", "the display to say Caps Lock is off")
+    s.until(lambda: s.get(BAR, "kbd.caps") == "false", "the sign to go")
+    check(True, "Caps Lock off: the display says so, the sign goes")
+    num = kbd().get("num_lock")
+    s.key("Num_Lock")
+    s.until(lambda: kbd().get("num_lock") is (not num), "metator to say Num Lock changed")
+    want = "Off" if num else "On"
+    s.until(lambda: text_of(s, OSD, "osd.label") == "Num Lock" and text_of(s, OSD, "osd.value") == want,
+            f"the display to say Num Lock is {want.lower()}")
+    check(s.get(BAR, "kbd.caps") == "false", f"Num Lock {want.lower()}: the display says so, the bar shows no sign")
+    s.key("Num_Lock")
+    s.until(lambda: kbd().get("num_lock") is num, "Num Lock back")
+    s.say(OSD, "fact hold_ms 1600", "fact shown false")
+    s.until(lambda: s.layer(OSD) is None, "the display to go", timeout=8)
+    # metator started again with Caps Lock on: its first word is no change.
+    s.key("Caps_Lock")
+    s.until(lambda: kbd().get("caps_lock") is True and s.get(BAR, "kbd.caps") == "true", "Caps Lock on again")
+    s.until(lambda: s.layer(OSD) is None, "the display to go", timeout=8)
+    old = [(n, p) for n, p in s.procs if n == "metator"]
+    for n, p in old:
+        p.terminate()
+        p.wait(10)
+    s.procs = [("metator-before" if n == "metator" else n, p) for n, p in s.procs]
+    os.replace(os.path.join(s.out, "metator.log"), os.path.join(s.out, "metator-before.log"))
+    s.until(lambda: s.get(BAR, "wm.present") == "false", "the bar to see metator gone")
+    wm_env = dict(s.env, WAYLAND_DISPLAY="e2e-wm", LIMEN_WM_DISPLAY="e2e-wm", METATOR_SCENES=REPO)
+    s.spawn("metator", [s.metator, "--config-dir", s.config], env=wm_env)
+    s.until(lambda: s.get(BAR, "wm.present") == "true", "the bar to see metator back", timeout=60)
+    s.until(lambda: kbd().get("caps_lock") is True, "the new metator to say Caps Lock is on")
+    s.until(lambda: s.get(BAR, "kbd.caps") == "true", "the sign back")
+    time.sleep(1.5)
+    check(s.layer(OSD) is None, "a metator started again says Caps Lock is on: the bar shows it, the display does not")
+    s.key("Caps_Lock")
+    s.until(lambda: s.get(BAR, "kbd.caps") == "false", "Caps Lock off at the end")
+    s.write_config("limen.toml", LIMEN_TOML)
+
+
 def ids(s):
     """Each mapped layer surface's id, by namespace."""
     return {l["namespace"]: l["id"] for l in s.state()["layers"] if l.get("mapped")}
@@ -3405,6 +3500,8 @@ def main():
             key_let_go_late(s)
             print("the supervisor killed:", flush=True)
             supervisor_killed(s)
+            print("Caps Lock and Num Lock:", flush=True)
+            lock_keys(s)
     except Failure as e:
         failed = e
         try:

@@ -170,13 +170,15 @@ fn user_dir(var: &str, default: &str) -> Option<PathBuf> {
 /// layout (the module shows only then), the active one's short label and
 /// its name.
 pub fn keyboard_lines(k: Option<&Keyboard>) -> Vec<String> {
+    let caps = format!("fact kbd.caps {}", k.is_some_and(|k| k.caps_lock));
     match k {
         Some(k) if k.switches() => vec![
             "fact kbd.many true".to_owned(),
             format!("text kbd.label {}", say::one_line(&k.label())),
             format!("text kbd.name {}", say::one_line(&k.name)),
+            caps,
         ],
-        _ => vec!["fact kbd.many false".to_owned()],
+        _ => vec!["fact kbd.many false".to_owned(), caps],
     }
 }
 
@@ -191,6 +193,56 @@ pub fn osd_layout_lines(before: Option<&Keyboard>, now: Option<&Keyboard>) -> Ve
             "emit show_layout".to_owned(),
         ],
         _ => Vec::new(),
+    }
+}
+
+/// What the on-screen display is told when Caps Lock or Num Lock goes on or
+/// off (what `msg osd caps|num on|off` tells it). Nothing for metator's
+/// first word, which is the state at start or after metator started again,
+/// not a change; nor when it stops saying. Caps Lock last, so it is the one
+/// shown when both changed at once.
+pub fn osd_lock_lines(before: Option<&Keyboard>, now: Option<&Keyboard>) -> Vec<String> {
+    let (Some(b), Some(n)) = (before, now) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (key, was, is) in [("num", b.num_lock, n.num_lock), ("caps", b.caps_lock, n.caps_lock)] {
+        if was != is {
+            out.push(format!("fact osd.{key} {is}"));
+            out.push(format!("emit show_{key}"));
+        }
+    }
+    out
+}
+
+/// The lock's line of `msg status`: when victi-lock powers the monitors off
+/// (`[lock] monitors_off_after` as the supervisor last read shell.toml;
+/// `victi-lock --monitors-off-after` would override it).
+pub fn lock_status(c: &victi_config::LockConfig) -> String {
+    match c.monitors_off_timeout() {
+        Some(d) => format!(
+            "lock: monitors off after {} without input ([lock] monitors_off_after = {})",
+            span(d),
+            c.monitors_off_after
+        ),
+        None => "lock: monitors never powered off when idle ([lock] monitors_off_after = 0)".to_owned(),
+    }
+}
+
+/// A length of time as a person says it: `45 s`, `10 min`, `1 min 30 s`,
+/// `2 h`, `1 h 5 min` (whole seconds).
+fn span(d: Duration) -> String {
+    let t = d.as_secs();
+    let (h, m, s) = (t / 3600, t / 60 % 60, t % 60);
+    let parts: Vec<String> = [(h, "h"), (m, "min"), (s, "s")]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, unit)| format!("{n} {unit}"))
+        .collect();
+    if parts.is_empty() {
+        "0 s".to_owned()
+    } else {
+        parts.join(" ")
     }
 }
 
@@ -865,6 +917,7 @@ impl Shell {
                         let faults = self.faults.status_words(&k, &say_name, is_host);
                         format!("{k}: {state}{}{faults}", pid.note())
                     })
+                    .chain([lock_status(&self.settings.lock().unwrap().0.lock)])
                     .collect::<Vec<_>>()
                     .join("\n"))
             }
@@ -965,15 +1018,17 @@ impl Shell {
     // ── the on-screen display ───────────────────────────────────
 
     /// What metator says of the keyboard (`None`: nothing, or metator is not
-    /// there): the bars' layout label, and the on-screen display when the
-    /// active layout changed since it last said.
+    /// there): the bars' layout label and Caps Lock, and the on-screen
+    /// display when the active layout, Caps Lock or Num Lock changed since it
+    /// last said.
     fn keyboard_changed(&self, now: Option<&Keyboard>) {
         let mut seen = self.keyboard.lock().unwrap();
         if seen.as_ref() == now {
             return;
         }
         self.keyboard_feed.set(keyboard_lines(now));
-        let lines = osd_layout_lines(seen.as_ref(), now);
+        let mut lines = osd_layout_lines(seen.as_ref(), now);
+        lines.extend(osd_lock_lines(seen.as_ref(), now));
         *seen = now.cloned();
         drop(seen);
         if !lines.is_empty() {
@@ -2290,17 +2345,113 @@ mod tests {
             layouts: layouts.iter().map(|s| (*s).to_owned()).collect(),
             layout,
             name: layouts.get(layout as usize).copied().unwrap_or("").to_owned(),
+            ..Keyboard::default()
         }
     }
 
     #[test]
     fn the_bars_show_the_layout_only_when_there_is_another() {
-        assert_eq!(keyboard_lines(None), ["fact kbd.many false"]);
-        assert_eq!(keyboard_lines(Some(&kb(&["English (US)"], 0))), ["fact kbd.many false"]);
+        assert_eq!(keyboard_lines(None), ["fact kbd.many false", "fact kbd.caps false"]);
+        assert_eq!(
+            keyboard_lines(Some(&kb(&["English (US)"], 0))),
+            ["fact kbd.many false", "fact kbd.caps false"]
+        );
         assert_eq!(
             keyboard_lines(Some(&kb(&["English (US)", "Russian"], 1))),
-            ["fact kbd.many true", "text kbd.label RU", "text kbd.name Russian"]
+            [
+                "fact kbd.many true",
+                "text kbd.label RU",
+                "text kbd.name Russian",
+                "fact kbd.caps false"
+            ]
         );
+    }
+
+    #[test]
+    fn the_bars_show_caps_lock_with_one_layout_or_more() {
+        let caps = |k: Keyboard| Keyboard { caps_lock: true, ..k };
+        assert_eq!(
+            keyboard_lines(Some(&caps(kb(&["English (US)"], 0)))),
+            ["fact kbd.many false", "fact kbd.caps true"]
+        );
+        assert_eq!(
+            keyboard_lines(Some(&caps(kb(&["English (US)", "Russian"], 0))))
+                .last()
+                .unwrap(),
+            "fact kbd.caps true"
+        );
+    }
+
+    #[test]
+    fn the_status_says_when_the_monitors_go_off() {
+        let mut c = victi_config::LockConfig::default();
+        assert_eq!(
+            lock_status(&c),
+            "lock: monitors off after 10 min without input ([lock] monitors_off_after = 600)"
+        );
+        c.monitors_off_after = 90;
+        assert!(lock_status(&c).contains("after 1 min 30 s without"));
+        assert_eq!(span(Duration::from_secs(7200)), "2 h");
+        assert_eq!(span(Duration::from_secs(3900)), "1 h 5 min");
+        assert_eq!(span(Duration::from_secs(45)), "45 s");
+        c.monitors_off_after = 0;
+        assert_eq!(
+            lock_status(&c),
+            "lock: monitors never powered off when idle ([lock] monitors_off_after = 0)"
+        );
+    }
+
+    #[test]
+    fn the_display_shows_a_lock_key_that_changed_and_nothing_else() {
+        let off = kb(&["English (US)", "Russian"], 0);
+        let caps = Keyboard {
+            caps_lock: true,
+            ..off.clone()
+        };
+        let num = Keyboard {
+            num_lock: true,
+            ..off.clone()
+        };
+        assert_eq!(
+            osd_lock_lines(Some(&off), Some(&caps)),
+            ["fact osd.caps true", "emit show_caps"]
+        );
+        assert_eq!(
+            osd_lock_lines(Some(&caps), Some(&off)),
+            ["fact osd.caps false", "emit show_caps"]
+        );
+        assert_eq!(
+            osd_lock_lines(Some(&off), Some(&num)),
+            ["fact osd.num true", "emit show_num"]
+        );
+        // Both at once: Caps Lock is the one left on the display.
+        let both = Keyboard {
+            num_lock: true,
+            ..caps.clone()
+        };
+        assert_eq!(
+            osd_lock_lines(Some(&off), Some(&both)),
+            [
+                "fact osd.num true",
+                "emit show_num",
+                "fact osd.caps true",
+                "emit show_caps"
+            ]
+        );
+        // What `msg osd caps on` says, so the display shows the same.
+        assert_eq!(
+            crate::control::parse(&["osd", "caps", "on"]),
+            Ok(crate::control::Order::Say(
+                Target::Osd,
+                osd_lock_lines(Some(&off), Some(&caps))
+            ))
+        );
+        // The state at start, after metator started again (it was gone:
+        // `None`), the same again, a layout switch, metator going: nothing.
+        assert!(osd_lock_lines(None, Some(&caps)).is_empty());
+        assert!(osd_lock_lines(Some(&caps), Some(&caps)).is_empty());
+        assert!(osd_lock_lines(Some(&off), Some(&kb(&["English (US)", "Russian"], 1))).is_empty());
+        assert!(osd_lock_lines(Some(&caps), None).is_empty());
     }
 
     #[test]

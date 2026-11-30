@@ -2,7 +2,8 @@
 // with room reserved so windows stay out from under it. A strip of glass
 // (StripGlass, lib/glass.scn) and up to seven modules on three sides, as shell.toml
 // says: workspaces, title, clock, tray, battery, network, volume. After them,
-// at the far end, the keyboard layout (while there is more than one), the
+// at the far end, the keyboard layout (while there is more than one, or
+// Caps Lock is on), the
 // notification bell, the capture indicator and the power button (the
 // session menu).
 //
@@ -25,6 +26,7 @@
 //     kbd.many            bool                     more than one layout
 //     text kbd.label      EN                       the active one's short label
 //     text kbd.name       English (US)             and its name
+//     kbd.caps            bool                     Caps Lock is on
 //   from the notifications scene
 //     notif.count, notif.dnd
 //   and, for whoever records the screen, `capture.active` (a hook: nothing
@@ -169,7 +171,7 @@ scene Bar {
     has[7] = notif.enabled
     has[8] = capture.active
     has[9] = session.button
-    has[10] = kbd.many
+    has[10] = kbd.many or kbd.caps
     let vis[11]
     repeat m in 0..11 {
         vis[m] = side[m] > 0 and has[m]
@@ -257,7 +259,7 @@ scene Bar {
     stop_x[23] = mx[9]
     stop_on[23] = vis[9]
     stop_x[24] = mx[10]
-    stop_on[24] = vis[10]
+    stop_on[24] = vis[10] and kbd.many
     let stop_order[25] = sort(s in 0..25 by not stop_on[s], stop_x[s])
     let stops_shown = 0
     repeat s in 0..25 {

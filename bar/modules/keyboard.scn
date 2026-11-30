@@ -1,15 +1,18 @@
-// The keyboard layout: the active one's short label (EN, RU), always on the
-// right before the bell while the keymap has more than one layout; a press
-// (or Enter on its stop) switches to the next one. Its tooltip is the
-// layout's whole name.
+// The keyboard: the active layout's short label (EN, RU), always on the
+// right before the bell while the keymap has more than one layout, and a
+// Caps Lock sign before it while Caps Lock is on (with one layout, the sign
+// alone). A press on the layout (or Enter on its stop) switches to the next
+// one. Its tooltip is the layout's whole name.
 //
 // Data: metator's `keyboard`, through the supervisor (`kbd.many`: more than
-// one layout; `kbd.label`: EN; `kbd.name`: English (US)); the press goes
-// back as a request ("wm switch-layout next"), which metator carries out for
-// every client. No room with one layout, or without metator.
+// one layout; `kbd.label`: EN; `kbd.name`: English (US); `kbd.caps`: Caps
+// Lock is on); the press goes back as a request ("wm switch-layout next"),
+// which metator carries out for every client. No room with one layout and
+// Caps Lock off, or without metator.
 
 part Keyboard {
     fact kbd.many = false
+    fact kbd.caps = false
     text kbd.label = ""
     text kbd.name = ""
     event kbd_press ->
@@ -18,10 +21,12 @@ part Keyboard {
         at: mx[10], cy
         anchor: left middle
         show: vis[10]
+        gap: space_1
         align: center
-        space bar_item_pad
-        text kbd.label { size: size_small; weight: weight_strong; color: fg; family: font }
-        space bar_item_pad
+        space bar_item_pad - space_1
+        group { show: kbd.caps; size: icon_s, icon_s; IconCapsLock(icon_s, fg) }
+        text kbd.label { show: kbd.many; size: size_small; weight: weight_strong; color: fg; family: font }
+        space bar_item_pad - space_1
     }
 
     group {
@@ -29,10 +34,20 @@ part Keyboard {
         show: vis[10]
         Plate(m_keyboard.width, item_h, kbd_hit.hover, kbd_hit.pressed)
         FocusRing(m_keyboard.width, item_h, radius_md, if(ring_at == 24, 1, 0))
-        zone box kbd_hit { from: 0, 0; size: m_keyboard.width, item_h; corner: radius_md; cursor: pointer; role: button
-                           label: "Keyboard layout: {kbd.name}" }
+        group {
+            show: kbd.many
+            zone box kbd_hit { from: 0, 0; size: m_keyboard.width, item_h; corner: radius_md; cursor: pointer; role: button
+                               label: pick(kbd.caps, "Keyboard layout: {kbd.name}", "Keyboard layout: {kbd.name}, Caps Lock on") }
+        }
+        // With one layout there is nothing to press: the sign only says so.
+        group {
+            show: kbd.caps and not kbd.many
+            zone box caps_hit { from: 0, 0; size: m_keyboard.width, item_h; corner: radius_md; role: region; label: "Caps Lock on" }
+        }
     }
     on press kbd_hit { tip_open = false; emit kbd_press }
     on hover kbd_hit for 500ms { tip_text = kbd.name; tip_x = mx[10] + m_keyboard.width / 2; tip_open = true }
     on leave kbd_hit { tip_open = false }
+    on hover caps_hit for 500ms { tip_text = "Caps Lock on"; tip_x = mx[10] + m_keyboard.width / 2; tip_open = true }
+    on leave caps_hit { tip_open = false }
 }
