@@ -85,7 +85,7 @@ end
 
 local function open()
     if not fact.shown then
-        text["clip.where"] = text["out.primary"]
+        text["clip.where"] = text["out.current"]
     end
     text.query = ""
     fact.sel = 0

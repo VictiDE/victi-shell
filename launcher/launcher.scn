@@ -4,8 +4,9 @@
 //
 // It opens from outside: `victi-shell msg launcher toggle` (bind it to a key
 // in metator.toml: spawn = ["victi-shell", "msg", "launcher", "toggle"]),
-// which the supervisor turns into the event `toggle` here, on the primary
-// output; `msg launcher toggle OUTPUT` (`toggle_here`, with `out.here`)
+// which the supervisor turns into the event `toggle` here, after
+// `out.current`: the output the pointer is on (else the one with the
+// focus, else the primary one); `msg launcher toggle OUTPUT` (`toggle_here`, with `out.here`)
 // opens it on that output. Open, it takes the
 // keyboard (exclusive): typing filters, Up and Down (or Tab and Shift+Tab)
 // choose, Enter opens the chosen one, Escape closes. The pointer works too:
@@ -33,7 +34,7 @@ scene Launcher {
         margin: 96, 0, 0, 0
         level: overlay
         keyboard: exclusive while shown
-        // The primary monitor, or the one it was asked to open on (set below,
+        // The monitor the person is on, or the one it was asked to open on (set below,
         // as it opens). Closed, the surface stays where it was but is
         // unmapped by scaena (its `open:` is false), so it covers nothing
         // and takes no clicks.
@@ -46,7 +47,7 @@ scene Launcher {
     include "../lib/theme.scn"
 
     fact shown = false
-    text out.primary = ""           // the supervisor's: the primary output
+    text out.current = ""           // the supervisor's: the output the person is on
     text out.here = ""              // the output an `…_here` order names
     text launcher.where = ""
     event toggle
@@ -66,9 +67,9 @@ scene Launcher {
     // Where it opens is chosen as it opens, never while it closes, so a
     // launcher that closes fades out where it was. (`while` reads `shown` as
     // it was before the event.)
-    on toggle while not shown { launcher.where = out.primary }
+    on toggle while not shown { launcher.where = out.current }
     on toggle { toggle shown }
-    on open while not shown { launcher.where = out.primary }
+    on open while not shown { launcher.where = out.current }
     on open { shown = true }
     on toggle_here while not shown { launcher.where = out.here }
     on toggle_here { toggle shown }
