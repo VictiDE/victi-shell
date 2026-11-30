@@ -239,7 +239,11 @@ fn span(d: Duration) -> String {
         .filter(|(n, _)| *n > 0)
         .map(|(n, unit)| format!("{n} {unit}"))
         .collect();
-    if parts.is_empty() { "0 s".to_owned() } else { parts.join(" ") }
+    if parts.is_empty() {
+        "0 s".to_owned()
+    } else {
+        parts.join(" ")
+    }
 }
 
 /// What of a bar is traced at debug: its calendar, its tray menu and its
@@ -2371,7 +2375,9 @@ mod tests {
             ["fact kbd.many false", "fact kbd.caps true"]
         );
         assert_eq!(
-            keyboard_lines(Some(&caps(kb(&["English (US)", "Russian"], 0)))).last().unwrap(),
+            keyboard_lines(Some(&caps(kb(&["English (US)", "Russian"], 0))))
+                .last()
+                .unwrap(),
             "fact kbd.caps true"
         );
     }
@@ -2414,7 +2420,10 @@ mod tests {
             osd_lock_lines(Some(&caps), Some(&off)),
             ["fact osd.caps false", "emit show_caps"]
         );
-        assert_eq!(osd_lock_lines(Some(&off), Some(&num)), ["fact osd.num true", "emit show_num"]);
+        assert_eq!(
+            osd_lock_lines(Some(&off), Some(&num)),
+            ["fact osd.num true", "emit show_num"]
+        );
         // Both at once: Caps Lock is the one left on the display.
         let both = Keyboard {
             num_lock: true,
@@ -2422,7 +2431,12 @@ mod tests {
         };
         assert_eq!(
             osd_lock_lines(Some(&off), Some(&both)),
-            ["fact osd.num true", "emit show_num", "fact osd.caps true", "emit show_caps"]
+            [
+                "fact osd.num true",
+                "emit show_num",
+                "fact osd.caps true",
+                "emit show_caps"
+            ]
         );
         // What `msg osd caps on` says, so the display shows the same.
         assert_eq!(

@@ -985,15 +985,22 @@ mod tests {
         assert_eq!(s.mode, "tiling");
         assert_eq!(s.output_names(), ["HEADLESS-1"]);
         assert_eq!(s.outputs[0].usable_area, Some([0.0, 0.0, 800.0, 600.0]));
-        assert!(s.outputs[0].primary && !s.outputs[0].pointer, "no pointer said: on no output");
+        assert!(
+            s.outputs[0].primary && !s.outputs[0].pointer,
+            "no pointer said: on no output"
+        );
         let k = s.keyboard.clone().unwrap();
         assert_eq!((k.label(), k.caps_lock, k.num_lock), ("EN".to_owned(), false, false));
         assert_eq!(s.overlays, Overlays::default());
         assert_eq!(s.current_output().unwrap().name, "HEADLESS-1");
         // Its keyboard event, and a window without `focused_at`.
-        assert!(s.apply(r#"{"event":"keyboard","keyboard":{"layout":1,"layouts":["English (US)","Russian"],"name":"Russian"}}"#));
+        assert!(s.apply(
+            r#"{"event":"keyboard","keyboard":{"layout":1,"layouts":["English (US)","Russian"],"name":"Russian"}}"#
+        ));
         assert_eq!(s.keyboard.as_ref().unwrap().label(), "RU");
-        assert!(s.apply(r#"{"event":"windows","windows":[{"id":"w1","app_id":"foot","rect":[0,0,10,10],"visible":true,"pid":7}]}"#));
+        assert!(s.apply(
+            r#"{"event":"windows","windows":[{"id":"w1","app_id":"foot","rect":[0,0,10,10],"visible":true,"pid":7}]}"#
+        ));
         assert_eq!((s.windows[0].focused_at, s.windows[0].pid), (0, Some(7)));
     }
 
@@ -1072,7 +1079,9 @@ mod tests {
         assert_eq!((s.mode.as_str(), s.keyboard.is_none()), ("tiling", true));
         assert!(s.outputs[0].workspaces.is_empty());
         // Events too.
-        assert!(s.apply(r#"{"event":"keyboard","keyboard":{"layouts":"us","layout":0,"name":"English (US)","caps_lock":true}}"#));
+        assert!(s.apply(
+            r#"{"event":"keyboard","keyboard":{"layouts":"us","layout":0,"name":"English (US)","caps_lock":true}}"#
+        ));
         let k = s.keyboard.as_ref().unwrap();
         assert!(k.layouts.is_empty() && k.caps_lock && k.name == "English (US)");
     }

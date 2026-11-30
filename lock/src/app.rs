@@ -230,7 +230,10 @@ impl Client {
         // The setting in effect, said when the daemon starts and whenever it
         // changes ([lock] monitors_off_after, or --monitors-off-after).
         match after {
-            Some(d) => eprintln!("victi-lock: the monitors power off after {} s without input", d.as_secs()),
+            Some(d) => eprintln!(
+                "victi-lock: the monitors power off after {} s without input",
+                d.as_secs()
+            ),
             None => eprintln!("victi-lock: the monitors are never powered off when idle"),
         }
         if let Some(n) = self.wl.monitors.take() {
