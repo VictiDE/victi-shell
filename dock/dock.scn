@@ -20,6 +20,8 @@
 //     dock.covered        bool         a window on this output's shown workspace
 //                                      overlaps the strip at rest (or one is full screen)
 //     dock.fullscreen     bool         one is full screen here
+//     dock.overlay        bool         metator's switcher, overview or a window's
+//                                      menu is open here
 //
 // and follows `text dock.req` (requests, "SEQ WORDS…", see dock.luau) and the
 // facts `dock.box_w` and `dock.box_h`, the strip's size at rest from the
@@ -29,9 +31,11 @@
 // below the edge otherwise; then a strip 2 px high along the bottom edge,
 // under where the dock is, catches the pointer: held there 120 ms, the dock
 // comes up, and it goes again 400 ms after the pointer has left it. While its
-// menu is open, or the keyboard is in it, it stays. Only what is visible
-// takes the pointer: the zones are where the strip, its icons and the edge
-// strip are drawn, and they are the surface's input region.
+// menu is open, or the keyboard is in it, it stays. While metator's switcher,
+// overview or a window's menu is open on this monitor it goes, whatever else
+// holds it (not while an item is carried), and comes back after. Only what is
+// visible takes the pointer: the zones are where the strip, its icons and the
+// edge strip are drawn, and they are the surface's input region.
 //
 // Magnification: the icons near the pointer grow, the one under it most,
 // falling off as a raised cosine over 2.5 slots either side, up to
@@ -101,6 +105,7 @@ scene Dock {
     text dock.wm = ""
     fact dock.covered = false
     fact dock.fullscreen = false
+    fact dock.overlay = false
     // What the dock says of itself (the supervisor follows them).
     fact dock.box_w = 0
     fact dock.box_h = 0
@@ -197,7 +202,7 @@ scene Dock {
     // ── showing and hiding ───────────────────────────────────────
     fact summoned = false           // brought up by the pointer at the edge
     fact menu_open = false
-    let want = kb or menu_open or lifted or landing or (not dock.fullscreen and (dock.hide == never or summoned or (dock.hide == under_windows and not dock.covered)))
+    let want = lifted or landing or (not dock.overlay and (kb or menu_open or (not dock.fullscreen and (dock.hide == never or summoned or (dock.hide == under_windows and not dock.covered)))))
     prop up_t = 1 ~motion_base
     follow up_t = if(want, 1, 0)
     let up = if(still, if(want, 1, 0), up_t)
@@ -275,6 +280,10 @@ scene Dock {
     }
     on change carrying and not d_pinned and sep_i >= 0 and sep_i == n - 2 and tt < di { sep_fold = carrying and not d_pinned and sep_i >= 0 and sep_i == n - 2 and tt < di }
     follow sep_vis = if(sep_fold, 0, 1)
+    // A hairline that comes (the first program kept while others run, or
+    // the first running one beside the kept): it unfolds from nothing, so
+    // the strip widens over 200 ms instead of jumping.
+    on change sep_i >= 0 while sep_i >= 0 { sep_vis: 0 ~0ms }
     // How far up and down it may go: a little, and never out of the surface.
     let gy_min = -max(min(s * 0.5, base_y - s * 1.12 - 4), 0)
     let gy_max = round(s * 0.15)
@@ -310,6 +319,9 @@ scene Dock {
     on away edge, dock_hit for 400ms while not menu_open and not kb { summoned = false }
     // The menu closed with the pointer elsewhere: the dock goes too.
     on change menu_open while menu_open and not over { summoned = false }
+    // One of metator's overlays opened over it: summoned, it is let go (the
+    // pointer at the edge again brings it up once the overlay has gone).
+    on change dock.overlay while dock.overlay { summoned = false }
 
     // An item's face: the launcher's button, or a program's icon from the
     // icon theme (without one, a window on a plate).
@@ -479,11 +491,12 @@ scene Dock {
     on key Ctrl+Right while kb and not menu_open and not lifted and not landing { emit item_nudge(kb_pos * 2 + 1) }
 
     // ── the menu ─────────────────────────────────────────────────
-    // One popup holds the menu and its Options submenu side by side (the
-    // submenu to the right of the menu, or to its left where the monitor
-    // ends): a second popup would close the first, as a popup opened just
-    // after a press closes the one that holds the grab (scaena's runtime.md,
-    // "Popup grabs"). dock.luau fills the rows.
+    // A popup over the item, and its Options submenu as a popup of its own
+    // written inside it (scaena's runtime.md, "Submenus"): to the right of
+    // the menu beside the Options row, or to its left where the monitor
+    // ends. Told to assistive technology as a menu and its submenu: the
+    // rows menu items, Open at Login a check item, Options expandable.
+    // dock.luau fills the rows.
     model menu_rows max 24 { label: text; separator: bool; enabled: bool = true; checked: number = -1; children: number; act: number; arg: number }
     model sub_rows max 4 { label: text; separator: bool; enabled: bool = true; checked: number = -1; children: number; act: number; arg: number }
     fact menu_for = -1              // whose menu it is
@@ -520,18 +533,22 @@ scene Dock {
     let menu_h = menu_rows_h + 2 * space_2
     let sub_h = sub_rows_h + 2 * space_2
     let sub_open = menu_open and opt_idx >= 0 and (menu_hot == opt_idx or sub_kb)
+    // The submenu popup's `open:` is a fact (the runtime sets it false when
+    // the menu closes, children first).
+    fact sub_shown = false
+    on change sub_open { sub_shown = sub_open }
     let pop_m = 20
-    let pw = menu_w + space_1 + sub_w
-    let ph = max(menu_h, sub_h)
     // Over the item it belongs to, at rest.
     let mcx = rest_left + pad + restc[clamp(menu_for, 0, 47)]
     let mx0 = clamp(mcx - menu_w / 2, space_2, W - menu_w - space_2)
     let sub_right = mx0 + menu_w + space_1 + sub_w <= W - space_2
-    let pop_x = if(sub_right, mx0, mx0 - space_1 - sub_w)
-    let menu_x = if(sub_right, 0, sub_w + space_1)
-    let sub_x = if(sub_right, menu_w + space_1, 0)
-    let menu_y = ph - menu_h
-    let sub_y = clamp(menu_y + opt_top - space_2, 0, ph - sub_h)
+    // The menu's popup on the surface, and the submenu's in the menu's
+    // popup (each with `pop_m` round its glass for the shadow): its top
+    // beside the Options row, never lower than the menu's bottom.
+    let menu_px = mx0 - pop_m
+    let menu_py = strip_top - popup_gap - menu_h - pop_m
+    let sub_ax = if(sub_right, menu_w + space_1, -space_1 - sub_w)
+    let sub_ay = min(opt_top - space_2, menu_h - sub_h)
 
     // A row of the menu: the shell's menu row (lib/controls.scn, `MenuRow`),
     // and the pointer resting on it for 150 ms makes it the hot one, which
@@ -548,35 +565,44 @@ scene Dock {
                move 1 * ui, 0; line 4 * ui, 3 * ui; line 10 * ui, -4 * ui }
         IconChevronSmall(width - space_3 - 10 * ui, rh / 2, if(r.children > 0, 0.7, 0)) { }
         FocusRing(width, rh, radius_md, focus * (1 - r.separator))
+        // A separator row is inactive and says nothing: a separator to
+        // assistive technology. `checked` -1 is no check item; `expanded`
+        // -1 opens nothing.
         zone box rowhit { from: 0, 0; size: width, rh; corner: radius_md; cursor: pointer; role: item
-                          label: if(r.children > 0, "{r.label} (submenu)", r.label)
-                          checked: r.checked > 0.5
+                          label: r.label
+                          checked: r.checked
+                          expanded: if(r.children > 0, if(sub_open, 1, 0), -1)
+                          selected: focus > 0.5
                           active: r.enabled and not r.separator }
         on press rowhit { emit chosen(r.index) }
         on hover rowhit for 150ms while not sub { menu_hot = r.index; sub_kb = false }
     }
 
     popup menu {
-        at: pop_x - pop_m, strip_top - popup_gap - ph - pop_m
-        size: pw + 2 * pop_m, ph + 2 * pop_m
+        at: menu_px, menu_py
+        size: menu_w + 2 * pop_m, menu_h + 2 * pop_m
         open: menu_open
         group {
-            move: pop_m + menu_x, pop_m + menu_y
+            move: pop_m, pop_m
             PopupGlass(menu_w, menu_h, radius_lg)
-            zone box menu_box { from: 0, 0; size: menu_w, menu_h; role: list; label: "Menu of {menu_name}" }
+            zone box menu_box { from: 0, 0; size: menu_w, menu_h; role: menu; label: "Menu of {menu_name}" }
             column {
                 at: space_2, space_2
                 for r in menu_rows { DockRow(r, menu_choose, menu_w - 2 * space_2, if(menu_kb and menu_sel == r.index and not sub_kb, 1, 0), menu_hot == r.index and r.children > 0 and sub_open) }
             }
         }
-        group {
-            show: sub_open
-            move: pop_m + sub_x, pop_m + sub_y
-            PopupGlass(sub_w, sub_h, radius_lg)
-            zone box sub_box { from: 0, 0; size: sub_w, sub_h; role: list; label: "Options" }
-            column {
-                at: space_2, space_2
-                for r in sub_rows { DockRow(r, sub_choose, sub_w - 2 * space_2, if(sub_kb and sub_sel == r.index, 1, 0), false, true) }
+        popup options {
+            at: sub_ax, sub_ay
+            size: sub_w + 2 * pop_m, sub_h + 2 * pop_m
+            open: sub_shown
+            group {
+                move: pop_m, pop_m
+                PopupGlass(sub_w, sub_h, radius_lg)
+                zone box sub_box { from: 0, 0; size: sub_w, sub_h; role: menu; label: "Options" }
+                column {
+                    at: space_2, space_2
+                    for r in sub_rows { DockRow(r, sub_choose, sub_w - 2 * space_2, if(sub_kb and sub_sel == r.index, 1, 0), false, true) }
+                }
             }
         }
     }
@@ -588,8 +614,10 @@ scene Dock {
     on key Left while menu_open { menu_kb = true; emit menu_key(4) }
     on key Return while menu_open { emit menu_key(5) }
     on key space while menu_open { emit menu_key(5) }
-    on key Escape while menu_open and sub_kb { sub_kb = false; menu_hot = -1 }
-    on key Escape while menu_open and not sub_kb { menu_open = false }
+    // Escape closes the submenu if it is open (from the keys or the
+    // pointer), else the menu.
+    on key Escape while menu_open and sub_shown { sub_kb = false; menu_hot = -1 }
+    on key Escape while menu_open and not sub_shown { menu_open = false }
     on change menu_open while menu_open { menu_hot = -1; sub_kb = false; menu_kb = false }
     // Opened from the keyboard, the ring shows at once.
     on key Up while kb and not menu_open { menu_kb = true }

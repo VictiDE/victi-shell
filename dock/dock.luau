@@ -16,7 +16,9 @@
 -- carries out (`Shell::dock_request` in supervisor/src/shell.rs):
 --
 --   activate APP        focus its window used last on this monitor (showing
---                       its workspace), or, focused already, the next
+--                       its workspace), or, focused already, the next in
+--                       the order they were used (a run of presses goes
+--                       round them all)
 --   launch              this output takes the focus, so what starts next opens here
 --   launcher            the launcher, on this output
 --   pin ID [PLACE] · unpin ID · move ID PLACE
@@ -24,7 +26,9 @@
 --   menu APP ID|-       the window list and Open at Login for the menu
 --                       (`text dock.menu_wins`, `fact dock.auto`, `emit menu_ready`)
 --   window WINDOW       focus that window
---   show APP · minimize APP            its windows here, brought up · minimized
+--   show APPS NAME      metator's overview of its windows on this monitor
+--                       (APPS: its app ids, split by commas; NAME: its name)
+--   minimize APP        its windows here minimized
 --   quit APP ID|-       close its windows everywhere, then end it if it stays
 --   autostart ID on|off               ~/.config/autostart
 --   icons NAME…         which of these icons are missing (`text dock.noicons`)
@@ -227,7 +231,7 @@ local function rebuild()
         local n = p and p.n or 0
         local key = key_of(lower(e and e.id or id))
         add(
-            { kind = 0, desktop = e and e.id or id, pin_id = id, entry = e, app_id = p and p.app_id, pinned = true, name = name, key = key },
+            { kind = 0, desktop = e and e.id or id, pin_id = id, entry = e, app_id = p and p.app_id, app_ids = p and { p.app_id } or {}, n = n, pinned = true, name = name, key = key },
             {
                 kind = 0,
                 name = name,
@@ -256,7 +260,7 @@ local function rebuild()
         local name = display_name(e) or (p.app_id ~= "" and p.app_id or "Window")
         local key = key_of(e and lower(e.id) or ("app:" .. p.app_id))
         add(
-            { kind = 0, desktop = e and e.id or nil, entry = e, app_id = p.app_id, pinned = false, name = name, key = key },
+            { kind = 0, desktop = e and e.id or nil, entry = e, app_id = p.app_id, app_ids = { p.app_id }, n = p.n, pinned = false, name = name, key = key },
             {
                 kind = 0,
                 name = name,
@@ -428,6 +432,7 @@ local KEEP, REMOVE, LOGIN = 10, 11, 12
 
 local owner = nil -- the item whose menu it is
 local wins = {}
+local wins_ready = false
 local rows, subs = {}, {}
 
 local function first_enabled(list, from, step)
@@ -453,7 +458,8 @@ local function build_subs()
     if owner.pinned then
         subs[#subs + 1] = { label = "Remove from Dock", act = REMOVE }
     else
-        subs[#subs + 1] = { label = "Keep in Dock", act = KEEP, checked = 0, enabled = owner.desktop ~= nil }
+        -- Not a check item: kept, the row says Remove from Dock instead.
+        subs[#subs + 1] = { label = "Keep in Dock", act = KEEP, enabled = owner.desktop ~= nil }
     end
     subs[#subs + 1] = { label = "Open at Login", act = LOGIN, checked = auto > 0 and 1 or 0, enabled = auto >= 0 and owner.desktop ~= nil }
     model.sub_rows = subs
@@ -463,8 +469,18 @@ local function build_menu()
     rows = {}
     local running = owner.app_id ~= nil
     if running then
-        for k, w in ipairs(wins) do
-            rows[#rows + 1] = { label = w.title ~= "" and w.title or owner.name, act = WINDOW, arg = k }
+        if wins_ready then
+            for k, w in ipairs(wins) do
+                rows[#rows + 1] = { label = w.title ~= "" and w.title or owner.name, act = WINDOW, arg = k }
+            end
+        else
+            -- Until the supervisor says the windows, a row for each with the
+            -- program's name: the menu opens at its size, so its popup is not
+            -- made again when the titles come (a popup made again after the
+            -- press has no grab: no keys, no Escape).
+            for _ = 1, owner.n or 0 do
+                rows[#rows + 1] = { label = owner.name, act = WINDOW, arg = 0 }
+            end
         end
         if #rows > 0 then
             rows[#rows + 1] = { separator = true, label = "" }
@@ -476,10 +492,20 @@ local function build_menu()
     rows[#rows + 1] = { label = "Options", act = OPTIONS, children = 1 }
     local opt = #rows - 1
     if running then
-        rows[#rows + 1] = { separator = true, label = "" }
-        rows[#rows + 1] = { label = "Show All Windows", act = SHOW }
+        local all = {}
+        -- The overview of its windows here: with one, the window's own row
+        -- above does what it would (metator would only focus it).
+        if (owner.n or 0) >= 2 then
+            all[#all + 1] = { label = "Show All Windows", act = SHOW }
+        end
         if mode == "stacking" then
-            rows[#rows + 1] = { label = "Minimize All Windows", act = MINIMIZE }
+            all[#all + 1] = { label = "Minimize All Windows", act = MINIMIZE }
+        end
+        if #all > 0 then
+            rows[#rows + 1] = { separator = true, label = "" }
+            for _, r in ipairs(all) do
+                rows[#rows + 1] = r
+            end
         end
         rows[#rows + 1] = { separator = true, label = "" }
         rows[#rows + 1] = { label = "Quit", act = QUIT }
@@ -504,6 +530,7 @@ on("item_menu", function(i)
     end
     owner = meta
     wins = {}
+    wins_ready = false
     fact["dock.auto"] = -1
     fact.menu_for = i
     build_menu()
@@ -517,6 +544,7 @@ on("menu_ready", function()
         return
     end
     wins = parse(text["dock.menu_wins"], {})
+    wins_ready = true
     build_menu()
 end)
 
@@ -548,13 +576,15 @@ local function do_row(r, keyboard)
     end
     if act == WINDOW then
         local w = wins[r.arg]
-        if w then
-            request("window", w.id)
+        if w == nil then
+            -- Its window not said yet (the rows are there before the titles).
+            return
         end
+        request("window", w.id)
     elseif act == OPEN then
         start(owner, false)
     elseif act == SHOW then
-        request("show", owner.app_id)
+        request("show", table.concat(owner.app_ids, ","), owner.name)
     elseif act == MINIMIZE then
         request("minimize", owner.app_id)
     elseif act == QUIT then

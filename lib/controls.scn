@@ -91,7 +91,11 @@ library Controls {
                move 1 * ui, 0; line 4 * ui, 3 * ui; line 10 * ui, -4 * ui }
         IconChevronSmall(width - space_3 - 10 * ui, rh / 2, if(r.children > 0, 0.7, 0)) { }
         FocusRing(width, rh, radius_md, focus * (1 - r.separator)) { }
-        zone box hit { from: 0, 0; size: width, rh; corner: radius_md; cursor: pointer; role: item; label: pick(r.separator, r.label, "Separator")
+        // In a `role: menu` zone: a menu item, a check item while `checked`
+        // is not negative, a separator (inactive, saying nothing); `selected`
+        // where the keys are. A submenu is entered in place: not expandable.
+        zone box hit { from: 0, 0; size: width, rh; corner: radius_md; cursor: pointer; role: item; label: pick(r.separator, r.label, "")
+                       checked: r.checked; expanded: -1; selected: focus > 0.5
                        active: r.enabled and not r.separator }
         on press hit { emit chosen(r.index) }
     }
