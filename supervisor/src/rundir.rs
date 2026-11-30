@@ -222,6 +222,14 @@ impl ChildRec {
         })
     }
 
+    /// Whether the process of that pid and start has not ended yet (a
+    /// zombie has; one leaving has not, though its program may already be
+    /// gone from `/proc/PID/exe` while its descriptors, its sockets among
+    /// them, are still open).
+    fn still_there(&self) -> bool {
+        proc_start(self.pid) == Some(self.start)
+    }
+
     /// Whether this very process still runs: its pid, its start and its
     /// program (as it was, or the same file since replaced on disk; a
     /// child that was not up yet, by its pid and start alone, which no
@@ -388,14 +396,16 @@ fn take_over_in(dir: &Path, prefix: &str, display: &str, grace: std::time::Durat
 /// once every one has ended (or another `grace` after the SIGKILL).
 fn stop_and_wait(children: &[&ChildRec], grace: std::time::Duration) -> Vec<(i32, String, bool)> {
     use std::time::Instant;
+    // Each was found to be that very process (`runs`) before; from then on
+    // its pid and start say it is still there until it has ended.
     let signal = |c: &ChildRec, sig| {
-        // SAFETY: kill(2) on a pid just checked to be that very process.
-        if c.runs() {
+        // SAFETY: kill(2) on a pid whose start says it is that process.
+        if c.still_there() {
             unsafe { libc::kill(c.pid, sig) };
         }
     };
     let wait = |until: Instant| {
-        while children.iter().any(|c| c.runs()) && Instant::now() < until {
+        while children.iter().any(|c| c.still_there()) && Instant::now() < until {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
     };
@@ -405,7 +415,7 @@ fn stop_and_wait(children: &[&ChildRec], grace: std::time::Duration) -> Vec<(i32
     wait(Instant::now() + grace);
     let mut out = Vec::new();
     for c in children {
-        let stubborn = c.runs();
+        let stubborn = c.still_there();
         if stubborn {
             signal(c, libc::SIGKILL);
         }
