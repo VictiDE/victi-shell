@@ -40,6 +40,8 @@ const SIZE: (u32, u32) = (1280, 720);
 struct Proc {
     child: Child,
     lines: Arc<Mutex<Vec<String>>>,
+    /// The lines of stdout with when they came.
+    stamped: Arc<Mutex<Vec<(Instant, String)>>>,
     /// What it said on stderr.
     errors: Arc<Mutex<Vec<String>>>,
 }
@@ -59,17 +61,30 @@ impl Proc {
         let err = child.stderr.take().unwrap();
         let lines = Arc::new(Mutex::new(Vec::new()));
         let errors = Arc::new(Mutex::new(Vec::new()));
-        for (stream, sink) in [
-            (Box::new(out) as Box<dyn std::io::Read + Send>, lines.clone()),
-            (Box::new(err), errors.clone()),
+        let stamped = Arc::new(Mutex::new(Vec::new()));
+        for (stream, sink, stamps) in [
+            (
+                Box::new(out) as Box<dyn std::io::Read + Send>,
+                lines.clone(),
+                Some(stamped.clone()),
+            ),
+            (Box::new(err), errors.clone(), None),
         ] {
             std::thread::spawn(move || {
                 for line in BufReader::new(stream).lines().map_while(Result::ok) {
+                    if let Some(stamps) = &stamps {
+                        stamps.lock().unwrap().push((Instant::now(), line.clone()));
+                    }
                     sink.lock().unwrap().push(line);
                 }
             });
         }
-        Self { child, lines, errors }
+        Self {
+            child,
+            lines,
+            stamped,
+            errors,
+        }
     }
 
     fn errors_have(&self, part: &str) -> bool {
@@ -1377,4 +1392,154 @@ fn the_lock_is_read_over_at_spi_and_tells_nothing_typed() {
     drop(session);
     drop(buses);
     remove_bus_dir(&dir);
+}
+
+/// One `lock` on the daemon's socket, and its answer (`locked` once the
+/// compositor has confirmed the lock).
+fn ask_daemon(socket: &Path) -> String {
+    let mut stream = UnixStream::connect(socket).expect("the daemon's socket");
+    stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+    writeln!(stream, "lock").unwrap();
+    let mut answer = String::new();
+    BufReader::new(stream).read_line(&mut answer).unwrap();
+    answer.trim().to_owned()
+}
+
+/// The client of process `pid` in limen's debug state (`clients`: every
+/// client's live objects, in all and by interface, the ten with the most).
+fn client_of(session: &Session, pid: u32) -> serde_json::Value {
+    let state = session.state();
+    state["clients"]
+        .as_array()
+        .and_then(|c| c.iter().find(|c| c["pid"] == pid))
+        .cloned()
+        .unwrap_or_else(|| panic!("no client of pid {pid}: {}", state["clients"]))
+}
+
+/// How many `wl_registry` objects a client has. limen lists its ten
+/// interfaces with the most objects: a registry not among them has at
+/// most as many as the last of them, so the count is known when that is
+/// one (every client has at least the registry its globals came from).
+fn registries(client: &serde_json::Value) -> u64 {
+    let interfaces = client["interfaces"].as_array().expect("interfaces");
+    if let Some(n) = interfaces.iter().find(|i| i[0] == "wl_registry") {
+        return n[1].as_u64().unwrap();
+    }
+    let least = interfaces.iter().filter_map(|i| i[1].as_u64()).min().unwrap_or(0);
+    assert_eq!(
+        least, 1,
+        "wl_registry is not among the ten listed, and they do not tell how many there are: {client}"
+    );
+    1
+}
+
+/// Locks through the daemon's socket `times` times, each unlocked with the
+/// password: what each lock took (asked → `locked`, asked → `shown`) and
+/// the daemon's objects in limen after each unlock.
+fn lock_cycles(session: &Session, daemon: &Proc, socket: &Path, times: usize) -> Vec<(Duration, Duration, u64, u64)> {
+    let pid = daemon.child.id();
+    let mut out = Vec::new();
+    for i in 0..times {
+        let asked = Instant::now();
+        let answer = ask_daemon(socket);
+        let locked = asked.elapsed();
+        assert_eq!(answer, "locked", "lock {i}: {:?}", daemon.errors.lock().unwrap());
+        wait_for("the lock's picture", || count(daemon, "shown") == i + 1);
+        let shown = daemon
+            .stamped
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, l)| l == "shown")
+            .nth(i)
+            .map(|(t, _)| t.saturating_duration_since(asked))
+            .unwrap();
+        session.wait("the lock surface drawn", |s| {
+            s["lock"]["surfaces"][0]["size"][0] == SIZE.0
+        });
+        session.type_text(PASSWORD);
+        session.key(KEY_ENTER);
+        wait_for("the unlock", || count(daemon, "unlocked") == i + 1);
+        session.wait("the session back", |s| {
+            s["lock"]["locked"] == false && s["settled"] == true
+        });
+        // The lock's teardown and the card let go of come right after
+        // `unlocked`: looked at once they are done.
+        std::thread::sleep(Duration::from_millis(300));
+        let client = client_of(session, pid);
+        out.push((locked, shown, client["objects"].as_u64().unwrap(), registries(&client)));
+    }
+    out
+}
+
+fn say_cycles(what: &str, cycles: &[(Duration, Duration, u64, u64)]) {
+    for (i, (locked, shown, objects, regs)) in cycles.iter().enumerate() {
+        println!(
+            "{what} lock {i:2}: asked → locked {:4} ms, asked → shown {:4} ms; then {objects} objects, {regs} registry",
+            locked.as_millis(),
+            shown.as_millis()
+        );
+    }
+}
+
+/// The daemon has one `wl_registry` on its connection (scaena binds through
+/// its registry, `Host::with_globals`), and 30 locks one after another,
+/// each letting go of what scaena held on the card at its unlock
+/// (`--keep-warm 0`), leave as many objects in limen as the first did.
+#[test]
+fn thirty_locks_leave_one_registry_and_no_objects_behind() {
+    let Some(session) = Session::start("cycles") else {
+        return;
+    };
+    let daemon = session.lock(
+        &[
+            ("VICTI_LOCK_TEST_PASSWORD", PASSWORD),
+            ("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent/bus"),
+        ],
+        &["--daemon", "--idle-after", "3600", "--keep-warm", "0"],
+    );
+    let socket = session.dir.join("victi-lock-wayland.sock");
+    wait_for("the daemon's socket", || socket.exists());
+    let before = client_of(&session, daemon.child.id());
+    assert_eq!(registries(&before), 1, "before the first lock: {before}");
+    let cycles = lock_cycles(&session, &daemon, &socket, 30);
+    say_cycles("released", &cycles);
+    for (i, c) in cycles.iter().enumerate() {
+        assert_eq!(c.3, 1, "lock {i}: {} registries", c.3);
+        assert_eq!(
+            c.2, cycles[0].2,
+            "lock {i} left {} objects, the first {}",
+            c.2, cycles[0].2
+        );
+    }
+    assert!(!daemon.errors_have("panicked"), "{:?}", daemon.errors.lock().unwrap());
+}
+
+/// Kept warm (`--keep-warm 60`, the default): the card stays open between
+/// locks in quick succession, and the objects stay flat all the same. The
+/// times are printed (lock/README.md, "Memory between locks").
+#[test]
+fn locks_in_quick_succession_while_kept_warm() {
+    let Some(session) = Session::start("warm") else {
+        return;
+    };
+    let daemon = session.lock(
+        &[
+            ("VICTI_LOCK_TEST_PASSWORD", PASSWORD),
+            ("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent/bus"),
+        ],
+        &["--daemon", "--idle-after", "3600", "--keep-warm", "60"],
+    );
+    let socket = session.dir.join("victi-lock-wayland.sock");
+    wait_for("the daemon's socket", || socket.exists());
+    let cycles = lock_cycles(&session, &daemon, &socket, 6);
+    say_cycles("warm", &cycles);
+    for (i, c) in cycles.iter().enumerate() {
+        assert_eq!(c.3, 1, "lock {i}: {} registries", c.3);
+        assert_eq!(
+            c.2, cycles[0].2,
+            "lock {i} left {} objects, the first {}",
+            c.2, cycles[0].2
+        );
+    }
 }
