@@ -1042,34 +1042,64 @@ fn two_monitors_and_the_form_follows_the_pointer() {
     assert!(card(&one) < 50, "{}", card(&one));
 }
 
-/// The whole wrapper: victi-greeter-session starts limen (headless here),
-/// the system's keyboard layouts (localed's file: us and de), the greeter;
-/// the layout switched on the login screen types a German name; after the
-/// right password limen is stopped and the wrapper exits 0, leaving nothing.
-#[test]
-fn the_wrapper_runs_limen_and_ends_it() {
-    let world = World::new("wrapper");
-    let Some(limen_path) = limen_bin() else {
-        eprintln!("skipped: set VICTI_LIMEN to limen's binary");
-        return;
-    };
-    let kbd = world.dir.join("00-keyboard.conf");
-    std::fs::write(
-        &kbd,
-        "Section \"InputClass\"\n  Identifier \"system-keyboard\"\n  Option \"XkbLayout\" \"us,de\"\nEndSection\n",
-    )
-    .unwrap();
-    let debug = world.dir.join("wrapper-debug");
+/// The processes `pid` started (its main thread's children).
+fn children(pid: u32) -> Vec<u32> {
+    std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"))
+        .unwrap_or_default()
+        .split_whitespace()
+        .filter_map(|p| p.parse().ok())
+        .collect()
+}
+
+/// The first process under `pid` (it too, or any of its descendants) whose
+/// name is `name`.
+fn descendant(pid: u32, name: &str) -> Option<u32> {
+    let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+    if comm.trim() == name {
+        return Some(pid);
+    }
+    children(pid).into_iter().find_map(|c| descendant(c, name))
+}
+
+/// The greeter, through a script that writes down the environment it is
+/// started with (its own `/proc/PID/environ` cannot be read: it is not
+/// dumpable).
+fn greeter_writing_its_environment(world: &World) -> PathBuf {
+    let script = world.dir.join("bin/greeter-with-env");
+    write_exec(
+        &script,
+        &format!(
+            "#!/bin/sh\nenv > {}\nexec {} \"$@\"\n",
+            world.dir.join("greeter-env").display(),
+            env!("CARGO_BIN_EXE_victi-greeter")
+        ),
+    );
+    script
+}
+
+/// What the greeter was started with (see [`greeter_writing_its_environment`]).
+fn greeter_environment(world: &World) -> Vec<String> {
+    std::fs::read_to_string(world.dir.join("greeter-env"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The wrapper with the world's greeter, limen headless with a debug socket
+/// at `debug` (in the world's runtime directory), on localed's `kbd`.
+fn wrapper_command(world: &World, limen: &Path, kbd: &Path, debug: &Path, extra: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_victi-greeter-session"));
     command
         .arg("--limen")
-        .arg(&limen_path)
+        .arg(limen)
         .arg("--greeter")
-        .arg(env!("CARGO_BIN_EXE_victi-greeter"))
+        .arg(greeter_writing_its_environment(world))
         .args(["--backend", "headless", "--keyboard-file"])
-        .arg(&kbd)
+        .arg(kbd)
         .arg("--config-dir")
         .arg(world.dir.join("config"))
+        .args(extra)
         .args([
             "--limen-arg",
             "--size",
@@ -1079,19 +1109,148 @@ fn the_wrapper_runs_limen_and_ends_it() {
             "--debug-socket",
             "--limen-arg",
         ])
-        .arg(&debug)
+        .arg(debug)
         .arg("--")
         .args(world.greeter_args());
     world.env(&mut command);
-    command.env_remove("WAYLAND_DISPLAY");
-    let mut wrapper = Proc::spawn(command);
-    wait_line(&wrapper, "compositor up");
+    // What greetd's environment may hold that the login screen must not
+    // pass on: another compositor, and the greeter user's session bus.
+    command
+        .env("WAYLAND_DISPLAY", "wayland-of-someone-else")
+        .env("DISPLAY", ":7")
+        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/greeter-session-bus");
+    command
+}
+
+/// localed's keyboard file of the world: us and de.
+fn localed_us_de(world: &World) -> PathBuf {
+    let kbd = world.dir.join("00-keyboard.conf");
+    std::fs::write(
+        &kbd,
+        "Section \"InputClass\"\n  Identifier \"system-keyboard\"\n  Option \"XkbLayout\" \"us,de\"\nEndSection\n",
+    )
+    .unwrap();
+    kbd
+}
+
+/// The wrapper's private directory in the world's runtime directory.
+fn private_dirs(world: &World) -> Vec<PathBuf> {
+    std::fs::read_dir(&world.dir)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("victi-greeter-session."))
+        .map(|e| e.path())
+        .collect()
+}
+
+/// What victi-greeter, or the wrapper, left in the runtime directory.
+fn left_behind(world: &World) -> Vec<String> {
+    std::fs::read_dir(&world.dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("victi-greeter"))
+        .collect()
+}
+
+/// While the login screen is up: limen's sockets were only ever in the
+/// wrapper's private directory (0700), and are gone from it since the
+/// greeter connected; nothing else is connected to limen; the greeter's
+/// environment names that private socket and no session bus, no X display,
+/// no window-manager socket.
+fn only_the_greeter_can_connect(world: &World, d: &Debug, wrapper: &Proc) {
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    let private = private_dirs(world);
+    assert_eq!(private.len(), 1, "{private:?}");
+    let private = &private[0];
+    let mode = std::fs::metadata(private).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o700, "the private directory is {mode:o}");
+    wait_line(wrapper, "sockets closed: the greeter is limen's only client");
+    // No socket of limen's anywhere a process could find it: not in the
+    // shared runtime directory (only the test's greetd and debug sockets
+    // are there), not in the private one.
+    let sockets_in = |dir: &Path| -> Vec<String> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_socket()))
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect()
+    };
+    let mut shared = sockets_in(&world.dir);
+    shared.sort();
+    assert_eq!(shared, ["greetd.sock", "wrapper-debug"], "sockets in the runtime directory");
+    assert!(sockets_in(private).is_empty(), "limen's sockets are still there");
+    assert!(UnixStream::connect(private.join("wayland")).is_err());
+    assert!(UnixStream::connect(private.join("wayland-wm")).is_err());
+    let greeter = descendant(wrapper.child.id(), "victi-greeter").expect("the greeter's process");
+    let clients = d.state()["clients"].clone();
+    let clients = clients.as_array().expect("limen's clients");
+    assert_eq!(clients.len(), 1, "limen has other clients: {clients:?}");
+    assert_eq!(clients[0]["pid"], greeter, "{clients:?}");
+    let env = greeter_environment(world);
+    let var = |name: &str| {
+        env.iter()
+            .find_map(|v| v.strip_prefix(&format!("{name}=")).map(str::to_owned))
+    };
+    assert_eq!(
+        var("WAYLAND_DISPLAY").map(PathBuf::from),
+        Some(private.join("wayland")),
+        "{env:?}"
+    );
+    for gone in ["DBUS_SESSION_BUS_ADDRESS", "DISPLAY", "WAYLAND_SOCKET", "LIMEN_WM_DISPLAY"] {
+        assert_eq!(var(gone), None, "the greeter has {gone}: {env:?}");
+    }
+    assert_eq!(var("GREETD_SOCK").map(PathBuf::from), Some(world.greetd.path.clone()));
+}
+
+/// What greetd is asked to start the session with: the session's own
+/// variables, and nothing of the login screen's compositor.
+fn the_session_environment_is_clean(start: &str) {
+    let env: Vec<&str> = start
+        .split(" | ")
+        .nth(1)
+        .unwrap_or_default()
+        .split_whitespace()
+        .collect();
+    let names: Vec<&str> = env.iter().filter_map(|v| v.split('=').next()).collect();
+    assert_eq!(
+        names,
+        ["XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION"],
+        "{start}"
+    );
+    for leak in ["WAYLAND", "LIMEN", "DISPLAY=", "XDG_RUNTIME_DIR", "DBUS", "GREETD", "victi-greeter-session"] {
+        assert!(!start.contains(leak), "{leak} reaches the session: {start}");
+    }
+}
+
+/// The whole wrapper: victi-greeter-session starts limen (headless here),
+/// the system's keyboard layouts (localed's file: us and de), the greeter;
+/// the layout switched on the login screen types a German name; after the
+/// right password the greeter and limen are gone and the wrapper exits 0,
+/// leaving nothing; and only the greeter could connect to limen.
+fn the_wrapper_runs_the_login_screen(kiosk: bool) {
+    let name = if kiosk { "kiosk" } else { "apart" };
+    let world = World::new(&format!("wrapper-{name}"));
+    let Some(limen_path) = limen_bin() else {
+        eprintln!("skipped: set VICTI_LIMEN to limen's binary");
+        return;
+    };
+    let kbd = localed_us_de(&world);
+    let debug = world.dir.join("wrapper-debug");
+    let extra: &[&str] = if kiosk { &[] } else { &["--no-kiosk"] };
+    let mut wrapper = Proc::spawn(wrapper_command(&world, &limen_path, &kbd, &debug, extra));
+    wait_line(
+        &wrapper,
+        if kiosk { "kiosk: limen runs victi-greeter" } else { "compositor up" },
+    );
     wait_line(&wrapper, "shown");
     let d = Debug {
         path: &debug,
-        name: "wrapper",
+        name: if kiosk { "wrapper-kiosk" } else { "wrapper-apart" },
     };
     d.up();
+    only_the_greeter_can_connect(&world, &d, &wrapper);
     d.picture("1-up");
     // Other user, with the German layout: the key labelled Y types a z.
     d.key(KEY_END);
@@ -1129,7 +1288,8 @@ fn the_wrapper_runs_limen_and_ends_it() {
     wait_count(&wrapper, "phase prompt", 2);
     d.type_text(PASSWORD);
     d.key(KEY_ENTER);
-    world.start_line();
+    let start = world.start_line();
+    the_session_environment_is_clean(&start);
     wait_line(&wrapper, "started");
     let status = wrapper.wait_exit();
     assert!(
@@ -1139,14 +1299,71 @@ fn the_wrapper_runs_limen_and_ends_it() {
     );
     assert!(wrapper.has("session next"), "{:?}", wrapper.lines());
     assert!(UnixStream::connect(&debug).is_err(), "limen is still there");
-    let left: Vec<String> = std::fs::read_dir(&world.dir)
-        .unwrap()
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n.starts_with("victi-greeter"))
-        .collect();
-    assert!(left.is_empty(), "left behind: {left:?}");
+    assert!(left_behind(&world).is_empty(), "left behind: {:?}", left_behind(&world));
     assert_eq!(wrapper.count("started"), 1);
+}
+
+#[test]
+fn the_wrapper_runs_the_greeter_in_limens_kiosk_mode() {
+    the_wrapper_runs_the_login_screen(true);
+}
+
+#[test]
+fn the_wrapper_runs_limen_and_the_greeter_apart_without_kiosk_mode() {
+    the_wrapper_runs_the_login_screen(false);
+}
+
+/// A greeter that crashes (SIGABRT, as a panic in a build that aborts) in
+/// kiosk mode: limen exits with 134 at once (128 + the signal, the
+/// greeter's status), and so does the wrapper,
+/// leaving no process and no directory behind; greetd then starts the
+/// wrapper again, and the login screen is there again.
+#[test]
+fn a_greeter_that_crashes_ends_the_login_screen_for_greetd_to_start_it_again() {
+    let world = World::new("crash");
+    let Some(limen_path) = limen_bin() else {
+        eprintln!("skipped: set VICTI_LIMEN to limen's binary");
+        return;
+    };
+    let kbd = localed_us_de(&world);
+    let debug = world.dir.join("wrapper-debug");
+    let mut wrapper = Proc::spawn(wrapper_command(&world, &limen_path, &kbd, &debug, &[]));
+    wait_line(&wrapper, "kiosk: limen runs victi-greeter");
+    wait_line(&wrapper, "shown");
+    let limen = descendant(wrapper.child.id(), "limen").expect("limen's process");
+    let greeter = descendant(limen, "victi-greeter").expect("the greeter's process");
+    let crashed = Instant::now();
+    // SIGABRT: a Rust program takes SIGSEGV sent by kill(2) for a stack
+    // overflow check and goes on.
+    // SAFETY: a signal to a process this test started (through the wrapper).
+    unsafe { libc_kill(greeter as i32, 6) };
+    let status = wrapper.wait_exit();
+    assert_eq!(status.code(), Some(134), "{:?} {:?}", wrapper.lines(), wrapper.errors());
+    assert!(
+        crashed.elapsed() < Duration::from_secs(5),
+        "the end took {:?}",
+        crashed.elapsed()
+    );
+    assert!(
+        wrapper.errors().iter().any(|l| l.contains("limen exited")),
+        "{:?}",
+        wrapper.errors()
+    );
+    assert!(!Path::new(&format!("/proc/{limen}")).exists(), "limen lives on");
+    assert!(!Path::new(&format!("/proc/{greeter}")).exists(), "the greeter lives on");
+    assert!(UnixStream::connect(&debug).is_err(), "limen is still there");
+    assert!(left_behind(&world).is_empty(), "left behind: {:?}", left_behind(&world));
+    assert!(!world.greetd.log.lines().iter().any(|l| l.starts_with("start ")));
+    // As greetd does: the greeter again, and it works.
+    let _ = std::fs::remove_file(&debug);
+    let again = Proc::spawn(wrapper_command(&world, &limen_path, &kbd, &debug, &[]));
+    wait_line(&again, "shown");
+    let d = Debug {
+        path: &debug,
+        name: "wrapper-again",
+    };
+    d.up();
+    only_the_greeter_can_connect(&world, &d, &again);
 }
 
 /// The login screen in each scheme, for people to look at
