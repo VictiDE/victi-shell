@@ -39,6 +39,8 @@ pub struct Paths {
     pub scaena: OsString,
     /// The supervisor's own directory: the prepared bar scene goes here.
     pub own: PathBuf,
+    /// Where shell.toml is (the dock writes `[dock] pinned` there).
+    pub config_dir: Option<PathBuf>,
 }
 
 struct Running {
@@ -63,6 +65,12 @@ struct Wm {
     outputs: Option<Vec<String>>,
     /// Each output's share for its bar.
     feeds: HashMap<String, Arc<Feed>>,
+    /// The order programs appeared in and the windows used last, for the docks.
+    seen: crate::dock::Seen,
+    /// Each output's share for its dock.
+    dock_feeds: HashMap<String, Arc<Feed>>,
+    /// The size each output's dock says it has at rest (width, height).
+    dock_boxes: HashMap<String, (f64, f64)>,
 }
 
 pub struct Shell {
@@ -89,6 +97,14 @@ pub struct Shell {
     wm: Mutex<Wm>,
     /// The prepared bar scene and the height it was prepared for.
     bar_scene: Mutex<Option<(u32, PathBuf)>>,
+    /// The dock's settings (`[dock]`).
+    dock_settings: Arc<Feed>,
+    /// For a dock with no window manager to talk about.
+    no_wm_dock: Arc<Feed>,
+    /// Whether each icon a dock asked about is there.
+    icons: Mutex<HashMap<String, bool>>,
+    /// The prepared dock scene and the sizes it was prepared for.
+    dock_scene: Mutex<Option<((u32, u64), PathBuf)>>,
     groups: Mutex<HashMap<String, Running>>,
     inboxes: Mutex<HashMap<String, Arc<Inbox>>>,
     wake: (Mutex<u64>, Condvar),
@@ -251,6 +267,13 @@ impl Shell {
             keyboard_feed: Arc::new(Feed::new(keyboard_lines(None))),
             wm: Mutex::new(Wm::default()),
             bar_scene: Mutex::new(None),
+            dock_settings: Arc::new(Feed::new(facts::dock_lines(&config.dock))),
+            no_wm_dock: Arc::new(Feed::new(vec![
+                "fact wm.present false".into(),
+                "text dock.wm {\"programs\":[],\"mode\":\"tiling\"}".into(),
+            ])),
+            dock_scene: Mutex::new(None),
+            icons: Mutex::new(HashMap::new()),
             settings: Mutex::new((config, appearance)),
             groups: Mutex::new(HashMap::new()),
             inboxes: Mutex::new(HashMap::new()),
@@ -360,6 +383,7 @@ impl Shell {
         bar.push(format!("fact session.button {session}"));
         self.bar_settings.set(bar);
         self.osd_settings.set(facts::osd_lines(&config.osd));
+        self.dock_settings.set(facts::dock_lines(&config.dock));
         self.notification_settings
             .set(facts::notification_lines(&config.notifications));
         self.wake();
@@ -441,6 +465,40 @@ impl Shell {
         }
     }
 
+    /// The dock scene for the current icon size and magnification, prepared
+    /// once for each.
+    fn dock_scene(&self) -> Option<PathBuf> {
+        let config = self.settings.lock().unwrap().0.dock.clone();
+        let key = (config.icon_size, config.magnification.to_bits());
+        let mut prepared = self.dock_scene.lock().unwrap();
+        if let Some((k, path)) = &*prepared
+            && *k == key
+        {
+            return Some(path.clone());
+        }
+        let dir = self.paths.own.join(format!(
+            "scenes-dock-{}-{}",
+            config.icon_size,
+            (config.magnification * 100.0).round()
+        ));
+        match scenefile::prepare_dock(&self.paths.scenes, &dir, config.icon_size, config.magnification) {
+            Ok(path) => {
+                if let Some((_, old)) = prepared.take()
+                    && let Some(root) = old.parent().and_then(Path::parent)
+                    && root != dir
+                {
+                    let _ = std::fs::remove_dir_all(root);
+                }
+                *prepared = Some((key, path.clone()));
+                Some(path)
+            }
+            Err(e) => {
+                eprintln!("victi-shell: dock: {e}");
+                None
+            }
+        }
+    }
+
     // ── the window manager ──────────────────────────────────────
 
     /// metator's state changed (`None`: metator is not there).
@@ -464,6 +522,14 @@ impl Shell {
                         .or_insert_with(|| Arc::new(Feed::default()))
                         .set(lines);
                 }
+                wm.seen.observe(s);
+                for name in &names {
+                    let lines = Shell::dock_lines(s, name, &wm.seen, wm.dock_boxes.get(name).copied());
+                    wm.dock_feeds
+                        .entry(name.clone())
+                        .or_insert_with(|| Arc::new(Feed::default()))
+                        .set(lines);
+                }
                 wm.state = Some(s.clone());
                 if let Some(o) = s.primary_output() {
                     self.primary_output
@@ -474,6 +540,11 @@ impl Shell {
                 wm.state = None;
                 for feed in wm.feeds.values() {
                     feed.set(vec!["fact wm.present false".into()]);
+                }
+                // Without metator a dock shows what is kept in it and the
+                // launcher's button only.
+                for feed in wm.dock_feeds.values() {
+                    feed.set(self.no_wm_dock.snapshot().1);
                 }
             }
         }
@@ -488,6 +559,30 @@ impl Shell {
     /// Whether metator has said anything yet, or said it is not there.
     pub fn wm_known(&self) -> bool {
         self.wm.lock().unwrap().outputs.is_some()
+    }
+
+    /// What one output's dock is told: its programs, whether a window covers
+    /// it or one is full screen there.
+    fn dock_lines(s: &State, output: &str, seen: &crate::dock::Seen, size: Option<(f64, f64)>) -> Vec<String> {
+        let (w, h) = size.unwrap_or((0.0, 0.0));
+        let (covered, full) = crate::dock::covered(s, output, w, h);
+        vec![
+            "fact wm.present true".to_owned(),
+            format!("text dock.wm {}", crate::dock::share(s, output, seen)),
+            format!("fact dock.covered {covered}"),
+            format!("fact dock.fullscreen {full}"),
+        ]
+    }
+
+    fn dock_feed(&self, output: &str) -> Arc<Feed> {
+        let no_wm = self.no_wm_dock.snapshot().1;
+        self.wm
+            .lock()
+            .unwrap()
+            .dock_feeds
+            .entry(output.to_owned())
+            .or_insert_with(|| Arc::new(Feed::new(no_wm)))
+            .clone()
     }
 
     fn wm_feed(&self, output: &str) -> Arc<Feed> {
@@ -597,6 +692,25 @@ impl Shell {
             }
             Target::Notifications => groups.values().filter(|r| r.kind == Kind::Notifications).collect(),
             Target::Launcher => groups.values().filter(|r| r.kind == Kind::Launcher).collect(),
+            Target::Dock(output) => groups
+                .values()
+                .filter(|r| r.kind == Kind::Dock(output.clone()))
+                .collect(),
+            Target::Docks => groups.values().filter(|r| matches!(r.kind, Kind::Dock(_))).collect(),
+            // The keyboard goes to one dock only, as to one bar.
+            Target::FocusedDock => {
+                let named: Vec<(&str, Option<&str>)> = groups
+                    .iter()
+                    .filter_map(|(key, r)| match &r.kind {
+                        Kind::Dock(o) => Some((key.as_str(), o.as_deref())),
+                        _ => None,
+                    })
+                    .collect();
+                plan::keyboard_bar(&named, focused.as_deref())
+                    .and_then(|k| groups.get(k))
+                    .into_iter()
+                    .collect()
+            }
             Target::Osd => groups.values().filter(|r| r.kind == Kind::Osd).collect(),
             Target::SessionMenu => groups.values().filter(|r| r.kind == Kind::SessionMenu).collect(),
             Target::Screenshot => groups.values().filter(|r| r.kind == Kind::Screenshot).collect(),
@@ -699,6 +813,7 @@ impl Shell {
                 Ok(String::new())
             }
             crate::control::Order::Settings(page) => self.open_settings(page.as_deref()).map(|()| String::new()),
+            crate::control::Order::Dock(order) => self.dock_order(order),
         }
     }
 
@@ -1157,6 +1272,325 @@ impl Shell {
         }
     }
 
+    // ── the dock ────────────────────────────────────────────────
+
+    /// A fact a dock says of itself: its size at rest (`dock.box_w`,
+    /// `dock.box_h`), against which windows are found to cover it.
+    fn dock_said(&self, output: &str, line: &str) {
+        let mut wm = self.wm.lock().unwrap();
+        let mut size = wm.dock_boxes.get(output).copied().unwrap_or((0.0, 0.0));
+        if let Some(v) = say::fact_value(line, "dock.box_w").and_then(|v| v.parse::<f64>().ok()) {
+            size.0 = v;
+        } else if let Some(v) = say::fact_value(line, "dock.box_h").and_then(|v| v.parse::<f64>().ok()) {
+            size.1 = v;
+        } else {
+            return;
+        }
+        wm.dock_boxes.insert(output.to_owned(), size);
+        if let Some(s) = wm.state.clone() {
+            let lines = Shell::dock_lines(&s, output, &wm.seen, Some(size));
+            if let Some(feed) = wm.dock_feeds.get(output) {
+                feed.set(lines);
+            }
+        }
+    }
+
+    /// Sends metator `action WORDS…`.
+    fn wm_act(&self, words: &[String]) -> Result<(), String> {
+        let path = metator::socket_path().ok_or("no metator socket")?;
+        metator::send_action(&path, words).map_err(|e| {
+            if metator::unknown_action(&e) {
+                format!(
+                    "metator does not know `{}` (it needs a metator with focus-window, close-window and minimize-window ID)",
+                    words.join(" ")
+                )
+            } else {
+                format!("metator: action {}: {e}", words.join(" "))
+            }
+        })
+    }
+
+    fn wm_state(&self) -> Option<State> {
+        self.wm.lock().unwrap().state.clone()
+    }
+
+    /// Tells one output's dock something.
+    fn tell_dock(&self, output: Option<&str>, lines: &[String]) {
+        self.deliver(&Target::Dock(output.map(str::to_owned)), lines);
+    }
+
+    /// A dock's request, "SEQ WORDS…" (dock/dock.luau).
+    pub fn dock_request(&self, output: Option<&str>, request: &str) {
+        let words: Vec<String> = request.split_whitespace().skip(1).map(str::to_owned).collect();
+        let Some(me) = self.me.upgrade() else { return };
+        let output = output.map(str::to_owned);
+        // metator, files and the session bus: never on the follower's thread.
+        std::thread::spawn(move || {
+            if let Err(e) = me.dock_act(output.as_deref(), &words) {
+                eprintln!("victi-shell: dock: {}: {e}", words.join(" "));
+            }
+        });
+    }
+
+    fn dock_act(&self, output: Option<&str>, words: &[String]) -> Result<(), String> {
+        use crate::dock::{self, Pin};
+        let w: Vec<&str> = words.iter().map(String::as_str).collect();
+        let here = output.unwrap_or("");
+        let seen = || self.wm.lock().unwrap().seen.clone();
+        let opt = |s: &str| (s != "-" && !s.is_empty()).then(|| s.to_owned());
+        match w.as_slice() {
+            ["activate", app] => {
+                let state = self.wm_state().ok_or("no window manager")?;
+                let target = dock::window_to_focus(&state, here, app, &seen()).ok_or("none of its windows is here")?;
+                self.focus_window(&state, &target)
+            }
+            ["window", id] => {
+                let state = self.wm_state().ok_or("no window manager")?;
+                if !state.windows.iter().any(|x| x.window == *id) {
+                    return Err(format!("no window {id}"));
+                }
+                self.focus_window(&state, id)
+            }
+            ["launch"] => match output {
+                // A program started from this dock opens on this output.
+                Some(o) => self.wm_act(&["focus-output".into(), o.to_owned()]),
+                None => Ok(()),
+            },
+            ["launcher"] => {
+                self.deliver(&Target::Launcher, &crate::control::here_lines(output, "open"));
+                Ok(())
+            }
+            ["pin", id] => self.pin(Pin::Add((*id).to_owned(), None)),
+            ["pin", id, at] => self.pin(Pin::Add((*id).to_owned(), at.parse().ok())),
+            ["unpin", id] => self.pin(Pin::Remove((*id).to_owned())),
+            ["move", id, at] => self.pin(Pin::Move(
+                (*id).to_owned(),
+                at.parse().map_err(|_| "a place is a number")?,
+            )),
+            ["menu", app, desktop] => {
+                let state = self.wm_state();
+                let wins = state
+                    .as_ref()
+                    .map_or_else(|| "[]".to_owned(), |s| dock::menu_windows(s, here, app));
+                let auto = match (opt(desktop), dock::Dirs::from_env()) {
+                    (Some(d), Some(dirs)) => match dock::autostart(&dirs, &d) {
+                        Some(true) => 1,
+                        Some(false) => 0,
+                        None => -1,
+                    },
+                    _ => -1,
+                };
+                self.tell_dock(
+                    output,
+                    &[
+                        format!("text dock.menu_wins {}", say::one_line(&wins)),
+                        format!("fact dock.auto {auto}"),
+                        "emit menu_ready".into(),
+                    ],
+                );
+                Ok(())
+            }
+            ["autostart", id, v @ ("on" | "off")] => {
+                let dirs = dock::Dirs::from_env().ok_or("no home folder")?;
+                let r = dock::set_autostart(&dirs, id, *v == "on");
+                let auto = match dock::autostart(&dirs, id) {
+                    Some(true) => 1,
+                    Some(false) => 0,
+                    None => -1,
+                };
+                self.tell_dock(output, &[format!("fact dock.auto {auto}")]);
+                r
+            }
+            ["show", app] => {
+                let state = self.wm_state().ok_or("no window manager")?;
+                for id in dock::to_show(&state, here, app, &seen()) {
+                    self.wm_act(&["focus-window".into(), id])?;
+                }
+                Ok(())
+            }
+            ["minimize", app] => {
+                let state = self.wm_state().ok_or("no window manager")?;
+                for win in dock::windows_of(&state, here, app) {
+                    if !win.minimized {
+                        self.wm_act(&["minimize-window".into(), win.window.clone()])?;
+                    }
+                }
+                Ok(())
+            }
+            ["quit", app, desktop] => self.quit_program(app, opt(desktop).as_deref()),
+            ["icons", names @ ..] => {
+                let missing = self.missing_icons(names);
+                self.tell_dock(
+                    output,
+                    &[
+                        format!("text dock.noicons {}", serde_json::Value::from(missing)),
+                        "emit icons_checked".into(),
+                    ],
+                );
+                Ok(())
+            }
+            _ => Err("not a request of the dock's".into()),
+        }
+    }
+
+    /// Which of these icons are not there (remembered: the dock asks again
+    /// whenever it learns new names; the answer is every missing one asked
+    /// about so far).
+    fn missing_icons(&self, names: &[&str]) -> Vec<String> {
+        let dirs = crate::dock::data_dirs();
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let mut known = self.icons.lock().unwrap();
+        for n in names {
+            if !known.contains_key(*n) {
+                let found = crate::dock::icon_found(n, &dirs, home.as_deref());
+                known.insert((*n).to_owned(), found);
+            }
+        }
+        let mut out: Vec<String> = known.iter().filter(|(_, f)| !**f).map(|(n, _)| n.clone()).collect();
+        out.sort();
+        out
+    }
+
+    /// Focuses a window; a metator without `focus-window ID` gets its
+    /// workspace shown on its output instead.
+    fn focus_window(&self, state: &State, id: &str) -> Result<(), String> {
+        match self.wm_act(&["focus-window".into(), id.to_owned()]) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                let w = state.windows.iter().find(|w| w.window == id).ok_or(e.clone())?;
+                let ws = state
+                    .outputs
+                    .iter()
+                    .find(|o| o.name == w.output)
+                    .and_then(|o| o.workspaces.iter().find(|k| Some(k.id) == w.workspace_id))
+                    .map(|k| k.index)
+                    .ok_or(e.clone())?;
+                eprintln!("victi-shell: dock: {e}; showing its workspace instead");
+                self.wm_act(&["focus-workspace".into(), ws.to_string(), w.output.clone()])
+            }
+        }
+    }
+
+    /// Changes `[dock] pinned` in shell.toml; the watcher brings it back as
+    /// any edit of the file.
+    fn pin(&self, change: crate::dock::Pin) -> Result<(), String> {
+        let dir = self.paths.config_dir.clone().ok_or("no settings folder")?;
+        let list = crate::dock::edit_pinned(&dir, &change)?;
+        eprintln!("victi-shell: dock: [dock] pinned is now {list:?}");
+        // Applied at once too, so a second change right after builds on it.
+        let mut settings = self.settings.lock().unwrap();
+        settings.0.dock.pinned = list;
+        let lines = facts::dock_lines(&settings.0.dock);
+        drop(settings);
+        self.dock_settings.set(lines);
+        Ok(())
+    }
+
+    /// Quits a program: asks every window of it to close (every output and
+    /// workspace), waits for them to go, and only then, if its processes are
+    /// still there (a program that stays in the tray), ends them with
+    /// SIGTERM. A window still open after the wait (a program asking to save
+    /// first) stops it there: nothing is signalled. See `dock::may_signal`
+    /// for which processes may be.
+    fn quit_program(&self, app: &str, desktop: Option<&str>) -> Result<(), String> {
+        use crate::dock::{self, Procs};
+        let state = self.wm_state().ok_or("no window manager")?;
+        let windows: Vec<(String, Option<u32>)> = state
+            .windows
+            .iter()
+            .filter(|w| w.app_id == app)
+            .map(|w| (w.window.clone(), w.pid))
+            .collect();
+        if windows.is_empty() {
+            return Err(format!("{app} has no windows"));
+        }
+        // Recorded before anything closes: the pids and when they started,
+        // so a pid that comes round to another process is never signalled.
+        let procs = dock::ProcFs::default();
+        let window_pids: Vec<u32> = windows.iter().filter_map(|(_, p)| *p).collect();
+        let mut recorded: Vec<dock::Proc> = Vec::new();
+        let tray = dock::tray_items();
+        let mut pids = window_pids.clone();
+        for p in dock::tray_pids(&tray, &window_pids, app, desktop) {
+            if !pids.contains(&p) {
+                pids.push(p);
+            }
+        }
+        for pid in pids {
+            if !recorded.iter().any(|r| r.pid == pid)
+                && let Some(p) = procs.read(pid)
+            {
+                recorded.push(p);
+            }
+        }
+        if windows.iter().any(|(_, p)| p.is_none()) {
+            eprintln!(
+                "victi-shell: dock: quit {app}: limen does not say whose some of its windows are (a sandbox): those are only closed"
+            );
+        }
+        for (id, _) in &windows {
+            self.wm_act(&["close-window".into(), id.clone()])?;
+        }
+        // Up to five seconds for the windows to go.
+        let ids: Vec<&str> = windows.iter().map(|(id, _)| id.as_str()).collect();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let left = loop {
+            let left = self.wm_state().map_or(0, |s| {
+                s.windows.iter().filter(|w| ids.contains(&w.window.as_str())).count()
+            });
+            if left == 0 || std::time::Instant::now() >= deadline || self.stop.is_set() {
+                break left;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        if left > 0 {
+            eprintln!(
+                "victi-shell: dock: quit {app}: {left} window(s) still open (perhaps asking to save): its processes are left alone"
+            );
+            return Ok(());
+        }
+        let me = std::process::id();
+        // SAFETY: getuid has no failure mode and touches nothing.
+        let uid = unsafe { libc::getuid() };
+        for p in recorded {
+            if !dock::still_same(&procs, &p) {
+                continue;
+            }
+            match dock::may_signal(&procs, &p, me, uid) {
+                Ok(()) => {
+                    // SAFETY: kill(2) with a pid checked above and SIGTERM.
+                    let r = unsafe { libc::kill(p.pid as libc::pid_t, libc::SIGTERM) };
+                    if r == 0 {
+                        eprintln!("victi-shell: dock: quit {app}: SIGTERM to {} ({})", p.pid, p.comm);
+                    }
+                }
+                Err(why) => eprintln!("victi-shell: dock: quit {app}: {why}"),
+            }
+        }
+        Ok(())
+    }
+
+    /// `victi-shell msg dock …`.
+    fn dock_order(&self, order: crate::control::DockOrder) -> Result<String, String> {
+        use crate::control::DockOrder;
+        match order {
+            DockOrder::Pin(change) => self.pin(change).map(|()| String::new()),
+            DockOrder::Autostart(id, None) => {
+                let dirs = crate::dock::Dirs::from_env().ok_or("no home folder")?;
+                Ok(match crate::dock::autostart(&dirs, &id) {
+                    Some(true) => "on".into(),
+                    Some(false) => "off".into(),
+                    None => "none (no desktop entry)".into(),
+                })
+            }
+            DockOrder::Autostart(id, Some(on)) => {
+                let dirs = crate::dock::Dirs::from_env().ok_or("no home folder")?;
+                crate::dock::set_autostart(&dirs, &id, on).map(|()| String::new())
+            }
+            DockOrder::Quit(app, desktop) => self.quit_program(&app, desktop.as_deref()).map(|()| String::new()),
+        }
+    }
+
     // ── the groups ──────────────────────────────────────────────
 
     fn feeds_for(&self, kind: &Kind) -> Vec<Arc<Feed>> {
@@ -1181,6 +1615,8 @@ impl Shell {
                 self.primary_output.clone(),
             ],
             Kind::Launcher => vec![self.theme.clone(), self.primary_output.clone()],
+            Kind::Dock(Some(output)) => vec![self.theme.clone(), self.dock_settings.clone(), self.dock_feed(output)],
+            Kind::Dock(None) => vec![self.theme.clone(), self.dock_settings.clone(), self.no_wm_dock.clone()],
             Kind::Wallpaper(output) => vec![self.theme.clone(), self.walls.feed(output.as_deref())],
             Kind::Osd => vec![
                 self.theme.clone(),
@@ -1223,6 +1659,22 @@ impl Shell {
                     }
                 }),
             }),
+            Kind::Dock(output) => {
+                let output = output.clone();
+                Some(Follow {
+                    prefixes: vec!["dock.req".into(), "dock.box_w".into(), "dock.box_h".into()],
+                    heard: Arc::new(move |line| {
+                        let Some(shell) = me.upgrade() else { return };
+                        if let Some(v) = say::text_value(line, "dock.req") {
+                            if !v.is_empty() {
+                                shell.dock_request(output.as_deref(), &v);
+                            }
+                        } else if let Some(o) = &output {
+                            shell.dock_said(o, line);
+                        }
+                    }),
+                })
+            }
             Kind::SessionMenu => Some(self.follow_text("session.req", Shell::session_request)),
             Kind::Screenshot => Some(self.follow_text("shot.req", Shell::shot_request)),
             Kind::Clipboard => Some(self.follow_text("clip.req", Shell::clip_request)),
@@ -1341,9 +1793,14 @@ impl Shell {
         let outputs = self.wm.lock().unwrap().outputs.clone();
         let bar_scene = if config.bar.enabled { self.bar_scene() } else { None };
         let bar_path = bar_scene.clone().unwrap_or_default();
-        let mut planned = plan::plan(&config, outputs.as_deref(), &self.paths.scenes, &bar_path);
+        let dock_scene = if config.dock.enabled { self.dock_scene() } else { None };
+        let dock_path = dock_scene.clone().unwrap_or_default();
+        let mut planned = plan::plan_with_dock(&config, outputs.as_deref(), &self.paths.scenes, &bar_path, &dock_path);
         if bar_scene.is_none() {
             planned.retain(|p| !matches!(p.kind, Kind::Bar(_)));
+        }
+        if dock_scene.is_none() {
+            planned.retain(|p| !matches!(p.kind, Kind::Dock(_)));
         }
         self.use_tuned_scenes(&config, &mut planned);
         let hosting = plan::hosting(&config, std::env::var("VICTI_SHELL_HOST").ok().as_deref());
@@ -1487,6 +1944,7 @@ mod tests {
                 scenes: dir.path().into(),
                 scaena: "true".into(),
                 own: dir.path().into(),
+                config_dir: None,
             },
             Arc::new(Stop::default()),
             Arc::new(crate::say::SocketSay),

@@ -54,6 +54,8 @@ pub struct Output {
     /// leaves it out: false everywhere.
     pub primary: bool,
     pub rect: [f64; 4],
+    /// What is left beside the bar (and any other exclusive zone).
+    pub usable_area: Option<[f64; 4]>,
     pub workspaces: Vec<Workspace>,
 }
 
@@ -87,6 +89,13 @@ pub struct WindowGeom {
     pub visible: bool,
     pub floating: bool,
     pub always_on_top: bool,
+    pub minimized: bool,
+    pub fullscreen: bool,
+    /// The `id` of its workspace.
+    pub workspace_id: Option<u64>,
+    /// Its client's process, as limen read it from the connection (`null`
+    /// for a sandboxed client; an X11 window's is xwayland-satellite's).
+    pub pid: Option<u32>,
     /// Its place from the bottom: metator lists tiled windows, then free
     /// ones; the ones kept on top above all. Worked out, not said.
     #[serde(skip)]
@@ -105,6 +114,10 @@ impl Default for WindowGeom {
             visible: true,
             floating: false,
             always_on_top: false,
+            minimized: false,
+            fullscreen: false,
+            workspace_id: None,
+            pid: None,
             stack: 0,
         }
     }
@@ -366,6 +379,13 @@ impl State {
         };
         vec![step; between + 1]
     }
+}
+
+/// Whether a reply of metator's says it does not know an action (an older
+/// metator, without `focus-window ID` and the like).
+pub fn unknown_action(e: &io::Error) -> bool {
+    let s = e.to_string();
+    s.contains("unknown action") || s.contains("takes no arguments")
 }
 
 /// The actions a bar may ask for. Anything else from a scene is refused: a

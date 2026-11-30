@@ -13,6 +13,7 @@
 mod clipboard;
 mod control;
 mod display;
+mod dock;
 mod exec;
 mod facts;
 mod faults;
@@ -44,7 +45,7 @@ use group::{Stop, Timing};
 use shell::{Paths, Shell};
 
 const HELP: &str = "victi-shell [options]
-  Runs the VictiDE shell: the bars, the notifications, the launcher, the
+  Runs the VictiDE shell: the bars, the docks, the notifications, the launcher, the
   wallpapers, the on-screen display, the session menu, the screenshot tool,
   the clipboard history and the components of shell.toml, in two `scaena
   host` processes (victi-host; victi-host-private for the session menu, the
@@ -94,6 +95,10 @@ victi-shell msg COMPONENT EVENT [VALUE]
   clipboard [toggle|open|close]     the clipboard history
   clipboard clear                   forget it
   settings [PAGE]                   victi-settings, on that page (keyboard, bar, …)
+  dock focus                        the keyboard to the dock (arrows, Enter, Escape)
+  dock pin|unpin ID · move ID PLACE [dock] pinned of shell.toml (ID: a desktop file id)
+  dock autostart ID [on|off]        start it with the session (~/.config/autostart)
+  dock quit APP_ID [DESKTOP_ID]     close its windows; once gone, end what is left
   NAME EVENT [NUMBER]               emit EVENT to that group's scenes
   status                            what runs";
 
@@ -241,6 +246,7 @@ fn run(cli: Cli) -> ExitCode {
             scenes,
             scaena: cli.scaena.clone(),
             own: own.clone(),
+            config_dir: cli.config_dir.clone().or_else(victi_config::config_dir),
         },
         stop.clone(),
         Arc::new(say::SocketSay),

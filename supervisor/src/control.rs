@@ -26,6 +26,10 @@
 //! | `screenshot [region\|window\|output]` | a screenshot: pick a region or a window, or the whole output now |
 //! | `clipboard [toggle\|open\|close]` · `clipboard clear` | the clipboard history |
 //! | `settings [PAGE]` | starts `victi-settings` (on that page) |
+//! | `dock focus` | the keyboard to the dock of the focused output |
+//! | `dock pin ID [PLACE]` · `unpin ID` · `move ID PLACE` | `[dock] pinned` of shell.toml, edited |
+//! | `dock autostart ID [on\|off]` | the program started with the session (`~/.config/autostart`), or not; without on or off, which |
+//! | `dock quit APP_ID [DESKTOP_ID]` | its windows asked to close; once they have gone, its processes still there sent SIGTERM |
 //! | `NAME EVENT [NUMBER]` | `emit EVENT [NUMBER]` to that group's scenes (`bar`, `notifications`, `launcher`, a component) |
 //! | `status` | the groups, their pids; a host's restarts after a protocol error and the errors of each scene, if any |
 //!
@@ -50,6 +54,12 @@ pub enum Target {
     SessionMenu,
     Screenshot,
     Clipboard,
+    /// Every dock.
+    Docks,
+    /// The dock of the output with the focus (one only).
+    FocusedDock,
+    /// The dock of one output (`None`: the one with no output named).
+    Dock(Option<String>),
     /// A group by its name: a component of `[components]`.
     Named(String),
 }
@@ -147,6 +157,19 @@ pub enum Order {
     ClipboardClear,
     /// `victi-settings`, on a page if one is named.
     Settings(Option<String>),
+    Dock(DockOrder),
+}
+
+/// What `victi-shell msg dock …` asks besides events.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DockOrder {
+    /// `dock pin ID [PLACE]`, `dock unpin ID`, `dock move ID PLACE`.
+    Pin(crate::dock::Pin),
+    /// `dock autostart ID [on|off]`: started with the session, or not
+    /// (without on or off: says which).
+    Autostart(String, Option<bool>),
+    /// `dock quit APP_ID [DESKTOP_ID]`: close its windows, then end it.
+    Quit(String, Option<String>),
 }
 
 /// The lines that open a one-monitor scene on a given output (a bar's press,
@@ -257,6 +280,33 @@ pub fn parse(words: &[&str]) -> Result<Order, String> {
         ["clipboard", "open"] => say(Target::Clipboard, "emit open"),
         ["clipboard", "close"] => say(Target::Clipboard, "emit close"),
         ["clipboard", "clear"] => Ok(Order::ClipboardClear),
+        ["dock", "focus"] => say(Target::FocusedDock, "emit kb_enter"),
+        ["dock", "pin", id] => Ok(Order::Dock(DockOrder::Pin(crate::dock::Pin::Add(
+            (*id).to_owned(),
+            None,
+        )))),
+        ["dock", "pin", id, at] => Ok(Order::Dock(DockOrder::Pin(crate::dock::Pin::Add(
+            (*id).to_owned(),
+            Some(
+                at.parse()
+                    .map_err(|_| format!("'{at}' is not a place (0 is the first)"))?,
+            ),
+        )))),
+        ["dock", "unpin", id] => Ok(Order::Dock(DockOrder::Pin(crate::dock::Pin::Remove((*id).to_owned())))),
+        ["dock", "move", id, at] => Ok(Order::Dock(DockOrder::Pin(crate::dock::Pin::Move(
+            (*id).to_owned(),
+            at.parse()
+                .map_err(|_| format!("'{at}' is not a place (0 is the first)"))?,
+        )))),
+        ["dock", "autostart", id] => Ok(Order::Dock(DockOrder::Autostart((*id).to_owned(), None))),
+        ["dock", "autostart", id, v @ ("on" | "off")] => {
+            Ok(Order::Dock(DockOrder::Autostart((*id).to_owned(), Some(*v == "on"))))
+        }
+        ["dock", "quit", app] => Ok(Order::Dock(DockOrder::Quit((*app).to_owned(), None))),
+        ["dock", "quit", app, desktop] => Ok(Order::Dock(DockOrder::Quit(
+            (*app).to_owned(),
+            Some((*desktop).to_owned()),
+        ))),
         ["settings"] => Ok(Order::Settings(None)),
         ["settings", page] if !page.is_empty() => Ok(Order::Settings(Some((*page).to_owned()))),
         [name, event, rest @ ..] if rest.len() <= 1 => {
@@ -275,6 +325,7 @@ pub fn parse(words: &[&str]) -> Result<Order, String> {
                 "bar" => Target::Bars,
                 "notifications" => Target::Notifications,
                 "launcher" => Target::Launcher,
+                "dock" => Target::Docks,
                 "osd" => Target::Osd,
                 "session" => Target::SessionMenu,
                 "screenshot" => Target::Screenshot,
@@ -424,6 +475,51 @@ mod tests {
 
     fn say(t: Target, l: &str) -> Result<Order, String> {
         Ok(Order::Say(t, vec![l.to_owned()]))
+    }
+
+    #[test]
+    fn dock_orders() {
+        use crate::dock::Pin;
+        assert_eq!(
+            parse(&["dock", "focus"]),
+            Ok(Order::Say(Target::FocusedDock, vec!["emit kb_enter".into()]))
+        );
+        assert_eq!(
+            parse(&["dock", "pin", "foot"]),
+            Ok(Order::Dock(DockOrder::Pin(Pin::Add("foot".into(), None))))
+        );
+        assert_eq!(
+            parse(&["dock", "pin", "foot", "0"]),
+            Ok(Order::Dock(DockOrder::Pin(Pin::Add("foot".into(), Some(0)))))
+        );
+        assert!(parse(&["dock", "pin", "foot", "first"]).is_err());
+        assert_eq!(
+            parse(&["dock", "unpin", "foot"]),
+            Ok(Order::Dock(DockOrder::Pin(Pin::Remove("foot".into()))))
+        );
+        assert_eq!(
+            parse(&["dock", "move", "foot", "2"]),
+            Ok(Order::Dock(DockOrder::Pin(Pin::Move("foot".into(), 2))))
+        );
+        assert_eq!(
+            parse(&["dock", "autostart", "foot", "on"]),
+            Ok(Order::Dock(DockOrder::Autostart("foot".into(), Some(true))))
+        );
+        assert_eq!(
+            parse(&["dock", "autostart", "foot"]),
+            Ok(Order::Dock(DockOrder::Autostart("foot".into(), None)))
+        );
+        assert_eq!(
+            parse(&["dock", "quit", "org.telegram.desktop", "org.telegram.desktop"]),
+            Ok(Order::Dock(DockOrder::Quit(
+                "org.telegram.desktop".into(),
+                Some("org.telegram.desktop".into())
+            )))
+        );
+        assert_eq!(
+            parse(&["dock", "kb_enter"]),
+            Ok(Order::Say(Target::Docks, vec!["emit kb_enter".into()]))
+        );
     }
 
     #[test]

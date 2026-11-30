@@ -5,7 +5,9 @@
 //! lib/theme.scn for the theme, bar/bar.scn for the bar,
 //! notifications/notifications.scn for the notifications.
 
-use victi_config::{Appearance, BarConfig, BarModule, BarPosition, Corner, NotificationsConfig, OsdConfig, Scheme};
+use victi_config::{
+    Appearance, BarConfig, BarModule, BarPosition, Corner, DockConfig, DockHide, NotificationsConfig, OsdConfig, Scheme,
+};
 
 /// The command lines that set every theme value in a scene, in a fixed order.
 pub fn theme_lines(a: &Appearance) -> Vec<String> {
@@ -66,6 +68,24 @@ pub fn bar_lines(bar: &BarConfig, height: u32, notifications_enabled: bool) -> V
 /// `scenefile::prepare_tuned`).
 pub fn osd_lines(o: &OsdConfig) -> Vec<String> {
     vec![format!("fact hold_ms {}", o.timeout_ms)]
+}
+
+/// The dock's settings: the icons' size and magnification, when it hides,
+/// the launcher's button, the programs kept in it (JSON: a list of desktop
+/// ids).
+pub fn dock_lines(d: &DockConfig) -> Vec<String> {
+    let hide = match d.hide {
+        DockHide::UnderWindows => "under_windows",
+        DockHide::Always => "always",
+        DockHide::Never => "never",
+    };
+    vec![
+        format!("fact dock.icon {}", d.icon_size),
+        format!("fact dock.mag {}", d.magnification),
+        format!("fact dock.hide {hide}"),
+        format!("fact dock.launcher {}", d.launcher_button),
+        format!("text dock.pinned {}", serde_json::Value::from(d.pinned.clone())),
+    ]
 }
 
 /// The notifications' settings.
@@ -185,6 +205,28 @@ mod tests {
         assert_eq!(bar_height(40, 20.0), 64);
         assert_eq!(bar_height(80, 20.0), 80);
         assert_eq!(bar_height(40, 16.0) % 2, 0);
+    }
+
+    #[test]
+    fn the_dock_is_told_its_settings() {
+        let mut d = DockConfig::default();
+        assert_eq!(
+            dock_lines(&d),
+            [
+                "fact dock.icon 48",
+                "fact dock.mag 1.6",
+                "fact dock.hide under_windows",
+                "fact dock.launcher true",
+                "text dock.pinned []"
+            ]
+        );
+        d.pinned = vec!["foot".into(), "org.mozilla.firefox".into()];
+        d.hide = DockHide::Never;
+        d.magnification = 1.0;
+        let lines = dock_lines(&d);
+        assert_eq!(lines[1], "fact dock.mag 1");
+        assert_eq!(lines[2], "fact dock.hide never");
+        assert_eq!(lines[4], "text dock.pinned [\"foot\",\"org.mozilla.firefox\"]");
     }
 
     #[test]

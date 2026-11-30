@@ -78,6 +78,83 @@ pub fn prepare_bar(scenes: &Path, dir: &Path, height: u32) -> Result<PathBuf, St
     Ok(path)
 }
 
+/// The marks of the dock's lines that take plain numbers: the surface's
+/// height, the room it keeps with `hide = "never"`, and the size its icons
+/// are loaded at (the largest they are drawn at, magnified).
+pub const DOCK_HEIGHT: &str = "// @dock-height";
+pub const DOCK_RESERVE: &str = "// @dock-reserve";
+pub const DOCK_ICON: &str = "// @dock-icon";
+
+/// The dock's sizes for an icon size and a magnification, as dock/dock.scn
+/// lays itself out: (surface height, reserved room, icon pixels). The strip
+/// is the icon, a padding of 16 % of it above and below and the dots' row,
+/// 8 px over the edge; above it the room a magnified icon rises into and 12
+/// px for its focus ring.
+pub fn dock_sizes(icon: u32, magnification: f64) -> (u32, u32, u32) {
+    let s = f64::from(icon);
+    let pad = (s * 0.16).round();
+    let dot = (s * 0.08).round().max(3.0);
+    let strip = s + 2.0 * pad + dot;
+    let margin = 8.0;
+    let lift = (s * (magnification.max(1.0) - 1.0)).ceil();
+    let height = margin + strip + lift + 12.0;
+    let icon_px = (s * magnification.max(1.0)).ceil();
+    (height as u32, (margin + strip) as u32, icon_px as u32)
+}
+
+/// The dock's source with its sizes written into the marked lines.
+pub fn with_dock_sizes(source: &str, icon: u32, magnification: f64) -> Result<String, String> {
+    let (height, reserve, px) = dock_sizes(icon, magnification);
+    let mut out = String::with_capacity(source.len());
+    let mut seen = [false; 3];
+    for line in source.split_inclusive('\n') {
+        let indent: String = line.chars().take_while(|c| c.is_whitespace()).collect();
+        let body = line.trim_start();
+        let rewritten = if line.contains(DOCK_HEIGHT) && body.starts_with("size:") {
+            seen[0] = true;
+            format!("{indent}{:<40}{DOCK_HEIGHT}\n", format!("size: full, {height}"))
+        } else if line.contains(DOCK_RESERVE) && body.starts_with("reserve:") {
+            seen[1] = true;
+            let tail = body.split_once(" while ").map_or(String::new(), |(_, w)| {
+                format!(" while {}", w.split("//").next().unwrap_or("").trim())
+            });
+            format!("{indent}{:<40}{DOCK_RESERVE}\n", format!("reserve: {reserve}{tail}"))
+        } else if line.contains(DOCK_ICON) && body.contains("image ") {
+            seen[2] = true;
+            let (head, rest) = body.split_once("image ").expect("checked");
+            let after = rest.find(['}', ';']).map_or("", |i| &rest[i..]);
+            let after = after.split("//").next().unwrap_or("").trim_end();
+            format!("{indent}{:<59} {DOCK_ICON}\n", format!("{head}image {px}, {px}{after}"))
+        } else {
+            out.push_str(line);
+            continue;
+        };
+        out.push_str(&rewritten);
+    }
+    if seen != [true; 3] {
+        return Err(format!(
+            "the dock scene must mark its surface `size:` ({DOCK_HEIGHT}), `reserve:` ({DOCK_RESERVE}) and its icons' `image` ({DOCK_ICON})"
+        ));
+    }
+    Ok(out)
+}
+
+/// Copies `scenes/dock` and `scenes/lib` into `dir` with the sizes written
+/// into dock.scn, and returns its path.
+pub fn prepare_dock(scenes: &Path, dir: &Path, icon: u32, magnification: f64) -> Result<PathBuf, String> {
+    let from = scenes.join("dock/dock.scn");
+    let source = fs::read_to_string(&from).map_err(|e| format!("reading {}: {e}", from.display()))?;
+    let scene = with_dock_sizes(&source, icon, magnification)?;
+    let _ = fs::remove_dir_all(dir);
+    for part in ["dock", "lib"] {
+        copy_dir(&scenes.join(part), &dir.join(part))
+            .map_err(|e| format!("copying {part}/ to {}: {e}", dir.display()))?;
+    }
+    let path = dir.join("dock/dock.scn");
+    fs::write(&path, scene).map_err(|e| format!("writing {}: {e}", path.display()))?;
+    Ok(path)
+}
+
 /// Sets a numeric constant a scene's logic declares as `local NAME = VALUE`
 /// (a comment after the value stays). The scene language has no way to hand
 /// a number to a `local`, so the settings that are one (the on-screen
@@ -187,6 +264,32 @@ mod tests {
         // Again, with another height: replaced, not added to.
         prepare_bar(src.path(), &dir, 44).unwrap();
         assert!(fs::read_to_string(&path).unwrap().contains("reserve: 44"));
+    }
+
+    const DOCK: &str = "scene Dock {\n    surface {\n        size: full, 120                         // @dock-height\n        reserve: 80 while hide_never            // @dock-reserve\n    }\n    model items max 48 { name: text; icon: image 77, 77; kind: number }   // @dock-icon\n}\n";
+
+    #[test]
+    fn the_dock_sizes_go_into_its_lines() {
+        assert_eq!(dock_sizes(48, 1.6), (8 + 48 + 16 + 4 + 29 + 12, 8 + 48 + 16 + 4, 77));
+        assert_eq!(dock_sizes(48, 1.0).2, 48);
+        let out = with_dock_sizes(DOCK, 64, 2.0).unwrap();
+        let (h, r, px) = dock_sizes(64, 2.0);
+        assert!(out.contains(&format!("        size: full, {h} ")), "{out}");
+        assert!(
+            out.contains(&format!("        reserve: {r} while hide_never ")),
+            "{out}"
+        );
+        assert!(
+            out.contains(&format!(
+                "    model items max 48 {{ name: text; icon: image {px}, {px}; kind: number }} "
+            )),
+            "{out}"
+        );
+        assert_eq!(with_dock_sizes(&out, 64, 2.0).unwrap(), out, "written again, the same");
+        assert!(with_dock_sizes("scene Dock { }", 48, 1.6).is_err());
+        // The scene itself has the marks.
+        let real = include_str!("../../dock/dock.scn");
+        assert!(with_dock_sizes(real, 48, 1.6).is_ok());
     }
 
     #[test]

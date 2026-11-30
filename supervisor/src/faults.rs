@@ -47,6 +47,7 @@ pub fn part_name(kind: &Kind) -> String {
         Kind::Bar(_) => "bar".into(),
         Kind::Notifications => "notifications".into(),
         Kind::Launcher => "launcher".into(),
+        Kind::Dock(_) => "dock".into(),
         Kind::Wallpaper(_) => "wallpaper".into(),
         Kind::Osd => "on-screen display".into(),
         Kind::SessionMenu => "session menu".into(),

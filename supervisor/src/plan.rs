@@ -21,6 +21,9 @@ pub enum Kind {
     Bar(Option<String>),
     Notifications,
     Launcher,
+    /// The dock on one output (or, with no window manager to name the
+    /// outputs, one where the compositor puts it).
+    Dock(Option<String>),
     /// The desktop's picture on one output (or, with no window manager to
     /// name them, on the one the compositor chooses).
     Wallpaper(Option<String>),
@@ -89,7 +92,7 @@ impl Planned {
             return vec!["host".into(), "--answer-as".into(), name.into()];
         }
         let mut args: Vec<OsString> = vec!["--scene".into(), self.scene.clone().into()];
-        if let Kind::Bar(Some(output)) | Kind::Wallpaper(Some(output)) = &self.kind {
+        if let Kind::Bar(Some(output)) | Kind::Wallpaper(Some(output)) | Kind::Dock(Some(output)) = &self.kind {
             args.push("--screen".into());
             args.push(output.into());
         }
@@ -226,9 +229,24 @@ pub fn keyboard_bar<'a>(bars: &[(&'a str, Option<&str>)], focused: Option<&str>)
         .map(|(k, _)| *k)
 }
 
-/// What should run. `outputs` is `None` while no window manager has named
-/// the outputs; `bar_scene` is the prepared copy of the bar (see scenefile.rs).
+/// What should run, with the dock's scene where it is in the scenes'
+/// directory (the supervisor runs a prepared copy of it, see scenefile.rs,
+/// through [`plan_with_dock`]).
+#[cfg(test)]
 pub fn plan(config: &ShellConfig, outputs: Option<&[String]>, scenes: &Path, bar_scene: &Path) -> Vec<Planned> {
+    plan_with_dock(config, outputs, scenes, bar_scene, &scenes.join("dock/dock.scn"))
+}
+
+/// What should run. `outputs` is `None` while no window manager has named
+/// the outputs; `bar_scene` and `dock_scene` are the prepared copies of the
+/// bar and the dock (see scenefile.rs).
+pub fn plan_with_dock(
+    config: &ShellConfig,
+    outputs: Option<&[String]>,
+    scenes: &Path,
+    bar_scene: &Path,
+    dock_scene: &Path,
+) -> Vec<Planned> {
     let mut out = Vec::new();
     if config.bar.enabled {
         match outputs {
@@ -273,6 +291,30 @@ pub fn plan(config: &ShellConfig, outputs: Option<&[String]>, scenes: &Path, bar
             say_name: "victi-launcher".into(),
             scene: scenes.join("launcher/launcher.scn"),
         });
+    }
+    if config.dock.enabled {
+        match outputs {
+            Some(names) if !names.is_empty() => {
+                for name in names.iter().filter(|n| config.dock.outputs.includes(n)) {
+                    out.push(Planned {
+                        host: None,
+                        terminal: None,
+                        key: format!("dock:{name}"),
+                        kind: Kind::Dock(Some(name.clone())),
+                        say_name: format!("victi-dock-{}", tidy(name)),
+                        scene: dock_scene.to_path_buf(),
+                    });
+                }
+            }
+            _ => out.push(Planned {
+                host: None,
+                terminal: None,
+                key: "dock".into(),
+                kind: Kind::Dock(None),
+                say_name: "victi-dock".into(),
+                scene: dock_scene.to_path_buf(),
+            }),
+        }
     }
     if let Some(scene) = builtin_scene(config, "wallpaper", scenes) {
         match outputs {
@@ -334,7 +376,12 @@ pub fn plan(config: &ShellConfig, outputs: Option<&[String]>, scenes: &Path, bar
             scene,
         });
     }
-    if let Some(l) = out.iter_mut().find(|p| p.kind == Kind::Launcher) {
+    // The launcher and the docks start desktop entries; one that runs in a
+    // terminal opens in `[launcher] terminal`.
+    for l in out
+        .iter_mut()
+        .filter(|p| p.kind == Kind::Launcher || matches!(p.kind, Kind::Dock(_)))
+    {
         l.terminal = Some(shell_words(&config.launcher.terminal));
     }
     out
@@ -363,6 +410,7 @@ mod tests {
                 "bar",
                 "notifications",
                 "launcher",
+                "dock",
                 "wallpaper",
                 "osd",
                 "session",
@@ -401,6 +449,7 @@ mod tests {
         c.session.enabled = false;
         c.screenshot.enabled = false;
         c.clipboard.enabled = false;
+        c.dock.enabled = false;
         let p = plan(&c, None, Path::new("/s"), Path::new("/b.scn"));
         assert_eq!(keys(&p), ["notifications"]);
     }
@@ -444,6 +493,51 @@ mod tests {
             p.iter()
                 .any(|p| p.key == "screenshot" && p.scene == Path::new("/s/screenshot/screenshot.scn"))
         );
+    }
+
+    #[test]
+    fn a_dock_per_output_that_gets_one() {
+        let mut c = ShellConfig::default();
+        let outputs = ["DP-1".to_owned(), "HDMI-A-1".to_owned()];
+        let p = plan_with_dock(
+            &c,
+            Some(&outputs),
+            Path::new("/s"),
+            Path::new("/b.scn"),
+            Path::new("/run/d.scn"),
+        );
+        let docks: Vec<&Planned> = p.iter().filter(|p| matches!(p.kind, Kind::Dock(_))).collect();
+        assert_eq!(
+            docks.iter().map(|d| d.key.as_str()).collect::<Vec<_>>(),
+            ["dock:DP-1", "dock:HDMI-A-1"]
+        );
+        assert_eq!(docks[1].say_name, "victi-dock-HDMI-A-1");
+        assert_eq!(docks[1].scene, Path::new("/run/d.scn"));
+        assert!(
+            docks[1]
+                .args()
+                .windows(2)
+                .any(|w| w[0] == "--screen" && w[1] == "HDMI-A-1")
+        );
+        assert_eq!(host_of(&docks[0].kind), HOST);
+        c.dock.outputs = BarOutputs::Named(vec!["HDMI-A-1".into()]);
+        let p = plan(&c, Some(&outputs), Path::new("/s"), Path::new("/b.scn"));
+        let docks: Vec<&str> = p
+            .iter()
+            .filter(|p| matches!(p.kind, Kind::Dock(_)))
+            .map(|p| p.key.as_str())
+            .collect();
+        assert_eq!(docks, ["dock:HDMI-A-1"]);
+        assert_eq!(
+            p.iter().find(|p| p.key == "dock:HDMI-A-1").unwrap().scene,
+            Path::new("/s/dock/dock.scn")
+        );
+        // No window manager: one, where the compositor puts it.
+        let p = plan(&c, None, Path::new("/s"), Path::new("/b.scn"));
+        assert!(p.iter().any(|p| p.key == "dock" && p.kind == Kind::Dock(None)));
+        c.dock.enabled = false;
+        let p = plan(&c, Some(&outputs), Path::new("/s"), Path::new("/b.scn"));
+        assert!(!p.iter().any(|p| matches!(p.kind, Kind::Dock(_))));
     }
 
     #[test]
