@@ -9,6 +9,8 @@
 //   wall.kind        generated | color | picture
 //   wall.r/g/b       the colour (or what is round a contained picture)
 //   text wall.path   the picture, already made at this output's pixels
+//   wall.told        true, the last line of every batch (wallpaper.luau
+//                    acts on it: what came before it has all arrived)
 //   and the theme (lib/theme.scn), for the shell's own wallpaper
 //
 // The shell's own (`generated`) is a still mesh of soft light in the
@@ -20,6 +22,13 @@
 // A change cross-fades: the new one is put under the one shown, given a
 // moment to load, and the old one fades out over it (wallpaper.luau). With
 // reduced motion it is a cut.
+//
+// Until the supervisor has said what to show, the scene is a plain colour
+// (the default `color`, the shell's darkest), never the gradient: the
+// default is a picture (VictiDE's own, Tide), and a gradient that the
+// picture replaces a moment later would be a flash of another background.
+// The first plain choice it hears is a cut; the first picture fades in over
+// the plain colour once it has had its moment to load.
 
 language 0.9
 import "../lib/tokens.scn"
@@ -43,14 +52,16 @@ scene Wallpaper {
     fact wall.g = 0.129
     fact wall.b = 0.153
     text wall.path = ""
+    // Said last in every batch: everything before it has arrived.
+    fact wall.told = false
 
     // ── two slots, for the cross-fade (set by the logic) ─────────
-    fact slot.0.kind: generated | color | picture = generated
+    fact slot.0.kind: generated | color | picture = color
     fact slot.0.r = 0.118
     fact slot.0.g = 0.129
     fact slot.0.b = 0.153
     text slot.0.path = ""
-    fact slot.1.kind: generated | color | picture = generated
+    fact slot.1.kind: generated | color | picture = color
     fact slot.1.r = 0.118
     fact slot.1.g = 0.129
     fact slot.1.b = 0.153
