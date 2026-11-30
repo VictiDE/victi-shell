@@ -27,7 +27,7 @@
 //! | `clipboard [toggle\|open\|close]` · `clipboard clear` | the clipboard history |
 //! | `settings [PAGE]` | starts `victi-settings` (on that page) |
 //! | `NAME EVENT [NUMBER]` | `emit EVENT [NUMBER]` to that group's scenes (`bar`, `notifications`, `launcher`, a component) |
-//! | `status` | the groups, their pids |
+//! | `status` | the groups, their pids; a host's restarts after a protocol error and the errors of each scene, if any |
 //!
 //! A word with a space in it travels in double quotes (`\"` and `\\` inside),
 //! so a path to a picture can have spaces.

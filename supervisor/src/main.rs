@@ -15,6 +15,7 @@ mod control;
 mod display;
 mod exec;
 mod facts;
+mod faults;
 mod feed;
 mod group;
 mod metator;

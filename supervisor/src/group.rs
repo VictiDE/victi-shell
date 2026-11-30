@@ -11,7 +11,7 @@
 //! Feeds, the inbox and the follow go to the scene's own socket either way.
 
 use std::ffi::OsString;
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -44,7 +44,14 @@ pub struct GroupSpec {
     pub follow: Option<Follow>,
     /// The host it runs in (the host's say name), or `None`: a process.
     pub hosted: Option<String>,
+    /// For a scene host: hears the scene the host named before it exited
+    /// over a Wayland protocol error (`faults.rs`). Its standard error is
+    /// read for that (and said again on ours).
+    pub on_fault: Option<OnFault>,
 }
+
+/// What hears the scene a host named as it left over a protocol error.
+pub type OnFault = Arc<dyn Fn(&str) + Send + Sync>;
 
 impl GroupSpec {
     /// What tells two specs apart for a restart: the program and its arguments.
@@ -152,9 +159,15 @@ pub fn run_group(spec: &GroupSpec, timing: &Timing, stop: &Stop, say: &Arc<dyn S
             return Outcome::Stopped;
         }
         let started = Instant::now();
-        let ran_for = match Command::new(&spec.program).args(&spec.args).spawn() {
+        let mut command = Command::new(&spec.program);
+        command.args(&spec.args);
+        if spec.on_fault.is_some() {
+            command.stderr(Stdio::piped());
+        }
+        let ran_for = match command.spawn() {
             Ok(mut child) => {
                 eprintln!("victi-shell: {}: started (pid {})", spec.name, child.id());
+                let relay = spec.on_fault.is_some().then(|| Relay::start(&mut child));
                 pid.0.store(child.id(), Ordering::SeqCst);
                 // A host that came back: the scenes it lost look at once.
                 STARTS.fetch_add(1, Ordering::SeqCst);
@@ -168,7 +181,20 @@ pub fn run_group(spec: &GroupSpec, timing: &Timing, stop: &Stop, say: &Arc<dyn S
                 crate::say::remove_dead_socket(&format!("{}-{}", spec.say_name, child.id()));
                 match watched {
                     Watched::Stopped => return Outcome::Stopped,
-                    Watched::Exited(status) => eprintln!("victi-shell: {}: exited ({status})", spec.name),
+                    Watched::Exited(status) => {
+                        eprintln!("victi-shell: {}: exited ({status})", spec.name);
+                        // The host said whose error it was just before it left.
+                        if let (Some(heard), Some(scene)) = (
+                            &spec.on_fault,
+                            relay.and_then(|r| r.culprit(Duration::from_millis(500))),
+                        ) {
+                            eprintln!(
+                                "victi-shell: {}: it left over a protocol error of scene {scene}",
+                                spec.name
+                            );
+                            heard(&scene);
+                        }
+                    }
                     Watched::Lost | Watched::GaveUp => {}
                 }
                 started.elapsed()
@@ -180,7 +206,15 @@ pub fn run_group(spec: &GroupSpec, timing: &Timing, stop: &Stop, say: &Arc<dyn S
         };
         match backoff.on_exit(ran_for) {
             Decision::Restart { after } => {
-                eprintln!("victi-shell: {}: restarting in {} ms", spec.name, after.as_millis());
+                match backoff.burst() {
+                    Some(n) => eprintln!(
+                        "victi-shell: {}: exited {n} times within {} s: restarting in {} ms",
+                        spec.name,
+                        timing.policy.burst_window.as_secs(),
+                        after.as_millis()
+                    ),
+                    None => eprintln!("victi-shell: {}: restarting in {} ms", spec.name, after.as_millis()),
+                }
                 if stop.wait(after) {
                     return Outcome::Stopped;
                 }
@@ -193,6 +227,51 @@ pub fn run_group(spec: &GroupSpec, timing: &Timing, stop: &Stop, say: &Arc<dyn S
                 return Outcome::GaveUp;
             }
         }
+    }
+}
+
+/// A child's standard error, said again on ours line by line, and the
+/// scene a host named as it left over a protocol error.
+struct Relay {
+    culprit: Arc<Mutex<Option<String>>>,
+    /// Closed when the child's standard error is.
+    done: std::sync::mpsc::Receiver<()>,
+}
+
+impl Relay {
+    fn start(child: &mut Child) -> Relay {
+        let culprit: Arc<Mutex<Option<String>>> = Arc::default();
+        let (tx, done) = std::sync::mpsc::channel::<()>();
+        if let Some(err) = child.stderr.take() {
+            let c = culprit.clone();
+            let spawned = std::thread::Builder::new().name("stderr".into()).spawn(move || {
+                use std::io::BufRead;
+                let _tx = tx;
+                let mut lines = std::io::BufReader::new(err);
+                let mut line = Vec::new();
+                // Bytes, not text: a line that is not UTF-8 is said all the same.
+                while lines.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+                    let text = String::from_utf8_lossy(&line);
+                    let text = text.trim_end_matches(['\n', '\r']);
+                    eprintln!("{text}");
+                    if let Some(scene) = crate::faults::culprit(text) {
+                        *c.lock().unwrap() = Some(scene.to_owned());
+                    }
+                    line.clear();
+                }
+            });
+            if let Err(e) = spawned {
+                eprintln!("victi-shell: no thread to read a host's errors: {e}");
+            }
+        }
+        Relay { culprit, done }
+    }
+
+    /// The scene named, once the child's standard error has closed (or
+    /// `wait` went by: something it started may hold it open).
+    fn culprit(self, wait: Duration) -> Option<String> {
+        let _ = self.done.recv_timeout(wait);
+        self.culprit.lock().unwrap().take()
     }
 }
 
@@ -686,6 +765,7 @@ mod tests {
             inbox: Arc::new(Inbox::default()),
             follow: None,
             hosted: None,
+            on_fault: None,
         }
     }
 
@@ -696,6 +776,10 @@ mod tests {
                 max_backoff: Duration::from_millis(20),
                 stable_after: Duration::from_millis(400),
                 max_quick_failures: 3,
+                burst_exits: 100,
+                burst_window: Duration::from_secs(60),
+                burst_backoff: Duration::from_millis(50),
+                burst_max: Duration::from_millis(200),
             },
             tick: Duration::from_millis(5),
             push_retry: Duration::from_millis(10),
@@ -1049,6 +1133,109 @@ mod tests {
         stop.trigger();
         assert_eq!(handle.join().unwrap(), Outcome::Stopped);
         assert!(orders.lock().unwrap().iter().any(|l| l == "remove test-hosted-scene"));
+    }
+
+    /// A stand-in for a `scaena host` that one of its scenes breaks: it
+    /// says what scaena's host says before it leaves over a protocol
+    /// error, after `run` seconds, and exits with 1. Each start is a line
+    /// of `log` (its time in nanoseconds).
+    fn breaking_host(
+        name: &str,
+        scene: &str,
+        log: &std::path::Path,
+        run: &str,
+    ) -> (GroupSpec, Arc<Mutex<Vec<String>>>) {
+        let script = format!(
+            "date +%s%N >> {log}; echo 'host   · the compositor ended the connection over a protocol error of scene {scene} (wl_surface@208: error 2: attached buffer is not a multiple of the scale): every scene leaves with it, and the host exits with 1 for its keeper to start it again' >&2; sleep {run}; exit 1",
+            log = log.display()
+        );
+        let mut spec = sh(name, &script, vec![]);
+        let heard: Arc<Mutex<Vec<String>>> = Arc::default();
+        let h = heard.clone();
+        spec.on_fault = Some(Arc::new(move |scene: &str| h.lock().unwrap().push(scene.to_owned())));
+        (spec, heard)
+    }
+
+    fn starts(log: &std::path::Path) -> Vec<u128> {
+        std::fs::read_to_string(log)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.trim().parse().ok())
+            .collect()
+    }
+
+    /// The host names the scene that broke the protocol as it leaves: the
+    /// shell hears it after each such exit, and starts the host again.
+    #[test]
+    fn a_host_names_the_scene_that_broke_it_and_is_started_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("runs");
+        let (spec, heard) = breaking_host("host-breaks", "victi-bar-DP-1", &log, "0.45");
+        let stop = Arc::new(Stop::default());
+        let handle = spawn(spec, fast(), stop.clone(), Arc::new(Recorder::default()));
+        wait_until("three protocol errors heard", || heard.lock().unwrap().len() >= 3);
+        stop.trigger();
+        assert_eq!(handle.join().unwrap(), Outcome::Stopped);
+        assert!(starts(&log).len() >= 3);
+        assert!(
+            heard.lock().unwrap().iter().all(|s| s == "victi-bar-DP-1"),
+            "{:?}",
+            heard.lock().unwrap()
+        );
+    }
+
+    /// A host that leaves for another reason (or a scene's words that only
+    /// look like the host's) names nobody.
+    #[test]
+    fn a_host_that_leaves_otherwise_names_nobody() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("runs");
+        let mut spec = sh(
+            "host-quiet",
+            &format!(
+                "echo run >> {}; echo 'bar    · the compositor ended the connection over a protocol error of scene victi-osd (x)' >&2; exit 1",
+                log.display()
+            ),
+            vec![],
+        );
+        let heard: Arc<Mutex<Vec<String>>> = Arc::default();
+        let h = heard.clone();
+        spec.on_fault = Some(Arc::new(move |scene: &str| h.lock().unwrap().push(scene.to_owned())));
+        assert_eq!(run(&spec, &fast(), Arc::new(Recorder::default())), Outcome::GaveUp);
+        assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 3);
+        assert!(heard.lock().unwrap().is_empty());
+    }
+
+    /// A host that a scene breaks over and over runs long enough each time
+    /// not to count as failing quickly, and would be restarted at once
+    /// forever; more than `burst_exits` exits within `burst_window` and the
+    /// restarts wait, longer and longer (it does not spin).
+    #[test]
+    fn a_host_that_keeps_breaking_is_slowed_down() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("runs");
+        let (spec, heard) = breaking_host("host-loop", "victi-osd", &log, "0.45");
+        let mut timing = fast();
+        timing.policy.burst_exits = 2;
+        timing.policy.burst_window = Duration::from_secs(30);
+        timing.policy.burst_backoff = Duration::from_millis(600);
+        timing.policy.burst_max = Duration::from_millis(1200);
+        let stop = Arc::new(Stop::default());
+        let handle = spawn(spec, timing, stop.clone(), Arc::new(Recorder::default()));
+        wait_until("five starts", || starts(&log).len() >= 5);
+        stop.trigger();
+        assert_eq!(handle.join().unwrap(), Outcome::Stopped);
+        let t = starts(&log);
+        let gap = |i: usize| ((t[i + 1] - t[i]) / 1_000_000) as u64;
+        // Runs of 0.45 s: restarted after 5 ms twice, then after 0.6 s, 1.2 s, 1.2 s.
+        assert!(gap(0) < 1000 && gap(1) < 1000, "{} {}", gap(0), gap(1));
+        assert!(
+            gap(2) >= 1000,
+            "the third exit in the window did not wait: {} ms",
+            gap(2)
+        );
+        assert!(gap(3) >= 1600, "the wait did not grow: {} ms", gap(3));
+        assert!(heard.lock().unwrap().len() >= 4);
     }
 
     #[test]

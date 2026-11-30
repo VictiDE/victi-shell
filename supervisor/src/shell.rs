@@ -113,6 +113,8 @@ pub struct Shell {
     /// The Wayland connection of the outputs and the clipboard.
     watch: Mutex<Option<Arc<Watch>>>,
     notifier: Mutex<Option<Arc<Notifier>>>,
+    /// Scene hosts that left over a protocol error, and the scenes that made them.
+    faults: crate::faults::Faults,
     /// The keyboard as metator last said it, to tell the OSD what changed.
     keyboard: Mutex<Option<Keyboard>>,
 }
@@ -259,6 +261,7 @@ impl Shell {
             clip_current: Mutex::new(None),
             watch: Mutex::new(None),
             notifier: Mutex::new(None),
+            faults: crate::faults::Faults::default(),
             keyboard: Mutex::new(None),
         })
     }
@@ -609,7 +612,7 @@ impl Shell {
     pub fn answer(&self, words: &[&str]) -> Result<String, String> {
         match crate::control::parse(words)? {
             crate::control::Order::Status => {
-                type Seen = (String, bool, Arc<Pid>, Option<String>, String);
+                type Seen = (String, bool, Arc<Pid>, Option<String>, String, bool);
                 let seen: Vec<Seen> = {
                     let groups = self.groups.lock().unwrap();
                     let mut keys: Vec<&String> = groups.keys().collect();
@@ -617,14 +620,21 @@ impl Shell {
                     keys.into_iter()
                         .map(|k| {
                             let r = &groups[k];
-                            (k.clone(), r.gave_up, r.pid.clone(), r.host.clone(), r.say_name.clone())
+                            (
+                                k.clone(),
+                                r.gave_up,
+                                r.pid.clone(),
+                                r.host.clone(),
+                                r.say_name.clone(),
+                                matches!(r.kind, Kind::Host(_)),
+                            )
                         })
                         .collect()
                 };
                 // What each host says now (its groups ask only once a
                 // minute), not under the groups' lock.
                 let mut lists: HashMap<String, Option<String>> = HashMap::new();
-                for (_, _, pid, host, _) in &seen {
+                for (_, _, pid, host, _, _) in &seen {
                     if let Some(h) = host
                         && pid.get() != 0
                         && !lists.contains_key(h)
@@ -634,7 +644,7 @@ impl Shell {
                 }
                 Ok(seen
                     .into_iter()
-                    .map(|(k, gave_up, pid, host, say_name)| {
+                    .map(|(k, gave_up, pid, host, say_name, is_host)| {
                         let state = if gave_up {
                             "given up".to_owned()
                         } else if pid.get() == 0 {
@@ -649,7 +659,8 @@ impl Shell {
                         } else {
                             format!("pid {}", pid.get())
                         };
-                        format!("{k}: {state}")
+                        let faults = self.faults.status_words(&k, &say_name, is_host);
+                        format!("{k}: {state}{faults}")
                     })
                     .collect::<Vec<_>>()
                     .join("\n"))
@@ -1242,11 +1253,66 @@ impl Shell {
             inbox: self.inbox_for(&p.key),
             follow: self.follow_for(&p.kind),
             hosted: p.host.clone(),
+            on_fault: matches!(p.kind, Kind::Host(_)).then(|| {
+                let me = self.me.clone();
+                let host = p.key.clone();
+                Arc::new(move |scene: &str| {
+                    if let Some(shell) = me.upgrade() {
+                        shell.faults.heard(&host, scene);
+                        // The main loop tells the person (not this thread:
+                        // it may be the one a reconcile is waiting for).
+                        shell.wake();
+                    }
+                }) as group::OnFault
+            }),
+        }
+    }
+
+    /// Tells the person of the parts that restarted after a protocol error
+    /// since the last look: once per part in [`crate::faults::TELL_EVERY`].
+    fn tell_faults(&self) {
+        let heard = self.faults.take();
+        if heard.is_empty() {
+            return;
+        }
+        let parts: Vec<String> = {
+            let groups = self.groups.lock().unwrap();
+            heard
+                .iter()
+                .map(|(_, scene)| {
+                    groups
+                        .values()
+                        .find(|r| r.say_name == *scene)
+                        .map_or_else(|| scene.clone(), |r| crate::faults::part_name(&r.kind))
+                })
+                .collect()
+        };
+        let now = std::time::Instant::now();
+        for part in parts {
+            if !self.faults.tell(&part, now) {
+                continue;
+            }
+            let summary = crate::faults::summary(&part);
+            eprintln!("victi-shell: {summary}");
+            if let Some(n) = self.notifier()
+                && let Err(e) = n.send(
+                    "Shell",
+                    &summary,
+                    crate::faults::BODY,
+                    "dialog-warning",
+                    None,
+                    &[],
+                    Box::new(|_| {}),
+                )
+            {
+                eprintln!("victi-shell: {e}");
+            }
         }
     }
 
     /// Makes what runs match the plan.
     pub fn reconcile(&self) {
+        self.tell_faults();
         let config = self.settings.lock().unwrap().0.clone();
         let outputs = self.wm.lock().unwrap().outputs.clone();
         let bar_scene = if config.bar.enabled { self.bar_scene() } else { None };
