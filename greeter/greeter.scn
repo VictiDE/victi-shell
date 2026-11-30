@@ -277,8 +277,12 @@ scene Greeter {
         }
 
         // Outside an open menu: a press closes it. Declared before the
-        // menus and the bar, so they keep their own presses.
-        zone box outside { from: 0, 0; size: fo_w, fo_h; active: menu != none; agent: no }
+        // menus and the bar, so they keep their own presses. Not a thing
+        // to read or press for an assistive technology or an agent
+        // (`agent: hidden`: not described at all): the whole monitor is
+        // inside it, so it would be a button holding the clock, inactive
+        // while no menu is open; Escape closes a menu from the keyboard.
+        zone box outside { from: 0, 0; size: fo_w, fo_h; active: menu != none; agent: hidden }
         on press outside { emit dismiss }
 
         // The session.

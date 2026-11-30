@@ -525,6 +525,17 @@ mod tests {
         assert!(field[0].contains("agent: no"), "{field:?}");
     }
 
+    /// The click-catcher behind the menus covers the whole monitor: it is
+    /// not described to assistive technologies at all (else it is a button
+    /// holding the clock and everything over it).
+    #[test]
+    fn the_press_outside_a_menu_is_not_told() {
+        let source = std::fs::read_to_string(scene_path()).unwrap();
+        let outside: Vec<&str> = source.lines().filter(|l| l.contains("zone box outside")).collect();
+        assert_eq!(outside.len(), 1, "{outside:?}");
+        assert!(outside[0].contains("agent: hidden"), "{outside:?}");
+    }
+
     /// The greeter's focus is told as the zone its ring is on, and moves
     /// with the keys: the list's selected person, then the bar's buttons;
     /// every zone named is one of the scene's.
