@@ -233,6 +233,17 @@ impl Session {
     }
 }
 
+/// A test that fails leaves no fake host behind (one in eight ignores
+/// SIGTERM, and its supervisor may be gone).
+impl Drop for Session {
+    fn drop(&mut self) {
+        for (pid, _) in self.hosts() {
+            // SAFETY: a process of this test's own runtime directory.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+    }
+}
+
 /// A small generator of its own (no dependency for it): xorshift.
 struct Rng(u64);
 
