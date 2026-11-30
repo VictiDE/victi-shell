@@ -1662,6 +1662,22 @@ def hosted(s):
     s.until(lambda: s.layer(MENU) is None, "the menu closed")
     check(True, "a host that dies comes back with every scene, told the state again")
 
+    # The bar breaks the Wayland protocol: the connection ends, and the host
+    # with every scene in it, naming the bar; the supervisor starts it again,
+    # counts it in the status, and says it in one notification.
+    main = host_pid(s, "victi-host")
+    s.say(BAR, "fault protocol")
+    s.until(lambda: host_pid(s, "victi-host") not in (None, main), "a new main host after the protocol error", timeout=60)
+    s.until(lambda: "restarted once after a protocol error" in s.msg("status"), "the host's restart counted", timeout=30)
+    status = s.msg("status")
+    check(any(l.startswith("bar:HEADLESS-1:") and "broke the Wayland protocol once" in l for l in status.splitlines()),
+          "the bar named as the scene that broke the protocol, in the status")
+    s.until(lambda: s.says("victi-notifications", "The bar part restarted after an error"),
+            "the notification that the bar restarted", timeout=60)
+    s.until(lambda: s.zone(BAR, label="Workspace 1") is not None, "the bar back after the protocol error", timeout=60)
+    check(host_pid(s, "victi-host-private") == private, "the private host goes on untouched")
+    check(True, "a scene that breaks the protocol is named: its host started again, the count in the status, one notification")
+
     # A surface made before the bar (the notifications, here, which have shown
     # a popup already) must still be put below the bar's strip: limen arranges
     # layer surfaces by layer and exclusive zone, not by age. Said, not failed.
