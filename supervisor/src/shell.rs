@@ -87,10 +87,16 @@ pub struct Shell {
     relay_values: Mutex<(String, String)>,
     /// For a bar with no window manager to talk about.
     no_wm: Arc<Feed>,
-    /// The primary output (`text out.primary`), where what shows on one
-    /// monitor only goes: the notifications, the launcher, the on-screen
-    /// display, the session menu, the clipboard history.
+    /// The primary output (`text out.primary`), where what shows by itself
+    /// on one monitor only goes: the notification popups, the on-screen
+    /// display.
     primary_output: Arc<Feed>,
+    /// The output the person is on (`text out.current`: the pointer's, else
+    /// the focused one, else the primary one), where what they summon opens:
+    /// the launcher, the session menu, the clipboard history, the
+    /// notification centre. Said again just before each summoning order
+    /// ([`Shell::summon`]).
+    current_output: Arc<Feed>,
     /// The keyboard's layout for the bars (`fact kbd.many`, `text kbd.label`,
     /// `text kbd.name`).
     keyboard_feed: Arc<Feed>,
@@ -182,6 +188,10 @@ pub fn osd_layout_lines(before: Option<&Keyboard>, now: Option<&Keyboard>) -> Ve
 /// The settings window's program, found on the session's `PATH`.
 const SETTINGS: &str = "victi-settings";
 
+/// How long a summoning order waits for metator to say where the pointer
+/// is before it takes what the subscription said.
+const SUMMON_ASK: Duration = Duration::from_millis(300);
+
 /// How Settings is started: `victi-settings [--page PAGE]`.
 pub fn settings_command(page: Option<&str>) -> Vec<String> {
     let mut words = vec![SETTINGS.to_owned()];
@@ -264,6 +274,7 @@ impl Shell {
             relay_values: Mutex::new(("0".into(), "false".into())),
             no_wm: Arc::new(Feed::new(vec!["fact wm.present false".into()])),
             primary_output: Arc::new(Feed::default()),
+            current_output: Arc::new(Feed::default()),
             keyboard_feed: Arc::new(Feed::new(keyboard_lines(None))),
             wm: Mutex::new(Wm::default()),
             bar_scene: Mutex::new(None),
@@ -535,6 +546,10 @@ impl Shell {
                     self.primary_output
                         .set(vec![format!("text out.primary {}", say::one_line(&o.name))]);
                 }
+                if let Some(o) = s.current_output() {
+                    self.current_output
+                        .set(vec![format!("text out.current {}", say::one_line(&o.name))]);
+                }
             }
             None => {
                 wm.state = None;
@@ -630,7 +645,7 @@ impl Shell {
                 }
             }
             // Pressed on one output's bar: the centre and the session menu
-            // open on that output (opened any other way, on the primary one).
+            // open on that output (opened any other way, where the pointer is).
             ("notifications", ["centre"]) => {
                 self.deliver(
                     &Target::Notifications,
@@ -728,6 +743,33 @@ impl Shell {
         chosen.len()
     }
 
+    /// The output the person is on now ([`State::current_output`]), asked of
+    /// metator at once: the update that carried a key's press has been
+    /// published before the program the key started can ask, while the
+    /// subscription's line may not have been read yet. Without an answer,
+    /// what the subscription said; without metator, nothing (the scene keeps
+    /// what `out.current` says, the bar's monitor).
+    fn current_output(&self) -> Option<String> {
+        let known = self.wm.lock().unwrap().state.clone()?;
+        let fresh = metator::socket_path().and_then(|p| metator::ask_state(&p, SUMMON_ASK).ok());
+        fresh
+            .as_ref()
+            .unwrap_or(&known)
+            .current_output()
+            .map(|o| o.name.clone())
+    }
+
+    /// The lines of a summoning order, after `text out.current NAME`, so the
+    /// scene opens where the person is now (`Order::Summon`).
+    fn summon(&self, lines: Vec<String>) -> Vec<String> {
+        match self.current_output() {
+            Some(name) => std::iter::once(format!("text out.current {}", say::one_line(&name)))
+                .chain(lines)
+                .collect(),
+            None => lines,
+        }
+    }
+
     /// An order from `victi-shell msg`.
     pub fn answer(&self, words: &[&str]) -> Result<String, String> {
         match crate::control::parse(words)? {
@@ -789,6 +831,10 @@ impl Shell {
                 0 => Err(format!("nothing runs for {target:?}")),
                 _ => Ok(String::new()),
             },
+            crate::control::Order::Summon(target, lines) => match self.deliver(&target, &self.summon(lines)) {
+                0 => Err(format!("nothing runs for {target:?}")),
+                _ => Ok(String::new()),
+            },
             crate::control::Order::Wallpaper(order) => self.walls.order(&order),
             crate::control::Order::Screenshot(mode) => self.screenshot(mode),
             crate::control::Order::Session(action) if !self.session_offers(action) => Err(format!(
@@ -799,7 +845,10 @@ impl Shell {
             crate::control::Order::Session(action) => {
                 // What logind allows first: it is said before the order, in the same batch.
                 self.refresh_session_info();
-                match self.deliver(&Target::SessionMenu, &[format!("emit ask {}", action.index())]) {
+                match self.deliver(
+                    &Target::SessionMenu,
+                    &self.summon(vec![format!("emit ask {}", action.index())]),
+                ) {
                     0 => Err("the session menu is not running".into()),
                     _ => Ok(String::new()),
                 }
@@ -1037,6 +1086,8 @@ impl Shell {
                 None => (None, None, Vec::new()),
             }
         };
+        // The whole output at once is a capture, not something shown: the
+        // output with the focus, as before. The tool opens where the person is.
         if mode == ShotMode::Output {
             let img = Shots::output_now(focused_output.as_deref())?;
             return self.shot_taken(img).map(|p| p.display().to_string());
@@ -1050,7 +1101,9 @@ impl Shell {
         {
             return Err("the screenshot tool is not running".into());
         }
-        let lines = self.shots.begin(mode, focused_output.as_deref(), focus_window, geoms)?;
+        let lines = self
+            .shots
+            .begin(mode, self.current_output().as_deref(), focus_window, geoms)?;
         self.deliver(&Target::Screenshot, &lines);
         Ok(String::new())
     }
@@ -1613,8 +1666,9 @@ impl Shell {
                 self.theme.clone(),
                 self.notification_settings.clone(),
                 self.primary_output.clone(),
+                self.current_output.clone(),
             ],
-            Kind::Launcher => vec![self.theme.clone(), self.primary_output.clone()],
+            Kind::Launcher => vec![self.theme.clone(), self.current_output.clone()],
             Kind::Dock(Some(output)) => vec![self.theme.clone(), self.dock_settings.clone(), self.dock_feed(output)],
             Kind::Dock(None) => vec![self.theme.clone(), self.dock_settings.clone(), self.no_wm_dock.clone()],
             Kind::Wallpaper(output) => vec![self.theme.clone(), self.walls.feed(output.as_deref())],
@@ -1625,11 +1679,11 @@ impl Shell {
             ],
             Kind::SessionMenu => vec![
                 self.theme.clone(),
-                self.primary_output.clone(),
+                self.current_output.clone(),
                 self.session_info.clone(),
             ],
             Kind::Screenshot => vec![self.theme.clone()],
-            Kind::Clipboard => vec![self.theme.clone(), self.primary_output.clone(), self.clip_feed.clone()],
+            Kind::Clipboard => vec![self.theme.clone(), self.current_output.clone(), self.clip_feed.clone()],
             Kind::Component(_) => vec![self.theme.clone()],
             Kind::Host(_) => Vec::new(),
         }
@@ -1913,6 +1967,8 @@ impl Shell {
             if !name.is_empty() && !name.starts_with('?') {
                 self.primary_output
                     .set(vec![format!("text out.primary {}", say::one_line(name))]);
+                self.current_output
+                    .set(vec![format!("text out.current {}", say::one_line(name))]);
             }
         }
     }

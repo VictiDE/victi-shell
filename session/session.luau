@@ -72,11 +72,11 @@ local function close()
     fact.stage = "menu"
 end
 
--- Opens on `where` (a bar's output), else on the primary output; while
--- shown, it stays where it is.
+-- Opens on `where` (a bar's output), else on the output the person is on
+-- (the pointer's, as the supervisor says it); while shown, it stays where it is.
 local function open_menu(where)
     if not fact.shown then
-        text["session.where"] = (where ~= nil and where ~= "") and where or text["out.primary"]
+        text["session.where"] = (where ~= nil and where ~= "") and where or text["out.current"]
     end
     to_menu()
     fact.sel = 0

@@ -19,6 +19,14 @@
 //! the session opens (so logind records them): `XDG_SESSION_TYPE`,
 //! `XDG_CURRENT_DESKTOP` (the entry's `DesktopNames`, `:`-separated, else
 //! its name), `XDG_SESSION_DESKTOP` and `DESKTOP_SESSION` (the entry's name).
+//!
+//! With `--login-shell` the command runs through the user's login shell
+//! (`$SHELL`, which greetd sets from the account), as SDDM's
+//! `wayland-session` script does: bash and zsh with `--login`, fish with
+//! `--login` too, anything else as it is. So what a user's shell profile
+//! sets (`~/.bash_profile`, fish's `config.fish`: `PATH` and the rest) is in
+//! the session, as it is under SDDM; greetd itself reads only `/etc/profile`
+//! and `~/.profile`, with `/bin/sh`.
 
 use std::path::{Path, PathBuf};
 
@@ -63,13 +71,22 @@ pub struct Wrappers {
     pub wayland: Vec<String>,
     /// Put before an X session's command.
     pub x11: Vec<String>,
+    /// Run the session's command (after the wrapper) through the user's
+    /// login shell ([`LOGIN_SHELL`]).
+    pub login_shell: bool,
 }
+
+/// `/bin/sh -c LOGIN_SHELL greeter-login-shell CMD...` runs CMD in the user's
+/// login shell: what SDDM's `wayland-session` does, without sourcing
+/// `/etc/profile` and `~/.profile` again (greetd did).
+pub const LOGIN_SHELL: &str = r#"case "${SHELL##*/}" in bash|zsh) exec "$SHELL" --login -c 'exec "$@"' - "$@" ;; fish) exec "$SHELL" --login -c 'exec $argv' "$@" ;; *) exec "$@" ;; esac"#;
 
 impl Default for Wrappers {
     fn default() -> Self {
         Self {
             wayland: Vec::new(),
             x11: vec!["startx".to_owned(), "/usr/bin/env".to_owned()],
+            login_shell: false,
         }
     }
 }
@@ -278,7 +295,18 @@ pub fn command(s: &Session, wrappers: &Wrappers) -> (Vec<String>, Vec<String>) {
         Kind::Wayland => &wrappers.wayland,
         Kind::X11 => &wrappers.x11,
     };
-    let cmd = wrapper.iter().chain(&s.exec).map(|w| quote(w)).collect();
+    let login: &[&str] = if wrappers.login_shell {
+        &["/bin/sh", "-c", LOGIN_SHELL, "greeter-login-shell"]
+    } else {
+        &[]
+    };
+    let cmd = wrapper
+        .iter()
+        .map(String::as_str)
+        .chain(login.iter().copied())
+        .chain(s.exec.iter().map(String::as_str))
+        .map(quote)
+        .collect();
     let desktops = if s.desktop_names.is_empty() {
         s.id.clone()
     } else {
@@ -467,6 +495,83 @@ mod tests {
                 .unwrap();
             assert_eq!(String::from_utf8(out.stdout).unwrap(), word);
         }
+    }
+
+    /// The command greetd would run (`sh -c "exec WORDS"`, words joined by
+    /// spaces) with `SHELL` and `HOME` set: what the session printed.
+    fn run_as_greetd(cmd: &[String], shell: &str, home: &Path) -> String {
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("exec {}", cmd.join(" ")))
+            .env_clear()
+            .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+            .env("SHELL", shell)
+            .env("HOME", home)
+            .env("XDG_CONFIG_HOME", home)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{shell}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    /// `--login-shell`: the session's words reach it whole through the
+    /// user's login shell (sh, bash, zsh, fish: those that are here), after
+    /// the session wrapper, and the shell's login profile is read.
+    #[test]
+    fn the_login_shell_runs_the_session() {
+        let home = tempfile::tempdir().unwrap();
+        let s = Session {
+            id: "t".into(),
+            name: "T".into(),
+            kind: Kind::Wayland,
+            exec: vec![
+                "printf".into(),
+                "[%s]".into(),
+                "a b".into(),
+                "it's".into(),
+                "$HOME".into(),
+            ],
+            desktop_names: vec![],
+            path: PathBuf::from("/x/t.desktop"),
+        };
+        let wrappers = Wrappers {
+            wayland: vec!["/usr/bin/env".into(), "GREETER_TEST=1".into()],
+            login_shell: true,
+            ..Wrappers::default()
+        };
+        let (cmd, _) = command(&s, &wrappers);
+        assert_eq!(cmd[..4], ["/usr/bin/env", "GREETER_TEST=1", "/bin/sh", "-c"]);
+        assert_eq!(cmd[5], "greeter-login-shell");
+        let want = "[a b][it's][$HOME]";
+        assert_eq!(run_as_greetd(&cmd, "/bin/sh", home.path()), want);
+        assert_eq!(run_as_greetd(&cmd, "/usr/bin/nologin", home.path()), want);
+        // A login shell reads its profile: bash's ~/.bash_profile says so.
+        std::fs::write(home.path().join(".bash_profile"), "printf 'profile '\n").unwrap();
+        std::fs::write(home.path().join(".zprofile"), "printf 'profile '\n").unwrap();
+        std::fs::create_dir_all(home.path().join("fish")).unwrap();
+        std::fs::write(
+            home.path().join("fish/config.fish"),
+            "status is-login; and printf 'profile '\n",
+        )
+        .unwrap();
+        for shell in ["/bin/bash", "/usr/bin/zsh", "/usr/bin/fish"] {
+            if !Path::new(shell).exists() {
+                eprintln!("{shell} is not here: not tried");
+                continue;
+            }
+            let got = run_as_greetd(&cmd, shell, home.path());
+            // A system-wide profile may print something of its own first.
+            assert!(got.ends_with(&format!("profile {want}")), "{shell}: {got:?}");
+        }
+        // Without the option: the wrapper, then the command.
+        let (plain, _) = command(
+            &s,
+            &Wrappers {
+                login_shell: false,
+                ..wrappers
+            },
+        );
+        assert_eq!(plain[..3], ["/usr/bin/env", "GREETER_TEST=1", "printf"]);
     }
 
     #[test]

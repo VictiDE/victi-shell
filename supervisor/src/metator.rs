@@ -53,6 +53,10 @@ pub struct Output {
     /// the one at the layout's origin). A metator from before it was said
     /// leaves it out: false everywhere.
     pub primary: bool,
+    /// The pointer is on it, as metator last heard from limen (with every
+    /// update, a key binding's press among them). A metator from before it
+    /// was said leaves it out: false everywhere.
+    pub pointer: bool,
     pub rect: [f64; 4],
     /// What is left beside the bar (and any other exclusive zone).
     pub usable_area: Option<[f64; 4]>,
@@ -330,6 +334,19 @@ impl State {
             .or_else(|| self.outputs.first())
     }
 
+    /// Where what a person summons goes (the launcher, the session menu,
+    /// the clipboard history, the notification centre from a key, the
+    /// screenshot tool): the output the pointer is on; not known, the one
+    /// with the focus; then the primary one; then the first.
+    pub fn current_output(&self) -> Option<&Output> {
+        self.outputs
+            .iter()
+            .find(|o| o.pointer)
+            .or_else(|| self.focused_output())
+            .or_else(|| self.outputs.iter().find(|o| o.primary))
+            .or_else(|| self.outputs.first())
+    }
+
     /// What one output's bar is told: its workspaces, the focused window if
     /// it is on this output, and the mode. Compact JSON on one line.
     pub fn share(&self, output: &str) -> String {
@@ -440,6 +457,28 @@ fn quote(w: &str) -> String {
     }
     q.push('"');
     q
+}
+
+/// metator's state now (`state`), waiting at most `timeout` for it: what a
+/// summoned overlay asks, so it does not depend on the subscription's line
+/// having been read first.
+pub fn ask_state(path: &Path, timeout: Duration) -> io::Result<State> {
+    let mut stream = UnixStream::connect(path)?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
+    stream.write_all(b"state\n")?;
+    let mut reply = String::new();
+    BufReader::new(stream).read_line(&mut reply)?;
+    let v: Value =
+        serde_json::from_str(&reply).map_err(|e| io::Error::other(format!("metator's reply is not JSON: {e}")))?;
+    if v["ok"] != true {
+        return Err(io::Error::other(
+            v["error"].as_str().unwrap_or("metator said no").to_owned(),
+        ));
+    }
+    let mut state: State = serde_json::from_value(v["state"].clone()).map_err(io::Error::other)?;
+    stack(&mut state.windows);
+    Ok(state)
 }
 
 /// Keeps a connection to metator and calls `changed` with the state after
@@ -613,6 +652,70 @@ mod tests {
         assert_eq!(s.primary_output().unwrap().name, "DP-1", "nobody says: the first");
         s.outputs.clear();
         assert!(s.primary_output().is_none());
+    }
+
+    #[test]
+    fn what_is_summoned_goes_where_the_pointer_is() {
+        let mut s = state();
+        // Nobody says where the pointer is: the focused output.
+        assert_eq!(s.current_output().unwrap().name, "DP-1");
+        s.outputs[1].pointer = true;
+        assert_eq!(
+            s.current_output().unwrap().name,
+            "HDMI-A-1",
+            "the pointer's, not the focused one"
+        );
+        s.outputs[0].primary = true;
+        assert_eq!(s.current_output().unwrap().name, "HDMI-A-1", "nor the primary one");
+        assert_eq!(
+            s.primary_output().unwrap().name,
+            "DP-1",
+            "popups stay on the primary output"
+        );
+        assert!(s.apply(
+            r#"{"event":"workspaces","outputs":[{"name":"DP-1","focused":true,"primary":false,"pointer":true,"rect":[0,0,1920,1080],"workspaces":[]},
+                {"name":"HDMI-A-1","focused":false,"primary":true,"pointer":false,"rect":[1920,0,1280,1024],"workspaces":[]}]}"#
+                .replace('\n', "")
+                .as_str()
+        ));
+        assert_eq!(s.current_output().unwrap().name, "DP-1");
+        s.outputs.iter_mut().for_each(|o| {
+            o.pointer = false;
+            o.focused = false;
+        });
+        assert_eq!(s.current_output().unwrap().name, "HDMI-A-1", "neither: the primary one");
+        s.outputs[1].primary = false;
+        assert_eq!(
+            s.current_output().unwrap().name,
+            "DP-1",
+            "nobody says anything: the first"
+        );
+        s.outputs.clear();
+        assert!(s.current_output().is_none());
+    }
+
+    #[test]
+    fn the_state_is_asked_for_and_read() {
+        use std::os::unix::net::UnixListener;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("metator.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = std::thread::spawn(move || {
+            let (s, _) = listener.accept().unwrap();
+            let mut w = s.try_clone().unwrap();
+            let mut line = String::new();
+            BufReader::new(s).read_line(&mut line).unwrap();
+            writeln!(
+                w,
+                r#"{{"ok":true,"state":{{"mode":"tiling","outputs":[{{"name":"DP-1","focused":true}},{{"name":"DP-2","pointer":true}}]}}}}"#
+            )
+            .unwrap();
+            line
+        });
+        let s = ask_state(&path, Duration::from_secs(2)).unwrap();
+        assert_eq!(server.join().unwrap(), "state\n");
+        assert_eq!(s.current_output().unwrap().name, "DP-2");
+        assert!(ask_state(&dir.path().join("nobody.sock"), Duration::from_secs(1)).is_err());
     }
 
     #[test]

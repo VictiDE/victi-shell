@@ -236,9 +236,9 @@ impl Shots {
     }
 
     /// The whole output with the focus (or the first), now.
-    pub fn output_now(focused: Option<&str>) -> Result<Image, String> {
+    pub fn output_now(output: Option<&str>) -> Result<Image, String> {
         let snap = capture::snapshot()?;
-        let i = focused
+        let i = output
             .and_then(|f| snap.outputs.iter().position(|(o, _)| o.name == f))
             .unwrap_or(0);
         snap.outputs
@@ -248,16 +248,16 @@ impl Shots {
             .ok_or_else(|| "no output".into())
     }
 
-    /// Freezes every output and gets the scene's lines for the one with the focus.
+    /// Freezes every output and gets the scene's lines for the one the person is on.
     pub fn begin(
         &self,
         mode: ShotMode,
-        focused_output: Option<&str>,
+        output: Option<&str>,
         focus_window: Option<Focused>,
         geoms: Vec<WindowGeom>,
     ) -> Result<Vec<String>, String> {
         let snap = capture::snapshot()?;
-        let shown = focused_output
+        let shown = output
             .and_then(|f| snap.outputs.iter().position(|(o, _)| o.name == f))
             .unwrap_or(0);
         let mut p = Pending {

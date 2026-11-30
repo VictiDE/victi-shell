@@ -10,21 +10,21 @@
 //!
 //! | Order | What it does |
 //! |---|---|
-//! | `launcher toggle` · `open` · `close` | the launcher (bind `toggle` to a key), on the primary output |
+//! | `launcher toggle` · `open` · `close` | the launcher (bind `toggle` to a key), on the output the pointer is on (else the focused one, else the primary one) |
 //! | `launcher toggle\|open OUTPUT` | the launcher, on that output |
 //! | `bar focus` | the keyboard to the bar of the focused output |
 //! | `bar capture on` · `off` | the capture indicator |
 //! | `notifications dnd [on\|off\|toggle]` | do not disturb |
-//! | `notifications centre` | the notification centre, open or closed |
+//! | `notifications centre` | the notification centre, open or closed (opened where the launcher opens) |
 //! | `notifications clear` | every notification dismissed |
 //! | `wallpaper set PATH [cover\|contain\|center\|tile] [OUTPUT]` | a picture as the wallpaper, of every output or of one (`background` or `both`, as the wallpaper portal says them, are accepted and mean the same; `lockscreen` is refused) |
 //! | `wallpaper color #RRGGBB [OUTPUT]` · `default [OUTPUT]` · `generated [OUTPUT]` · `span on\|off` | a plain colour, the picture VictiDE ships, the shell's own gradient, one picture across all outputs |
 //! | `osd volume up\|down\|mute` · `osd mic mute` · `osd brightness up\|down` | change it and show it (key bindings) |
 //! | `osd layout NAME` · `osd caps on\|off` · `osd num on\|off` | show a keyboard change |
-//! | `session [toggle\|open\|close]` · `session lock\|logout\|suspend\|hibernate\|reboot\|poweroff` | the session menu; an action asks first |
+//! | `session [toggle\|open\|close]` · `session lock\|logout\|suspend\|hibernate\|reboot\|poweroff` | the session menu (where the launcher opens); an action asks first |
 //! | `session locked` | the screen lock says it locked (the clipboard history is cleared) |
-//! | `screenshot [region\|window\|output]` | a screenshot: pick a region or a window, or the whole output now |
-//! | `clipboard [toggle\|open\|close]` · `clipboard clear` | the clipboard history |
+//! | `screenshot [region\|window\|output]` | a screenshot: pick a region or a window (shown first on the output the pointer is on), or the whole output with the focus now |
+//! | `clipboard [toggle\|open\|close]` · `clipboard clear` | the clipboard history (where the launcher opens) |
 //! | `settings [PAGE]` | starts `victi-settings` (on that page) |
 //! | `dock focus` | the keyboard to the dock of the focused output |
 //! | `dock pin ID [PLACE]` · `unpin ID` · `move ID PLACE` | `[dock] pinned` of shell.toml, edited |
@@ -147,6 +147,11 @@ pub enum Wallpaper {
 pub enum Order {
     /// Lines to say to the target's scenes.
     Say(Target, Vec<String>),
+    /// Lines that open what a person summons (the launcher, the session
+    /// menu, the clipboard history, the notification centre): said after
+    /// `text out.current NAME`, the output they are on now (the pointer's,
+    /// else the focused one, else the primary one).
+    Summon(Target, Vec<String>),
     Status,
     Wallpaper(Wallpaper),
     Screenshot(ShotMode),
@@ -174,7 +179,7 @@ pub enum DockOrder {
 
 /// The lines that open a one-monitor scene on a given output (a bar's press,
 /// `msg launcher open OUTPUT`): `text out.here NAME` and the event's `_here`
-/// form, which the scene opens there instead of on the primary output.
+/// form, which the scene opens there instead of where the person is.
 /// Without an output (a bar with no window manager), the event itself.
 pub fn here_lines(output: Option<&str>, event: &str) -> Vec<String> {
     match output {
@@ -193,9 +198,11 @@ fn event_name(s: &str) -> bool {
 /// Reads the words of an order.
 pub fn parse(words: &[&str]) -> Result<Order, String> {
     let say = |t: Target, l: &str| Ok(Order::Say(t, vec![l.to_owned()]));
+    let summon = |t: Target, l: &str| Ok(Order::Summon(t, vec![l.to_owned()]));
     match words {
         ["status"] => Ok(Order::Status),
-        ["launcher", e @ ("toggle" | "open" | "close")] => say(Target::Launcher, &format!("emit {e}")),
+        ["launcher", e @ ("toggle" | "open")] => summon(Target::Launcher, &format!("emit {e}")),
+        ["launcher", "close"] => say(Target::Launcher, "emit close"),
         ["launcher", e @ ("toggle" | "open"), output] => Ok(Order::Say(Target::Launcher, here_lines(Some(output), e))),
         ["bar", "focus"] => say(Target::FocusedBar, "emit kb_enter"),
         ["bar", "capture", "on"] => say(Target::Bars, "fact capture.active true"),
@@ -203,7 +210,7 @@ pub fn parse(words: &[&str]) -> Result<Order, String> {
         ["notifications", "dnd"] | ["notifications", "dnd", "toggle"] => say(Target::Notifications, "emit dnd_toggle"),
         ["notifications", "dnd", "on"] => say(Target::Notifications, "emit dnd_set 1"),
         ["notifications", "dnd", "off"] => say(Target::Notifications, "emit dnd_set 0"),
-        ["notifications", "centre" | "center"] => say(Target::Notifications, "emit centre_toggle"),
+        ["notifications", "centre" | "center"] => summon(Target::Notifications, "emit centre_toggle"),
         ["notifications", "clear"] => say(Target::Notifications, "emit clear_all"),
         ["wallpaper"] | ["wallpaper", "show" | "status"] => Ok(Order::Wallpaper(Wallpaper::Show)),
         ["wallpaper", "set", path, rest @ ..] if rest.len() <= 2 => {
@@ -265,8 +272,8 @@ pub fn parse(words: &[&str]) -> Result<Order, String> {
             Target::Osd,
             vec![format!("fact osd.{key} {}", *v == "on"), format!("emit show_{key}")],
         )),
-        ["session"] | ["session", "toggle"] => say(Target::SessionMenu, "emit toggle"),
-        ["session", "open"] => say(Target::SessionMenu, "emit open"),
+        ["session"] | ["session", "toggle"] => summon(Target::SessionMenu, "emit toggle"),
+        ["session", "open"] => summon(Target::SessionMenu, "emit open"),
         ["session", "close"] => say(Target::SessionMenu, "emit close"),
         ["session", "locked"] => Ok(Order::SessionLocked),
         ["session", action] if Power::parse(action).is_some() => {
@@ -276,8 +283,8 @@ pub fn parse(words: &[&str]) -> Result<Order, String> {
         ["screenshot", "region" | "area"] => Ok(Order::Screenshot(ShotMode::Region)),
         ["screenshot", "window"] => Ok(Order::Screenshot(ShotMode::Window)),
         ["screenshot", "output" | "screen" | "display"] => Ok(Order::Screenshot(ShotMode::Output)),
-        ["clipboard"] | ["clipboard", "toggle"] => say(Target::Clipboard, "emit toggle"),
-        ["clipboard", "open"] => say(Target::Clipboard, "emit open"),
+        ["clipboard"] | ["clipboard", "toggle"] => summon(Target::Clipboard, "emit toggle"),
+        ["clipboard", "open"] => summon(Target::Clipboard, "emit open"),
         ["clipboard", "close"] => say(Target::Clipboard, "emit close"),
         ["clipboard", "clear"] => Ok(Order::ClipboardClear),
         ["dock", "focus"] => say(Target::FocusedDock, "emit kb_enter"),
@@ -477,6 +484,10 @@ mod tests {
         Ok(Order::Say(t, vec![l.to_owned()]))
     }
 
+    fn summon(t: Target, l: &str) -> Result<Order, String> {
+        Ok(Order::Summon(t, vec![l.to_owned()]))
+    }
+
     #[test]
     fn dock_orders() {
         use crate::dock::Pin;
@@ -524,7 +535,9 @@ mod tests {
 
     #[test]
     fn the_named_orders() {
-        assert_eq!(parse(&["launcher", "toggle"]), say(Target::Launcher, "emit toggle"));
+        assert_eq!(parse(&["launcher", "toggle"]), summon(Target::Launcher, "emit toggle"));
+        assert_eq!(parse(&["launcher", "open"]), summon(Target::Launcher, "emit open"));
+        assert_eq!(parse(&["launcher", "close"]), say(Target::Launcher, "emit close"));
         assert_eq!(parse(&["bar", "focus"]), say(Target::FocusedBar, "emit kb_enter"));
         assert_eq!(
             parse(&["bar", "capture", "on"]),
@@ -540,7 +553,7 @@ mod tests {
         );
         assert_eq!(
             parse(&["notifications", "center"]),
-            say(Target::Notifications, "emit centre_toggle")
+            summon(Target::Notifications, "emit centre_toggle")
         );
         assert_eq!(parse(&["status"]), Ok(Order::Status));
     }
@@ -626,14 +639,16 @@ mod tests {
                 vec!["fact osd.caps true".into(), "emit show_caps".into()]
             ))
         );
-        assert_eq!(parse(&["session"]), say(Target::SessionMenu, "emit toggle"));
+        assert_eq!(parse(&["session"]), summon(Target::SessionMenu, "emit toggle"));
+        assert_eq!(parse(&["session", "close"]), say(Target::SessionMenu, "emit close"));
         assert_eq!(parse(&["session", "restart"]), Ok(Order::Session(Power::Reboot)));
         assert_eq!(parse(&["screenshot"]), Ok(Order::Screenshot(ShotMode::Region)));
         assert_eq!(
             parse(&["screenshot", "output"]),
             Ok(Order::Screenshot(ShotMode::Output))
         );
-        assert_eq!(parse(&["clipboard"]), say(Target::Clipboard, "emit toggle"));
+        assert_eq!(parse(&["clipboard"]), summon(Target::Clipboard, "emit toggle"));
+        assert_eq!(parse(&["clipboard", "open"]), summon(Target::Clipboard, "emit open"));
         assert_eq!(parse(&["clipboard", "clear"]), Ok(Order::ClipboardClear));
         assert_eq!(parse(&["osd", "flash"]), say(Target::Osd, "emit flash"));
         assert_eq!(parse(&["settings"]), Ok(Order::Settings(None)));

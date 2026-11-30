@@ -1545,6 +1545,30 @@ mod tests {
         assert_eq!(g.shown(now).message, "Checking…");
     }
 
+    /// greetd 0.10.3 answers the cancel of a failed conversation with an
+    /// `error` (its session worker has exited, so the cancel cannot reach
+    /// it; the conversation is gone all the same): the greeter begins the
+    /// next one as after a `success`, and says nothing of it.
+    #[test]
+    fn a_cancel_greetd_could_not_deliver_still_starts_again() {
+        let now = Instant::now();
+        let (mut g, _) = greeter(Memory::default());
+        g.key(Key::Enter, now);
+        reply(&mut g, secret("Password: "), now);
+        typed(&mut g, "wrong", now);
+        g.key(Key::Enter, now);
+        assert_eq!(reply(&mut g, auth_error(), now), ["cancel"]);
+        let refused = R::Error {
+            error_type: E::Error,
+            description: "unable to send message: Connection refused (os error 111)".into(),
+        };
+        assert_eq!(reply(&mut g, refused, now), ["create alice"]);
+        reply(&mut g, secret("Password: "), now);
+        let s = g.shown(now);
+        assert_eq!((s.phase, s.message.as_str()), ("failed", "Wrong password"));
+        assert!(!s.message.contains("Connection"));
+    }
+
     #[test]
     fn repeated_failures_back_off() {
         assert_eq!(wait_after(2), Duration::ZERO);

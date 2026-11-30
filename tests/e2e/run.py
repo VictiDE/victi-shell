@@ -1526,8 +1526,10 @@ def keyboard(s):
 
 
 def outputs(s):
-    """Two outputs: the bar on each, what shows on one monitor only on the
-    primary one (not the focused one), what a bar opens on that bar's own."""
+    """Two outputs: the bar on each, what shows by itself on the primary one
+    (not the focused one), what is summoned where the pointer is (here on the
+    primary one too; `pointer_outputs` moves it), what a bar opens on that
+    bar's own."""
     BAR = "victi-bar-HEADLESS-1"
     NOTES = "victi-notifications"
     s.msg("notifications", "clear")
@@ -1542,11 +1544,17 @@ def outputs(s):
     check(s.on_output(BAR) == "HEADLESS-1", "a bar on every output")
     primary = [o["name"] for o in s.metator_state()["outputs"] if o.get("primary")]
     check(primary == ["HEADLESS-1"], f"metator says the output at the origin is primary ({primary})")
+    # The pointer on the primary output: metator hears it with the update
+    # that moves the focus.
+    s.pointer(640, 360)
     s.wm_action("focus-output", second)
     s.until(lambda: next(o for o in s.metator_state()["outputs"] if o["name"] == second)["focused"], "the second output focused")
+    s.until(lambda: next(o for o in s.metator_state()["outputs"] if o["name"] == "HEADLESS-1").get("pointer") is True,
+            "metator to say the pointer is on the primary output")
 
-    # The on-screen display, a notification, the launcher, the session menu
-    # and the clipboard history: the primary output, though the other has the focus.
+    # The on-screen display and a notification: the primary output, though
+    # the other has the focus; the launcher, the session menu and the
+    # clipboard history: where the pointer is, not where the focus is.
     s.msg("osd", "caps", "on")
     s.until(lambda: s.on_output(OSD) is not None, "the on-screen display")
     check(s.on_output(OSD) == "HEADLESS-1", f"the on-screen display on the primary output ({s.on_output(OSD)})")
@@ -1557,7 +1565,7 @@ def outputs(s):
     s.until(lambda: s.layer(NOTES) is None, "the popup gone")
     s.msg("launcher", "open")
     s.until(lambda: s.on_output("victi-launcher") is not None, "the launcher")
-    check(s.on_output("victi-launcher") == "HEADLESS-1", f"the launcher on the primary output ({s.on_output('victi-launcher')})")
+    check(s.on_output("victi-launcher") == "HEADLESS-1", f"the launcher where the pointer is, not on the focused output ({s.on_output('victi-launcher')})")
     s.msg("launcher", "close")
     s.until(lambda: s.layer("victi-launcher") is None, "the launcher closed")
     s.msg("launcher", "open", second)
@@ -1567,12 +1575,12 @@ def outputs(s):
     s.until(lambda: s.layer("victi-launcher") is None, "the launcher closed")
     s.msg("session")
     s.until(lambda: s.on_output(MENU) is not None, "the session menu")
-    check(s.on_output(MENU) == "HEADLESS-1", f"the session menu on the primary output ({s.on_output(MENU)})")
+    check(s.on_output(MENU) == "HEADLESS-1", f"the session menu where the pointer is ({s.on_output(MENU)})")
     s.msg("session", "close")
     s.until(lambda: s.layer(MENU) is None, "the menu closed")
     s.msg("clipboard")
     s.until(lambda: s.on_output(CLIP) is not None, "the clipboard history")
-    check(s.on_output(CLIP) == "HEADLESS-1", f"the clipboard history on the primary output ({s.on_output(CLIP)})")
+    check(s.on_output(CLIP) == "HEADLESS-1", f"the clipboard history where the pointer is ({s.on_output(CLIP)})")
     s.msg("clipboard", "close")
     s.until(lambda: s.layer(CLIP) is None, "the picker closed")
 
@@ -1589,9 +1597,14 @@ def outputs(s):
     check(s.on_output(NOTES + ".centre") == second, f"its bell opens the centre on that output ({s.on_output(NOTES + '.centre')})")
     s.msg("notifications", "centre")
     s.until(lambda: s.layer(NOTES + ".centre") is None, "the centre closed")
+    # Back on the first output; an action (any) starts the update that tells metator.
+    s.pointer(640, 360)
+    s.wm_action("focus-output", second)
+    s.until(lambda: next(o for o in s.metator_state()["outputs"] if o["name"] == "HEADLESS-1").get("pointer") is True,
+            "metator to hear the pointer back on the first output")
     s.msg("notifications", "centre")
     s.until(lambda: s.on_output(NOTES + ".centre") is not None, "the centre from msg")
-    check(s.on_output(NOTES + ".centre") == "HEADLESS-1", "`msg notifications centre` opens it on the primary output")
+    check(s.on_output(NOTES + ".centre") == "HEADLESS-1", "`msg notifications centre` opens it where the pointer is")
     s.msg("notifications", "centre")
     s.until(lambda: s.layer(NOTES + ".centre") is None, "the centre closed")
 
@@ -1614,6 +1627,133 @@ def outputs(s):
     s.until(lambda: len(s.state()["outputs"]) == 1, "the second output gone")
     s.until(lambda: s.layer(bar2) is None, "its bar gone")
     s.msg("notifications", "clear")
+
+
+def pointer_outputs(s):
+    """What a person summons opens on the output the pointer is on, not on
+    the one with the keyboard focus nor the primary one: the launcher, the
+    session menu, the clipboard history, the notification centre and the
+    screenshot tool, from victi-config's default keys (limen tells metator
+    where the pointer is with the key's own update; metator starts
+    `victi-shell msg …`) and from `msg`. The launcher opened that way takes
+    the keyboard from a window on the other output. What appears by itself
+    stays on the primary output; `msg launcher open OUTPUT` still wins."""
+    NOTES = "victi-notifications"
+    LAUNCHER = "victi-launcher"
+    # metator's default bindings start `victi-shell` from its PATH.
+    link = os.path.join(s.rt, "bin", "victi-shell")
+    if not os.path.lexists(link):
+        os.symlink(s.shell, link)
+    s.msg("notifications", "clear")
+    s.until(lambda: s.layer(NOTES) is None, "no notification")
+    before = {o["name"] for o in s.state()["outputs"]}
+    s.debug("output-add 1280x720+1280+0")
+    s.until(lambda: len(s.state()["outputs"]) == 2, "a second output")
+    second = next(o["name"] for o in s.state()["outputs"] if o["name"] not in before)
+    bar2 = f"victi-bar-{second}"
+    s.until(lambda: s.on_output(bar2) == second, "a bar on the second output", timeout=60)
+    first_at, second_at = (640, 360), (1280 + 640, 360)
+
+    def pointer_on(name):
+        return next((o for o in s.metator_state()["outputs"] if o["name"] == name), {}).get("pointer") is True
+
+    # A window on the first output has the keyboard.
+    s.pointer(*first_at)
+    s.wm_action("focus-output", "HEADLESS-1")
+    s.window("ptrfocus", "3a6ea5")
+    s.until(lambda: (s.metator_state().get("focus") or {}).get("app_id") == "ptrfocus", "the window focused")
+    check(s.metator_state()["focus"]["output"] == "HEADLESS-1", "the focused window is on the first output")
+
+    def summoned(keys, namespace, what, close):
+        s.chord(*keys)
+        s.until(lambda: s.on_output(namespace) is not None, what)
+        got = s.on_output(namespace)
+        close()
+        s.until(lambda: s.layer(namespace) is None, f"{what} closed")
+        return got
+
+    # Pointer on the second output, focus on the first: Super+D there, and typing goes to it.
+    s.pointer(*second_at)
+    s.chord("LeftMeta", "d")
+    s.until(lambda: s.on_output(LAUNCHER) is not None, "the launcher from Super+D")
+    check(pointer_on(second), "metator says the pointer is on the second output (from the key's update)")
+    check(s.on_output(LAUNCHER) == second,
+          f"Super+D opens the launcher on the pointer's output, not the focused one ({s.on_output(LAUNCHER)})")
+    s.keyboard_on(LAUNCHER, "the launcher with the keyboard")
+    s.type("stub")
+    s.until(lambda: s.get(LAUNCHER, "searching") == "true" and s.get(LAUNCHER, "matched") not in ("", "0"),
+            "what is typed to reach the launcher")
+    check(True, "the launcher on the pointer's output takes the keyboard from the window on the other one")
+    s.key("Escape")
+    s.until(lambda: s.layer(LAUNCHER) is None, "Escape to close the launcher")
+
+    # Back on the first output: there.
+    s.pointer(*first_at)
+    got = summoned(("LeftMeta", "d"), LAUNCHER, "the launcher on the first output",
+                   lambda: s.msg("launcher", "close"))
+    check(got == "HEADLESS-1", f"with the pointer back on the first output, Super+D opens it there ({got})")
+
+    # The others from their keys, the pointer on the second output.
+    s.pointer(*second_at)
+    got = summoned(("LeftMeta", "Escape"), MENU, "the session menu from Super+Escape",
+                   lambda: s.msg("session", "close"))
+    check(got == second, f"Super+Escape opens the session menu on the pointer's output ({got})")
+    got = summoned(("LeftMeta", "v"), CLIP, "the clipboard history from Super+V",
+                   lambda: s.msg("clipboard", "close"))
+    check(got == second, f"Super+V opens the clipboard history on the pointer's output ({got})")
+    got = summoned(("LeftMeta", "n"), NOTES + ".centre", "the centre from Super+N",
+                   lambda: s.msg("notifications", "centre"))
+    check(got == second, f"Super+N opens the notification centre on the pointer's output ({got})")
+    s.chord("LeftMeta", "LeftShift", "s")
+    s.until(lambda: s.on_output(SHOT) is not None, "the screenshot tool from Super+Shift+S")
+    got = s.on_output(SHOT)
+    s.keyboard_on(SHOT, "the screenshot tool with the keyboard")
+    s.key("Escape")
+    s.until(lambda: s.layer(SHOT) is None, "Escape to close the screenshot tool")
+    check(got == second, f"Super+Shift+S starts the screenshot tool on the pointer's output ({got})")
+
+    # `msg` goes where metator last heard the pointer: still the second output.
+    for words, namespace, close in (
+        (("launcher", "open"), LAUNCHER, ("launcher", "close")),
+        (("session",), MENU, ("session", "close")),
+        (("clipboard",), CLIP, ("clipboard", "close")),
+    ):
+        s.msg(*words)
+        s.until(lambda: s.on_output(namespace) is not None, f"msg {' '.join(words)}")
+        got = s.on_output(namespace)
+        s.msg(*close)
+        s.until(lambda: s.layer(namespace) is None, f"msg {' '.join(close)}")
+        check(got == second, f"`msg {' '.join(words)}` opens it on the pointer's output ({got})")
+
+    # A named output wins over the pointer.
+    s.msg("launcher", "open", "HEADLESS-1")
+    s.until(lambda: s.on_output(LAUNCHER) is not None, "the launcher on a named output")
+    check(s.on_output(LAUNCHER) == "HEADLESS-1", f"`msg launcher open HEADLESS-1` opens it there, not where the pointer is ({s.on_output(LAUNCHER)})")
+    s.msg("launcher", "close")
+    s.until(lambda: s.layer(LAUNCHER) is None, "the launcher closed")
+
+    # What appears by itself: the primary output, whatever the pointer does.
+    s.msg("osd", "caps", "on")
+    s.until(lambda: s.on_output(OSD) is not None, "the on-screen display")
+    check(s.on_output(OSD) == "HEADLESS-1", f"the on-screen display stays on the primary output ({s.on_output(OSD)})")
+    subprocess.run(["notify-send", "-a", "Mail", "Where does it go?", "The primary output"], env=s.env, timeout=10)
+    s.until(lambda: s.on_output(NOTES) is not None, "the popup")
+    check(s.on_output(NOTES) == "HEADLESS-1", f"a notification popup stays on the primary output ({s.on_output(NOTES)})")
+    s.msg("notifications", "clear")
+    s.until(lambda: s.layer(NOTES) is None, "the popup gone")
+    s.say(OSD, "fact shown false")
+    s.until(lambda: s.layer(OSD) is None, "the display gone", timeout=8)
+
+    for name, p in s.procs:
+        if name == "stub-ptrfocus" and p.poll() is None:
+            p.terminate()
+            p.wait(5)
+    s.until(lambda: not any(w["app_id"] == "ptrfocus" for w in s.windows()), "the window gone")
+    s.pointer(*first_at)
+    s.debug(f"output-remove {second}")
+    s.until(lambda: len(s.state()["outputs"]) == 1, "the second output gone")
+    s.until(lambda: s.layer(bar2) is None, "its bar gone")
+    os.remove(link)
 
 
 def settings(s):
@@ -1968,6 +2108,8 @@ def features(s):
     keyboard(s)
     print("outputs:", flush=True)
     outputs(s)
+    print("what is summoned, where the pointer is:", flush=True)
+    pointer_outputs(s)
     print("session menu:", flush=True)
     session(s)
     print("settings:", flush=True)

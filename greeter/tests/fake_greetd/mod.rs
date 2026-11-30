@@ -1,10 +1,16 @@
 //! A stand-in for greetd on a private socket, for the end-to-end tests.
 //!
 //! It speaks greetd's protocol with greetd's own codec (`greetd_ipc`) and
-//! behaves as greetd does where the greeter can tell: one conversation at a
-//! time (`create_session` while one is open is an error), a failed
-//! conversation stays until it is cancelled, `start_session` only once the
-//! conversation succeeded. The conversations are scripted per user:
+//! behaves as greetd 0.10.3 does where the greeter can tell (its
+//! `context.rs`, `server.rs`, `session/conv.rs`): one conversation at a time
+//! (`create_session` while one is open is an error), a failed conversation
+//! stays until it is cancelled, and cancelling it answers `error` (greetd's
+//! session worker has exited after the failure, so greetd cannot send it the
+//! cancel: "unable to send message: Connection refused"), though the
+//! conversation is gone all the same; an info or error message answered with
+//! text, or a question answered with none, fails the conversation (greetd's
+//! PAM conversation function refuses it: `auth_error`); `start_session` only
+//! once the conversation succeeded. The conversations are scripted per user:
 //!
 //! - `alice`, `carol`: a secret "Password: ", right if it is [`PASSWORD`];
 //! - `bob`: an info message, an error message, a secret "Password: ", then
@@ -166,6 +172,9 @@ fn serve(mut stream: UnixStream, log: &Log) {
                 Some((_, c)) if c.failed || c.ok => refuse(log, "session has no pending questions"),
                 Some((user, c)) => {
                     let Step::Ask(kind, _) = &c.script[c.at];
+                    // greetd's conversation: info and error messages take no
+                    // answer, questions need one.
+                    let fits = matches!(kind, T::Info | T::Error) == response.is_none();
                     match kind {
                         T::Info | T::Error => log.say(if response.is_none() {
                             "ack".into()
@@ -177,7 +186,14 @@ fn serve(mut stream: UnixStream, log: &Log) {
                     }
                     c.answers.push(response);
                     c.at += 1;
-                    if c.at < c.script.len() {
+                    if !fits {
+                        c.failed = true;
+                        log.say("auth_error".into());
+                        Response::Error {
+                            error_type: ErrorType::AuthError,
+                            description: "pam_authenticate: CONV_ERR".into(),
+                        }
+                    } else if c.at < c.script.len() {
                         question(c)
                     } else if right(user, &c.answers) {
                         c.ok = true;
@@ -206,8 +222,16 @@ fn serve(mut stream: UnixStream, log: &Log) {
             },
             Request::CancelSession => {
                 log.say("cancel".into());
-                current = None;
-                Response::Success
+                match current.take() {
+                    // greetd's worker exited after the failure: the cancel
+                    // cannot reach it, which greetd reports, though the
+                    // conversation is gone.
+                    Some((_, c)) if c.failed => Response::Error {
+                        error_type: ErrorType::Error,
+                        description: "unable to send message: Connection refused (os error 111)".into(),
+                    },
+                    _ => Response::Success,
+                }
             }
         };
         if response.write_to(&mut stream).is_err() {
