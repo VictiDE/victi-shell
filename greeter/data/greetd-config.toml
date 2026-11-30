@@ -2,9 +2,12 @@
 #
 # greetd starts `default_session.command` as `default_session.user` on the
 # VT below, through `/bin/sh -c` (after /etc/profile). victi-greeter-session
-# runs limen on DRM with the login screen as its only client; once a user
-# has logged in, greetd starts the session they chose and runs the greeter
-# again after they log out. See victi-shell's greeter/README.md.
+# runs limen on DRM in kiosk mode with the login screen as its only client
+# (`limen --kiosk -- victi-greeter ...`); once a user has logged in, greetd
+# starts the session they chose and runs the greeter again after they log
+# out, or after the greeter crashed. Never give limen `--debug-socket` here
+# (`--limen-arg`): it would hand every key typed to whoever can reach it.
+# See victi-shell's greeter/README.md.
 
 [terminal]
 # The VT the login screen is on. Make sure nothing else uses it (systemd's
