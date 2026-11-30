@@ -1,21 +1,39 @@
 # /etc/greetd/config.toml: VictiDE's login screen.
 #
 # greetd starts `default_session.command` as `default_session.user` on the
-# VT below, through `/bin/sh -c` (after /etc/profile). victi-greeter-session
-# runs limen on DRM in kiosk mode with the login screen as its only client
-# (`limen --kiosk -- victi-greeter ...`); once a user has logged in, greetd
-# starts the session they chose and runs the greeter again after they log
-# out, or after the greeter crashed. Never give limen `--debug-socket` here
-# (`--limen-arg`): it would hand every key typed to whoever can reach it.
-# See victi-shell's greeter/README.md.
+# VT below, through `/bin/sh -c "exec COMMAND"` (after /etc/profile). Its
+# standard input, output and error are that VT (greetd 0.10.3,
+# session/worker.rs), so the command hands its output to the journal with
+# systemd-cat: `journalctl -b -t victi-greeter` has the greeter's lines and
+# limen's. victi-greeter-session runs limen on DRM in kiosk mode with the
+# login screen as its only client (`limen --kiosk -- victi-greeter ...`).
+# Once a user has logged in, greetd starts the session they chose on the
+# same VT. When the session ends greetd starts the login screen again. When
+# the login screen itself exits without a login (a crash), greetd exits and
+# systemd starts it again (greetd.service: Restart=always, at most 5 starts
+# in 30 s). Never give limen `--debug-socket` here (`--limen-arg`): it would
+# hand every key typed to whoever can reach it. See victi-shell's
+# greeter/README.md.
+#
+# The environment of the login screen (`env`):
+# - LIBSEAT_BACKEND=logind: limen takes the seat from logind, which greetd's
+#   PAM session registered, even where seatd runs too.
+# - XDG_CACHE_HOME: the GPU driver's and fontconfig's caches; the greeter
+#   user's home is `/`, which it cannot write (tmpfiles makes this one).
+#
+# The options of victi-greeter (after `--`):
+# - --login-shell: the session runs through the user's login shell, as under
+#   SDDM, so what their shell's profile sets (PATH, ...) is in the session.
+#   A profile that starts a desktop itself on tty1 would start it here too.
+# - --session-wrapper: the session's output goes to the journal as well
+#   (`journalctl -b -t greetd-session`), not to the VT.
+# Others: `victi-greeter --help`.
 
 [terminal]
-# The VT the login screen is on. Make sure nothing else uses it (systemd's
-# getty@tty1 is stopped by greetd.service's Conflicts=).
+# The VT the login screen and the sessions are on. Make sure nothing else
+# uses it (systemd's getty@tty1 is stopped by greetd.service's Conflicts=).
 vt = 1
 
 [default_session]
-command = "/usr/bin/victi-greeter-session"
-# Arguments for victi-greeter go after `--`, for example:
-# command = "/usr/bin/victi-greeter-session -- --x11-wrapper ''"
+command = "/usr/bin/env LIBSEAT_BACKEND=logind XDG_CACHE_HOME=/var/lib/victi-greeter/cache /usr/bin/systemd-cat --identifier=victi-greeter /usr/bin/victi-greeter-session -- --login-shell --session-wrapper '/usr/bin/systemd-cat --identifier=greetd-session'"
 user = "greeter"
