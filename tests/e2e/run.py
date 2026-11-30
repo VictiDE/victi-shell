@@ -241,7 +241,7 @@ class Session:
             with open(os.path.join(bin_dir, name), "w") as f:
                 f.write(f"#!/bin/sh\necho \"$@\" >> {self.rt}/{name}.ran\n")
             os.chmod(os.path.join(bin_dir, name), 0o755)
-        self.env["PATH"] = bin_dir + ":" + self.env.get("PATH", "/usr/bin:/bin")
+        self.env["PATH"] = bin_dir + ":" + self.system_path(("victi-settings",))
         self.launcher = self.spawn("fake-launcher", ["sleep", "3600"])
         self.env["VICTI_SESSION_PID"] = str(self.launcher.pid)
 
@@ -460,6 +460,24 @@ class Session:
     def wm_action(self, *words):
         subprocess.run([self.metator, "msg", "action", *words], env=dict(self.env, WAYLAND_DISPLAY="e2e"),
                        capture_output=True, text=True, timeout=10)
+
+    def system_path(self, hidden):
+        """The PATH's programs without `hidden` (programs the checks play
+        or take away themselves, which may be installed on this machine):
+        a directory of links to all the others, first come first linked."""
+        shadow = os.path.join(self.rt, "system-bin")
+        os.makedirs(shadow, exist_ok=True)
+        for d in self.env.get("PATH", "/usr/bin:/bin").split(":"):
+            try:
+                names = os.listdir(d)
+            except OSError:
+                continue
+            for name in names:
+                link = os.path.join(shadow, name)
+                if name in hidden or os.path.lexists(link):
+                    continue
+                os.symlink(os.path.join(d, name), link)
+        return shadow
 
     def stand_in(self, name, script):
         """A program of the session's PATH, replaced by a shell script (None: removed)."""
