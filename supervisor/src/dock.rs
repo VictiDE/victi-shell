@@ -20,20 +20,16 @@ use crate::metator::{State, WindowGeom};
 // ── programs ────────────────────────────────────────────────────────────
 
 /// What the shell remembers of the windows between metator's updates: the
-/// order in which programs first appeared, and the windows most recently
-/// focused first (metator does not say its focus history).
+/// order in which programs first appeared.
 #[derive(Debug, Default, Clone)]
 pub struct Seen {
     next: u64,
     first: HashMap<String, u64>,
-    /// Window identifiers, the most recently focused first.
-    pub mru: Vec<String>,
 }
 
 impl Seen {
     /// Takes in a new state: a program seen for the first time goes last, one
-    /// whose windows have all gone is forgotten (it comes back last), the
-    /// focused window goes to the front of the recently used.
+    /// whose windows have all gone is forgotten (it comes back last).
     pub fn observe(&mut self, state: &State) {
         for w in &state.windows {
             if !self.first.contains_key(&w.app_id) {
@@ -43,22 +39,10 @@ impl Seen {
         }
         self.first
             .retain(|app, _| state.windows.iter().any(|w| &w.app_id == app));
-        self.mru.retain(|id| state.windows.iter().any(|w| &w.window == id));
-        if let Some(f) = &state.focus
-            && !f.window.is_empty()
-        {
-            self.mru.retain(|id| id != &f.window);
-            self.mru.insert(0, f.window.clone());
-        }
     }
 
     fn order(&self, app_id: &str) -> u64 {
         self.first.get(app_id).copied().unwrap_or(u64::MAX)
-    }
-
-    /// Where a window stands among the recently focused (never focused: last).
-    fn recency(&self, id: &str) -> usize {
-        self.mru.iter().position(|w| w == id).unwrap_or(usize::MAX)
     }
 }
 
@@ -167,37 +151,65 @@ pub fn windows_of<'a>(state: &'a State, output: &str, app_id: &str) -> Vec<&'a W
         .collect()
 }
 
-/// The window a press on a running program goes to: with its window
-/// focused and more than one here, the next one (in metator's order, round
-/// the end); otherwise the one used most recently, else the first.
-pub fn window_to_focus(state: &State, output: &str, app_id: &str, seen: &Seen) -> Option<String> {
-    let wins = windows_of(state, output, app_id);
-    let focus = state.focus.as_ref().map(|f| f.window.as_str());
-    if let Some(i) = wins.iter().position(|w| Some(w.window.as_str()) == focus) {
-        return Some(wins[(i + 1) % wins.len()].window.clone());
-    }
-    wins.iter()
-        .enumerate()
-        .min_by_key(|(i, w)| (seen.recency(&w.window), *i))
-        .map(|(_, w)| w.window.clone())
+/// A run of presses on one program's item: its windows in the order they
+/// were used when the run began, and the one the last press went to. Each
+/// press goes on to the next, so the presses go round all of them (ordering
+/// them afresh by their last focus each time would go back and forth between
+/// the two used last).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cycle {
+    output: String,
+    app_id: String,
+    order: Vec<String>,
+    at: usize,
 }
 
-/// The windows "Show All Windows" brings to the front, in the order to
-/// focus them: those on the output's shown workspace (minimized ones too),
-/// the one used most recently last, so it ends with the focus.
-pub fn to_show(state: &State, output: &str, app_id: &str, seen: &Seen) -> Vec<String> {
-    let shown: Option<u64> = state
-        .outputs
-        .iter()
-        .find(|o| o.name == output || state.outputs.len() == 1)
-        .and_then(|o| o.workspaces.iter().find(|w| w.active))
-        .map(|w| w.id);
-    let mut wins: Vec<&WindowGeom> = windows_of(state, output, app_id)
-        .into_iter()
-        .filter(|w| shown.is_none() || w.workspace_id == shown)
-        .collect();
-    wins.sort_by_key(|w| std::cmp::Reverse(seen.recency(&w.window)));
+/// A program's windows on an output, the one used most recently first
+/// (`focused_at`, metator's count of focus changes; never focused: last, in
+/// metator's order).
+pub fn most_recent_first(state: &State, output: &str, app_id: &str) -> Vec<String> {
+    let mut wins = windows_of(state, output, app_id);
+    wins.sort_by_key(|w| std::cmp::Reverse(w.focused_at));
     wins.into_iter().map(|w| w.window.clone()).collect()
+}
+
+/// The window a press on a running program goes to. Not focused: the one
+/// it used last. Focused: the next one in the order they were used last,
+/// round the end, a run of presses going through each (`cycle` keeps the
+/// run while the focus stays where its last press put it).
+pub fn window_to_focus(state: &State, output: &str, app_id: &str, cycle: &mut Option<Cycle>) -> Option<String> {
+    let recent = most_recent_first(state, output, app_id);
+    if recent.is_empty() {
+        return None;
+    }
+    let focus = state.focus.as_ref().map(|f| f.window.as_str());
+    let going_on = cycle
+        .as_ref()
+        .filter(|c| c.output == output && c.app_id == app_id && c.order.get(c.at).map(String::as_str) == focus);
+    let (order, at) = match going_on {
+        Some(c) => {
+            // Its windows as the run found them, those gone left out and
+            // new ones after them.
+            let mut order: Vec<String> = c.order.iter().filter(|w| recent.contains(w)).cloned().collect();
+            order.extend(recent.iter().filter(|w| !c.order.contains(w)).cloned());
+            let now = order.iter().position(|w| Some(w.as_str()) == focus).unwrap_or(0);
+            let at = (now + 1) % order.len();
+            (order, at)
+        }
+        None => {
+            let focused = recent.iter().any(|w| Some(w.as_str()) == focus);
+            let at = if focused { 1 % recent.len() } else { 0 };
+            (recent, at)
+        }
+    };
+    let target = order[at].clone();
+    *cycle = Some(Cycle {
+        output: output.to_owned(),
+        app_id: app_id.to_owned(),
+        order,
+        at,
+    });
+    Some(target)
 }
 
 /// The window list of a program's menu: one line of JSON, `[{"id", "title"}]`.
@@ -609,6 +621,43 @@ pub fn data_dirs() -> Vec<PathBuf> {
     out
 }
 
+/// Where Flatpak and Snap put their programs' desktop entries and icons:
+/// the user's Flatpak installation, the system's, Snap's.
+pub fn exports(home: Option<&Path>) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = home
+        .map(|h| h.join(".local/share/flatpak/exports/share"))
+        .into_iter()
+        .collect();
+    out.push(PathBuf::from("/var/lib/flatpak/exports/share"));
+    out.push(PathBuf::from("/var/lib/snapd/desktop"));
+    out
+}
+
+/// `$XDG_DATA_DIRS` (`value`; unset or empty: the spec's default) with the
+/// export folders that are there (`exists`) and that it does not name yet
+/// added at its end, or `None` when nothing is missing. Flatpak's and Snap's
+/// profile scripts add them for a login shell; a session started without
+/// those would show a program kept in Settings (which reads these folders
+/// whatever the variable says) as not installed in the dock, whose
+/// application list (scaena's `apps`) and icons follow the variable.
+pub fn data_dirs_with_exports(
+    value: Option<&str>,
+    home: Option<&Path>,
+    exists: &dyn Fn(&Path) -> bool,
+) -> Option<String> {
+    let base = value.filter(|v| !v.is_empty()).unwrap_or("/usr/local/share:/usr/share");
+    let named: Vec<PathBuf> = base.split(':').filter(|d| !d.is_empty()).map(PathBuf::from).collect();
+    let missing: Vec<String> = exports(home)
+        .into_iter()
+        .filter(|e| exists(e) && !named.iter().any(|d| d.components().eq(e.components())))
+        .map(|e| e.display().to_string())
+        .collect();
+    if missing.is_empty() {
+        return None;
+    }
+    Some(format!("{base}:{}", missing.join(":")))
+}
+
 // ── quitting a program ──────────────────────────────────────────────────
 
 /// A process as it was when Quit was asked for: the start time and owner
@@ -904,47 +953,74 @@ mod tests {
         );
     }
 
+    /// Focuses a window as metator would: it gets the next focus count.
+    fn focus(s: &mut State, id: &str) {
+        let top = s.windows.iter().map(|w| w.focused_at).max().unwrap_or(0);
+        let w = s.windows.iter_mut().find(|w| w.window == id).unwrap();
+        w.focused_at = top + 1;
+        s.focus = Some(Focus {
+            window: id.into(),
+            app_id: w.app_id.clone(),
+            output: w.output.clone(),
+            ..Focus::default()
+        });
+    }
+
+    /// A press on a program's item, followed as metator would.
+    fn press(s: &mut State, output: &str, app: &str, cycle: &mut Option<Cycle>) -> Option<String> {
+        let target = window_to_focus(s, output, app, cycle)?;
+        focus(s, &target);
+        Some(target)
+    }
+
     #[test]
-    fn a_press_goes_to_the_last_used_window_then_cycles() {
+    fn a_press_goes_to_the_last_used_window_then_round_them_all() {
         let mut s = state();
-        let mut seen = Seen::default();
-        seen.observe(&s);
-        // Nothing of foot focused yet: its first window.
-        assert_eq!(window_to_focus(&s, "DP-1", "foot", &seen).as_deref(), Some("w1"));
-        // w3 was used last: it is the one.
-        s.focus = Some(Focus {
-            window: "w3".into(),
-            app_id: "foot".into(),
-            ..Focus::default()
-        });
-        seen.observe(&s);
-        s.focus = Some(Focus {
-            window: "w2".into(),
-            app_id: "firefox".into(),
-            ..Focus::default()
-        });
-        seen.observe(&s);
-        assert_eq!(seen.mru[..2], ["w2", "w3"]);
-        assert_eq!(window_to_focus(&s, "DP-1", "foot", &seen).as_deref(), Some("w3"));
-        // Focused already, with two here: the next, round the end.
-        s.focus = Some(Focus {
-            window: "w3".into(),
-            app_id: "foot".into(),
-            ..Focus::default()
-        });
-        assert_eq!(window_to_focus(&s, "DP-1", "foot", &seen).as_deref(), Some("w1"));
+        s.windows.push(win("w6", "foot", "DP-1", [0.0; 4]));
+        let mut cycle = None;
+        // None of foot's windows ever focused: its first.
+        assert_eq!(window_to_focus(&s, "DP-1", "foot", &mut cycle).as_deref(), Some("w1"));
+        // Used in the order w1, w6, w3, then firefox: the press goes to w3,
+        // the one used last.
+        for id in ["w1", "w6", "w3", "w2"] {
+            focus(&mut s, id);
+        }
+        assert_eq!(most_recent_first(&s, "DP-1", "foot"), ["w3", "w6", "w1"]);
+        let mut cycle = None;
+        assert_eq!(press(&mut s, "DP-1", "foot", &mut cycle).as_deref(), Some("w3"));
+        // Then each press the next in the order they were used, round the
+        // end: all three, not back and forth between the two used last.
+        let run: Vec<_> = (0..4)
+            .map(|_| press(&mut s, "DP-1", "foot", &mut cycle).unwrap())
+            .collect();
+        assert_eq!(run, ["w6", "w1", "w3", "w6"]);
+        // Something else focused in between: the run starts again from the
+        // window used last.
+        focus(&mut s, "w2");
+        assert_eq!(press(&mut s, "DP-1", "foot", &mut cycle).as_deref(), Some("w6"));
+        assert_eq!(press(&mut s, "DP-1", "foot", &mut cycle).as_deref(), Some("w3"));
+        // A window of the run gone: left out; a new one: after the rest.
+        s.windows.retain(|w| w.window != "w1");
+        s.windows.push(win("w7", "foot", "DP-1", [0.0; 4]));
+        assert_eq!(press(&mut s, "DP-1", "foot", &mut cycle).as_deref(), Some("w7"));
+        assert_eq!(press(&mut s, "DP-1", "foot", &mut cycle).as_deref(), Some("w6"));
+        // Focused already with no run (focused some other way): the next.
+        let mut fresh = None;
+        assert_eq!(press(&mut s, "DP-1", "foot", &mut fresh).as_deref(), Some("w7"));
+        // One window, focused: itself.
+        focus(&mut s, "w2");
+        let mut one = None;
+        assert_eq!(press(&mut s, "DP-1", "firefox", &mut one).as_deref(), Some("w2"));
         // Its window on the other output is not this dock's.
-        assert_eq!(window_to_focus(&s, "HDMI-A-1", "foot", &seen).as_deref(), Some("w4"));
-        assert_eq!(window_to_focus(&s, "DP-1", "mpv", &seen), None);
-        // Show all: the shown workspace's, the last used last.
-        s.windows[2].workspace_id = Some(2);
-        assert_eq!(to_show(&s, "DP-1", "foot", &seen), ["w1"]);
-        s.windows[2].workspace_id = Some(1);
-        assert_eq!(to_show(&s, "DP-1", "foot", &seen), ["w1", "w3"]);
+        assert_eq!(
+            window_to_focus(&s, "HDMI-A-1", "foot", &mut None).as_deref(),
+            Some("w4")
+        );
+        assert_eq!(window_to_focus(&s, "DP-1", "mpv", &mut None), None);
         let menu: Value = serde_json::from_str(&menu_windows(&s, "DP-1", "foot")).unwrap();
         assert_eq!(
             menu,
-            json!([{"id": "w1", "title": "foot w1"}, {"id": "w3", "title": "foot w3"}])
+            json!([{"id": "w3", "title": "foot w3"}, {"id": "w6", "title": "foot w6"}, {"id": "w7", "title": "foot w7"}])
         );
     }
 
@@ -1268,6 +1344,37 @@ mod tests {
         fs::write(&file, b"x").unwrap();
         assert!(icon_found(file.to_str().unwrap(), &dirs, None));
         assert!(!icon_found("/nowhere/my.png", &dirs, None));
+    }
+
+    #[test]
+    fn flatpak_and_snap_folders_are_added_to_the_data_folders() {
+        let home = Path::new("/home/u");
+        let all = |_: &Path| true;
+        // Unset: the spec's default, then each export folder.
+        assert_eq!(
+            data_dirs_with_exports(None, Some(home), &all).as_deref(),
+            Some(
+                "/usr/local/share:/usr/share:/home/u/.local/share/flatpak/exports/share:/var/lib/flatpak/exports/share:/var/lib/snapd/desktop"
+            )
+        );
+        // Named already (a trailing slash too): not again.
+        assert_eq!(
+            data_dirs_with_exports(
+                Some("/var/lib/flatpak/exports/share/:/usr/share"),
+                Some(home),
+                &|p: &Path| p.starts_with("/var/lib/flatpak")
+            ),
+            None
+        );
+        // Only the folders that are there.
+        assert_eq!(
+            data_dirs_with_exports(Some("/usr/share"), Some(home), &|p: &Path| p.starts_with("/home")).as_deref(),
+            Some("/usr/share:/home/u/.local/share/flatpak/exports/share")
+        );
+        assert_eq!(
+            data_dirs_with_exports(Some("/usr/share"), None, &|_: &Path| false),
+            None
+        );
     }
 
     #[test]

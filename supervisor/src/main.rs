@@ -35,7 +35,7 @@ mod wallpaper;
 mod wl;
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -207,6 +207,20 @@ fn watch_settings<T: victi_config::ConfigFile>(
 }
 
 fn run(cli: Cli) -> ExitCode {
+    // Programs installed with Flatpak or Snap are in the docks and the
+    // launcher (scaena's `apps`, its icons, the dock's own look-ups) even
+    // when the session was not started from a login shell that named their
+    // folders, as in Settings; the hosts and what they start inherit it.
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    if let Some(dirs) = dock::data_dirs_with_exports(
+        std::env::var("XDG_DATA_DIRS").ok().as_deref(),
+        home.as_deref(),
+        &|p: &Path| p.is_dir(),
+    ) {
+        // SAFETY: nothing else runs yet (no thread has been started), so
+        // nothing reads the environment meanwhile.
+        unsafe { std::env::set_var("XDG_DATA_DIRS", &dirs) };
+    }
     let scenes = cli.scenes.clone().unwrap_or_else(default_scenes);
     if !scenes.join("bar/bar.scn").is_file() {
         eprintln!("victi-shell: no scenes at {} (see --scenes)", scenes.display());

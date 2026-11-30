@@ -66,8 +66,10 @@ struct Wm {
     outputs: Option<Vec<String>>,
     /// Each output's share for its bar.
     feeds: HashMap<String, Arc<Feed>>,
-    /// The order programs appeared in and the windows used last, for the docks.
+    /// The order programs appeared in, for the docks.
     seen: crate::dock::Seen,
+    /// The run of presses on a dock's item going round its windows.
+    cycle: Option<crate::dock::Cycle>,
     /// Each output's share for its dock.
     dock_feeds: HashMap<String, Arc<Feed>>,
     /// The size each output's dock says it has at rest (width, height).
@@ -590,7 +592,8 @@ impl Shell {
     }
 
     /// What one output's dock is told: its programs, whether a window covers
-    /// it or one is full screen there.
+    /// it or one is full screen there, whether one of metator's overlays
+    /// (the switcher, the overview, a window's menu) is open there.
     fn dock_lines(s: &State, output: &str, seen: &crate::dock::Seen, size: Option<(f64, f64)>) -> Vec<String> {
         let (w, h) = size.unwrap_or((0.0, 0.0));
         let (covered, full) = crate::dock::covered(s, output, w, h);
@@ -599,6 +602,7 @@ impl Shell {
             format!("text dock.wm {}", crate::dock::share(s, output, seen)),
             format!("fact dock.covered {covered}"),
             format!("fact dock.fullscreen {full}"),
+            format!("fact dock.overlay {}", s.overlay_on(output)),
         ]
     }
 
@@ -1440,12 +1444,12 @@ impl Shell {
         use crate::dock::{self, Pin};
         let w: Vec<&str> = words.iter().map(String::as_str).collect();
         let here = output.unwrap_or("");
-        let seen = || self.wm.lock().unwrap().seen.clone();
         let opt = |s: &str| (s != "-" && !s.is_empty()).then(|| s.to_owned());
         match w.as_slice() {
             ["activate", app] => {
                 let state = self.wm_state().ok_or("no window manager")?;
-                let target = dock::window_to_focus(&state, here, app, &seen()).ok_or("none of its windows is here")?;
+                let target = dock::window_to_focus(&state, here, app, &mut self.wm.lock().unwrap().cycle)
+                    .ok_or("none of its windows is here")?;
                 self.focus_window(&state, &target)
             }
             ["window", id] => {
@@ -1505,13 +1509,7 @@ impl Shell {
                 self.tell_dock(output, &[format!("fact dock.auto {auto}")]);
                 r
             }
-            ["show", app] => {
-                let state = self.wm_state().ok_or("no window manager")?;
-                for id in dock::to_show(&state, here, app, &seen()) {
-                    self.wm_act(&["focus-window".into(), id])?;
-                }
-                Ok(())
-            }
+            ["show", apps, name @ ..] => self.show_all(output, apps, &name.join(" ")),
             ["minimize", app] => {
                 let state = self.wm_state().ok_or("no window manager")?;
                 for win in dock::windows_of(&state, here, app) {
@@ -1535,6 +1533,46 @@ impl Shell {
             }
             _ => Err("not a request of the dock's".into()),
         }
+    }
+
+    /// Show All Windows: metator's overview of the program's windows on this
+    /// output (every app id the dock's item stands for, `apps` split by
+    /// commas), from every workspace, named after it. With one window
+    /// metator focuses it instead; with none (they closed meanwhile)
+    /// nothing happens.
+    fn show_all(&self, output: Option<&str>, apps: &str, name: &str) -> Result<(), String> {
+        let mut words: Vec<String> = vec!["overview".into()];
+        for app in apps.split(',').filter(|a| !a.is_empty()) {
+            words.extend(["--app".to_owned(), app.to_owned()]);
+        }
+        if words.len() == 1 {
+            return Err("no program named".into());
+        }
+        if let Some(o) = output {
+            words.extend(["--output".to_owned(), o.to_owned()]);
+        }
+        if !name.is_empty() {
+            words.extend(["--name".to_owned(), name.to_owned()]);
+        }
+        let path = metator::socket_path().ok_or("no metator socket")?;
+        let reply = metator::send_action_reply(&path, &words).map_err(|e| {
+            if metator::unknown_action(&e) {
+                format!("metator cannot show one program's windows (it needs `action overview --app`): {e}")
+            } else {
+                format!("metator: action {}: {e}", words.join(" "))
+            }
+        })?;
+        // Said in the log, one line a use (the e2e checks read the count).
+        match reply["overview"].as_str() {
+            Some("open") => eprintln!(
+                "victi-shell: dock: the overview of {apps}: {} windows",
+                reply["windows"]
+            ),
+            Some("focused") => eprintln!("victi-shell: dock: {apps} has one window here: focused"),
+            Some("none") => eprintln!("victi-shell: dock: {apps} has no windows here any more"),
+            _ => return Err(format!("metator's reply is not an overview's: {reply}")),
+        }
+        Ok(())
     }
 
     /// Which of these icons are not there (remembered: the dock asks again
