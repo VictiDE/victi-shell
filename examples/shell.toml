@@ -1,4 +1,4 @@
-# shell.toml: the shell (bar, notifications, launcher, lock, wallpaper,
+# shell.toml: the shell (bar, notifications, launcher, dock, lock, wallpaper,
 # on-screen display, session menu, screenshots, clipboard history), with every
 # bar module shown. Copy it to ~/.config/victi/shell.toml and change what you
 # like; every key is optional, and what is missing takes the value shown here.
@@ -46,6 +46,32 @@ max_visible = 5
 enabled = true
 # The program and its arguments, for entries that run in a terminal.
 terminal = ["foot"]
+
+[dock]
+# A glass strip of programs at the bottom middle of every output: the
+# launcher's button, the programs kept in it, a hairline, then the ones
+# running on that output that are not kept, each with a dot per window. It
+# takes no room from the windows: it slides away under them and comes back
+# when the pointer is held at the bottom edge. Its menu (right click) keeps
+# programs in it or removes them (writing `pinned` here), starts one with
+# the session, shows, minimizes or quits it. `victi-shell msg dock focus`
+# gives it the keyboard.
+enabled = true
+# "all", or a list of output names: ["DP-1", "eDP-1"].
+outputs = "all"
+# The programs kept in it, in order, by desktop file id: ["foot", "firefox"].
+pinned = []
+# An icon's size at rest, in logical pixels (24 to 128); a monitor too narrow
+# for them all gets smaller ones (down to 24), then the last are left out.
+icon_size = 48
+# How much the icon under the pointer grows (1.0 to 2.5); 1.0 is off, and so
+# is reduced motion.
+magnification = 1.6
+# "under-windows" (shown while no window covers it), "always" (only at the
+# edge) or "never" (always shown; windows then keep its strip free).
+hide = "under-windows"
+# The button that opens the launcher, first in the dock.
+launcher_button = true
 
 [lock]
 # Lock the screen after this many seconds without input (0 to 86400); 0 never.
