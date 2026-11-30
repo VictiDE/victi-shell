@@ -115,6 +115,9 @@ pub struct Shell {
     notifier: Mutex<Option<Arc<Notifier>>>,
     /// Scene hosts that left over a protocol error, and the scenes that made them.
     faults: crate::faults::Faults,
+    /// What is still to be told of them (the summary, since when): the
+    /// notification server may be a scene of the host that just went.
+    fault_notes: Mutex<Vec<(String, std::time::Instant)>>,
     /// The keyboard as metator last said it, to tell the OSD what changed.
     keyboard: Mutex<Option<Keyboard>>,
 }
@@ -262,6 +265,7 @@ impl Shell {
             watch: Mutex::new(None),
             notifier: Mutex::new(None),
             faults: crate::faults::Faults::default(),
+            fault_notes: Mutex::new(Vec::new()),
             keyboard: Mutex::new(None),
         })
     }
@@ -1270,11 +1274,10 @@ impl Shell {
 
     /// Tells the person of the parts that restarted after a protocol error
     /// since the last look: once per part in [`crate::faults::TELL_EVERY`].
+    /// A note waits (a minute at most) for a notification server: the
+    /// shell's own is a scene, maybe of the host that just went.
     fn tell_faults(&self) {
         let heard = self.faults.take();
-        if heard.is_empty() {
-            return;
-        }
         let parts: Vec<String> = {
             let groups = self.groups.lock().unwrap();
             heard
@@ -1289,13 +1292,21 @@ impl Shell {
         };
         let now = std::time::Instant::now();
         for part in parts {
-            if !self.faults.tell(&part, now) {
-                continue;
+            if self.faults.tell(&part, now) {
+                let summary = crate::faults::summary(&part);
+                eprintln!("victi-shell: {summary}");
+                self.fault_notes.lock().unwrap().push((summary, now));
             }
-            let summary = crate::faults::summary(&part);
-            eprintln!("victi-shell: {summary}");
-            if let Some(n) = self.notifier()
-                && let Err(e) = n.send(
+        }
+        let waiting = std::mem::take(&mut *self.fault_notes.lock().unwrap());
+        if waiting.is_empty() {
+            return;
+        }
+        let notifier = self.notifier().filter(|n| n.is_served());
+        let mut again = Vec::new();
+        for (summary, since) in waiting {
+            let sent = notifier.as_ref().map(|n| {
+                n.send(
                     "Shell",
                     &summary,
                     crate::faults::BODY,
@@ -1304,10 +1315,21 @@ impl Shell {
                     &[],
                     Box::new(|_| {}),
                 )
-            {
-                eprintln!("victi-shell: {e}");
+            });
+            match sent {
+                Some(Ok(_)) => {}
+                Some(Err(e)) => eprintln!("victi-shell: {e}"),
+                None if since.elapsed() < Duration::from_secs(60) => again.push((summary, since)),
+                None => eprintln!("victi-shell: no notification server for a minute: not told \"{summary}\""),
             }
         }
+        self.fault_notes.lock().unwrap().extend(again);
+    }
+
+    /// A note of a part's restart waits for a notification server: the main
+    /// loop looks again soon.
+    pub fn notes_waiting(&self) -> bool {
+        !self.fault_notes.lock().unwrap().is_empty()
     }
 
     /// Makes what runs match the plan.

@@ -318,6 +318,8 @@ fn run(cli: Cli) -> ExitCode {
         // every half second until it says.
         let next = if shell.learning_output() {
             Duration::from_millis(500)
+        } else if shell.notes_waiting() {
+            Duration::from_secs(1)
         } else {
             Duration::from_secs(60)
         };

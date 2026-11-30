@@ -56,6 +56,19 @@ impl Notifier {
         Ok(Notifier { conn, waiting })
     }
 
+    /// Whether a notification server holds the name now. Asked without
+    /// starting one: while the shell's own (a scene) is starting again,
+    /// D-Bus could start another desktop's that happens to be installed.
+    pub fn is_served(&self) -> bool {
+        let Ok(dbus) = zbus::blocking::fdo::DBusProxy::new(&self.conn) else {
+            return false;
+        };
+        let Ok(name) = zbus::names::BusName::try_from("org.freedesktop.Notifications") else {
+            return false;
+        };
+        dbus.name_has_owner(name).unwrap_or(false)
+    }
+
     /// Shows a notification from `app` (the name it is shown under).
     /// `actions`: (key, label); `image`: a picture's path shown with it.
     /// `on_action` hears the key of the one pressed.
