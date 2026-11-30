@@ -1,0 +1,400 @@
+// The dock: a floating glass strip at the bottom middle of one monitor with
+// the launcher's button, the programs kept in it (`[dock] pinned`, in that
+// order), a hairline, and the programs running on this monitor that are not
+// kept (in the order they first appeared). It reserves no room: windows use
+// the whole screen, and it slides away under them.
+//
+// One per monitor: the supervisor (`victi-shell`) runs this scene (a copy of
+// it with its sizes written in, see below) with `--screen NAME --answer-as
+// victi-dock-NAME` for each output `[dock] outputs` names, and feeds it:
+//
+//   the theme (lib/theme.scn), and from `[dock]` of shell.toml
+//     dock.icon           number       icon_size, logical px
+//     dock.mag            number       magnification (1: off)
+//     dock.hide           under_windows | always | never
+//     dock.launcher       bool         launcher_button
+//     text dock.pinned    JSON         ["foot", "firefox"]: desktop ids
+//   from metator's socket, for this output
+//     wm.present          bool         metator answers
+//     text dock.wm        JSON         {"programs": [{"app_id", "n", "focused", "minimized"}], "mode"}
+//     dock.covered        bool         a window on this output's shown workspace
+//                                      overlaps the strip at rest (or one is full screen)
+//     dock.fullscreen     bool         one is full screen here
+//
+// and follows `text dock.req` (requests, "SEQ WORDS…", see dock.luau) and the
+// facts `dock.box_w` and `dock.box_h`, the strip's size at rest from the
+// bottom edge, against which it finds windows covering it.
+//
+// Showing and hiding (`dock.hide`): shown while nothing covers it, slid
+// below the edge otherwise; then a strip 2 px high along the bottom edge,
+// under where the dock is, catches the pointer: held there 120 ms, the dock
+// comes up, and it goes again 400 ms after the pointer has left it. While its
+// menu is open, or the keyboard is in it, it stays. Only what is visible
+// takes the pointer: the zones are where the strip, its icons and the edge
+// strip are drawn, and they are the surface's input region.
+//
+// Magnification: the icons near the pointer grow, the one under it most,
+// falling off as a raised cosine over 2.5 slots either side, up to
+// `dock.mag`; they grow up from the strip's bottom (the strip keeps its
+// height: the icons rise out of the glass), the strip widens to hold them and
+// stays in the middle. The pointer's x maps straight onto the sizes; only
+// coming in and going out ease, over 120 ms. Reduced motion, or a
+// magnification of 1, turns it off.
+//
+// The surface slots take plain numbers: the supervisor writes the surface's
+// height, the room kept with `hide = "never"` and the size the icons are
+// loaded at (the largest they are drawn at, so a magnified icon is never an
+// enlarged one) into the lines marked @dock-…; the numbers here are those of
+// the defaults, 48 px and 1.6 (supervisor/src/scenefile.rs, `dock_sizes`).
+//
+// Keyboard: `victi-shell msg dock focus` (the event `kb_enter`) gives the
+// dock the keyboard: Left and Right move the ring, Enter or Space presses,
+// Up (or the Menu key) opens the item's menu, Escape gives the keyboard back.
+// In the menu: Up and Down, Right opens Options, Left or Escape closes it,
+// Enter chooses, Escape closes.
+
+language 0.9
+import "../lib/tokens.scn"
+import "../lib/materials.scn"
+import "../lib/glass.scn"
+import "../lib/controls.scn"
+import "../lib/icons.scn"
+import "../lib/glyphs.scn"
+
+scene Dock {
+    surface {
+        size: full, 117                         // @dock-height
+        anchor: bottom
+        level: top
+        reserve: 76 while dock.hide == never    // @dock-reserve
+        keyboard: exclusive while kb
+    }
+
+    permissions { services: "apps", "apps.launch" }
+
+    include "../lib/theme.scn"
+
+    // ── what the supervisor says ─────────────────────────────────
+    fact dock.icon = 48
+    fact dock.mag = 1.6
+    fact dock.hide: under_windows | always | never = under_windows
+    fact dock.launcher = true
+    text dock.pinned = "[]"
+    fact wm.present = false
+    text dock.wm = ""
+    fact dock.covered = false
+    fact dock.fullscreen = false
+    // What the dock says of itself (the supervisor follows them).
+    fact dock.box_w = 0
+    fact dock.box_h = 0
+    text dock.req = ""
+    // Icons that are not there (JSON), said with `icons_checked`.
+    text dock.noicons = "[]"
+    event icons_checked ->
+
+    // The items, as dock.luau makes them: kind 0 a program, 1 the launcher's
+    // button, 2 the hairline between the kept and the others. `n` is how
+    // many windows it has on this monitor, `say` what assistive technology
+    // is told.
+    model items max 48 { kind: number; name: text; say: text; icon: image 77, 77; has_icon: bool; n: number; focused: bool; pinned: bool }   // @dock-icon
+    event item_press ->             // (i)
+    event item_middle ->            // (i)
+    event item_menu ->              // (i)
+
+    // ── the keyboard ─────────────────────────────────────────────
+    fact kb = false
+    fact kb_pos = 0                 // the item with the ring
+    event kb_enter
+
+    // ── sizes ────────────────────────────────────────────────────
+    let W = screen.width
+    let s0 = dock.icon
+    let margin = space_2            // between the strip and the screen's edge
+    // The surface's height, as the supervisor worked it out (dock_sizes).
+    let surf_h = margin + s0 + 2 * round(s0 * 0.16) + max(3, round(s0 * 0.08)) + ceil(s0 * (max(dock.mag, 1) - 1)) + 12
+    let n = items.count
+    // Each item's width in icons, and the gaps, at an icon size of 1: what
+    // the strip takes is that times the icon size, so a narrow monitor gets
+    // smaller icons (down to 24 px; past that, the last items are left out).
+    let units = 2 * 0.16
+    repeat i in 0..48 {
+        units += (i < n) * (if(items[i].kind == 2, 0.3, 1) + if(i < n - 1, 0.2, 0))
+    }
+    let avail = W - 2 * space_4
+    let s = max(min(s0, floor(avail / max(units, 1))), min(s0, 24))
+    let pad = round(s * 0.16)
+    let gap = round(s * 0.2)
+    let dot = max(3, round(s * 0.08))
+    let strip_h = s + 2 * pad + dot
+
+    // At rest: where each item's middle is, from the strip's first item.
+    let wf[48]
+    let restc[48]
+    let fits[48]
+    let rest_run = 0
+    repeat i in 0..48 {
+        wf[i] = if(items[i].kind == 2, 0.3, 1) * s
+        fits[i] = i < n and 2 * pad + rest_run + wf[i] <= avail + 0.5
+        restc[i] = rest_run + wf[i] / 2
+        rest_run += fits[i] * (wf[i] + gap)
+    }
+    let rest_w = 2 * pad + max(rest_run - gap, 0)
+    let rest_left = (W - rest_w) / 2
+
+    // ── showing and hiding ───────────────────────────────────────
+    fact summoned = false           // brought up by the pointer at the edge
+    fact menu_open = false
+    let want = kb or menu_open or (not dock.fullscreen and (dock.hide == never or summoned or (dock.hide == under_windows and not dock.covered)))
+    prop up_t = 1 ~motion_base
+    follow up_t = if(want, 1, 0)
+    let up = if(still, if(want, 1, 0), up_t)
+    // Slid down by the whole strip, the margin and its shadow.
+    let drop = (1 - up) * (strip_h + margin + 18)
+    let strip_bottom = surf_h - margin + drop
+    let strip_top = strip_bottom - strip_h
+    let base_y = strip_bottom - pad - dot   // the icons' bottom edge
+
+    // ── magnification ────────────────────────────────────────────
+    fact over = false               // the pointer is on the dock
+    let mag_on = dock.mag > 1.001 and not still
+    prop eng_t = 0 ~120ms
+    follow eng_t = if(over and mag_on and not menu_open and up > 0.99, 1, 0)
+    let eng = if(mag_on, eng_t, 0)
+    // The pointer in the strip's coordinates at rest.
+    let px = cursor.x - rest_left - pad
+    let sc[48]
+    repeat i in 0..48 {
+        let d = (px - restc[i]) / (s + gap)
+        let f = if(abs(d) < 2.5, (1 + cos(180 * d / 2.5)) / 2, 0)
+        sc[i] = 1 + (dock.mag - 1) * eng * f
+    }
+    // Magnified: each item and the gap after it grow together.
+    let xs[48]
+    let run = 0
+    repeat i in 0..48 {
+        xs[i] = run
+        run += fits[i] * (wf[i] + gap) * sc[i]
+    }
+    let strip_w = 2 * pad + max(run - gap * sc[max(n - 1, 0)], 0)
+    let strip_left = (W - strip_w) / 2
+    let lift = (dock.mag - 1) * eng * s     // how far the biggest icon rises above the strip
+
+    // What the supervisor is told (windows covering it are measured against it).
+    on change round(rest_w) { dock.box_w = round(rest_w) }
+    on change round(strip_h + margin) { dock.box_h = round(strip_h + margin) }
+
+    // ── the keyboard's stops ─────────────────────────────────────
+    let next_stop = -1
+    let prev_stop = -1
+    let first_stop = -1
+    repeat i in 0..48 {
+        let stop = fits[i] and items[i].kind != 2
+        next_stop = if(next_stop < 0 and stop and i > kb_pos, i, next_stop)
+        prev_stop = if(stop and i < kb_pos, i, prev_stop)
+        first_stop = if(first_stop < 0 and stop, i, first_stop)
+    }
+
+    // ── what catches the pointer ─────────────────────────────────
+    // Under everything: the edge strip, while the dock is down.
+    zone box edge { from: rest_left, surf_h - 2; size: max(rest_w, 48), 2; role: region; label: "Show the dock"; agent: no
+                    active: up < 0.5 and dock.hide != never }
+    // The dock as one thing: its strip down to the edge, and while it is
+    // magnified the room its icons rise into.
+    zone box dock_hit { from: strip_left, strip_top - lift; size: strip_w, strip_h + lift + margin
+                        role: region; label: "Dock"; active: up > 0.02 and n > 0 }
+    on enter dock_hit { over = true }
+    on leave dock_hit { over = false }
+    on hover edge for 120ms { summoned = true }
+    on away edge, dock_hit for 400ms while not menu_open and not kb { summoned = false }
+    // The menu closed with the pointer elsewhere: the dock goes too.
+    on change menu_open while menu_open and not over { summoned = false }
+
+    // ── the strip ────────────────────────────────────────────────
+    group {
+        show: up > 0.005 and n > 0
+        group {
+            move: strip_left, strip_top
+            DockGlass(strip_w, strip_h, min(radius_xl, round(strip_h * 0.3)))
+        }
+        for it in items {
+            group {
+                let k = it.index
+                let z = sc[k]
+                let iw = wf[k] * z
+                let x0 = strip_left + pad + xs[k]
+                let is_sep = it.kind == 2
+                show: fits[it.index]
+                // The hairline between the kept programs and the others.
+                box { from: x0 + iw / 2 - border_w / 2, strip_top + pad + s * 0.15; size: border_w, s * 0.7; color: edge
+                      opacity: if(is_sep, edge_alpha * 1.6, 0) }
+                group {
+                    show: not is_sep
+                    move: x0, base_y - s * z
+                    let sz = s * z
+                    // Hover and press without magnification; with it, the size says it.
+                    Plate(sz, sz, ihit.hover * (1 - eng), ihit.pressed, 0, round(sz * 0.22))
+                    // The launcher's button.
+                    group {
+                        show: it.kind == 1
+                        box { from: 0, 0; size: sz, sz; corner: round(sz * 0.22); color: fg; opacity: if(contrast_on, 0%, 10%) }
+                        box { from: 0, 0; size: sz, sz; corner: round(sz * 0.22); stroke: border_w; color: fg; opacity: if(contrast_on, 100%, 0%) }
+                        group { move: sz * 0.25, sz * 0.25; IconApps(sz * 0.5, fg_2) }
+                    }
+                    // A program's icon, from the icon theme; without one, a
+                    // window on a plate.
+                    image it.icon { at: 0, 0; size: sz, sz; show: it.kind == 0 and it.has_icon }
+                    group {
+                        show: it.kind == 0 and not it.has_icon
+                        box { from: sz * 0.06, sz * 0.06; size: sz * 0.88, sz * 0.88; corner: round(sz * 0.2); color: fg; opacity: if(contrast_on, 100%, 14%) }
+                        group { move: sz * 0.25, sz * 0.25; IconWindow(sz * 0.5, if(contrast_on, solid_plate, fg_2)) }
+                    }
+                    FocusRing(sz, sz, round(sz * 0.22), if(kb and kb_pos == k, 1, 0))
+                    zone box ihit { from: 0, 0; size: sz, sz + pad + dot; corner: round(sz * 0.22); cursor: pointer
+                                    role: button; label: it.say; selected: it.focused }
+                    on press ihit { emit item_press(k) }
+                    on press middle ihit { emit item_middle(k) }
+                    on press right ihit { emit item_menu(k) }
+                }
+                // Its windows on this monitor: a dot each, up to four, the
+                // focused program's in the accent.
+                let nd = min(it.n, 4)
+                let dd = dot * (0.75 + 0.25 * z)
+                let row_w = nd * dd + max(nd - 1, 0) * dd * 0.8
+                repeat d in 0..4 {
+                    box { at: x0 + iw / 2 - row_w / 2 + dd / 2 + d * dd * 1.8, strip_bottom - (pad + dot) / 2
+                          size: dd, dd; corner: dd / 2
+                          color: if(it.focused, if(contrast_on, fg, accent), fg_2)
+                          opacity: if(d < nd and not is_sep, if(it.focused, 100%, 75%), 0) }
+                }
+            }
+        }
+    }
+
+    // ── the keyboard ─────────────────────────────────────────────
+    on kb_enter { kb = true; summoned = true; kb_pos = max(first_stop, 0) }
+    on key Right while kb and not menu_open and next_stop >= 0 { kb_pos = next_stop }
+    on key Left while kb and not menu_open and prev_stop >= 0 { kb_pos = prev_stop }
+    on key Tab while kb and not menu_open { kb_pos = if(next_stop >= 0, next_stop, max(first_stop, 0)) }
+    on key Return while kb and not menu_open { emit item_press(kb_pos) }
+    on key space while kb and not menu_open { emit item_press(kb_pos) }
+    on key Up while kb and not menu_open { emit item_menu(kb_pos) }
+    on key Menu while kb and not menu_open { emit item_menu(kb_pos) }
+    on key Escape while kb and not menu_open { kb = false; summoned = false }
+
+    // ── the menu ─────────────────────────────────────────────────
+    // One popup holds the menu and its Options submenu side by side (the
+    // submenu to the right of the menu, or to its left where the monitor
+    // ends): a second popup would close the first, as a popup opened just
+    // after a press closes the one that holds the grab (scaena's runtime.md,
+    // "Popup grabs"). dock.luau fills the rows.
+    model menu_rows max 24 { label: text; separator: bool; enabled: bool = true; checked: number = -1; children: number; act: number; arg: number }
+    model sub_rows max 4 { label: text; separator: bool; enabled: bool = true; checked: number = -1; children: number; act: number; arg: number }
+    fact menu_for = -1              // whose menu it is
+    fact menu_sel = -1              // the row the keyboard is on
+    fact sub_sel = -1
+    fact menu_hot = -1              // the row the pointer rests on (after 150 ms)
+    fact sub_kb = false             // the keyboard is in the submenu
+    fact menu_kb = false            // the menu is being used from the keyboard: its ring shows
+    fact opt_idx = -1               // the Options row
+    // What the supervisor answers when a menu opens: the program's windows
+    // here (JSON, `[{"id", "title"}]`) and whether it starts with the
+    // session (1, 0; -1: it has no desktop entry).
+    text dock.menu_wins = ""
+    fact dock.auto = -1
+    event menu_ready ->
+    event menu_choose ->            // (row)
+    event sub_choose ->             // (row)
+    event menu_key ->               // 1 down, 2 up, 3 right, 4 left, 5 enter
+
+    let row_h = round(28 * ui) + 2
+    let menu_w = round(244 * ui)
+    let sub_w = round(200 * ui)
+    let opt_top = space_2
+    let menu_rows_h = 0
+    repeat i in 0..24 {
+        let rh = if(menu_rows[i].separator, 9, row_h)
+        opt_top += (i < opt_idx) * (i < menu_rows.count) * rh
+        menu_rows_h += (i < menu_rows.count) * rh
+    }
+    let sub_rows_h = 0
+    repeat i in 0..4 {
+        sub_rows_h += (i < sub_rows.count) * if(sub_rows[i].separator, 9, row_h)
+    }
+    let menu_h = menu_rows_h + 2 * space_2
+    let sub_h = sub_rows_h + 2 * space_2
+    let sub_open = menu_open and opt_idx >= 0 and (menu_hot == opt_idx or sub_kb)
+    let pop_m = 20
+    let pw = menu_w + space_1 + sub_w
+    let ph = max(menu_h, sub_h)
+    // Over the item it belongs to, at rest.
+    let mcx = rest_left + pad + restc[clamp(menu_for, 0, 47)]
+    let mx0 = clamp(mcx - menu_w / 2, space_2, W - menu_w - space_2)
+    let sub_right = mx0 + menu_w + space_1 + sub_w <= W - space_2
+    let pop_x = if(sub_right, mx0, mx0 - space_1 - sub_w)
+    let menu_x = if(sub_right, 0, sub_w + space_1)
+    let sub_x = if(sub_right, menu_w + space_1, 0)
+    let menu_y = ph - menu_h
+    let sub_y = clamp(menu_y + opt_top - space_2, 0, ph - sub_h)
+
+    // A row of the menu: the shell's menu row (lib/controls.scn, `MenuRow`),
+    // and the pointer resting on it for 150 ms makes it the hot one, which
+    // opens or closes the submenu: crossing another row on the way to the
+    // submenu does not close it.
+    component DockRow(r: record, chosen: event, width: number, focus: number = 0, hot: bool = false, sub: bool = false) {
+        let rh = if(r.separator, 9, row_h)
+        size: width, rh
+        Plate(width, rh, max(rowhit.hover, if(hot, 0.7, 0)) * r.enabled * (1 - r.separator), rowhit.pressed) { }
+        box { from: space_2, 4; size: width - 2 * space_2, 1; color: edge; opacity: r.separator * edge_alpha }
+        text r.label { at: space_3 + 18 * ui, rh / 2; anchor: left center; size: size_small; width: width - space_3 * 2 - 36 * ui; lines: 1
+                       color: fg; family: font; opacity: (1 - r.separator) * if(r.enabled, 100%, opacity_disabled) }
+        path { at: space_3, rh / 2; stroke: 1.6 * ui; color: accent; opacity: if(r.checked > 0.5, 1, 0) * (1 - r.separator)
+               move 1 * ui, 0; line 4 * ui, 3 * ui; line 10 * ui, -4 * ui }
+        IconChevronSmall(width - space_3 - 10 * ui, rh / 2, if(r.children > 0, 0.7, 0)) { }
+        FocusRing(width, rh, radius_md, focus * (1 - r.separator))
+        zone box rowhit { from: 0, 0; size: width, rh; corner: radius_md; cursor: pointer; role: item
+                          label: if(r.children > 0, "{r.label} (submenu)", r.label)
+                          checked: r.checked > 0.5
+                          active: r.enabled and not r.separator }
+        on press rowhit { emit chosen(r.index) }
+        on hover rowhit for 150ms while not sub { menu_hot = r.index; sub_kb = false }
+    }
+
+    popup menu {
+        at: pop_x - pop_m, strip_top - popup_gap - ph - pop_m
+        size: pw + 2 * pop_m, ph + 2 * pop_m
+        open: menu_open
+        group {
+            move: pop_m + menu_x, pop_m + menu_y
+            PopupGlass(menu_w, menu_h, radius_lg)
+            zone box menu_box { from: 0, 0; size: menu_w, menu_h; role: list; label: "Menu of {menu_name}" }
+            column {
+                at: space_2, space_2
+                for r in menu_rows { DockRow(r, menu_choose, menu_w - 2 * space_2, if(menu_kb and menu_sel == r.index and not sub_kb, 1, 0), menu_hot == r.index and r.children > 0 and sub_open) }
+            }
+        }
+        group {
+            show: sub_open
+            move: pop_m + sub_x, pop_m + sub_y
+            PopupGlass(sub_w, sub_h, radius_lg)
+            zone box sub_box { from: 0, 0; size: sub_w, sub_h; role: list; label: "Options" }
+            column {
+                at: space_2, space_2
+                for r in sub_rows { DockRow(r, sub_choose, sub_w - 2 * space_2, if(sub_kb and sub_sel == r.index, 1, 0), false, true) }
+            }
+        }
+    }
+    text menu_name = ""
+
+    on key Down while menu_open { menu_kb = true; emit menu_key(1) }
+    on key Up while menu_open { menu_kb = true; emit menu_key(2) }
+    on key Right while menu_open { menu_kb = true; emit menu_key(3) }
+    on key Left while menu_open { menu_kb = true; emit menu_key(4) }
+    on key Return while menu_open { emit menu_key(5) }
+    on key space while menu_open { emit menu_key(5) }
+    on key Escape while menu_open and sub_kb { sub_kb = false; menu_hot = -1 }
+    on key Escape while menu_open and not sub_kb { menu_open = false }
+    on change menu_open while menu_open { menu_hot = -1; sub_kb = false; menu_kb = false }
+    // Opened from the keyboard, the ring shows at once.
+    on key Up while kb and not menu_open { menu_kb = true }
+    on key Menu while kb and not menu_open { menu_kb = true }
+}

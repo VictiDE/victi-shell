@@ -11,6 +11,7 @@ driven through limen's debug socket like a person would, and photographed.
                                        processes, at rest and after each
                                        overlay was shown once
                                        (VICTI_SHELL_HOST=off: a process each)
+    tests/e2e/run.py OUTDIR --dock     only the dock's checks
     tests/e2e/run.py OUTDIR --idle [SECONDS]
                                        only the wake-ups of every process at
                                        rest with victi-config's default
@@ -77,9 +78,10 @@ KEYS = {
     "Return": 28, "Escape": 1, "Up": 103, "Down": 108, "Left": 105, "Right": 106, "Tab": 15,
     "LeftMeta": 125, "LeftCtrl": 29, "LeftShift": 42, "Delete": 111, "BackSpace": 14,
 }
-BTN_LEFT, BTN_RIGHT = 0x110, 0x111
-# What is on screen while nothing is open.
-AT_REST = ["victi-bar-HEADLESS-1", "victi-wallpaper-HEADLESS-1"]
+BTN_LEFT, BTN_RIGHT, BTN_MIDDLE = 0x110, 0x111, 0x112
+# What is on screen while nothing is open (the dock's surface stays mapped
+# while it is slid away: its edge strip catches the pointer).
+AT_REST = ["victi-bar-HEADLESS-1", "victi-dock-HEADLESS-1", "victi-wallpaper-HEADLESS-1"]
 
 SHELL_TOML = """version = 1
 [bar]
@@ -123,6 +125,14 @@ WIREPLUMBER_CONF = """wireplumber.profiles = {
 """
 
 
+# The dock's programs: desktop id (= app id), name, icon, colour.
+DOCK_APPS = [
+    ("victi-dock-a", "Dock A", "utilities-terminal", "2f5f8f"),
+    ("victi-dock-b", "Dock B", "accessories-text-editor", "8f5f2f"),
+    ("victi-dock-c", "Dock C", "victi-no-such-icon", "5f8f2f"),
+]
+
+
 def binary(var, *rel):
     path = os.environ.get(var) or os.path.join(ROOT, *rel)
     if not os.path.exists(path):
@@ -161,6 +171,17 @@ class Session:
         with open(os.path.join(data, "applications", "victi-test-stub.desktop"), "w") as f:
             f.write(f"[Desktop Entry]\nType=Application\nName=Stub Window\nGenericName=A window for the test\n"
                     f"Exec={self.stub} --window launched=4a7fd0\nIcon=utilities-terminal\nKeywords=test;\n")
+        # The dock's programs (see `dock`): each a stub window whose app id is
+        # its desktop id; one with an icon the theme does not have; one that
+        # stays in the tray when its window closes.
+        for app, name, icon, colour in DOCK_APPS:
+            with open(os.path.join(data, "applications", f"{app}.desktop"), "w") as f:
+                f.write(f"[Desktop Entry]\nType=Application\nName={name}\nExec={self.stub} --window {app}={colour}\n"
+                        f"Icon={icon}\nActions=new-window;\n\n[Desktop Action new-window]\nName=New Window\n"
+                        f"Exec={self.stub} --window {app}={colour}\n")
+        with open(os.path.join(data, "applications", "victi-dock-app.desktop"), "w") as f:
+            f.write(f"[Desktop Entry]\nType=Application\nName=Dock Tray App\n"
+                    f"Exec={sys.executable} {os.path.join(HERE, 'dock_app.py')} victi-dock-app --tray\nIcon=applications-games\n")
         wp = os.path.join(self.rt, "xdg-config", "wireplumber", "wireplumber.conf.d")
         os.makedirs(wp)
         with open(os.path.join(wp, "90-victi-test.conf"), "w") as f:
@@ -568,7 +589,7 @@ def checks(s):
     check(bar["exclusive_zone"] == 40 and round(bar["rect"][3]) == 40, "the bar is a 40 px top layer that reserves its height")
     s.until(lambda: s.layer(WALL) is not None, "the wallpaper")
     names = s.mapped_layers()
-    check(sorted(names) == AT_REST, f"nothing but the bar and the wallpaper is mapped while closed ({names})")
+    check(sorted(names) == AT_REST, f"nothing but the bar, the dock and the wallpaper is mapped while closed ({names})")
 
     # Workspaces: two windows on the first, then a click on the second cell.
     s.window("editor", "1e2127")
@@ -699,7 +720,7 @@ def checks(s):
     s.until(lambda: s.layer("victi-launcher") is None, "the launcher to close")
     check(True, "the launcher opens, filters as it is typed into, and Enter starts the entry")
     s.until(lambda: sorted(s.mapped_layers()) == AT_REST, "the closed launcher and the notifications to be unmapped")
-    check(True, f"closed surfaces are unmapped, only the bar and the wallpaper are on screen ({s.mapped_layers()})")
+    check(True, f"closed surfaces are unmapped, only the bar, the dock and the wallpaper are on screen ({s.mapped_layers()})")
     # What the launcher started is loose from the shell on purpose: close it here.
     for pid, comm in s.leftovers():
         try:
@@ -720,6 +741,428 @@ def checks(s):
     s.until(lambda: s.get(BAR, "kb") == "false", "Escape to give it back")
     check(True, "the bar takes the keyboard on `msg bar focus` and gives it back on Escape")
 
+
+
+# ── the dock ──────────────────────────────────────────────────────────────
+DOCK = "victi-dock-HEADLESS-1"
+
+
+def dock_items(s, scene=DOCK):
+    """The dock's items as it tells them: (label, box) of each, left to right."""
+    out = []
+
+    def walk(nodes):
+        for n in nodes:
+            if n.get("role") == "button" and n.get("name", "").startswith("ihit"):
+                out.append((n.get("label", ""), n["box"]))
+            walk(n.get("children", []))
+
+    for p in s.describe(scene):
+        if p.get("name") != "menu":
+            walk(p.get("nodes", []))
+    return sorted(out, key=lambda i: i[1][0])
+
+
+def dock_item(s, start, scene=DOCK):
+    for label, box in dock_items(s, scene):
+        if label.startswith(start):
+            return label, box
+    return None
+
+
+def dock_origin(s, scene=DOCK):
+    rect = s.layer(scene)["rect"]
+    return rect[0], rect[1]
+
+
+def dock_up(s, scene=DOCK):
+    """The dock is up: its strip takes the pointer."""
+    return s.zone(scene, label="Dock") is not None
+
+
+def dock_click(s, start, button=BTN_LEFT, scene=DOCK):
+    """A press on an item, at its place at rest: the pointer first goes
+    away, so the dock is not magnified round another item; at an item's
+    middle that item is the one magnified most, and it stays under the
+    pointer."""
+    s.pointer(SIZE[0] // 2, 300)
+    time.sleep(0.4)
+    _, box = dock_item(s, start, scene)
+    s.click(*centre(box, dock_origin(s, scene)), button=button)
+
+
+def windows_of(s, app):
+    return [w for w in s.metator_state()["windows"] if w["app_id"] == app]
+
+
+def menu_rows(s, scene=DOCK):
+    """The labels of the dock menu's rows (and the submenu's), top to bottom."""
+    rows = []
+
+    def walk(nodes):
+        for n in nodes:
+            if n.get("role") == "item":
+                rows.append((n.get("label", ""), n["box"]))
+            walk(n.get("children", []))
+
+    for p in s.describe(scene):
+        if p.get("name") == "menu":
+            walk(p.get("nodes", []))
+    return rows
+
+
+def menu_zone(s, label, scene=DOCK):
+    return s.zone(scene, label=label, part="menu")
+
+
+def menu_origin(s, scene=DOCK):
+    """Where the menu's popup is on the screen: the dock's surface, plus where
+    the scene puts it (its `popup menu { at: … }`, read from the scene)."""
+    ox, oy = dock_origin(s, scene)
+    g = lambda n: float(s.get(scene, n))
+    return ox + g("pop_x") - g("pop_m"), oy + g("strip_top") - g("popup_gap") - g("ph") - g("pop_m")
+
+
+def menu_click(s, label, scene=DOCK):
+    z = menu_zone(s, label, scene)
+    if z is None:
+        raise Failure(f"no row '{label}' in the dock's menu: {[r for r, _ in menu_rows(s, scene)]}")
+    s.click(*centre(z["box"], menu_origin(s, scene)))
+
+
+def open_menu(s, start, scene=DOCK):
+    dock_click(s, start, BTN_RIGHT, scene)
+    s.until(lambda: s.get(scene, "menu_open") == "true" and any(r == "Options (submenu)" for r, _ in menu_rows(s, scene)),
+            f"the menu of {start}")
+    s.until(lambda: s.get(scene, "dock.menu_wins") != "" , "the menu's window list")
+    time.sleep(0.4)
+
+
+def dots(s, path, label, scene=DOCK):
+    """How many dots are drawn under an item: bright runs along its dots' row
+    (the wallpaper a plain dark colour, the dots the text colour or the
+    accent). The row is the middle of what lies below the icon, inside its
+    zone: the padding and the dot, 6 px over the strip's bottom at 48 px."""
+    _, box = dock_item(s, label, scene)
+    ox, oy = dock_origin(s, scene)
+    x0, y0, w, h = box
+    y = oy + y0 + h - 6
+    from PIL import Image
+    with Image.open(path) as im:
+        im = im.convert("RGB")
+        best = 0
+        for dy in (-1, 0, 1):
+            runs, inside = 0, 0
+            for x in range(int(ox + x0), int(ox + x0 + w)):
+                r, g, b = im.getpixel((x, int(y + dy)))
+                if max(r, g, b) > 110:
+                    inside += 1
+                    if inside == 2:
+                        runs += 1
+                else:
+                    inside = 0
+            best = max(best, runs)
+        return best
+
+
+def dock(s):
+    """The dock: on each output, its items (launcher, kept, running), starting,
+    focusing, its dots, its menu and submenu, Open at Login, Quit (polite, then
+    SIGTERM once the windows have gone; never past a save prompt), hiding
+    under windows and coming back at the edge, magnification, the keyboard."""
+    W, H = SIZE
+    # Nothing of the sections before: a plain dark wallpaper (the dots and
+    # the icons are read off the picture) and no windows.
+    for w in s.metator_state()["windows"]:
+        s.wm_action("close-window", w["id"])
+    s.until(lambda: not s.metator_state()["windows"], "no windows")
+    s.msg("wallpaper", "color", "#202428")
+    s.write_config("shell.toml", SHELL_TOML)
+    s.until(lambda: s.layer(DOCK) is not None, "the dock")
+    layer = s.layer(DOCK)
+    check(layer["exclusive_zone"] == 0 and layer.get("layer") in ("top", None), f"the dock is a top layer that reserves nothing ({layer.get('exclusive_zone')}, {layer.get('layer')})")
+    s.until(lambda: dock_item(s, "Applications") is not None and dock_up(s), "the dock up on an empty desktop")
+    check([l for l, _ in dock_items(s)] == ["Applications"], f"by default the launcher's button alone ({dock_items(s)})")
+    rect = s.layer(DOCK)["rect"]
+    check(rect[1] + rect[3] == H and rect[2] == W, f"anchored to the bottom edge, as wide as the output ({rect})")
+    s.settle()
+    s.shot("dock-01-empty-desktop")
+    audit(s, DOCK, "the dock")
+
+    # The launcher's button opens the launcher on this output.
+    dock_click(s, "Applications")
+    s.until(lambda: s.on_output("victi-launcher") == "HEADLESS-1", "the launcher from the dock")
+    s.msg("launcher", "close")
+    s.until(lambda: s.layer("victi-launcher") is None, "the launcher closed")
+    check(True, "the launcher's button opens the launcher")
+
+    # Kept programs, shown always (`hide = "never"`: windows keep its strip).
+    pinned = '["victi-dock-a", "victi-dock-b", "victi-dock-c", "victi-dock-app"]'
+    never = SHELL_TOML + f"[dock]\npinned = {pinned}\nhide = \"never\"\n"
+    s.write_config("shell.toml", never)
+    s.until(lambda: [l.split(",")[0] for l, _ in dock_items(s)] == ["Applications", "Dock A", "Dock B", "Dock C", "Dock Tray App"],
+            "the kept programs, in order")
+    check(all("running" not in l for l, _ in dock_items(s)), "none of them running")
+    s.until(lambda: s.layer(DOCK)["exclusive_zone"] > 0, "hide = never keeps the dock's strip")
+    usable = s.metator_state()["outputs"][0]["usable_area"]
+    check(usable[1] + usable[3] < H, f"windows keep out of the strip with hide = never ({usable})")
+
+    # A kept program starts on a press; its dot.
+    dock_click(s, "Dock A")
+    s.until(lambda: len(windows_of(s, "victi-dock-a")) == 1, "Dock A started from the dock")
+    check(windows_of(s, "victi-dock-a")[0]["output"] == "HEADLESS-1", "on this output")
+    s.until(lambda: "running, 1 window" in dock_item(s, "Dock A")[0], "Dock A running")
+    check(True, "a kept program starts on a press, and shows as running")
+    # Middle press: another window (the entry's new-window action).
+    for n in (2, 3):
+        dock_click(s, "Dock A", BTN_MIDDLE)
+        s.until(lambda: len(windows_of(s, "victi-dock-a")) == n, f"window {n} of Dock A")
+        s.until(lambda: f"running, {n} windows" in dock_item(s, "Dock A")[0], f"{n} windows said")
+    check(True, "a middle press opens another window")
+    dock_click(s, "Dock B")
+    s.until(lambda: len(windows_of(s, "victi-dock-b")) == 1, "Dock B started")
+    s.until(lambda: "focused" in dock_item(s, "Dock B")[0], "Dock B focused")
+    s.pointer(W // 2, 300)
+    s.settle()
+    path = s.shot("dock-02-running")
+    check(dots(s, path, "Dock A") == 3, f"three windows, three dots ({dots(s, path, 'Dock A')})")
+    check(dots(s, path, "Dock B") == 1, f"one window, one dot ({dots(s, path, 'Dock B')})")
+    check(dots(s, path, "Dock C") == 0, "not running, no dot")
+    s.wm_action("close-window", windows_of(s, "victi-dock-a")[0]["id"])
+    s.until(lambda: "running, 2 windows" in dock_item(s, "Dock A")[0], "two windows of Dock A")
+    s.settle()
+    path = s.shot("dock-03-two")
+    check(dots(s, path, "Dock A") == 2, f"two windows, two dots ({dots(s, path, 'Dock A')})")
+
+    # A press on a running program focuses its window used last; again, the next.
+    dock_click(s, "Dock A")
+    s.until(lambda: (s.metator_state()["focus"] or {}).get("app_id") == "victi-dock-a", "Dock A focused by a press")
+    first = s.metator_state()["focus"]["window"]
+    dock_click(s, "Dock A")
+    s.until(lambda: s.metator_state()["focus"]["window"] != first and s.metator_state()["focus"]["app_id"] == "victi-dock-a",
+            "the next window of Dock A")
+    check(True, "a press focuses the program, a second the next of its windows")
+    s.until(lambda: "focused" in dock_item(s, "Dock A")[0], "Dock A marked focused")
+
+    # The menu: its windows, Options with its submenu to the right, Show All, Quit.
+    open_menu(s, "Dock A")
+    rows = [r for r, _ in menu_rows(s)]
+    wins = windows_of(s, "victi-dock-a")
+    check(len([r for r in rows if r not in ("Options (submenu)", "Show All Windows", "Quit")]) == len(wins),
+          f"a row for each of its windows ({rows})")
+    check(rows[-3:] == ["Options (submenu)", "Show All Windows", "Quit"], f"then Options, Show All Windows, Quit ({rows})")
+    check("Minimize All Windows" not in rows, "no Minimize All Windows while tiling")
+    opt = menu_zone(s, "Options (submenu)")
+    mo = menu_origin(s)
+    s.pointer(*centre(opt["box"], mo))
+    s.until(lambda: s.zone(DOCK, label="Options", part="menu") is not None, "the submenu on hover")
+    sub = s.zone(DOCK, label="Options", part="menu")
+    main = s.zone(DOCK, label="Menu of Dock A", part="menu")
+    check(sub["box"][0] >= main["box"][0] + main["box"][2], f"the submenu to the right of the menu ({sub['box']} {main['box']})")
+    subrows = [r for r, _ in menu_rows(s) if r in ("Keep in Dock", "Remove from Dock", "Open at Login")]
+    check(subrows == ["Remove from Dock", "Open at Login"], f"a kept program: Remove from Dock, Open at Login ({subrows})")
+    s.settle()
+    s.shot("dock-04-menu")
+    s.dump("dock-menu", DOCK)
+    audit(s, DOCK, "the dock and its menu")
+    # Open at Login: an autostart entry written, then removed.
+    auto = os.path.join(s.env["XDG_CONFIG_HOME"], "autostart", "victi-dock-a.desktop")
+    menu_click(s, "Open at Login")
+    s.until(lambda: os.path.exists(auto), "the autostart entry written")
+    with open(auto) as f:
+        check("Exec=" in f.read(), "Open at Login writes a copy of the desktop entry to ~/.config/autostart")
+    s.until(lambda: s.get(DOCK, "dock.auto") == "1", "the menu to say it is on")
+    menu_click(s, "Open at Login")
+    s.until(lambda: not os.path.exists(auto), "the autostart entry removed")
+    check(True, "and again removes it")
+    # A window's row focuses that window.
+    target = wins[-1]["id"]
+    s.pointer(*centre(menu_rows(s)[0][1], mo))
+    time.sleep(0.3)
+    # The windows' rows are in metator's order: the last is the last window.
+    s.click(*centre(menu_rows(s)[len(wins) - 1][1], mo))
+    s.until(lambda: s.get(DOCK, "menu_open") == "false", "the menu closed")
+    s.until(lambda: s.metator_state()["focus"]["window"] == target, "the window chosen focused")
+    check(True, "a window's row focuses that window")
+    # Show All Windows.
+    dock_click(s, "Dock B")
+    s.until(lambda: s.metator_state()["focus"]["app_id"] == "victi-dock-b", "Dock B focused")
+    open_menu(s, "Dock A")
+    menu_click(s, "Show All Windows")
+    s.until(lambda: s.metator_state()["focus"]["app_id"] == "victi-dock-a", "Dock A brought up")
+    check(True, "Show All Windows brings the program's windows up")
+    # Remove from Dock / Keep in Dock: [dock] pinned of shell.toml.
+    open_menu(s, "Dock B")
+    s.pointer(*centre(menu_zone(s, "Options (submenu)")["box"], menu_origin(s)))
+    s.until(lambda: menu_zone(s, "Remove from Dock") is not None, "the submenu")
+    menu_click(s, "Remove from Dock")
+    toml = lambda: open(os.path.join(s.config, "shell.toml")).read()
+    s.until(lambda: "victi-dock-b" not in toml(), "Dock B taken out of shell.toml")
+    s.until(lambda: [l.split(",")[0] for l, _ in dock_items(s)][-1] == "Dock B", "Dock B among the running, after the hairline")
+    check("hide = \"never\"" in toml(), "the rest of the file kept")
+    open_menu(s, "Dock B")
+    s.pointer(*centre(menu_zone(s, "Options (submenu)")["box"], menu_origin(s)))
+    s.until(lambda: menu_zone(s, "Keep in Dock") is not None, "Keep in Dock for a running program not kept")
+    menu_click(s, "Keep in Dock")
+    s.until(lambda: "victi-dock-b" in toml(), "Dock B kept again")
+    check(True, "Remove from Dock and Keep in Dock write [dock] pinned")
+    # Minimize All Windows: stacking only.
+    s.wm_action("toggle-mode")
+    s.until(lambda: s.metator_state()["mode"] == "stacking", "stacking")
+    open_menu(s, "Dock A")
+    check("Minimize All Windows" in [r for r, _ in menu_rows(s)], "Minimize All Windows while stacking")
+    menu_click(s, "Minimize All Windows")
+    s.until(lambda: all(w["minimized"] for w in windows_of(s, "victi-dock-a")), "Dock A's windows minimized")
+    dock_click(s, "Dock A")
+    s.until(lambda: any(not w["minimized"] for w in windows_of(s, "victi-dock-a"))
+            and s.metator_state()["focus"]["app_id"] == "victi-dock-a", "a press brings one back")
+    check(True, "Minimize All Windows, and a press on the item brings it back")
+    s.wm_action("toggle-mode")
+    s.until(lambda: s.metator_state()["mode"] == "tiling", "tiling again")
+
+    # Quit: a program that stays in the tray.
+    BAR = "victi-bar-HEADLESS-1"
+    dock_click(s, "Dock Tray App")
+    s.until(lambda: len(windows_of(s, "victi-dock-app")) == 1, "the tray program's window", timeout=60)
+    s.until(lambda: s.zone(BAR, label="Dock test program") is not None, "its tray item")
+    pid = windows_of(s, "victi-dock-app")[0].get("pid")
+    check(pid is not None and os.path.exists(f"/proc/{pid}"), f"limen says whose the window is ({pid})")
+    open_menu(s, "Dock Tray App")
+    menu_click(s, "Quit")
+    s.until(lambda: not windows_of(s, "victi-dock-app"), "its window closed")
+    s.until(lambda: not os.path.exists(f"/proc/{pid}") or open(f"/proc/{pid}/stat").read().split()[2] == "Z", "the program ended")
+    s.until(lambda: s.zone(BAR, label="Dock test program") is None, "its tray item gone")
+    check(True, "Quit closes the windows, then ends a program that stays in the tray")
+    # A program that asks before it closes is not ended.
+    stubborn = s.spawn("dock-stubborn", [sys.executable, os.path.join(HERE, "dock_app.py"), "victi-dock-stubborn", "--refuse-close"],
+                       keep_stdout=True)
+    said = []
+    import threading
+    threading.Thread(target=lambda: [said.append(l.strip()) for l in stubborn.stdout], daemon=True).start()
+    s.until(lambda: len(windows_of(s, "victi-dock-stubborn")) == 1, "the stubborn program's window", timeout=60)
+    s.until(lambda: dock_item(s, "victi-dock-stubborn") is not None, "it in the dock, by its app id")
+    open_menu(s, "victi-dock-stubborn")
+    menu_click(s, "Quit")
+    s.until(lambda: "asked-to-close" in said, "it to be asked to close")
+    time.sleep(7)
+    check(stubborn.poll() is None and windows_of(s, "victi-dock-stubborn"), "one that holds its window open is not signalled")
+    stubborn.terminate()
+    stubborn.wait(5)
+
+    # Hiding under windows: covered by tiles, it slides away; the bottom edge brings it back.
+    s.write_config("shell.toml", SHELL_TOML + f"[dock]\npinned = {pinned}\n")
+    s.until(lambda: s.layer(DOCK)["exclusive_zone"] == 0, "no reserved strip")
+    s.pointer(W // 2, 300)
+    s.until(lambda: not dock_up(s), "the dock slid away under the windows")
+    s.settle()
+    s.shot("dock-05-hidden")
+    s.pointer(W // 2, H - 1)
+    s.until(lambda: dock_up(s), "the dock back at the bottom edge")
+    s.settle()
+    s.shot("dock-06-summoned")
+    check(True, "covered, it hides; the pointer at the bottom edge brings it back")
+    s.pointer(W // 2, 300)
+    s.until(lambda: not dock_up(s), "gone again once the pointer left")
+    check(True, "and it goes again after the pointer left")
+    # What is hidden takes no clicks: a press over where it was reaches the window.
+    for w in s.metator_state()["windows"]:
+        s.wm_action("close-window", w["id"])
+    s.until(lambda: not s.metator_state()["windows"], "no windows")
+    s.until(lambda: dock_up(s), "the dock up on the empty desktop again")
+    s.window("under", "e0e0e0")
+    s.wm_action("toggle-maximize")
+    s.until(lambda: not dock_up(s), "the dock away under a maximized window")
+    time.sleep(0.6)
+    s.click(W // 2, H - 30)
+    s.until(lambda: "button under" in open(os.path.join(s.out, "stub-under.log")).read(), "the press to reach the window")
+    check(True, "a hidden dock takes no clicks: the window under it gets them")
+    for w in s.metator_state()["windows"]:
+        s.wm_action("close-window", w["id"])
+    s.until(lambda: not s.metator_state()["windows"], "no windows")
+
+    # Magnification: the sizes the dock tells, with the pointer at several places.
+    s.write_config("shell.toml", never)
+    s.until(lambda: dock_up(s), "the dock up")
+    s.pointer(W // 2, 300)
+    time.sleep(0.5)
+    rest = dock_items(s)
+    size = rest[1][1][2]
+    ox, oy = dock_origin(s)
+    strip = s.zone(DOCK, label="Dock")["box"]
+    check(abs(strip[0] + strip[2] / 2 - W / 2) <= 1, f"at rest the strip is in the middle ({strip})")
+    frames = 0
+    for k in (2, 0, len(rest) - 1):
+        label, box = rest[k]
+        s.pointer(ox + box[0] + box[2] / 2, oy + box[1] + box[3] / 2)
+        time.sleep(0.4)
+        s.pointer(ox + box[0] + box[2] / 2 + 0.5, oy + box[1] + box[3] / 2)
+        time.sleep(0.4)
+        items = dock_items(s)
+        widths = [b[2] for _, b in items]
+        k2 = max(range(len(widths)), key=lambda i: widths[i])
+        check(k2 == k, f"pointer on item {k}: it is the largest ({[round(x, 1) for x in widths]})")
+        check(abs(widths[k] - size * 1.6) <= 3, f"…grown to the magnification ({widths[k]:.1f} of {size * 1.6:.1f})")
+        check(all(widths[i] >= widths[i - 1] - 0.5 for i in range(1, k + 1)) and
+              all(widths[i] <= widths[i - 1] + 0.5 for i in range(k + 1, len(widths))),
+              "…falling off smoothly either side")
+        check(all(items[i][1][0] >= items[i - 1][1][0] + items[i - 1][1][2] - 0.5 for i in range(1, len(items))), "…none overlapping")
+        sb = s.zone(DOCK, label="Dock")["box"]
+        check(abs(sb[0] + sb[2] / 2 - W / 2) <= 1.5 and sb[2] > strip[2], f"…the strip wider and still in the middle ({sb})")
+        path = s.shot(f"dock-07-magnified-{k}")
+        # Some of the grown icon is drawn where the strip at rest is not.
+        bx, by, bw, _ = items[k][1]
+        above = [s.pixel(path, ox + bx + bw * i / 8, oy + y) for i in range(1, 8) for y in range(int(by) + 2, int(strip[1]))]
+        drawn = sum(1 for p in above if abs(p[0] - 0x20) + abs(p[1] - 0x24) + abs(p[2] - 0x28) > 30)
+        check(by < strip[1] and drawn > len(above) // 10, f"…drawn above the strip ({drawn} of {len(above)} pixels)")
+    # A sweep, a frame at each step.
+    left, right = ox + strip[0] + 4, ox + strip[0] + strip[2] - 4
+    y = oy + strip[1] + strip[3] / 2
+    for i in range(13):
+        s.pointer(left + (right - left) * i / 12, y)
+        time.sleep(0.05)
+        s.shot(f"dock-sweep-{i:02d}")
+        frames += 1
+    s.pointer(W // 2, 300)
+    time.sleep(0.6)
+    check(all(abs(b[2] - size) <= 0.5 for _, b in dock_items(s)), "the pointer gone, every icon back to its size")
+
+    # The keyboard.
+    s.msg("dock", "focus")
+    s.until(lambda: s.get(DOCK, "kb") == "true", "the dock to take the keyboard")
+    s.keyboard_on(DOCK, "the dock to have the keyboard")
+    s.key("Right")
+    s.until(lambda: s.get(DOCK, "kb_pos") == "1", "Right to the next item")
+    s.key("Return")
+    s.until(lambda: len(windows_of(s, "victi-dock-a")) == 1, "Enter to start it")
+    s.key("Escape")
+    s.until(lambda: s.get(DOCK, "kb") == "false", "Escape to give the keyboard back")
+    check(True, "`msg dock focus`, arrows, Enter and Escape")
+
+    # A second output: a dock there too, with the kept programs, not this one's windows.
+    before = {o["name"] for o in s.state()["outputs"]}
+    s.debug("output-add 1920x1080@1.5+1280+0")
+    s.until(lambda: len(s.state()["outputs"]) == 2, "a second output")
+    second = next(o["name"] for o in s.state()["outputs"] if o["name"] not in before)
+    dock2 = f"victi-dock-{second}"
+    s.until(lambda: s.on_output(dock2) == second, "a dock on the second output", timeout=60)
+    s.until(lambda: dock_item(s, "Dock A", dock2) is not None, "its items", timeout=30)
+    check("running" not in dock_item(s, "Dock A", dock2)[0], "a program running on the other output is not running here")
+    check("running" in dock_item(s, "Dock A")[0], "…and still is on its own")
+    s.settle()
+    s.shot("dock-08-two-outputs")
+    dock_click(s, "Dock B", scene=dock2)
+    s.until(lambda: any(w["output"] == second for w in windows_of(s, "victi-dock-b")), "Dock B started on the second output")
+    s.until(lambda: "running" in dock_item(s, "Dock B", dock2)[0], "running there")
+    check(True, "a program started from a dock opens on that dock's output")
+    s.debug(f"output-remove {second}")
+    s.until(lambda: s.layer(dock2) is None, "the second dock gone with its output")
+    check(True, "a dock per output, as they come and go")
+
+    for w in s.metator_state()["windows"]:
+        s.wm_action("close-window", w["id"])
+    s.until(lambda: not s.metator_state()["windows"], "no windows")
+    s.write_config("shell.toml", SHELL_TOML)
+    s.msg("wallpaper", "reset")
 
 
 # ── the features: wallpaper, on-screen display, session menu, screenshots, clipboard ──
@@ -1501,6 +1944,8 @@ def features(s):
     screenshot(s)
     print("clipboard:", flush=True)
     clipboard(s)
+    print("dock:", flush=True)
+    dock(s)
     print("log out:", flush=True)
     logout(s)
 
@@ -1893,6 +2338,10 @@ def main():
         s.start()
         if "--measure" in sys.argv:
             measure(s)
+            return
+        if "--dock" in sys.argv:
+            print("dock:", flush=True)
+            dock(s)
             return
         print("checks:", flush=True)
         checks(s)
