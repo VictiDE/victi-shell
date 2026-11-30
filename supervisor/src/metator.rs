@@ -997,6 +997,24 @@ mod tests {
         assert_eq!((s.windows[0].focused_at, s.windows[0].pid), (0, Some(7)));
     }
 
+    /// What the metator of 0.2.4 said, taken from it (limen and metator of
+    /// the release, `us,ru`, a window, Caps Lock pressed in limen).
+    const STATE_0_2_4_TAKEN: &str = r#"{"event":"state","state":{"attention":[],"focus":{"app_id":"foot","floating":false,"fullscreen":false,"maximized":false,"output":"HEADLESS-1","title":"stub foot","window":"limen-window-2","workspace":1},"keyboard":{"caps_lock":true,"layout":0,"layouts":["English (US)","Russian"],"name":"English (US)","num_lock":false},"layout":"columns","layouts":["columns","master-stack","monocle","grid","spiral","dwindle"],"mode":"tiling","outputs":[{"focused":true,"name":"HEADLESS-1","pointer":true,"primary":true,"rect":[0,0,800,600],"usable_area":[0,0,800,600],"workspaces":[{"active":true,"focused":true,"id":0,"index":1,"layout":"columns","layout_state":{"count":1,"index":1,"tabbed":false},"name":null,"occupied":true,"urgent":false,"window_ids":["limen-window-2"],"windows":1},{"active":false,"focused":false,"id":1,"index":2,"layout":"columns","layout_state":{"count":0,"tabbed":false},"name":null,"occupied":false,"urgent":false,"window_ids":[],"windows":0}]}],"overlays":{"menu":{"open":false,"output":null,"window":null},"overview":{"apps":[],"name":null,"open":false,"output":null},"switcher":{"open":false,"output":null}},"settling":{"limit":3,"windows":{}},"switches":{"lid":null,"tablet_mode":null},"version":1,"windows":[{"all_workspaces":false,"always_on_top":false,"app_id":"foot","content":[10,10,384,580],"floating":false,"focused":true,"focused_at":1,"fullscreen":false,"id":"limen-window-2","maximized":false,"minimized":false,"output":"HEADLESS-1","pid":1222309,"rect":[8,8,388,584],"scratchpad":false,"snapped":null,"tabbed":false,"tiled":true,"title":"stub foot","urgent":false,"visible":true,"workspace":1,"workspace_id":0}]}}"#;
+
+    #[test]
+    fn the_state_metator_0_2_4_said_is_read() {
+        let mut s = State::default();
+        assert!(s.apply(STATE_0_2_4_TAKEN));
+        assert_eq!(s.output_names(), ["HEADLESS-1"]);
+        assert!(s.outputs[0].pointer && s.outputs[0].primary);
+        assert_eq!(s.outputs[0].workspaces.len(), 2);
+        assert_eq!(s.focus.as_ref().unwrap().window, "limen-window-2");
+        assert_eq!((s.windows[0].focused_at, s.windows[0].pid), (1, Some(1222309)));
+        let k = s.keyboard.as_ref().unwrap();
+        assert!(k.caps_lock && !k.num_lock && k.label() == "EN");
+        assert!(!s.overlay_on("HEADLESS-1"));
+    }
+
     #[test]
     fn the_state_of_0_2_4_is_read() {
         let mut s = State::default();
