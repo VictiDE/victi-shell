@@ -10,7 +10,7 @@
 //! screen", with `dots` kept secret ([`ACCESSIBLE_SECRETS`]; lock/README.md,
 //! "Accessibility").
 
-use std::{collections::HashMap, rc::Rc};
+use std::{collections::HashMap, sync::Arc};
 
 use pleamar::embed::{Accessible, AccessibleRole, Commit, Events, Host, Instance, Options, Scene, Sheet, TextTo, View};
 use victi_config::Appearance;
@@ -46,14 +46,18 @@ pub struct LockScene {
     // first.
     instance: Instance,
     events: Events,
-    host: Rc<Host>,
+    host: Arc<Host>,
     sent: HashMap<String, String>,
     /// The card's size at the default font size, as the scene says.
     card: (f32, f32),
 }
 
 impl LockScene {
-    pub fn open(host: &Rc<Host>, path: &std::path::Path, appearance: &Appearance) -> Result<Self, String> {
+    /// Loads and starts the scene: the card's device and the scene's
+    /// renderer are made here (after `Host::release_idle`, the graphics
+    /// instance and the device are opened again: 0.1 to 0.4 s), so the lock
+    /// calls it on a thread of its own ([`LockScene::start`]).
+    pub fn open(host: &Arc<Host>, path: &std::path::Path, appearance: &Appearance) -> Result<Self, String> {
         let host = host.clone();
         let events = Events::new().map_err(|e| e.to_string())?;
         let scene = Scene::load(
@@ -96,6 +100,48 @@ impl LockScene {
             }
         }
         Ok(this)
+    }
+
+    /// [`LockScene::open`] on a thread of its own: the lock's loop goes on
+    /// meanwhile (it reads `locked`, covers the monitors with plain
+    /// surfaces, takes keys) and picks the scene up when it is ready.
+    pub fn start(host: &Arc<Host>, path: &std::path::Path, appearance: &Appearance) -> Starting {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let pair = std::os::unix::net::UnixStream::pair();
+        let (host, path, appearance) = (host.clone(), path.to_owned(), appearance.clone());
+        let (wake, ring) = match pair {
+            Ok((a, b)) => {
+                let _ = a.set_nonblocking(true);
+                (Some(a), Some(b))
+            }
+            Err(e) => {
+                eprintln!("victi-lock: no wake-up pipe for the scene's start ({e}); it is looked for every 5 ms");
+                (None, None)
+            }
+        };
+        let thread = std::thread::Builder::new().name("lock-scene".into()).spawn(move || {
+            let _ = tx.send(LockScene::open(&host, &path, &appearance));
+            if let Some(mut ring) = ring {
+                use std::io::Write;
+                let _ = ring.write_all(&[1]);
+            }
+        });
+        match thread {
+            Ok(thread) => Starting {
+                rx,
+                wake,
+                thread: Some(thread),
+            },
+            Err(e) => {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let _ = tx.send(Err(format!("no thread to start it on: {e}")));
+                Starting {
+                    rx,
+                    wake: None,
+                    thread: None,
+                }
+            }
+        }
     }
 
     /// The card's size at the default font size, from the scene.
@@ -216,6 +262,52 @@ impl LockScene {
 
     pub fn close(self) {
         self.instance.close();
+    }
+}
+
+/// A scene being started on its own thread ([`LockScene::start`]).
+pub struct Starting {
+    rx: std::sync::mpsc::Receiver<Result<LockScene, String>>,
+    /// Readable once the scene (or why it did not start) is there.
+    wake: Option<std::os::unix::net::UnixStream>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Starting {
+    /// The descriptor that wakes the loop when the start is done.
+    pub fn wake_fd(&self) -> Option<i32> {
+        use std::os::fd::AsRawFd;
+        self.wake.as_ref().map(AsRawFd::as_raw_fd)
+    }
+
+    /// The scene, or why it did not start, once that is known.
+    pub fn poll(&mut self) -> Option<Result<LockScene, String>> {
+        let got = match self.rx.try_recv() {
+            Ok(r) => r,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("its thread ended".into()),
+        };
+        self.done();
+        Some(got)
+    }
+
+    /// Waits for the start to be done (at the end of a lock that ended
+    /// before its scene came: it is closed then, before scaena lets go of
+    /// the card).
+    pub fn wait(mut self) -> Option<LockScene> {
+        let got = self.rx.recv().ok().and_then(Result::ok);
+        self.done();
+        got
+    }
+
+    fn done(&mut self) {
+        if let Some(mut w) = self.wake.take() {
+            use std::io::Read;
+            let _ = w.read(&mut [0u8; 8]);
+        }
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
     }
 }
 

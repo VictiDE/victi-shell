@@ -9,7 +9,7 @@
 use std::{
     os::fd::{AsFd, AsRawFd, OwnedFd},
     path::PathBuf,
-    rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -18,7 +18,7 @@ use pleamar::embed::{Host, KeyState, Release, Released};
 use crate::{
     auth::Checker,
     clock,
-    scene::{FALLBACK_CARD, LockScene, SLOTS},
+    scene::{FALLBACK_CARD, LockScene, SLOTS, Starting},
     state::{Action, Key, Lock, Phase},
     triggers::{Screen as ScreenPhase, Triggers},
 };
@@ -58,6 +58,9 @@ pub struct Settings {
     pub scene: PathBuf,
     pub appearance: victi_config::Appearance,
     pub user: String,
+    /// How long after an unlock what scaena opened on the card is kept for
+    /// the next lock (`[lock] keep_warm`); zero lets go of it at once.
+    pub keep_warm: Duration,
 }
 
 /// How a lock ended.
@@ -112,8 +115,9 @@ pub struct Wl {
     inbox: Inbox,
     /// scaena's side of the connection, for every lock: its keyboard
     /// (`Host::keys`) turns keys into text, composing dead keys and Compose,
-    /// and says what the lock shows of it (Caps Lock, the layout).
-    host: Rc<Host>,
+    /// and says what the lock shows of it (Caps Lock, the layout). Shared
+    /// with the thread a lock's scene starts on.
+    host: Arc<Host>,
     /// The surface that has the keyboard.
     keyboard_on: Option<WlSurface>,
     /// Keys per second and delay, from `repeat_info`.
@@ -137,6 +141,9 @@ pub struct Client {
     qh: QueueHandle<Wl>,
     globals: Globals,
     wl: Wl,
+    /// When what scaena holds on the card is let go of, if it is kept warm
+    /// after an unlock ([`Settings::keep_warm`]).
+    release_at: Option<Instant>,
 }
 
 impl Client {
@@ -152,7 +159,7 @@ impl Client {
         let mut wl = Wl {
             outputs: Vec::new(),
             inbox: Inbox::default(),
-            host: Rc::new(host),
+            host: Arc::new(host),
             keyboard_on: None,
             repeat: (25, 600),
         };
@@ -170,6 +177,7 @@ impl Client {
             qh,
             globals,
             wl,
+            release_at: None,
         })
     }
 
@@ -254,7 +262,14 @@ impl Client {
             if self.wl.inbox.idled {
                 break;
             }
-            self.pump(Duration::from_secs(60), &triggers.fds())?;
+            if self.release_at.is_some_and(|t| Instant::now() >= t) {
+                self.release_card();
+            }
+            let timeout = self.release_at.map_or(Duration::from_secs(60), |t| {
+                t.saturating_duration_since(Instant::now())
+                    .clamp(Duration::from_millis(1), Duration::from_secs(60))
+            });
+            self.pump(timeout, &triggers.fds())?;
             self.wl.inbox.keys.clear();
         }
         if let Some(n) = notification {
@@ -267,42 +282,31 @@ impl Client {
     pub fn lock(&mut self, settings: &Settings, checker: &Checker, triggers: &mut Triggers) -> Result<Ended, String> {
         self.wl.inbox = Inbox::default();
         // The lock is asked for first: the compositor hides the session the
-        // moment it has the request, and the scene's start (the card's
-        // device opened again after a lock let go of it, see
-        // `release_card`) is no longer in between.
+        // moment it has the request. The scene starts on a thread of its
+        // own (the card's device is opened again there after a lock let go
+        // of it, see `release_card`): this loop never waits for it, reads
+        // `locked` as soon as it comes, and covers every monitor with a
+        // plain surface at its first configure; the scene's frames replace
+        // those when it is up.
         let lock = self.globals.manager.lock(&self.qh, ());
         let _ = self.connection.flush();
         println!("locking");
         let begun = Instant::now();
-        let mut scene = match LockScene::open(&self.wl.host, &settings.scene, &settings.appearance) {
-            Ok(s) => Some(s),
-            Err(e) => {
-                // A lock that cannot draw its scene still locks and still
-                // takes the password, on plain surfaces.
-                eprintln!("victi-lock: the scene did not open ({e}); locking with plain surfaces");
-                None
-            }
-        };
-        if let Some(s) = &mut scene {
-            s.text("user_name", &settings.user);
-            if !s.draws_glass() {
-                eprintln!("victi-lock: the compositor has no limen_materials_v1: scaena draws the card's glass");
-            }
-        }
-        let scene_card = scene.as_ref().map_or(
-            (f64::from(FALLBACK_CARD.0), f64::from(FALLBACK_CARD.1)),
-            LockScene::card_size,
-        );
+        // Not let go of while it is used again.
+        self.release_at = None;
+        let starting = LockScene::start(&self.wl.host, &settings.scene, &settings.appearance);
         let mut screen = Screen {
             lock,
             surfaces: Vec::new(),
-            scene,
+            scene: None,
+            starting: Some(starting),
+            user: settings.user.clone(),
             state: Lock::new(),
             confirmed: false,
             held: None,
             next_clock: Instant::now(),
             font_size: settings.appearance.font_size,
-            card_base: scene_card,
+            card_base: (f64::from(FALLBACK_CARD.0), f64::from(FALLBACK_CARD.1)),
             keyboard_unsaid: true,
             begun,
             shown: false,
@@ -314,7 +318,15 @@ impl Client {
         if let Some(scene) = screen.scene.take() {
             scene.close();
         }
-        self.release_card();
+        // A scene still starting (the lock ended first) is closed once it is up.
+        if let Some(scene) = screen.starting.take().and_then(Starting::wait) {
+            scene.close();
+        }
+        if settings.keep_warm.is_zero() {
+            self.release_card();
+        } else {
+            self.release_at = Some(Instant::now() + settings.keep_warm);
+        }
         result
     }
 
@@ -325,7 +337,8 @@ impl Client {
     /// hidden by then (the lock is asked for before the scene starts), and
     /// what that costs the lock's first picture is measured in
     /// lock/README.md ("Memory between locks").
-    fn release_card(&self) {
+    fn release_card(&mut self) {
+        self.release_at = None;
         match self.wl.host.release_idle(RELEASE) {
             Released::Done(_) => {}
             Released::Busy(n) => {
@@ -391,6 +404,18 @@ impl Client {
                 let output = self.wl.outputs.iter().find(|o| o.key == name);
                 let scale = output.map_or(1, |o| o.scale.max(1));
                 screen.configured(name, serial, (w, h), scale, &self.globals, &self.qh);
+            }
+
+            // The scene, once it has started: on every monitor that has its
+            // lock surface configured, over the plain colour.
+            if let Some(got) = screen.starting.as_mut().and_then(Starting::poll) {
+                screen.starting = None;
+                match got {
+                    Ok(scene) => screen.scene_ready(scene),
+                    // A lock that cannot draw its scene still locks and still
+                    // takes the password, on plain surfaces.
+                    Err(e) => eprintln!("victi-lock: the scene did not open ({e}); locking with plain surfaces"),
+                }
             }
 
             if inbox.keyboard_moved || screen.keyboard_unsaid {
@@ -489,14 +514,20 @@ impl Client {
             if let Some(scene) = &screen.scene {
                 wake_fds.push(scene.events_fd());
             }
+            let starting_fd = screen.starting.as_ref().map(Starting::wake_fd);
+            if let Some(Some(fd)) = starting_fd {
+                wake_fds.push(fd);
+            }
             // A resize waiting for its commit is looked at again soon.
             let timeout = if screen.surfaces.iter().any(|s| s.resizing.is_some()) {
                 timeout.min(Duration::from_millis(10))
             } else {
                 timeout
             };
-            // So is the scene's first frame on every monitor, for `shown`.
-            let timeout = if !screen.shown && screen.scene.is_some() && screen.begun.elapsed() < SHOWN_PATIENCE {
+            // So is the scene's first frame on every monitor, for `shown`
+            // (and its start, if nothing wakes the loop when it is done).
+            let waiting = screen.scene.is_some() || matches!(starting_fd, Some(None));
+            let timeout = if !screen.shown && waiting && screen.begun.elapsed() < SHOWN_PATIENCE {
                 timeout.min(Duration::from_millis(5))
             } else {
                 timeout
@@ -592,11 +623,15 @@ struct LockSurface {
     card: WlSurface,
     subsurface: WlSubsurface,
     size: Option<(u32, u32)>,
+    /// The monitor's scale at the last configure.
+    scale: f32,
     card_rect: (i32, i32, u32, u32),
     sheets: Option<(pleamar::embed::Sheet, pleamar::embed::Sheet)>,
     plain: Option<WlBuffer>,
     /// The commit at the size last asked for, until it is made.
     resizing: Option<pleamar::embed::Commit>,
+    /// The scene could not be shown here: the plain colour stays.
+    plain_only: bool,
     /// A configure of that same size, acked once it is.
     deferred_ack: Option<u32>,
 }
@@ -605,6 +640,10 @@ struct Screen {
     lock: ExtSessionLockV1,
     surfaces: Vec<LockSurface>,
     scene: Option<LockScene>,
+    /// The scene while it starts on its own thread.
+    starting: Option<Starting>,
+    /// The user's name, told to the scene.
+    user: String,
     state: Lock,
     confirmed: bool,
     held: Option<Held>,
@@ -620,6 +659,17 @@ struct Screen {
     begun: Instant,
     /// `shown` was said.
     shown: bool,
+}
+
+/// Tells the scene where slot `k`'s monitor and card are.
+fn tell_place(scene: &mut LockScene, k: usize, size: (u32, u32), card: (i32, i32, u32, u32)) {
+    let (cx, cy, cw, ch) = card;
+    scene.fact(&format!("ow.{k}"), &size.0.to_string());
+    scene.fact(&format!("oh.{k}"), &size.1.to_string());
+    scene.fact(&format!("cx.{k}"), &cx.to_string());
+    scene.fact(&format!("cy.{k}"), &cy.to_string());
+    scene.fact("cw", &cw.to_string());
+    scene.fact("ch", &ch.to_string());
 }
 
 /// Where the card goes on a monitor of `size`, for the font size: centred
@@ -657,10 +707,12 @@ impl Screen {
             card,
             subsurface,
             size: None,
+            scale: 1.0,
             card_rect: (0, 0, 1, 1),
             sheets: None,
             plain: None,
             resizing: None,
+            plain_only: false,
             deferred_ack: None,
         });
     }
@@ -695,8 +747,9 @@ impl Screen {
         s.destroy();
     }
 
-    /// A configure for a monitor's lock surface: ack it, and (re)attach the
-    /// scene at that size.
+    /// A configure for a monitor's lock surface: ack it, cover it with the
+    /// plain colour at a new size until the scene shows there, and attach
+    /// the scene (or resize its sheets) at that size.
     fn configured(
         &mut self,
         output: u32,
@@ -725,15 +778,10 @@ impl Screen {
         }
         s.card_rect = card_rect(size, font_size, card_base);
         let (cx, cy, cw, ch) = s.card_rect;
-        let first = s.size.is_none();
         s.size = Some(size);
+        s.scale = scale;
         if let (Some(scene), Some(k)) = (&mut self.scene, s.slot) {
-            scene.fact(&format!("ow.{k}"), &size.0.to_string());
-            scene.fact(&format!("oh.{k}"), &size.1.to_string());
-            scene.fact(&format!("cx.{k}"), &cx.to_string());
-            scene.fact(&format!("cy.{k}"), &cy.to_string());
-            scene.fact("cw", &cw.to_string());
-            scene.fact("ch", &ch.to_string());
+            tell_place(scene, k, size, s.card_rect);
         }
         if let (Some(scene), Some((backdrop, card))) = (&self.scene, &s.sheets) {
             // A new size: the ack (and the card's place) go right before the
@@ -751,34 +799,73 @@ impl Screen {
         }
         s.lock_surface.ack_configure(serial);
         s.subsurface.set_position(cx, cy);
-        if first && let (Some(scene), Some(k)) = (&self.scene, s.slot) {
-            // A plain backdrop at once, before the scene's first frame (which
-            // takes a while to come): limen gives the keyboard to a lock
-            // surface only once it has a buffer, and drops what is typed
-            // before that. With this, keys typed right after locking reach
-            // us; the scene's frames replace it.
-            s.show_plain(g, qh, size);
-            let backdrop = scene.attach_backdrop(k, &s.surface, size, scale);
-            let card = scene.attach_card(k, &s.card, (cw, ch), scale);
-            match (backdrop, card) {
-                (Ok(b), Ok(c)) => {
-                    s.sheets = Some((b, c));
-                    self.keyboard_unsaid = true;
-                    return;
+        // A plain backdrop at once, before the scene's first frame (which
+        // takes a while to come, and the scene may still be starting):
+        // limen gives the keyboard to a lock surface only once it has a
+        // buffer, and drops what is typed before that. With this, keys
+        // typed right after locking reach us; the scene's frames replace
+        // it. Without a scene (or not for this monitor) it stays.
+        s.show_plain(g, qh, size);
+        self.attach_scene(output);
+    }
+
+    /// The scene is up (it started on its own thread): told the user and
+    /// where each monitor's card is, and shown on every monitor whose lock
+    /// surface has its size.
+    fn scene_ready(&mut self, mut scene: LockScene) {
+        scene.text("user_name", &self.user);
+        if !scene.draws_glass() {
+            eprintln!("victi-lock: the compositor has no limen_materials_v1: scaena draws the card's glass");
+        }
+        self.card_base = scene.card_size();
+        for s in &mut self.surfaces {
+            let Some(size) = s.size else { continue };
+            s.card_rect = card_rect(size, self.font_size, self.card_base);
+            // Applied with the lock surface's next commit: the scene's first frame.
+            s.subsurface.set_position(s.card_rect.0, s.card_rect.1);
+            if let Some(k) = s.slot {
+                tell_place(&mut scene, k, size, s.card_rect);
+            }
+        }
+        self.scene = Some(scene);
+        let keys: Vec<u32> = self.surfaces.iter().map(|s| s.output).collect();
+        for key in keys {
+            self.attach_scene(key);
+        }
+    }
+
+    /// Shows the scene on a monitor's lock surface and its card, if the
+    /// scene is up, the surface has its size and a slot of the scene, and
+    /// it is not shown there yet (nor failed to be).
+    fn attach_scene(&mut self, output: u32) {
+        let Some(scene) = &self.scene else {
+            return;
+        };
+        let Some(s) = self.surfaces.iter_mut().find(|s| s.output == output) else {
+            return;
+        };
+        let (Some(size), Some(k), None, false) = (s.size, s.slot, &s.sheets, s.plain_only) else {
+            return;
+        };
+        let (_, _, cw, ch) = s.card_rect;
+        let backdrop = scene.attach_backdrop(k, &s.surface, size, s.scale);
+        let card = scene.attach_card(k, &s.card, (cw, ch), s.scale);
+        match (backdrop, card) {
+            (Ok(b), Ok(c)) => {
+                s.sheets = Some((b, c));
+                self.keyboard_unsaid = true;
+            }
+            (b, c) => {
+                eprintln!("victi-lock: the scene cannot show on a monitor; a plain surface instead");
+                s.plain_only = true;
+                if let Ok(b) = b {
+                    scene.detach(b);
                 }
-                (b, c) => {
-                    eprintln!("victi-lock: the scene cannot show on a monitor; a plain surface instead");
-                    if let Ok(b) = b {
-                        scene.detach(b);
-                    }
-                    if let Ok(c) = c {
-                        scene.detach(c);
-                    }
+                if let Ok(c) = c {
+                    scene.detach(c);
                 }
             }
         }
-        // No scene (or not for this monitor): a plain dark surface.
-        s.show_plain(g, qh, size);
     }
 
     /// Tells the scene which of its sheets has the keyboard (the lock surface
