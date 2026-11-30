@@ -876,7 +876,6 @@ def dock(s):
     for w in s.metator_state()["windows"]:
         s.wm_action("close-window", w["id"])
     s.until(lambda: not s.metator_state()["windows"], "no windows")
-    s.msg("wallpaper", "color", "#202428")
     s.write_config("shell.toml", SHELL_TOML)
     s.until(lambda: s.layer(DOCK) is not None, "the dock")
     layer = s.layer(DOCK)
@@ -888,6 +887,7 @@ def dock(s):
     s.settle()
     s.shot("dock-01-empty-desktop")
     audit(s, DOCK, "the dock")
+    s.msg("wallpaper", "color", "#202428")
 
     # The launcher's button opens the launcher on this output.
     dock_click(s, "Applications")
@@ -1125,6 +1125,35 @@ def dock(s):
     s.pointer(W // 2, 300)
     time.sleep(0.6)
     check(all(abs(b[2] - size) <= 0.5 for _, b in dock_items(s)), "the pointer gone, every icon back to its size")
+    # Off with reduced motion, and with a magnification of 1.
+    def unmagnified(what):
+        label, box = rest[2]
+        s.pointer(W // 2, 300)
+        time.sleep(0.5)
+        s.pointer(ox + box[0] + box[2] / 2, oy + box[1] + box[3] / 2)
+        time.sleep(0.6)
+        widths = [b[2] for _, b in dock_items(s)]
+        check(all(abs(w - size) <= 0.5 for w in widths), f"{what}: nothing grows ({[round(w, 1) for w in widths]})")
+    s.write_config("victi.toml", "version = 1\n[appearance]\nreduced_motion = true\n")
+    s.until(lambda: s.get(DOCK, "reduced_motion") == "true", "reduced motion told")
+    unmagnified("reduced motion")
+    s.write_config("victi.toml", "version = 1\n")
+    s.write_config("shell.toml", never + "magnification = 1.0\n")
+    s.until(lambda: s.get(DOCK, "dock.mag") == "1", "magnification 1 told")
+    unmagnified("magnification = 1.0")
+    s.write_config("shell.toml", never)
+    s.until(lambda: s.get(DOCK, "dock.mag") == "1.6", "magnification back")
+    # The light look.
+    s.write_config("victi.toml", "version = 1\n[appearance]\nscheme = \"light\"\n")
+    s.msg("wallpaper", "default")
+    s.until(lambda: s.get(DOCK, "scheme") == "light", "the light scheme")
+    s.pointer(*centre(rest[2][1], (ox, oy)))
+    time.sleep(1.5)
+    s.settle()
+    s.shot("dock-09-light")
+    s.write_config("victi.toml", "version = 1\n")
+    s.msg("wallpaper", "color", "#202428")
+    s.pointer(W // 2, 300)
 
     # The keyboard.
     s.msg("dock", "focus")
@@ -1140,7 +1169,7 @@ def dock(s):
 
     # A second output: a dock there too, with the kept programs, not this one's windows.
     before = {o["name"] for o in s.state()["outputs"]}
-    s.debug("output-add 1920x1080@1.5+1280+0")
+    s.debug("output-add 1920x1080@1.5+1280+0:transform=90")
     s.until(lambda: len(s.state()["outputs"]) == 2, "a second output")
     second = next(o["name"] for o in s.state()["outputs"] if o["name"] not in before)
     dock2 = f"victi-dock-{second}"
@@ -1148,8 +1177,11 @@ def dock(s):
     s.until(lambda: dock_item(s, "Dock A", dock2) is not None, "its items", timeout=30)
     check("running" not in dock_item(s, "Dock A", dock2)[0], "a program running on the other output is not running here")
     check("running" in dock_item(s, "Dock A")[0], "…and still is on its own")
+    rect2 = s.layer(dock2)["rect"]
+    check(rect2[2] == 720, f"on a turned output at 1.5, as wide as it is in logical pixels ({rect2})")
     s.settle()
     s.shot("dock-08-two-outputs")
+    s.debug(f"screenshot {os.path.join(s.out, 'dock-08-second-output-1.5-turned.png')} {second}")
     dock_click(s, "Dock B", scene=dock2)
     s.until(lambda: any(w["output"] == second for w in windows_of(s, "victi-dock-b")), "Dock B started on the second output")
     s.until(lambda: "running" in dock_item(s, "Dock B", dock2)[0], "running there")
