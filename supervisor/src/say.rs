@@ -78,6 +78,11 @@ fn remove_dead_socket_at(path: &std::path::Path, old_name: bool) {
     }
 }
 
+/// Whether something answers on the socket of `name` now.
+pub fn answers(name: &str) -> bool {
+    socket_path(name).is_ok_and(|p| UnixStream::connect(p).is_ok())
+}
+
 /// Straight down the socket: one connection per batch, the lines in order.
 pub struct SocketSay;
 

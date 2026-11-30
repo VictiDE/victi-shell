@@ -18,6 +18,7 @@ mod facts;
 mod faults;
 mod feed;
 mod group;
+mod log;
 mod metator;
 mod notify;
 mod picture;
@@ -218,8 +219,21 @@ fn run(cli: Cli) -> ExitCode {
         }
     };
 
-    // What supervisors that were killed left (their folders, by pid).
-    for gone in rundir::remove_stale("victi-shell") {
+    // What supervisors that were killed left: of this session's, every
+    // process still leaving is stopped and waited for before anything of
+    // this one starts (their names and sockets are free then, found in a soak
+    // run); then their folders go. The record of this one's own children
+    // starts here.
+    let display = display::socket_display();
+    rundir::OWN.keep(&own, &display);
+    let left = rundir::take_over("victi-shell", &display, Duration::from_secs(2));
+    for (pid, exe, killed) in &left.stopped {
+        eprintln!(
+            "victi-shell: stopped {exe} (pid {pid}), left by a supervisor that is gone{}",
+            if *killed { ", with SIGKILL" } else { "" }
+        );
+    }
+    for gone in &left.removed {
         eprintln!(
             "victi-shell: removed {}, left by a supervisor that is gone",
             gone.display()
