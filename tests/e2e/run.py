@@ -1351,9 +1351,10 @@ def dock_menus(s):
     s.shot("dock-16-submenu")
     # Hover intent: crossing Show All Windows on the way in keeps it open.
     sa = menu_zone(s, "Show All Windows")
-    s.pointer(*centre([sa["box"][0] + sa["box"][2] * 0.8, sa["box"][1], 4, sa["box"][3]], mo))
-    time.sleep(0.06)
+    # (Well under the 150 ms rest: under load a motion can take a while to
+    # come through limen's debug socket and the scene's frame.)
     login = menu_zone(s, "Open at Login")
+    s.pointer(*centre([sa["box"][0] + sa["box"][2] * 0.8, sa["box"][1], 4, sa["box"][3]], mo))
     s.pointer(*centre(login["box"], so))
     time.sleep(0.5)
     check(shown(), "crossing another row on the way into the submenu keeps it open")
