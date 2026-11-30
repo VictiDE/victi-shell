@@ -64,5 +64,19 @@ else
     status=1
 fi
 
+# The dock's surface and its icons' size take plain numbers too: the
+# supervisor writes its sizes into the lines marked @dock-height,
+# @dock-reserve and @dock-icon (supervisor/src/scenefile.rs, `with_dock_sizes`),
+# one each.
+for mark in dock-height dock-reserve dock-icon; do
+    n=$(grep -c "// @$mark" dock/dock.scn)
+    if [ "$n" = 1 ]; then
+        echo "ok    dock: one line carries @$mark"
+    else
+        echo "FAIL  dock: $n lines of dock/dock.scn carry @$mark, the supervisor needs 1"
+        status=1
+    fi
+done
+
 echo "$checked scene(s) checked"
 exit $status

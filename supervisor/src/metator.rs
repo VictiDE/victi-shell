@@ -58,6 +58,8 @@ pub struct Output {
     /// was said leaves it out: false everywhere.
     pub pointer: bool,
     pub rect: [f64; 4],
+    /// What is left beside the bar (and any other exclusive zone).
+    pub usable_area: Option<[f64; 4]>,
     pub workspaces: Vec<Workspace>,
 }
 
@@ -91,6 +93,16 @@ pub struct WindowGeom {
     pub visible: bool,
     pub floating: bool,
     pub always_on_top: bool,
+    pub minimized: bool,
+    pub fullscreen: bool,
+    /// The `id` of its workspace.
+    pub workspace_id: Option<u64>,
+    /// Its client's process, as limen read it from the connection (`null`
+    /// for a sandboxed client; an X11 window's is xwayland-satellite's).
+    pub pid: Option<u32>,
+    /// When it last took focus, as metator's count of focus changes: larger
+    /// is more recent, 0 never (a metator from before it was said: 0 for all).
+    pub focused_at: u64,
     /// Its place from the bottom: metator lists tiled windows, then free
     /// ones; the ones kept on top above all. Worked out, not said.
     #[serde(skip)]
@@ -109,6 +121,11 @@ impl Default for WindowGeom {
             visible: true,
             floating: false,
             always_on_top: false,
+            minimized: false,
+            fullscreen: false,
+            workspace_id: None,
+            pid: None,
+            focused_at: 0,
             stack: 0,
         }
     }
@@ -245,6 +262,25 @@ pub fn short_labels(names: &[String]) -> Vec<String> {
     out
 }
 
+/// One of metator's own overlays: whether it is open, and on which output.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Overlay {
+    pub open: bool,
+    pub output: Option<String>,
+}
+
+/// Which of metator's overlays are open (`overlays` in the state and its
+/// event): the switcher, the overview, a window frame's menu. A metator from
+/// before it was said leaves it out: none open.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Overlays {
+    pub switcher: Overlay,
+    pub overview: Overlay,
+    pub menu: Overlay,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct State {
@@ -254,6 +290,7 @@ pub struct State {
     pub focus: Option<Focus>,
     pub windows: Vec<WindowGeom>,
     pub keyboard: Option<Keyboard>,
+    pub overlays: Overlays,
 }
 
 impl State {
@@ -286,6 +323,10 @@ impl State {
                 Ok(k) => self.keyboard = k,
                 Err(_) => return false,
             },
+            Some("overlays") => match serde_json::from_value::<Overlays>(v["overlays"].clone()) {
+                Ok(o) => self.overlays = o,
+                Err(_) => return false,
+            },
             Some("mode") => {
                 if let Some(m) = v["mode"].as_str() {
                     self.mode = m.to_owned();
@@ -297,6 +338,16 @@ impl State {
             _ => return false,
         }
         true
+    }
+
+    /// Whether one of metator's overlays (the switcher, the overview, a
+    /// window's menu) is open on `output` (with one output or none named,
+    /// wherever it is).
+    pub fn overlay_on(&self, output: &str) -> bool {
+        let o = &self.overlays;
+        [&o.switcher, &o.overview, &o.menu]
+            .iter()
+            .any(|x| x.open && (self.outputs.len() <= 1 || x.output.as_deref().is_none_or(|n| n == output)))
     }
 
     /// The names of the outputs, in the order metator lists them.
@@ -385,6 +436,13 @@ impl State {
     }
 }
 
+/// Whether a reply of metator's says it does not know an action (an older
+/// metator, without `focus-window ID` and the like).
+pub fn unknown_action(e: &io::Error) -> bool {
+    let s = e.to_string();
+    s.contains("unknown action") || s.contains("takes no arguments")
+}
+
 /// The actions a bar may ask for. Anything else from a scene is refused: a
 /// bar has no business spawning programs or closing windows.
 pub const BAR_ACTIONS: [&str; 5] = [
@@ -406,6 +464,12 @@ pub fn acts_on_output(action: &str) -> bool {
 
 /// Sends `action WORDS…` and reads the reply.
 pub fn send_action(path: &Path, words: &[String]) -> io::Result<()> {
+    send_action_reply(path, words).map(|_| ())
+}
+
+/// Sends `action WORDS…` and returns metator's reply (`{"ok":true,…}`; one
+/// that is not ok is the error).
+pub fn send_action_reply(path: &Path, words: &[String]) -> io::Result<Value> {
     let mut stream = UnixStream::connect(path)?;
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     let quoted: Vec<String> = words.iter().map(|w| quote(w)).collect();
@@ -415,7 +479,7 @@ pub fn send_action(path: &Path, words: &[String]) -> io::Result<()> {
     let v: Value =
         serde_json::from_str(&reply).map_err(|e| io::Error::other(format!("metator's reply is not JSON: {e}")))?;
     if v["ok"] == true {
-        Ok(())
+        Ok(v)
     } else {
         Err(io::Error::other(
             v["error"].as_str().unwrap_or("metator said no").to_owned(),
@@ -696,6 +760,28 @@ mod tests {
         assert_eq!(server.join().unwrap(), "state\n");
         assert_eq!(s.current_output().unwrap().name, "DP-2");
         assert!(ask_state(&dir.path().join("nobody.sock"), Duration::from_secs(1)).is_err());
+    }
+
+    #[test]
+    fn overlays_and_the_last_focus_are_read() {
+        let mut s = state();
+        assert!(
+            !s.overlay_on("DP-1") && !s.overlay_on("HDMI-A-1"),
+            "none said: none open"
+        );
+        assert!(s.apply(
+            r#"{"event":"overlays","overlays":{"switcher":{"open":true,"output":"DP-1"},"overview":{"open":false,"output":null,"apps":[],"name":null},"menu":{"open":false,"output":null,"window":null}}}"#
+        ));
+        assert!(s.overlay_on("DP-1"));
+        assert!(!s.overlay_on("HDMI-A-1"), "another output's switcher");
+        assert!(s.apply(
+            r#"{"event":"overlays","overlays":{"switcher":{"open":false,"output":null},"overview":{"open":true,"output":"HDMI-A-1","apps":["foot"],"name":"Foot"},"menu":{"open":false,"output":null,"window":null}}}"#
+        ));
+        assert!(!s.overlay_on("DP-1") && s.overlay_on("HDMI-A-1"));
+        assert!(s.apply(r#"{"event":"overlays","overlays":{"menu":{"open":true,"output":"DP-1","window":"w1"}}}"#));
+        assert!(s.overlay_on("DP-1") && !s.overlay_on("HDMI-A-1"));
+        assert!(s.apply(r#"{"event":"windows","windows":[{"id":"w1","focused_at":12},{"id":"w2"}]}"#));
+        assert_eq!(s.windows.iter().map(|w| w.focused_at).collect::<Vec<_>>(), [12, 0]);
     }
 
     #[test]

@@ -1,5 +1,5 @@
-// glass: the materials of the bar's strip and of what floats over the
-// desktop: popups that come out of the bar, notification cards and the
+// glass: the materials of the bar's strip, the dock's, and of what floats
+// over the desktop: popups that come out of the bar, notification cards and the
 // launcher's panel. Over bright windows a glass must be mostly its own
 // colour for small text to read on it (limen mixes in linear light, where
 // a white window behind a 90 % tint still shows): hence the high tints.
@@ -34,6 +34,27 @@ library Glass {
             dispersion: 0%
             highlight: 60%
             box { from: 0, 0; size: w, h }
+        }
+    }
+
+    // The dock's strip: the bar's glass (the same tints for each scheme, the
+    // same lit rim), rounded and floating, so a hairline border and a short
+    // shadow set it off the windows it comes up over. The shadow reaches
+    // 16 px below and 10 around: the dock's surface ends at the screen's
+    // edge, where it is cut on purpose.
+    component DockGlass(w: number, h: number, radius: number = 16) {
+        size: w, h
+        body {
+            color: mix(glass_tint, solid_plate, contrast_on)
+            glass: 100% - 100% * contrast_on
+            frost: 100%
+            tint: if(scheme == light, 74%, 46%)
+            refraction: 40%
+            dispersion: 0%
+            highlight: 60%
+            shadow: 0, 3, 5, 22% - 22% * contrast_on
+            border: border_w, edge_line
+            box { from: 0, 0; size: w, h; corner: radius }
         }
     }
 

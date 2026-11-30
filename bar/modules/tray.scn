@@ -54,6 +54,9 @@ part Tray {
         group {
             move: pop_m, pop_m
             PopupGlass(menu_w, menu_h, radius_lg)
+            // A menu to assistive technology: its rows menu items, check
+            // items where the program says so, its separators.
+            zone box tray_menu_box { from: 0, 0; size: menu_w, menu_h; role: menu; label: tray_items[menu_slot].title }
             column menu_list {
                 at: space_2, space_2
                 for r in menu_rows { MenuRow(r, menu_choose, menu_w - 2 * space_2, if(kb and menu_sel == r.index, 1, 0)) }
