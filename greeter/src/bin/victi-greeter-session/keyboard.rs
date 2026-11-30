@@ -162,7 +162,11 @@ EndSection
         std::fs::create_dir_all(&private).unwrap();
         let localed = dir.path().join("00-keyboard.conf");
         std::fs::write(&localed, LOCALED).unwrap();
-        std::fs::write(system.join("victi.toml"), "version = 1\n[appearance]\nhigh_contrast = true\n").unwrap();
+        std::fs::write(
+            system.join("victi.toml"),
+            "version = 1\n[appearance]\nhigh_contrast = true\n",
+        )
+        .unwrap();
         assert_eq!(limen_config(&system, Some(&localed), &private).unwrap(), private);
         assert!(
             std::fs::read_to_string(private.join("limen.toml"))

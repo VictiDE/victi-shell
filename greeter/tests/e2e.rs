@@ -1179,7 +1179,11 @@ fn only_the_greeter_can_connect(world: &World, d: &Debug, wrapper: &Proc) {
     };
     let mut shared = sockets_in(&world.dir);
     shared.sort();
-    assert_eq!(shared, ["greetd.sock", "wrapper-debug"], "sockets in the runtime directory");
+    assert_eq!(
+        shared,
+        ["greetd.sock", "wrapper-debug"],
+        "sockets in the runtime directory"
+    );
     assert!(sockets_in(private).is_empty(), "limen's sockets are still there");
     assert!(UnixStream::connect(private.join("wayland")).is_err());
     assert!(UnixStream::connect(private.join("wayland-wm")).is_err());
@@ -1198,7 +1202,12 @@ fn only_the_greeter_can_connect(world: &World, d: &Debug, wrapper: &Proc) {
         Some(private.join("wayland")),
         "{env:?}"
     );
-    for gone in ["DBUS_SESSION_BUS_ADDRESS", "DISPLAY", "WAYLAND_SOCKET", "LIMEN_WM_DISPLAY"] {
+    for gone in [
+        "DBUS_SESSION_BUS_ADDRESS",
+        "DISPLAY",
+        "WAYLAND_SOCKET",
+        "LIMEN_WM_DISPLAY",
+    ] {
         assert_eq!(var(gone), None, "the greeter has {gone}: {env:?}");
     }
     assert_eq!(var("GREETD_SOCK").map(PathBuf::from), Some(world.greetd.path.clone()));
@@ -1216,10 +1225,23 @@ fn the_session_environment_is_clean(start: &str) {
     let names: Vec<&str> = env.iter().filter_map(|v| v.split('=').next()).collect();
     assert_eq!(
         names,
-        ["XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION"],
+        [
+            "XDG_SESSION_TYPE",
+            "XDG_CURRENT_DESKTOP",
+            "XDG_SESSION_DESKTOP",
+            "DESKTOP_SESSION"
+        ],
         "{start}"
     );
-    for leak in ["WAYLAND", "LIMEN", "DISPLAY=", "XDG_RUNTIME_DIR", "DBUS", "GREETD", "victi-greeter-session"] {
+    for leak in [
+        "WAYLAND",
+        "LIMEN",
+        "DISPLAY=",
+        "XDG_RUNTIME_DIR",
+        "DBUS",
+        "GREETD",
+        "victi-greeter-session",
+    ] {
         assert!(!start.contains(leak), "{leak} reaches the session: {start}");
     }
 }
@@ -1242,7 +1264,11 @@ fn the_wrapper_runs_the_login_screen(kiosk: bool) {
     let mut wrapper = Proc::spawn(wrapper_command(&world, &limen_path, &kbd, &debug, extra));
     wait_line(
         &wrapper,
-        if kiosk { "kiosk: limen runs victi-greeter" } else { "compositor up" },
+        if kiosk {
+            "kiosk: limen runs victi-greeter"
+        } else {
+            "compositor up"
+        },
     );
     wait_line(&wrapper, "shown");
     let d = Debug {
@@ -1489,7 +1515,11 @@ fn no_click_catcher(nodes: &[serde_json::Value]) {
     let is_clock = |w: &str| {
         let b = w.as_bytes();
         (0..b.len().saturating_sub(4)).any(|i| {
-            b[i].is_ascii_digit() && b[i + 1].is_ascii_digit() && b[i + 2] == b':' && b[i + 3].is_ascii_digit() && b[i + 4].is_ascii_digit()
+            b[i].is_ascii_digit()
+                && b[i + 1].is_ascii_digit()
+                && b[i + 2] == b':'
+                && b[i + 3].is_ascii_digit()
+                && b[i + 4].is_ascii_digit()
         })
     };
     assert!(
@@ -1497,7 +1527,10 @@ fn no_click_catcher(nodes: &[serde_json::Value]) {
         "the clock is not told: {nodes:?}"
     );
     // AT-SPI names the role "button" (older versions "push button").
-    for n in nodes.iter().filter(|n| n["role"] == "button" || n["role"] == "push button") {
+    for n in nodes
+        .iter()
+        .filter(|n| n["role"] == "button" || n["role"] == "push button")
+    {
         assert!(!is_clock(&words(n)), "a button holds the clock: {n}");
         let width = n["window"][2].as_i64().unwrap_or(0);
         assert!(width < 1280, "a button spans the monitor: {n}");

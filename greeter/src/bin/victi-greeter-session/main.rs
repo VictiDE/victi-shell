@@ -249,7 +249,13 @@ fn wait_for_socket(limen: &mut Child, socket: &Path, patience: Duration) -> Resu
 /// greeter user's session bus, so nothing the login screen runs can start a
 /// service there with its environment.
 fn clean_env(command: &mut Command, keep_session_bus: bool) {
-    for var in ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY", "LIMEN_WM_DISPLAY", "LIMEN_SOCKET"] {
+    for var in [
+        "WAYLAND_DISPLAY",
+        "WAYLAND_SOCKET",
+        "DISPLAY",
+        "LIMEN_WM_DISPLAY",
+        "LIMEN_SOCKET",
+    ] {
         command.env_remove(var);
     }
     if !keep_session_bus {
@@ -261,7 +267,11 @@ fn clean_env(command: &mut Command, keep_session_bus: bool) {
 /// a limen that does not answer within 5 s has not.
 fn has_kiosk(limen: &Path) -> bool {
     let mut probe = Command::new(limen);
-    probe.arg("--features").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    probe
+        .arg("--features")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
     clean_env(&mut probe, false);
     let Ok(mut child) = spawn(probe) else {
         return false;
@@ -384,10 +394,7 @@ fn close_the_door(socket: &Path) {
 /// A child's failure as ours: its code (1 to 255), or 128 + the signal.
 fn exit_code(status: std::process::ExitStatus) -> ExitCode {
     use std::os::unix::process::ExitStatusExt;
-    let code = status
-        .code()
-        .or_else(|| status.signal().map(|s| 128 + s))
-        .unwrap_or(1);
+    let code = status.code().or_else(|| status.signal().map(|s| 128 + s)).unwrap_or(1);
     ExitCode::from(code.clamp(1, 255) as u8)
 }
 
@@ -406,7 +413,10 @@ fn run(cli: &Cli, dir: &Path) -> Result<ExitCode, String> {
 /// it takes connections, limen stopped first at the end (see the module's
 /// documentation).
 fn run_apart(cli: &Cli, limen_path: &Path, dir: &Path) -> Result<ExitCode, String> {
-    let localed = cli.keyboard_file.clone().unwrap_or_else(|| PathBuf::from(LOCALED_KEYBOARD));
+    let localed = cli
+        .keyboard_file
+        .clone()
+        .unwrap_or_else(|| PathBuf::from(LOCALED_KEYBOARD));
     let limen_config = keyboard::limen_config(&cli.config_dir, Some(&localed), dir)
         .map_err(|e| format!("cannot write limen's settings in {}: {e}", dir.display()))?;
     let socket = dir.join("wayland");
@@ -692,7 +702,13 @@ mod tests {
             String::from_utf8(c.output().unwrap().stdout).unwrap()
         };
         let env = run(false);
-        for var in ["WAYLAND_DISPLAY=", "WAYLAND_SOCKET=", "DISPLAY=", "LIMEN_", "DBUS_SESSION_BUS_ADDRESS="] {
+        for var in [
+            "WAYLAND_DISPLAY=",
+            "WAYLAND_SOCKET=",
+            "DISPLAY=",
+            "LIMEN_",
+            "DBUS_SESSION_BUS_ADDRESS=",
+        ] {
             assert!(!env.lines().any(|l| l.starts_with(var)), "{var} inherited: {env}");
         }
         // greetd's socket is the greeter's way to greetd: kept.
@@ -706,7 +722,10 @@ mod tests {
         assert_eq!(exit_code(std::process::ExitStatus::from_raw(3 << 8)), ExitCode::from(3));
         // SIGSEGV (11): 139, as limen reports a greeter that crashed.
         assert_eq!(exit_code(std::process::ExitStatus::from_raw(11)), ExitCode::from(139));
-        assert_eq!(exit_code(std::process::ExitStatus::from_raw(139 << 8)), ExitCode::from(139));
+        assert_eq!(
+            exit_code(std::process::ExitStatus::from_raw(139 << 8)),
+            ExitCode::from(139)
+        );
     }
 
     #[test]
