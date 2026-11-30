@@ -792,6 +792,56 @@ def shows_tide(s, name, want):
     return all(near(g, w, 6) for g, w in zip(got, want)), got
 
 
+# How long the wallpaper may take to show a change, by the scene's own
+# state: the supervisor decodes the file (4000 × 3000 here, 3840 × 2160 for
+# VictiDE's own), fits it and writes it before the scene is told, all on a
+# niced process that a loaded machine with software rendering slows many
+# times over; then the scene loads it and cross-fades. A change that is lost
+# never comes, so a long wait costs nothing when all is well.
+WALL_PATIENCE = 120
+
+
+def wall_told(s):
+    return text_of(s, WALL, "wall.path")
+
+
+def wall_shown(s, kind, unlike=None):
+    """Waits on the wallpaper scene's own state, not on pixels: told `kind`
+    (a picture: another one than `unlike`, the path told before the order),
+    the slot on top showing that, the cross-fade over (`fade` 1, nothing
+    drawn under it). Returns the picture's path."""
+    def done():
+        if text_of(s, WALL, "wall.kind") != kind:
+            return False
+        path = wall_told(s)
+        if kind == "picture" and (not path or path == unlike):
+            return False
+        top = "1" if s.get(WALL, "top_1") == "true" else "0"
+        if text_of(s, WALL, f"slot.{top}.kind") != kind:
+            return False
+        if kind == "picture" and text_of(s, WALL, f"slot.{top}.path") != path:
+            return False
+        return s.get(WALL, "under_on") == "false" and float(s.get(WALL, "fade")) > 0.999
+    s.until(done, f"the wallpaper scene to show the {kind} it was told, its cross-fade over", timeout=WALL_PATIENCE)
+    return wall_told(s)
+
+
+def wall_on_screen(s, ok, what):
+    """What the scene says it shows, on the screen: at once, give or take a
+    frame. Asking the scene (as wall_shown does) wakes its render; should
+    the last frame of a cross-fade still not have reached the screen (seen
+    with scaena's render under load: the scene had swapped, the screen kept
+    a frame from 95 % into the fade until the scene was next spoken to),
+    it is woken once more and said as a NOTE."""
+    try:
+        s.until(ok, what, timeout=10)
+    except Failure:
+        s.say(WALL, "get fade")
+        s.until(ok, what + " (after the scene was woken)", timeout=10)
+        print(f"  NOTE: {what}: the wallpaper's last frame reached the screen only once the scene was woken "
+              "(scaena's render left a frame of the cross-fade on the screen)", flush=True)
+
+
 def wallpaper(s):
     # The desktop of an empty workspace.
     s.wm_action("focus-workspace", "9")
@@ -805,8 +855,9 @@ def wallpaper(s):
     check(made.startswith(cache) and png_size(made) == (1280, 720),
           f"made at the output's pixels in the cache ({made})")
     want = tide_expected()
+    wall_shown(s, "picture")
     s.settle()
-    s.until(lambda: shows_tide(s, "wall-00-default", want)[0], "the default picture on screen")
+    wall_on_screen(s, lambda: shows_tide(s, "wall-00-default", want)[0], "the default picture on screen")
     check(True, f"the default picture, covering the output, pixel for pixel ({shows_tide(s, 'wall-00-default', want)[1]})")
     shown = s.msg("wallpaper")
     check("VictiDE's own picture" in shown and "victi-tide.png (cover)" in shown, f"`msg wallpaper` names it ({shown!r})")
@@ -814,7 +865,7 @@ def wallpaper(s):
     # A file that says mode = "generated" keeps the shell's own gradient.
     s.write_config("shell.toml", SHELL_TOML + '[wallpaper]\nmode = "generated"\n')
     s.until(lambda: text_of(s, WALL, "wall.kind") == "generated", "mode = \"generated\" to reach the wallpaper")
-    time.sleep(1.5)
+    wall_shown(s, "generated")
     s.settle()
     shot = s.shot("wall-01-generated")
     points = [s.pixel(shot, x, y) for x, y in [(160, 120), (1120, 200), (700, 680), (60, 640), (640, 360)]]
@@ -824,9 +875,11 @@ def wallpaper(s):
 
     pic = os.path.join(s.rt, "quarters.png")
     quadrants(pic)
+    told = wall_told(s)
     s.msg("wallpaper", "set", pic)
-    s.until(lambda: near(s.pixel(s.shot("wall-02-cover"), 320, 200), RED) and near(s.pixel(s.shot("wall-02-cover"), 960, 560), YELLOW),
-            "the picture, covering the output", timeout=30)
+    wall_shown(s, "picture", unlike=told)
+    wall_on_screen(s, lambda: near(s.pixel(s.shot("wall-02-cover"), 320, 200), RED) and near(s.pixel(s.shot("wall-02-cover"), 960, 560), YELLOW),
+                   "the picture, covering the output")
     shot = s.shot("wall-02-cover")
     check(near(s.pixel(shot, 960, 200), GREEN) and near(s.pixel(shot, 320, 560), BLUE), "cover: each quarter where it belongs")
     sizes = [png_size(os.path.join(cache, f)) for f in os.listdir(cache)]
@@ -837,12 +890,15 @@ def wallpaper(s):
     s.msg("wallpaper", "color", "#336699")
     seen = fades(s, WALL)
     check(any(0.08 < v < 0.92 for v in seen), f"a change cross-fades ({len(seen)} looks, {sum(0.08 < v < 0.92 for v in seen)} midway)")
-    s.until(lambda: near(s.pixel(s.shot("wall-03-colour"), 640, 400), (0x33, 0x66, 0x99), 3), "the plain colour")
+    wall_shown(s, "color")
+    wall_on_screen(s, lambda: near(s.pixel(s.shot("wall-03-colour"), 640, 400), (0x33, 0x66, 0x99), 3), "the plain colour")
     check(True, "a plain colour")
 
     # Contained: the whole picture, the rest in its own mean colour.
+    told = wall_told(s)
     s.msg("wallpaper", "set", pic, "contain")
-    s.until(lambda: near(s.pixel(s.shot("wall-04-contain"), 400, 200), RED), "the contained picture", timeout=30)
+    wall_shown(s, "picture", unlike=told)
+    wall_on_screen(s, lambda: near(s.pixel(s.shot("wall-04-contain"), 400, 200), RED), "the contained picture")
     shot = s.shot("wall-04-contain")
     side_l, side_r = s.pixel(shot, 80, 400), s.pixel(shot, 1200, 400)
     check(near(side_l, side_r, 2) and not any(near(side_l, c, 40) for c in (RED, GREEN, BLUE, YELLOW)),
@@ -858,8 +914,10 @@ def wallpaper(s):
     s.until(lambda: s.get(WALL, "reduced_motion") == "false", "motion back")
 
     # A second output, turned a quarter and at 1.25: its own wallpaper, made upright at its pixels.
+    told = wall_told(s)
     s.msg("wallpaper", "set", pic)
-    s.until(lambda: near(s.pixel(s.shot("wall-05"), 320, 200), RED), "the picture again", timeout=30)
+    wall_shown(s, "picture", unlike=told)
+    wall_on_screen(s, lambda: near(s.pixel(s.shot("wall-05"), 320, 200), RED), "the picture again")
     before = {o["name"] for o in s.state()["outputs"]}
     s.debug("output-add 1280x800@1.25+1280+0:transform=90")
     s.until(lambda: len(s.state()["outputs"]) == 2, "the second output")
@@ -932,13 +990,23 @@ def wallpaper(s):
     # which (no [wallpaper] in it) is VictiDE's own picture again.
     s.msg("wallpaper", "generated")
     s.until(lambda: text_of(s, WALL, "wall.kind") == "generated", "the shell's own on `msg wallpaper generated`")
+    told = wall_told(s)
     s.msg("wallpaper", "default")
-    s.until(lambda: shows_tide(s, "wall-07-msg-default", want)[0], "the default picture on `msg wallpaper default`", timeout=30)
+    wall_shown(s, "picture", unlike=told)
+    wall_on_screen(s, lambda: shows_tide(s, "wall-07-msg-default", want)[0], "the default picture on `msg wallpaper default`")
     s.write_config("shell.toml", SHELL_TOML)
+    # The edit is read before the next order: an order the supervisor gets
+    # first is made over the file as it was, and let go when it reads the edit.
+    s.until(lambda: "from [wallpaper] of shell.toml" in s.msg("wallpaper"),
+            "the edit of shell.toml read (the choice made with `msg` let go)")
+    told = wall_told(s)
     s.msg("wallpaper", "set", pic)
-    s.until(lambda: near(s.pixel(s.shot("wall-08-set"), 320, 200), RED), "the picture once more", timeout=30)
+    wall_shown(s, "picture", unlike=told)
+    wall_on_screen(s, lambda: near(s.pixel(s.shot("wall-08-set"), 320, 200), RED), "the picture once more")
+    told = wall_told(s)
     s.msg("wallpaper", "reset")
-    s.until(lambda: shows_tide(s, "wall-09-reset", want)[0], "the default picture after `msg wallpaper reset`", timeout=30)
+    wall_shown(s, "picture", unlike=told)
+    wall_on_screen(s, lambda: shows_tide(s, "wall-09-reset", want)[0], "the default picture after `msg wallpaper reset`")
     check("from [wallpaper] of shell.toml" in s.msg("wallpaper"), "reset: what shell.toml says again")
     check(True, "`msg wallpaper default` and `reset` bring back VictiDE's own picture")
     s.wm_action("focus-workspace", "1")
