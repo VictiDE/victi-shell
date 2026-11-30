@@ -1543,3 +1543,78 @@ fn locks_in_quick_succession_while_kept_warm() {
         );
     }
 }
+
+/// The daemon's idle timeouts in order: locked after a second, the monitors
+/// powered off after three (limen keeps the output in its layout and draws
+/// nothing), and a key wakes them: limen powers them on at once, the key
+/// reaches the lock (Escape: it clears the field), the daemon hears the
+/// seat resume, and every frame limen draws from the wake on is a lock
+/// frame (no flash of the desktop). The right password still unlocks.
+#[test]
+fn idle_locks_then_the_monitors_go_off_and_a_key_wakes_them_to_the_lock() {
+    let Some(session) = Session::start("monitors-off") else {
+        return;
+    };
+    let daemon = session.lock(
+        &[("VICTI_LOCK_TEST_PASSWORD", PASSWORD)],
+        &[
+            "--daemon",
+            "--idle-after",
+            "1",
+            "--monitors-off-after",
+            "3",
+            "--no-lock-before-sleep",
+        ],
+    );
+    wait_line(&daemon, "locked");
+    session.wait("the lock surface drawn", |s| {
+        s["lock"]["confirmed"] == true && s["lock"]["surfaces"][0]["size"][0] == SIZE.0
+    });
+    wait_line(&daemon, "monitors off");
+    session.wait("the output powered off", |s| {
+        s["power"]["outputs"]["HEADLESS-1"] == "off"
+    });
+    let state = session.state();
+    assert_eq!(state["power"]["asleep"], true);
+    assert_eq!(state["power"]["controls"], 1, "{}", state["power"]);
+    assert_eq!(state["lock"]["locked"], true);
+    assert_eq!(
+        state["outputs"].as_array().map(Vec::len),
+        Some(1),
+        "still in the layout"
+    );
+    // Nothing is drawn while off.
+    let frames = state["frames"].clone();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(session.state()["frames"], frames, "drawn while the monitors are off");
+
+    session.request("record-frames");
+    session.key(KEY_ESC);
+    session.wait("the output powered on", |s| s["power"]["outputs"]["HEADLESS-1"] == "on");
+    wait_line(&daemon, "monitors on");
+    session.quiet();
+    let dir = session.dir.join("woken-frames");
+    let recorded = session.request(&format!("recorded-frames {}", dir.display()));
+    let recorded = recorded["frames"].as_array().cloned().unwrap_or_default();
+    assert!(!recorded.is_empty(), "no frame after the wake");
+    for frame in &recorded {
+        assert_eq!(frame["locked"], true, "a frame after the wake was not locked: {frame}");
+        let picture = Picture::read(Path::new(frame["path"].as_str().unwrap()));
+        assert_eq!(
+            picture.count(is_session_red),
+            0,
+            "the session showed at the wake: {frame}"
+        );
+    }
+    let woken = session.picture("woken");
+    assert_eq!(woken.count(is_session_red), 0);
+    assert!(
+        woken.count(|p| p != [0, 0, 0]) > (SIZE.0 * SIZE.1 / 2) as usize,
+        "the lock is not drawn"
+    );
+
+    session.type_text(PASSWORD);
+    session.key(KEY_ENTER);
+    // (It locks again a second later: the idle timeout is a second.)
+    wait_line(&daemon, "unlocked");
+}
