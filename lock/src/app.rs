@@ -1140,6 +1140,10 @@ impl Dispatch<WlKeyboard, ()> for Wl {
                 state.inbox.keyboard_moved = true;
             }
             wl_keyboard::Event::Leave { .. } => {
+                // The modifiers held are let go until the compositor says them
+                // again (scaena's `Keys`, which turns keys into text): a Shift
+                // held as the keyboard left is not held after it comes back.
+                state.host.keyboard_left();
                 state.keyboard_on = None;
                 state.inbox.keyboard_moved = true;
             }
