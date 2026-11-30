@@ -53,6 +53,8 @@ const HELP: &str = "victi-shell [options]
   with victi.toml and shell.toml, and connected to metator.
   [shell] host = false in shell.toml runs a scaena process per scene instead;
   VICTI_SHELL_HOST=off|on overrides it.
+  VICTI_SHELL_LOG=debug says the routine too (with the time of day), the
+  hosts' own output, and the traces of a click on the bar.
 
   --scenes DIR      where the shell's scenes are (bar/bar.scn, ...). Default:
                     $VICTI_SCENES, PREFIX/share/victi/scenes next to this

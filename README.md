@@ -34,6 +34,7 @@ VICTI_LIMEN=… cargo test --test e2e   # (in greeter/) the login screen under h
 tests/e2e/run.py OUT [--gallery]      # the whole shell under headless limen (below)
 victi-shell [--scenes DIR] [--scaena PATH] [--config-dir DIR]
 victi-shell msg launcher toggle       # see victi-shell --help for every order
+VICTI_SHELL_LOG=debug victi-shell     # also the routine, the hosts' own output, a bar click's traces
 ```
 
 The supervisor finds the scenes at `--scenes`, `$VICTI_SCENES`, `PREFIX/share/victi/scenes` next to its binary, `/usr/share/victi/scenes`, or the current directory. A key for the launcher, in metator.toml:
