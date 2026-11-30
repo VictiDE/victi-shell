@@ -18,7 +18,7 @@
 //! | `notifications centre` | the notification centre, open or closed |
 //! | `notifications clear` | every notification dismissed |
 //! | `wallpaper set PATH [cover\|contain\|center\|tile] [OUTPUT]` | a picture as the wallpaper, of every output or of one (`background` or `both`, as the wallpaper portal says them, are accepted and mean the same; `lockscreen` is refused) |
-//! | `wallpaper color #RRGGBB [OUTPUT]` · `default [OUTPUT]` · `span on\|off` | a plain colour, the shell's own, one picture across all outputs |
+//! | `wallpaper color #RRGGBB [OUTPUT]` · `default [OUTPUT]` · `generated [OUTPUT]` · `span on\|off` | a plain colour, the picture VictiDE ships, the shell's own gradient, one picture across all outputs |
 //! | `osd volume up\|down\|mute` · `osd mic mute` · `osd brightness up\|down` | change it and show it (key bindings) |
 //! | `osd layout NAME` · `osd caps on\|off` · `osd num on\|off` | show a keyboard change |
 //! | `session [toggle\|open\|close]` · `session lock\|logout\|suspend\|hibernate\|reboot\|poweroff` | the session menu; an action asks first |
@@ -118,7 +118,12 @@ pub enum Wallpaper {
         hex: String,
         output: Option<String>,
     },
+    /// The picture VictiDE ships.
     Default {
+        output: Option<String>,
+    },
+    /// The shell's own gradient.
+    Generated {
         output: Option<String>,
     },
     Span(bool),
@@ -213,6 +218,9 @@ pub fn parse(words: &[&str]) -> Result<Order, String> {
             }))
         }
         ["wallpaper", "default", rest @ ..] if rest.len() <= 1 => Ok(Order::Wallpaper(Wallpaper::Default {
+            output: rest.first().map(|s| (*s).to_owned()),
+        })),
+        ["wallpaper", "generated", rest @ ..] if rest.len() <= 1 => Ok(Order::Wallpaper(Wallpaper::Generated {
             output: rest.first().map(|s| (*s).to_owned()),
         })),
         ["wallpaper", "reset"] => Ok(Order::Wallpaper(Wallpaper::Reset)),
@@ -496,6 +504,16 @@ mod tests {
             Ok(Order::Wallpaper(Wallpaper::Span(true)))
         );
         assert_eq!(parse(&["wallpaper", "reset"]), Ok(Order::Wallpaper(Wallpaper::Reset)));
+        assert_eq!(
+            parse(&["wallpaper", "default"]),
+            Ok(Order::Wallpaper(Wallpaper::Default { output: None }))
+        );
+        assert_eq!(
+            parse(&["wallpaper", "generated", "DP-1"]),
+            Ok(Order::Wallpaper(Wallpaper::Generated {
+                output: Some("DP-1".into())
+            }))
+        );
         assert!(parse(&["wallpaper", "reset", "DP-1"]).is_err());
         assert_eq!(parse(&["osd", "volume", "up"]), say(Target::Osd, "emit vol_up"));
         assert_eq!(

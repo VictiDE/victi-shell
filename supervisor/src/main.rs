@@ -76,7 +76,8 @@ victi-shell msg COMPONENT EVENT [VALUE]
   wallpaper set PATH [cover|contain|center|tile] [OUTPUT]
                                     a picture as the wallpaper (all outputs, or one)
   wallpaper color #RRGGBB [OUTPUT]  a plain colour
-  wallpaper default [OUTPUT]        the shell's own gradient
+  wallpaper default [OUTPUT]        the picture VictiDE ships (Tide)
+  wallpaper generated [OUTPUT]      the shell's own gradient
   wallpaper span on|off             one picture across every output
   wallpaper reset                   back to [wallpaper] of shell.toml
   wallpaper                         what each output shows (and where it is from)

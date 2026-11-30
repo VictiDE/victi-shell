@@ -63,16 +63,22 @@ lock_before_sleep = true
 # lets that choice go.
 [wallpaper]
 enabled = true
-# What every output shows: "generated" (the shell's own soft gradient in the
-# accent's colours), "picture" (the file at `path`) or "color" (`color`).
-mode = "generated"
+# What every output shows: "default" (VictiDE's own picture, Tide, which the
+# shell finds where it is installed: no path is needed; where it is not
+# there, the generated gradient), "generated" (the shell's own soft gradient
+# in the accent's colours), "picture" (the file at `path`) or "color"
+# (`color`). The pictures that come with VictiDE are in
+# PREFIX/share/victi/wallpapers/ (/usr/share/victi/wallpapers/ when
+# installed as a package): victi-tide.png, victi-blinds.png, victi-light.png.
+mode = "default"
 # The picture, for mode = "picture": a file name; a leading ~ is your home
 # directory. A picture that is missing or cannot be read is reported by the
 # shell when it shows it; the file itself is still accepted.
 path = ""
-# How a picture fills an output: "cover" (the whole output, the picture cut to
-# its shape), "contain" (the whole picture), "center" (its own pixels, in the
-# middle) or "tile" (its own pixels, repeated).
+# How a picture (the default one too) fills an output: "cover" (the whole
+# output, the picture cut to its shape), "contain" (the whole picture),
+# "center" (its own pixels, in the middle) or "tile" (its own pixels,
+# repeated).
 fit = "cover"
 # The colour of mode = "color".
 color = "#1e2127"
