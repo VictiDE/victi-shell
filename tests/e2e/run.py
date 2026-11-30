@@ -569,6 +569,23 @@ def centre(box, origin=(0, 0)):
     return origin[0] + x + w / 2, origin[1] + y + h / 2
 
 
+def proc_stat(pid):
+    """The fields of /proc/PID/stat after the program's name (its state
+    first, then its parent), or None once the process is gone: also when it
+    goes between a look that found it and this read."""
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return f.read().rsplit(")", 1)[1].split()
+    except (OSError, IndexError):
+        return None
+
+
+def proc_ended(pid):
+    """The process is gone, or a zombie its parent has not reaped yet."""
+    st = proc_stat(pid)
+    return st is None or st[0] == "Z"
+
+
 def check(cond, what):
     if not cond:
         raise Failure(what)
@@ -1733,7 +1750,7 @@ def dock(s):
     open_menu(s, "Dock Tray App")
     menu_click(s, "Quit")
     s.until(lambda: not windows_of(s, "victi-dock-app"), "its window closed")
-    s.until(lambda: not os.path.exists(f"/proc/{pid}") or open(f"/proc/{pid}/stat").read().split()[2] == "Z", "the program ended")
+    s.until(lambda: proc_ended(pid), "the program ended")
     s.until(lambda: s.zone(BAR, label="Dock test program") is None, "its tray item gone")
     check(True, "Quit closes the windows, then ends a program that stays in the tray")
     # A program that asks before it closes is not ended.
@@ -3357,7 +3374,7 @@ def supervisor_killed(s):
         status = s.msg("status")
         check("another program has" not in status, f"every scene under its own name (kill {i + 1})")
         hosts = [pid for pid, comm in s.leftovers() if comm == "scaena"
-                 and open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[1] == str(shell.pid)]
+                 and (proc_stat(pid) or [None, None])[1] == str(shell.pid)]
         others = [pid for pid, comm in s.leftovers() if comm == "scaena" and pid not in hosts]
         check(len(hosts) == 2 and not others, f"two hosts, the new supervisor's, and no other (kill {i + 1}: {hosts}, {others})")
         subprocess.run(["notify-send", "-a", "Mail", "After a supervisor kill", f"number {i + 1}"], env=s.env, timeout=10)
