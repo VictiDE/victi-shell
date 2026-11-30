@@ -1859,12 +1859,61 @@ def dock(s):
     dock_carrying(s)
     dock_with_metator(s)
     dock_menus(s)
+    dock_copies(s)
 
     for w in s.metator_state()["windows"]:
         s.wm_action("close-window", w["id"])
     s.until(lambda: not s.metator_state()["windows"], "no windows")
     s.write_config("shell.toml", SHELL_TOML)
     s.msg("wallpaper", "reset")
+
+
+def dock_copies(s):
+    """The copies of the dock's scene with its sizes written in (the
+    supervisor's `copies`), on two outputs, as a settings slider changes
+    them: the magnification stepped 1.1, 1.2, 1.3, 1.5, 1.6 a moment apart,
+    then the icon size. No dock ever reads a copy that is gone: before, each
+    new copy removed the one before it while the docks still ran from it,
+    and a session's log had, for each step and each dock, `reload · the scene
+    stays as it was: … cannot read …/scenes-dock-48-110/dock/dock.scn: No
+    such file or directory`. Both docks end at the last sizes, from a copy
+    that is there; the copies before it are kept a minute, then go (the
+    supervisor's unit tests: `copies`)."""
+    W, H = SIZE
+    shell_log = os.path.join(s.out, "shell.log")
+    said = len(open(shell_log).read())
+    before = {o["name"] for o in s.state()["outputs"]}
+    s.debug("output-add 1280x720+1280+0")
+    s.until(lambda: len(s.state()["outputs"]) == 2, "a second output")
+    second = next(o["name"] for o in s.state()["outputs"] if o["name"] not in before)
+    dock2 = f"victi-dock-{second}"
+    base = SHELL_TOML + "[dock]\nhide = \"never\"\n"
+    s.write_config("shell.toml", base)
+    s.until(lambda: s.on_output(dock2) == second and s.layer(DOCK) is not None, "a dock on each output", timeout=60)
+    for mag in ("1.1", "1.2", "1.3", "1.5", "1.6"):
+        s.write_config("shell.toml", base + f"magnification = {mag}\n")
+        time.sleep(0.15)
+    s.write_config("shell.toml", base + "icon_size = 56\nmagnification = 1.6\n")
+    # 56 px icons at 1.6: 8 + (56 + 2 × 9 + 4) + 34 + 12 (`scenefile::dock_sizes`).
+    for scene in (DOCK, dock2):
+        s.until(lambda: s.get(scene, "dock.icon") == "56" and s.get(scene, "dock.mag") == "1.6"
+                and (s.layer(scene) or {}).get("rect", [0, 0, 0, 0])[3] == 132,
+                f"{scene} at the last sizes", timeout=60)
+    time.sleep(3)
+    log = open(shell_log).read()[said:]
+    gone = [l for l in log.splitlines() if "scenes-dock" in l and ("cannot read" in l or "No such file" in l)]
+    stays = [l for l in log.splitlines() if "the scene stays as it was" in l]
+    refused = [l for l in log.splitlines() if "dock" in l and "refused it" in l]
+    check(not gone and not stays and not refused,
+          f"no dock read a copy that was gone while the sizes changed six times on two outputs ({(gone + stays + refused)[:4]})")
+    own = [d for d in os.listdir(s.rt) if d.startswith("victi-shell-")]
+    copies = sorted(c for d in own if os.path.isdir(os.path.join(s.rt, d))
+                    for c in os.listdir(os.path.join(s.rt, d)) if c.lstrip(".").startswith("scenes-dock-"))
+    check(any(c.startswith("scenes-dock-56-160") for c in copies),
+          f"the docks run from the last copy, which is there ({copies})")
+    check(not any(c.endswith(".part") for c in copies), f"no copy is left half written ({copies})")
+    s.debug(f"output-remove {second}")
+    s.until(lambda: s.layer(dock2) is None, "the second dock gone with its output")
 
 
 # ── the features: wallpaper, on-screen display, session menu, screenshots, clipboard ──
