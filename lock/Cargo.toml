@@ -19,6 +19,9 @@ victi-config = { path = "../../victi-config" }
 # this connection; the same 0.31 as scaena, so there is one copy.
 wayland-client = { version = "0.31", features = ["system"] }
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+# Powering the monitors off when idle (wlr-output-power-management); the
+# version scaena's dependencies already bring.
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 xkbcommon = { version = "0.8", default-features = false, features = ["wayland"] }
 libc = "0.2"
 # The system bus, for locking before the system sleeps (src/sleep.rs); the

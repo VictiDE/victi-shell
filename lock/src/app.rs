@@ -1,7 +1,17 @@
 //! The Wayland side: the connection, the session lock, a lock surface (and
-//! a card subsurface) per monitor, the keyboard, idle notification, and the
-//! loop that ties them to the state machine, the authenticator and the
-//! scene.
+//! a card subsurface) per monitor, the keyboard, idle notification, the
+//! monitors' power, and the loop that ties them to the state machine, the
+//! authenticator and the scene.
+//!
+//! **The monitors' power** (`[lock] monitors_off_after`, daemon only): a
+//! second idle notification of its own, kept across locks. When the seat
+//! has been idle that long the monitors are powered off
+//! (`zwlr_output_power_v1.set_mode(off)` on every output; limen keeps them
+//! in the layout), whether the screen is locked or not; when it is used
+//! again they are powered on (limen has already woken them at the first
+//! input; this covers a compositor that does not). Idle inhibitors hold the
+//! notification off as they hold the lock's (a playing video keeps the
+//! monitors on).
 //!
 //! Wayland handlers only record what happened; the loop acts on it, so the
 //! order of things is in one place.
@@ -52,6 +62,10 @@ use wayland_protocols::ext::{
         ext_session_lock_v1::{self, ExtSessionLockV1},
     },
 };
+use wayland_protocols_wlr::output_power_management::v1::client::{
+    zwlr_output_power_manager_v1::ZwlrOutputPowerManagerV1,
+    zwlr_output_power_v1::{self, ZwlrOutputPowerV1},
+};
 
 /// What the program was asked to do.
 pub struct Settings {
@@ -89,6 +103,9 @@ struct Output {
     scale: i32,
     /// The first `done` came: its properties are known.
     ready: bool,
+    /// Its power control, when the compositor has
+    /// `zwlr_output_power_manager_v1`.
+    power: Option<ZwlrOutputPowerV1>,
 }
 
 /// What came in from the compositor since the loop last looked.
@@ -122,7 +139,19 @@ pub struct Wl {
     keyboard_on: Option<WlSurface>,
     /// Keys per second and delay, from `repeat_info`.
     repeat: (i32, i32),
+    /// The compositor's output power manager, for every output's control.
+    power_manager: Option<ZwlrOutputPowerManagerV1>,
+    /// The monitors' idle timeout last asked for (`None` before the first
+    /// ask), and its notification.
+    monitors_after: Option<Option<Duration>>,
+    monitors: Option<ExtIdleNotificationV1>,
+    /// What the monitors' notification said last and is not acted on yet:
+    /// `Some(true)` idle (power off), `Some(false)` resumed (power on).
+    monitors_idle: Option<bool>,
 }
+
+/// The user data of the monitors' idle notification, apart from the lock's.
+pub struct MonitorsIdle;
 
 /// The globals bound at start.
 pub struct Globals {
@@ -132,6 +161,7 @@ pub struct Globals {
     manager: ExtSessionLockManagerV1,
     seat: WlSeat,
     idle: Option<ExtIdleNotifierV1>,
+    power: Option<ZwlrOutputPowerManagerV1>,
     _keyboard: WlKeyboard,
 }
 
@@ -162,6 +192,10 @@ impl Client {
             host: Arc::new(host),
             keyboard_on: None,
             repeat: (25, 600),
+            power_manager: globals.power.clone(),
+            monitors_after: None,
+            monitors: None,
+            monitors_idle: None,
         };
         for g in list.contents().clone_list() {
             if g.interface == "wl_output" {
@@ -183,6 +217,58 @@ impl Client {
 
     pub fn has_idle_notifier(&self) -> bool {
         self.globals.idle.is_some()
+    }
+
+    /// Daemon mode: power the monitors off once the seat has been idle for
+    /// `after` (never, if `None`), on again when it is used. A notification
+    /// of its own, made anew only when `after` changes.
+    pub fn monitors_off_after(&mut self, after: Option<Duration>) {
+        if self.wl.monitors_after == Some(after) {
+            return;
+        }
+        self.wl.monitors_after = Some(after);
+        if let Some(n) = self.wl.monitors.take() {
+            n.destroy();
+        }
+        self.wl.monitors_idle = None;
+        let Some(after) = after else {
+            return;
+        };
+        let Some(notifier) = self.globals.idle.clone() else {
+            eprintln!(
+                "victi-lock: the compositor has no ext-idle-notify-v1; the monitors are not powered off when idle"
+            );
+            return;
+        };
+        if self.globals.power.is_none() {
+            eprintln!(
+                "victi-lock: the compositor has no wlr-output-power-management; the monitors are not powered off when idle"
+            );
+            return;
+        }
+        let ms = after.as_millis().min(u32::MAX as u128) as u32;
+        let n = notifier.get_idle_notification(ms, &self.globals.seat, &self.qh, MonitorsIdle);
+        self.wl.monitors = Some(n);
+        let _ = self.connection.flush();
+    }
+
+    /// Powers the monitors off or on, as their idle notification said.
+    fn apply_monitors(&mut self) {
+        let Some(off) = self.wl.monitors_idle.take() else {
+            return;
+        };
+        let mode = if off {
+            zwlr_output_power_v1::Mode::Off
+        } else {
+            zwlr_output_power_v1::Mode::On
+        };
+        for output in &self.wl.outputs {
+            if let Some(power) = &output.power {
+                power.set_mode(mode);
+            }
+        }
+        println!("monitors {}", if off { "off" } else { "on" });
+        let _ = self.connection.flush();
     }
 
     /// Sends everything and reads one batch of events, waiting at most
@@ -222,6 +308,8 @@ impl Client {
         self.queue
             .dispatch_pending(&mut self.wl)
             .map_err(|e| format!("the compositor: {e}"))?;
+        // Whichever loop reads it (waiting, or the lock screen up).
+        self.apply_monitors();
         Ok(())
     }
 
@@ -554,6 +642,9 @@ fn bind(list: &GlobalList, qh: &QueueHandle<Wl>) -> Result<Globals, String> {
     let seat: WlSeat = list.bind(qh, 1..=7, ()).map_err(|_| need("wl_seat"))?;
     let keyboard = seat.get_keyboard(qh, ());
     let idle: Option<ExtIdleNotifierV1> = list.bind(qh, 1..=1, ()).ok();
+    // Only unsandboxed clients see it (limen); without it the monitors are
+    // not powered off.
+    let power: Option<ZwlrOutputPowerManagerV1> = list.bind(qh, 1..=1, ()).ok();
     Ok(Globals {
         compositor,
         subcompositor,
@@ -561,6 +652,7 @@ fn bind(list: &GlobalList, qh: &QueueHandle<Wl>) -> Result<Globals, String> {
         manager,
         seat,
         idle,
+        power,
         _keyboard: keyboard,
     })
 }
@@ -569,6 +661,7 @@ impl Wl {
     fn add_output(&mut self, registry: &WlRegistry, name: u32, version: u32, qh: &QueueHandle<Wl>) {
         let key = output_key();
         let wl: WlOutput = registry.bind(name, version.min(4), qh, key);
+        let power = self.power_manager.as_ref().map(|m| m.get_output_power(&wl, qh, ()));
         self.outputs.push(Output {
             name,
             key,
@@ -577,6 +670,7 @@ impl Wl {
             mode: None,
             scale: 1,
             ready: false,
+            power,
         });
     }
 
@@ -1043,6 +1137,9 @@ impl Dispatch<WlRegistry, GlobalListContents> for Wl {
                 // must not be taken for this one.
                 if let Some(i) = state.outputs.iter().position(|o| o.name == name) {
                     let output = state.outputs.remove(i);
+                    if let Some(power) = &output.power {
+                        power.destroy();
+                    }
                     if wayland_client::Proxy::version(&output.wl) >= 3 {
                         output.wl.release();
                     }
@@ -1187,6 +1284,23 @@ impl Dispatch<ExtIdleNotificationV1, ()> for Wl {
     }
 }
 
+impl Dispatch<ExtIdleNotificationV1, MonitorsIdle> for Wl {
+    fn event(
+        state: &mut Self,
+        _: &ExtIdleNotificationV1,
+        event: ext_idle_notification_v1::Event,
+        _: &MonitorsIdle,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            ext_idle_notification_v1::Event::Idled => state.monitors_idle = Some(true),
+            ext_idle_notification_v1::Event::Resumed => state.monitors_idle = Some(false),
+            _ => {}
+        }
+    }
+}
+
 impl Dispatch<WlCallback, ()> for Wl {
     fn event(
         state: &mut Self,
@@ -1213,6 +1327,9 @@ wayland_client::delegate_noop!(Wl: ignore WlSeat);
 wayland_client::delegate_noop!(Wl: ignore wayland_client::protocol::wl_region::WlRegion);
 wayland_client::delegate_noop!(Wl: ExtSessionLockManagerV1);
 wayland_client::delegate_noop!(Wl: ExtIdleNotifierV1);
+wayland_client::delegate_noop!(Wl: ZwlrOutputPowerManagerV1);
+// Its `mode` and `failed`: nothing to do (a failed control is inert).
+wayland_client::delegate_noop!(Wl: ignore ZwlrOutputPowerV1);
 
 #[cfg(test)]
 mod tests {

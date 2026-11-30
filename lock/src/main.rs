@@ -47,6 +47,10 @@ const HELP: &str = "victi-lock [options]
   --idle-after SECONDS  with --daemon: idle time before locking
                         (default: [lock] idle_after in shell.toml, 300; 0
                         there means never)
+  --monitors-off-after SECONDS
+                        with --daemon: idle time before the monitors are
+                        powered off, 0 never (default: [lock]
+                        monitors_off_after in shell.toml, 600)
   --keep-warm SECONDS   after an unlock, keep the lock screen ready on the
                         graphics card this long, so a lock soon after shows
                         sooner; 0 lets go of it at once (default: [lock]
@@ -76,6 +80,8 @@ struct Cli {
     daemon: bool,
     /// What the command line said; `None` leaves it to shell.toml's `[lock]`.
     idle_after: Option<Duration>,
+    /// Seconds; 0 never.
+    monitors_off_after: Option<u64>,
     keep_warm: Option<Duration>,
     lock_before_sleep: Option<bool>,
     scene: Option<PathBuf>,
@@ -94,6 +100,7 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
         lock_now: false,
         daemon: false,
         idle_after: None,
+        monitors_off_after: None,
         keep_warm: None,
         lock_before_sleep: None,
         scene: None,
@@ -115,6 +122,15 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
                     return Err("--idle-after must be at least 1".into());
                 }
                 cli.idle_after = Some(Duration::from_secs(secs));
+            }
+            "--monitors-off-after" => {
+                let v = value("--monitors-off-after")?;
+                let secs: u64 = v
+                    .parse()
+                    .ok()
+                    .filter(|s| *s <= 86_400)
+                    .ok_or_else(|| format!("--monitors-off-after takes seconds, 0 to 86400, not '{v}'"))?;
+                cli.monitors_off_after = Some(secs);
             }
             "--keep-warm" => {
                 let v = value("--keep-warm")?;
@@ -302,6 +318,16 @@ fn resolve(cli: &Cli, config: &victi_config::LockConfig) -> Resolved {
     }
 }
 
+/// When the daemon powers the monitors off: the command line's seconds (0
+/// never) over `[lock] monitors_off_after`.
+fn monitors_off(cli: Option<u64>, config: &victi_config::LockConfig) -> Option<Duration> {
+    match cli {
+        Some(0) => None,
+        Some(secs) => Some(Duration::from_secs(secs)),
+        None => config.monitors_off_timeout(),
+    }
+}
+
 /// How long a plain `victi-lock` waits for a daemon to confirm the lock.
 const DAEMON_PATIENCE: Duration = Duration::from_secs(10);
 
@@ -474,6 +500,10 @@ fn run(
     let scene = cli.scene.clone().unwrap_or_else(default_scene);
     let mut first = cli.lock_now;
     loop {
+        if cli.daemon {
+            // [lock] monitors_off_after, read again each time as idle_after.
+            client.monitors_off_after(monitors_off(cli.monitors_off_after, &lock_config(config_dir)));
+        }
         if !first {
             // [lock] idle_after is read again each time, so a change applies
             // to the next wait; the command line, when it said, wins.
@@ -561,6 +591,38 @@ mod tests {
         assert_eq!(cli.keep_warm, Some(Duration::ZERO));
         assert!(parse_args(args(&["--keep-warm", "3601"])).is_err());
         assert!(parse_args(args(&["--keep-warm", "soon"])).is_err());
+    }
+
+    #[test]
+    fn the_monitors_go_off_as_the_flag_or_shell_toml_says() {
+        let Ok(Parsed::Run(cli)) = parse_args(args(&["--daemon", "--monitors-off-after", "45"])) else {
+            panic!()
+        };
+        assert_eq!(cli.monitors_off_after, Some(45));
+        assert!(parse_args(args(&["--monitors-off-after", "86401"])).is_err());
+        assert!(parse_args(args(&["--monitors-off-after", "later"])).is_err());
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("shell.toml"),
+            "version = 1\n[lock]\nmonitors_off_after = 120\n",
+        )
+        .unwrap();
+        let config = lock_config(Some(dir.path()));
+        assert_eq!(monitors_off(None, &config), Some(Duration::from_secs(120)));
+        assert_eq!(monitors_off(Some(45), &config), Some(Duration::from_secs(45)));
+        assert_eq!(monitors_off(Some(0), &config), None, "0 on the command line: never");
+        let empty = tempfile::tempdir().unwrap();
+        assert_eq!(
+            monitors_off(None, &lock_config(Some(empty.path()))),
+            Some(Duration::from_secs(600)),
+            "the default"
+        );
+        std::fs::write(
+            dir.path().join("shell.toml"),
+            "version = 1\n[lock]\nmonitors_off_after = 0\n",
+        )
+        .unwrap();
+        assert_eq!(monitors_off(None, &lock_config(Some(dir.path()))), None);
     }
 
     #[test]
