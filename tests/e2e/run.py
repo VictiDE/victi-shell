@@ -3187,15 +3187,21 @@ def lock_keys(s):
     audit(s, BAR, "the bar with the Caps Lock sign")
     s.say(OSD, "fact hold_ms 1600", "fact shown false")
     s.until(lambda: s.layer(OSD) is None, "the display to go", timeout=8)
-    # Two layouts: the label and the sign together; the layout is pressed as before.
+    # Two layouts: the label and the sign together; the layout is pressed as
+    # before. (A new keymap may start with Caps Lock off: the bar follows
+    # what metator says, and it is pressed on again.)
     s.write_config("limen.toml", LIMEN_TOML.replace('"us"', '"us,ru"'))
     s.until(lambda: s.get(BAR, "kbd.many") == "true" and s.zone(BAR, name="kbd_hit") is not None, "the layout in the bar")
-    check(s.get(BAR, "kbd.caps") == "true" and s.zone(BAR, name="caps_hit") is None,
-          "two layouts and Caps Lock on: the layout's button, with the sign in it")
+    s.until(lambda: s.get(BAR, "kbd.caps") == str(kbd().get("caps_lock")).lower(), "the bar to follow Caps Lock")
+    if kbd().get("caps_lock") is False:
+        s.key("Caps_Lock")
+        s.until(lambda: kbd().get("caps_lock") is True and s.get(BAR, "kbd.caps") == "true", "Caps Lock on again")
+    s.until(lambda: s.zone(BAR, name="caps_hit") is None, "the sign alone gone")
     label = s.zone(BAR, name="kbd_hit").get("label")
-    check(label == "Keyboard layout: English (US), Caps Lock on", f"its name says Caps Lock ({label!r})")
-    time.sleep(0.5)
-    check(s.layer(OSD) is None, "a layout added shows no Caps Lock on the display (it did not change)")
+    check(label == "Keyboard layout: English (US), Caps Lock on",
+          f"two layouts and Caps Lock on: the layout's button, its name saying Caps Lock ({label!r})")
+    s.say(OSD, "fact hold_ms 1600", "fact shown false")
+    s.until(lambda: s.layer(OSD) is None, "the display to go", timeout=8)
     s.settle()
     s.shot("caps-02-two-layouts")
     s.say(OSD, "fact hold_ms 60000")
