@@ -1151,7 +1151,7 @@ fn push(inner: &Inner, seq: u64, q: &str, rows: Vec<Row>, again: bool) {
     let json: Vec<serde_json::Value> = rows.iter().map(|r| row_json(r, home.as_deref())).collect();
     s.lists
         .push_back((round, rows.iter().map(|r| r.path.clone()).collect()));
-    while s.lists.len() > 4 {
+    while s.lists.len() > 16 {
         s.lists.pop_front();
     }
     if s.query != q || s.rows.first().map(|r| &r.path) != rows.first().map(|r| &r.path) {

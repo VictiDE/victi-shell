@@ -309,6 +309,11 @@ end)
 function shown_changed(open)
     if not open then
         text.query = ""
+        -- What was found goes with the words: opened again, nothing of the
+        -- last time can be pressed before the new rows come.
+        model.found = {}
+        fround = 0
+        fcomplete = {}
     else
         -- Folders the index cannot watch are looked at again (now and then).
         ask("shown")

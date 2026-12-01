@@ -3997,6 +3997,9 @@ def glass_dim(s):
 
 CONTRAST_GLASSES = ["island", "dock", "sheet", "card", "panel", "launcher", "osd pill", "session scrim",
                     "screenshot bar", "widget", "login card", "launcher row"]
+# The launcher's chosen row ("launcher row") is measured with fg on the left,
+# what the launcher writes under the name there (fg_3 read 3.4:1 over white
+# in the dark scheme).
 # Where the shell writes fg_3 (see `fg_3_uses`): the bar's islands carry
 # none of it (the muted volume's figure and a paused player's glyph are fg).
 FG3_GLASSES = [g for g in CONTRAST_GLASSES if g not in ("island", "dock")]

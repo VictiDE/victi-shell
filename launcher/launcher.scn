@@ -212,7 +212,7 @@ scene Launcher {
                         gap: 1
                         text h.name { size: size_body; weight: weight_medium; color: fg; family: font
                                       width: pw - 2 * pad - icon_lg * ui - 2 * space_4 - space_3 - 80 * ui; lines: 1 }
-                        text h.detail { size: size_small; color: fg_3; family: font
+                        text h.detail { size: size_small; color: if(on, fg, fg_3); family: font
                                         width: pw - 2 * pad - icon_lg * ui - 2 * space_4 - space_3 - 80 * ui; lines: 1 }
                     }
                     // Enter opens the chosen one; a terminal entry says where it goes.
@@ -222,8 +222,8 @@ scene Launcher {
                         gap: space_2
                         align: center
                         opacity: l
-                        text "Terminal" { size: size_caption; color: fg_3; family: font; show: h.terminal }
-                        text "Open ↵" { size: size_caption; weight: weight_medium; color: fg_2; family: font }
+                        text "Terminal" { size: size_caption; color: fg; family: font; show: h.terminal }
+                        text "Open ↵" { size: size_caption; weight: weight_medium; color: fg; family: font }
                     }
                     zone box row_hit { from: 0, 0; size: pw - 2 * pad, row_h; corner: radius_inner; cursor: pointer; role: item; label: h.name; selected: on }
                     on enter row_hit { sel = h.index }
@@ -250,7 +250,7 @@ scene Launcher {
                         box { from: 0, 0; size: icon_lg * ui, icon_lg * ui; corner: radius_button; color: fg; opacity: if(contrast_on, 0%, 7%) }
                         group {
                             move: (icon_lg - icon_md) * ui / 2, (icon_lg - icon_md) * ui / 2
-                            PhGlyph(f.glyph, icon_md * ui, fg_2)
+                            PhGlyph(f.glyph, icon_md * ui, if(on, fg, fg_2))
                         }
                     }
                     column {
@@ -264,7 +264,7 @@ scene Launcher {
                             text f.post { size: size_body; weight: weight_medium; color: fg; family: font
                                           width: max(tw - pre_w.width - mid_w.width, 8); lines: 1 }
                         }
-                        text f.place { size: size_small; color: fg_3; family: font; width: tw; lines: 1 }
+                        text f.place { size: size_small; color: if(on, fg, fg_3); family: font; width: tw; lines: 1 }
                     }
                     // When it was modified; Enter's sign on the chosen one.
                     row {
@@ -272,8 +272,8 @@ scene Launcher {
                         anchor: right middle
                         gap: space_2
                         align: center
-                        text f.when { size: size_caption; color: fg_3; family: font; tabular: true }
-                        text "↵" { size: size_caption; weight: weight_medium; color: fg_2; family: font; opacity: l }
+                        text f.when { size: size_caption; color: if(on, fg, fg_3); family: font; tabular: true }
+                        text "↵" { size: size_caption; weight: weight_medium; color: fg; family: font; opacity: l }
                     }
                     zone box file_hit { from: 0, 0; size: pw - 2 * pad, row_h; corner: radius_inner; cursor: pointer; role: item; label: f.say; selected: on }
                     on enter file_hit { sel = ashow + f.index }
