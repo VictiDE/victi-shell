@@ -4,7 +4,8 @@
 // the password; this scene only draws what it is told. It is shown on two
 // surfaces per monitor, both pieces of this one plane:
 //
-//   - the monitor's lock surface shows the backdrop of monitor k, at
+//   - the monitor's lock surface shows the backdrop of monitor k (the
+//     desktop's wallpaper where the session published it, wall.*), at
 //     (k * 16384, 0), as big as the monitor: a dim solid colour with a soft
 //     light of the accent behind the card, the clock and the date;
 //   - a subsurface over its middle shows the card of monitor k, at
@@ -72,6 +73,17 @@ scene Lock {
     text layout_name = ""
     text layout_said = ""
     text user_name = ""
+    // The wallpaper the session published for the login screen and the lock
+    // (src/wallpaper.rs): none (the backdrop below), a picture (wall.file:
+    // the session's own copy, or one of VictiDE's), or a colour; wall.r/g/b
+    // also round a contained picture.
+    fact wall.kind: none | picture | color = none
+    text wall.file = ""
+    fact wall.r = 0
+    fact wall.g = 0
+    fact wall.b = 0
+    fact wall.contain = false
+    image wall.pic = from wall.file, 0, 0
 
     // ── colours ──────────────────────────────────────────────────
     let backdrop = mix(if(scheme == light, #d9dee6, #0b0d11), if(scheme == light, #ffffff, #000000), high_contrast)
@@ -107,6 +119,15 @@ scene Lock {
                 gradient: radial ow.$k * 0.5, oh.$k * 0.42 radius max(ow.$k, oh.$k) * 0.75, glow_in, glow_mid 35%, glow_out 70%, backdrop
                 box { from: 0, 0; size: ow.$k, oh.$k }
             }
+            // The desktop's wallpaper, as on the login screen: under a veil
+            // that keeps the clock readable; never in high contrast.
+            let walled = wall.kind != none and not contrast_on
+            box { from: 0, 0; size: ow.$k, oh.$k; color: rgb(wall.r, wall.g, wall.b)
+                  show: walled and (wall.kind == color or wall.contain) }
+            image wall.pic { at: 0, 0; size: ow.$k, oh.$k; fit: cover; show: walled and wall.kind == picture and not wall.contain }
+            image wall.pic { at: 0, 0; size: ow.$k, oh.$k; fit: contain; show: walled and wall.kind == picture and wall.contain }
+            box { from: 0, 0; size: ow.$k, oh.$k; color: if(scheme == light, #ffffff, #000000)
+                  opacity: if(scheme == light, 30%, 34%); show: walled }
         }
         group {
             move: k * 16384, 0
