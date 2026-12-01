@@ -2,8 +2,10 @@
 // (tray.scn holds its state and reads it, bar.scn says where it hangs and
 // how far out it is). A submenu is entered in place, with a row to go back.
 // Up and Down move, Enter chooses, Escape closes. A menu taller than the
-// room under the bar scrolls. Drawn over the rest of the bar, so its zones
-// are above `sheet_away`.
+// room under the bar is cut there (24 rows at the most; a `view:` that
+// scrolls it hid its rows from assistive technology inside the sheet's
+// clip). Drawn over the rest of the bar, so its zones are above
+// `sheet_away`.
 
 part TrayMenu {
     // The keyboard's ring on a row: once a key has moved in the menu (a
@@ -25,7 +27,6 @@ part TrayMenu {
             zone box tray_menu_box { from: 0, 0; size: menu_w, menu_h; role: menu; label: tray_items[menu_slot].title; active: menu_open }
             column menu_list {
                 at: space_2, space_2
-                view: menu_w - 2 * space_2, menu_h - 2 * space_2
                 for r in menu_rows { MenuRow(r, menu_choose, menu_w - 2 * space_2, if((kb or menu_keyed) and menu_sel == r.index, 1, 0)) }
             }
         }

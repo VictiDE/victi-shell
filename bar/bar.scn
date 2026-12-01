@@ -29,7 +29,7 @@
 // is open a zone over everything else (`sheet_away`) takes the next press
 // and closes it, as a popup's grab did, and the bar has the keyboard
 // (Escape closes it). Nothing reaches below the output: a sheet taller than
-// the room under the bar is cut (a menu scrolls).
+// the room under the bar is cut there.
 //
 // One process per monitor: the supervisor (`victi-shell`) starts this scene
 // with `--screen NAME --answer-as victi-bar-NAME` for each output the bar
@@ -170,7 +170,7 @@ scene Bar {
     let isl_pad = (bar_h - item_h) / 2
     let icon_s = icon_sm * ui
     // The room a sheet may take away from the bar: the monitor less the
-    // bar's room, a gap and its shadow. A taller one is cut (a menu scrolls).
+    // bar's room, a gap and its shadow. A taller one is cut there.
     let sheet_room = max(H - res - island_gap - 24, 60)
 
     // ── the layout: where each module goes ───────────────────────
@@ -422,7 +422,7 @@ scene Bar {
     let cal_h = cal_pad + cal_head + cal_wd_h + 6 * cal_cell + cal_foot + cal_pad - space_2
     let menu_w = round(240 * ui)
     // The menu's rows, as MenuRow lays them out (a separator 9 px, a row
-    // 28 at the default size): its full height, cut to the room (it scrolls).
+    // 28 at the default size): its full height, cut to the room.
     let menu_full = 2 * space_2
     repeat r in 0..24 {
         menu_full += (r < menu_rows.count) * if(menu_rows[r].separator, 9, 28 * ui + 2)
