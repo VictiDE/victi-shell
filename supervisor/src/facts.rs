@@ -263,10 +263,16 @@ mod tests {
     #[test]
     fn the_osd_hangs_under_the_bar() {
         let mut bar = BarConfig::default();
-        assert_eq!(osd_bar_lines(&bar, 30), ["fact osd.edge top", "fact osd.bar_h 30", "fact osd.bar true"]);
+        assert_eq!(
+            osd_bar_lines(&bar, 30),
+            ["fact osd.edge top", "fact osd.bar_h 30", "fact osd.bar true"]
+        );
         bar.position = BarPosition::Bottom;
         bar.enabled = false;
-        assert_eq!(osd_bar_lines(&bar, 44), ["fact osd.edge bottom", "fact osd.bar_h 44", "fact osd.bar false"]);
+        assert_eq!(
+            osd_bar_lines(&bar, 44),
+            ["fact osd.edge bottom", "fact osd.bar_h 44", "fact osd.bar false"]
+        );
     }
 
     #[test]
