@@ -135,15 +135,17 @@ pub fn declares_polkit_text(text: &str) -> bool {
     })
 }
 
-/// The hosts to start again because the dialog leaves them: scaena keeps a
-/// process's polkit agent registered until the process ends, so a host whose
-/// dialog was removed would answer polkit's requests with nothing on screen.
-/// `leaving`: the kind and host of each group being stopped. Host keys
-/// (`host:NAME`), each once.
+/// The hosts to start again because an agent's dialog leaves them (the
+/// polkit dialog, the network and Bluetooth dialog): scaena keeps a
+/// process's polkit agent and NetworkManager's secret agent registered until
+/// the process ends, so a host whose dialog was removed would answer their
+/// requests with nothing on screen (and a dialog that comes back with fewer
+/// roles would still hold the old ones). `leaving`: the kind and host of
+/// each group being stopped. Host keys (`host:NAME`), each once.
 pub fn hosts_to_restart<'a>(leaving: impl IntoIterator<Item = (&'a Kind, Option<&'a str>)>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for (kind, host) in leaving {
-        if let (Kind::Polkit, Some(h)) = (kind, host) {
+        if let (Kind::Polkit | Kind::NetAgent, Some(h)) = (kind, host) {
             let key = format!("host:{h}");
             if !out.contains(&key) {
                 out.push(key);
@@ -293,5 +295,10 @@ mod tests {
         // A process of its own ends with the dialog: nothing else to stop.
         assert!(hosts_to_restart([(&p, None)]).is_empty());
         assert!(hosts_to_restart([(&s, Some("victi-host-private"))]).is_empty());
+        // The network dialog's NetworkManager agent lives as long, too.
+        assert_eq!(
+            hosts_to_restart([(&Kind::NetAgent, Some("victi-host-private"))]),
+            ["host:victi-host-private"]
+        );
     }
 }

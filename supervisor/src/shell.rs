@@ -180,6 +180,12 @@ pub struct Shell {
     polkit: Mutex<crate::polkit::Agent>,
     /// Components refused because their scene declares polkit, said once each.
     refused_agents: Mutex<Vec<String>>,
+    /// The programs that hold a role of the network dialog's now (crate::netagent).
+    others: Mutex<crate::netagent::Others>,
+    /// What the network dialog says of itself.
+    netagent: Mutex<crate::netagent::Agent>,
+    /// The copy of the network dialog with only some of its roles, and which.
+    netagent_scene: Mutex<Option<(crate::netagent::Roles, PathBuf)>>,
 }
 
 /// What the bars show of the night light: whether its switch is shown
@@ -466,6 +472,9 @@ impl Shell {
             locked: Mutex::new(false),
             lock_feed: Arc::new(Feed::new(crate::polkit::lock_lines(false))),
             polkit: Mutex::new(crate::polkit::Agent::default()),
+            others: Mutex::new(crate::netagent::Others::default()),
+            netagent: Mutex::new(crate::netagent::Agent::default()),
+            netagent_scene: Mutex::new(None),
             refused_agents: Mutex::new(Vec::new()),
             desk: Mutex::new(desk::Desk::default()),
             weather_feed: weather_feed.clone(),
@@ -634,6 +643,82 @@ impl Shell {
                 }
             }
         }
+    }
+
+    /// The network dialog with the roles it takes now (crate::netagent):
+    /// none (each turned off, or held by another program) and it does not
+    /// run; both, the scene itself; one, a copy that asks only for its
+    /// permissions. A copy that cannot be made leaves the dialog out, with a
+    /// word about it (the scene itself would take a role it must not).
+    fn use_netagent_scene(&self, config: &ShellConfig, planned: &mut Vec<Planned>) {
+        let roles = crate::netagent::roles(config, &self.others.lock().unwrap());
+        if !roles.any() {
+            planned.retain(|p| p.kind != Kind::NetAgent);
+            return;
+        }
+        let Some(name) = crate::netagent::copy_name(roles) else {
+            return;
+        };
+        let mut prepared = self.netagent_scene.lock().unwrap();
+        if prepared.as_ref().is_none_or(|(r, _)| *r != roles) {
+            match self
+                .copies
+                .make(name, |dir| crate::netagent::prepare(&self.paths.scenes, dir, roles))
+            {
+                Ok(path) => *prepared = Some((roles, path)),
+                Err(e) => {
+                    eprintln!("victi-shell: the network dialog: {e}");
+                    *prepared = None;
+                    planned.retain(|p| p.kind != Kind::NetAgent);
+                    return;
+                }
+            }
+        }
+        if let Some((_, path)) = &*prepared {
+            for p in planned.iter_mut().filter(|p| p.kind == Kind::NetAgent) {
+                p.scene = path.clone();
+            }
+        }
+    }
+
+    /// The programs that hold a role of the network dialog's changed (the
+    /// session bus's names, crate::netagent::watch_others).
+    pub fn set_others(&self, others: crate::netagent::Others) {
+        let before = std::mem::replace(&mut *self.others.lock().unwrap(), others.clone());
+        if before == others {
+            return;
+        }
+        for bluetooth in [false, true] {
+            let what = if bluetooth {
+                "pairing questions"
+            } else {
+                "network passwords"
+            };
+            match (before.holder(bluetooth), others.holder(bluetooth)) {
+                (None, Some(who)) => eprintln!("victi-shell: {who} runs: the shell leaves it the {what}"),
+                (Some(who), None) => eprintln!("victi-shell: {who} has gone: the shell asks the {what} again"),
+                _ => {}
+            }
+        }
+        self.wake();
+    }
+
+    /// At start: who else holds the network dialog's roles, and from then on
+    /// whenever that changes, on threads of their own.
+    pub fn watch_agents(&self) {
+        let Some(me) = self.me.upgrade() else { return };
+        std::thread::spawn(move || {
+            let weak = Arc::downgrade(&me);
+            drop(me);
+            let watched = crate::netagent::watch_others(move |o| {
+                if let Some(shell) = weak.upgrade() {
+                    shell.set_others(o);
+                }
+            });
+            if let Err(e) = watched {
+                eprintln!("victi-shell: the network dialog cannot tell whether nm-applet or blueman-applet runs: {e}");
+            }
+        });
     }
 
     /// The bar scene for the current island height, prepared once per
@@ -1026,12 +1111,18 @@ impl Shell {
                 }
                 // Each lock taken and let go here: the settings' guard
                 // must not live through the whole expression below.
-                let (lock_line, agent_on) = {
+                let (lock_line, agent_on, config) = {
                     let settings = self.settings.lock().unwrap();
-                    (lock_status(&settings.0.lock), settings.0.polkit.agent)
+                    (
+                        lock_status(&settings.0.lock),
+                        settings.0.polkit.agent,
+                        settings.0.clone(),
+                    )
                 };
                 let locked = *self.locked.lock().unwrap();
                 let polkit_line = self.polkit.lock().unwrap().status(agent_on, locked);
+                let others = self.others.lock().unwrap().clone();
+                let netagent_line = self.netagent.lock().unwrap().status(&config, &others, locked);
                 Ok(seen
                     .into_iter()
                     .map(|(k, gave_up, pid, host, say_name, is_host)| {
@@ -1062,7 +1153,7 @@ impl Shell {
                         let faults = self.faults.status_words(&k, &say_name, is_host);
                         format!("{k}: {state}{}{faults}", pid.note())
                     })
-                    .chain([lock_line, polkit_line])
+                    .chain([lock_line, polkit_line, netagent_line])
                     .collect::<Vec<_>>()
                     .join("\n"))
             }
@@ -2168,6 +2259,7 @@ impl Shell {
                 self.keyboard_feed.clone(),
                 self.lock_feed.clone(),
             ],
+            Kind::NetAgent => vec![self.theme.clone(), self.current_output.clone(), self.lock_feed.clone()],
             Kind::Component(_) => vec![self.theme.clone()],
             Kind::Host(_) => Vec::new(),
         }
@@ -2244,6 +2336,18 @@ impl Shell {
                 heard: Arc::new(move |line| {
                     if let Some(shell) = me.upgrade() {
                         shell.polkit_said(line);
+                    }
+                }),
+            }),
+            // Whether it is each service's agent: never a field
+            // (crate::netagent::FOLLOWED).
+            Kind::NetAgent => Some(Follow {
+                prefixes: crate::netagent::FOLLOWED.iter().map(|p| (*p).to_owned()).collect(),
+                heard: Arc::new(move |line| {
+                    if let Some(shell) = me.upgrade()
+                        && let Some(what) = shell.netagent.lock().unwrap().heard(line)
+                    {
+                        eprintln!("victi-shell: {what}");
                     }
                 }),
             }),
@@ -2392,6 +2496,7 @@ impl Shell {
             false
         });
         self.use_tuned_scenes(&config, &mut planned);
+        self.use_netagent_scene(&config, &mut planned);
         self.copies.planned(planned.iter().map(|p| p.scene.as_path()));
         let hosting = plan::hosting(&config, std::env::var("VICTI_SHELL_HOST").ok().as_deref());
         let planned = plan::with_hosts(planned, hosting);
@@ -2419,7 +2524,7 @@ impl Shell {
             })
             .map(|(k, _)| k.clone())
             .collect();
-        // The host the polkit dialog leaves goes too (crate::polkit), after it.
+        // The host an agent's dialog leaves goes too (crate::polkit), after it.
         let mut stale = stale;
         let hosts = crate::polkit::hosts_to_restart(
             stale
@@ -2430,12 +2535,16 @@ impl Shell {
         for h in hosts {
             if groups.contains_key(&h) && !stale.contains(&h) {
                 eprintln!(
-                    "victi-shell: {h}: started again: the polkit dialog left it, and scaena's agent lives as long as its process"
+                    "victi-shell: {h}: started again: an agent's dialog left it (or changed its roles), and scaena's agents live as long as their process"
                 );
                 stale.push(h);
             }
         }
         for key in stale {
+            if key == "netagent" {
+                // The dialog that starts says anew what it is.
+                self.netagent.lock().unwrap().forget();
+            }
             if let Some(mut r) = groups.remove(&key) {
                 r.stop.trigger();
                 if let Some(h) = r.handle.take() {

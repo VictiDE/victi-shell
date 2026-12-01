@@ -24,6 +24,7 @@ mod group;
 mod log;
 mod memory;
 mod metator;
+mod netagent;
 mod nightlight;
 mod notify;
 mod picture;
@@ -349,6 +350,8 @@ fn run(cli: Cli) -> ExitCode {
     shell.start_wayland();
     // A shell started again while the session is locked keeps its polkit dialog hidden.
     shell.learn_lock();
+    // nm-applet or blueman-applet, if they run, keep the network dialog's roles.
+    shell.watch_agents();
 
     // metator.
     {
