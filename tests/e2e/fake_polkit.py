@@ -119,22 +119,32 @@ def restart():
     GLib.timeout_add(300, lambda: BUS.request_name(NAME) and False)
 
 
+pending = b""
+
+
 def order(source, condition):
-    line = sys.stdin.readline()
-    if not line:
+    """Every whole line that has come on standard input (read from the
+    descriptor: a buffered readline would keep a second line in Python's
+    buffer, where the watch never sees it)."""
+    global pending
+    chunk = os.read(sys.stdin.fileno(), 65536)
+    if not chunk:
         GLib.idle_add(loop.quit)
         return False
-    words = line.split()
-    if not words:
-        return True
-    if words[0] == "begin" and len(words) >= 5:
-        begin(words[1], words[2], words[3], " ".join(words[4:]))
-    elif words[0] == "cancel" and len(words) == 2:
-        cancel(words[1])
-    elif words[0] == "taken" and len(words) == 2:
-        state["taken"] = words[1] == "1"
-    elif words[0] == "restart":
-        restart()
+    pending += chunk
+    while b"\n" in pending:
+        raw, pending = pending.split(b"\n", 1)
+        words = raw.decode().split()
+        if not words:
+            continue
+        if words[0] == "begin" and len(words) >= 5:
+            begin(words[1], words[2], words[3], " ".join(words[4:]))
+        elif words[0] == "cancel" and len(words) == 2:
+            cancel(words[1])
+        elif words[0] == "taken" and len(words) == 2:
+            state["taken"] = words[1] == "1"
+        elif words[0] == "restart":
+            restart()
     return True
 
 
