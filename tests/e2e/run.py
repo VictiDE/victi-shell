@@ -184,6 +184,11 @@ class Session:
                 f.write(f"[Desktop Entry]\nType=Application\nName={name}\nExec={self.stub} --window {app}={colour}\n"
                         f"Icon={icon}\nActions=new-window;\n\n[Desktop Action new-window]\nName=New Window\n"
                         f"Exec={self.stub} --window {app}={colour}\n")
+        # One program whose windows say two app ids: its desktop id, and its
+        # StartupWMClass in another case (`dock_two_app_ids`).
+        with open(os.path.join(data, "applications", "victi-dock-tool.desktop"), "w") as f:
+            f.write(f"[Desktop Entry]\nType=Application\nName=Dock Tool\nExec={self.stub} --window victi-dock-tool=6f4f8f\n"
+                    f"Icon=accessories-calculator\nStartupWMClass=victi-tool-main\n")
         with open(os.path.join(data, "applications", "victi-dock-app.desktop"), "w") as f:
             f.write(f"[Desktop Entry]\nType=Application\nName=Dock Tray App\n"
                     f"Exec={sys.executable} {os.path.join(HERE, 'dock_app.py')} victi-dock-app --tray\nIcon=applications-games\n")
@@ -747,6 +752,7 @@ def checks(s):
     # The launcher: toggled from outside, typed into, Enter starts the entry.
     s.msg("launcher", "toggle")
     s.until(lambda: (s.layer("victi-launcher") or {}).get("keyboard_interactivity") == "exclusive", "the launcher with the keyboard")
+    launcher_wheel(s)
     s.type("stub")
     s.until(lambda: s.get("victi-launcher", "matched") not in ("", "0") and s.get("victi-launcher", "searching") == "true", "matches for what was typed")
     s.settle()
@@ -1377,6 +1383,41 @@ def atspi_menu(s, name):
     return [json.loads(l) for l in r.stdout.splitlines() if l.startswith("{")]
 
 
+def dock_two_app_ids(s):
+    """A program whose windows say two app ids (one its desktop id, the
+    other its entry's StartupWMClass in another case) is one item of the
+    dock, running or kept, with the windows of both, and its presses go
+    round the windows of both."""
+    for w in s.metator_state()["windows"]:
+        s.wm_action("close-window", w["id"])
+    s.until(lambda: not s.metator_state()["windows"], "no windows")
+    s.write_config("shell.toml", SHELL_TOML + '[dock]\npinned = []\nhide = "never"\n')
+    s.until(lambda: dock_labels(s) == ["Applications"], "nothing kept, nothing running")
+    s.spawn("stub-tool-launcher", [s.stub, "--window", "victi-dock-tool=6f4f8f"])
+    s.until(lambda: len(windows_of(s, "victi-dock-tool")) == 1, "the window with the desktop id")
+    s.spawn("stub-tool-main", [s.stub, "--window", "Victi-Tool-Main=4f6f8f"])
+    s.until(lambda: len(windows_of(s, "Victi-Tool-Main")) == 1, "the window with the class")
+    s.until(lambda: dock_labels(s) == ["Applications", "Dock Tool"] and "running, 2 windows" in dock_item(s, "Dock Tool")[0],
+            "one item with the windows of both app ids")
+    check(True, f"two app ids of one desktop entry are one running item ({dock_items(s)})")
+    # A press goes round the windows of both.
+    ids = {windows_of(s, a)[0]["id"] for a in ("victi-dock-tool", "Victi-Tool-Main")}
+    first = s.metator_state()["focus"]["window"]
+    dock_click(s, "Dock Tool")
+    s.until(lambda: (s.metator_state()["focus"] or {}).get("window") in ids - {first}, "a press to the other app id's window")
+    dock_click(s, "Dock Tool")
+    s.until(lambda: (s.metator_state()["focus"] or {}).get("window") == first, "a second press back to the first")
+    check(True, "presses on the item go round the windows of both app ids")
+    # Kept by its desktop id: still one item, after the hairline nothing.
+    s.write_config("shell.toml", SHELL_TOML + '[dock]\npinned = ["victi-dock-tool"]\nhide = "never"\n')
+    s.until(lambda: dock_labels(s) == ["Applications", "Dock Tool"] and "running, 2 windows" in dock_item(s, "Dock Tool")[0]
+            and "pinned" in dock_item(s, "Dock Tool")[0], "the kept item with the windows of both")
+    check(True, "kept, the program is still one item with both app ids' windows")
+    for w in s.metator_state()["windows"]:
+        s.wm_action("close-window", w["id"])
+    s.until(lambda: not s.metator_state()["windows"], "no windows")
+
+
 def dock_menus(s):
     """The menu and its Options submenu (a popup of its own inside the
     menu's): to the right beside Options, to the left near the monitor's
@@ -1499,6 +1540,28 @@ def dock_menus(s):
     check(so2[0] + rm2["box"][0] + rm2["box"][2] < mo2[0] + main2["box"][0],
           f"near the right edge the submenu opens to the left of the menu ({so2}, {mo2})")
     s.debug(f"screenshot {os.path.join(s.out, 'dock-17-submenu-left.png')} {second}")
+    # There the keys go the way it opens: Left into it, Right out (from
+    # Options, where Down brings the keys).
+    s.key("Escape")
+    s.until(lambda: s.get(dock2, "sub_shown") == "false" and s.get(dock2, "menu_open") == "true",
+            "Escape to close the submenu there")
+    s.until(lambda: s.get(dock2, "opt_idx") not in ("", "-1"), "the menu's rows there")
+    for _ in range(12):
+        if s.get(dock2, "menu_sel") == s.get(dock2, "opt_idx"):
+            break
+        s.key("Down")
+        time.sleep(0.1)
+    check(s.get(dock2, "menu_sel") == s.get(dock2, "opt_idx"), "Down to Options there")
+    s.key("Right")
+    time.sleep(0.4)
+    check(s.get(dock2, "sub_shown") == "false", "…Right, away from where it opens, does not open it")
+    s.key("Left")
+    s.until(lambda: s.get(dock2, "sub_shown") == "true" and s.get(dock2, "sub_kb") == "true",
+            "Left into the submenu that opens to the left")
+    s.key("Right")
+    s.until(lambda: s.get(dock2, "sub_shown") == "false" and s.get(dock2, "menu_open") == "true",
+            "Right out of it")
+    check(True, "a submenu that opens to the left is entered with Left and left with Right")
     s.click(1280 + 320, 100)
     s.until(lambda: s.get(dock2, "menu_open") == "false", "the menu there closed")
     s.debug(f"output-remove {second}")
@@ -1923,6 +1986,7 @@ def dock(s):
     dock_menus(s)
     dock_copies(s)
     dock_overlay_back(s)
+    dock_two_app_ids(s)
 
     for w in s.metator_state()["windows"]:
         s.wm_action("close-window", w["id"])
@@ -3004,6 +3068,34 @@ def _zones(s, scene):
     for p in s.describe(scene):
         walk(p.get("nodes", []))
     return out
+
+
+def launcher_wheel(s):
+    """The wheel over the launcher's rows: a row a notch, whatever sends it.
+    A wheel's click is one notch; a touchpad's fingers come as many small
+    parts (limen's `scroll`: 15 px a notch, as scaena counts them) and a
+    high-resolution wheel's click as parts of one (`v120`), which add up to
+    as many rows as the notches they make, not a row each."""
+    L = "victi-launcher"
+    s.until(lambda: s.zone(L, label="The applications found") is not None, "the launcher's rows")
+    s.until(lambda: int(s.get(L, "matched") or 0) >= 5, "five applications or more", timeout=10)
+    area = s.zone(L, label="The applications found")
+    rect = s.layer(L)["rect"]
+    s.pointer(rect[0] + area["box"][0] + area["box"][2] / 2, rect[1] + area["box"][1] + 8)
+    time.sleep(0.3)
+    s.until(lambda: s.get(L, "sel") == "0", "the first row chosen")
+    s.debug("axis vertical 15")
+    s.until(lambda: s.get(L, "sel") == "1", "a wheel's notch down: the next row")
+    for _ in range(10):
+        s.debug("scroll 0 3")
+    time.sleep(0.4)
+    s.until(lambda: s.get(L, "sel") == "3", "ten touchpad parts of 3 px (two notches): two rows")
+    for _ in range(4):
+        s.debug("axis vertical -3.75 v120 -30")
+    time.sleep(0.4)
+    s.until(lambda: s.get(L, "sel") == "2", "four high-resolution quarters up (one notch): one row")
+    check(s.get(L, "sel") == "2",
+          "the launcher's wheel moves a row a notch, the same for a wheel, a high-resolution wheel and a touchpad")
 
 
 def clipboard(s):

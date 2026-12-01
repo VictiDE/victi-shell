@@ -8,14 +8,15 @@
 -- program is the windows of one app id (`dock.wm`); it is matched to a
 -- desktop entry of scaena's `apps` by the entry's id, its StartupWMClass,
 -- the id's last part (`org.mozilla.firefox` for `firefox`), each without
--- regard to case. One without an entry still gets an item: a generic icon
--- and its app id as its name.
+-- regard to case, and the app ids that lead to the same entry are one item
+-- (logic/programs.luau). One without an entry still gets an item: a generic
+-- icon and its app id as its name.
 --
 -- What the dock asks of the rest of the shell goes into the live text
 -- `dock.req` as one line, "SEQ WORDS…", which the supervisor follows and
 -- carries out (`Shell::dock_request` in supervisor/src/shell.rs):
 --
---   activate APP        focus its window used last on this monitor (showing
+--   activate APPS       focus its window used last on this monitor (showing
 --                       its workspace), or, focused already, the next in
 --                       the order they were used (a run of presses goes
 --                       round them all)
@@ -23,15 +24,17 @@
 --   launcher            the launcher, on this output
 --   pin ID [PLACE] · unpin ID · move ID PLACE
 --                       [dock] pinned of shell.toml (PLACE from 0)
---   menu APP ID|-       the window list and Open at Login for the menu
+--   menu APPS ID|-      the window list and Open at Login for the menu
 --                       (`text dock.menu_wins`, `fact dock.auto`, `emit menu_ready`)
 --   window WINDOW       focus that window
 --   show APPS NAME      metator's overview of its windows on this monitor
---                       (APPS: its app ids, split by commas; NAME: its name)
---   minimize APP        its windows here minimized
---   quit APP ID|-       close its windows everywhere, then end it if it stays
+--                       (NAME: its name)
+--   minimize APPS       its windows here minimized
+--   quit APPS ID|-      close its windows everywhere, then end it if it stays
 --   autostart ID on|off               ~/.config/autostart
 --   icons NAME…         which of these icons are missing (`text dock.noicons`)
+--
+-- APPS is every app id of the item, split by commas.
 --
 -- Programs are started the way the launcher starts them: scaena's
 -- `apps.launch`, with an activation token, after the supervisor gave this
@@ -70,40 +73,12 @@ local function lower(s)
 end
 
 -- ── the applications ─────────────────────────────────────────────
-local by_id, by_class, by_last = {}, {}, {}
-
-local function last_part(id)
-    return string.match(id, "([^%.]+)$") or id
-end
-
-local function index_apps(list)
-    by_id, by_class, by_last = {}, {}, {}
-    for _, a in ipairs(list or {}) do
-        local id = lower(a.id)
-        if id ~= "" then
-            by_id[id] = by_id[id] or a
-            local l = last_part(id)
-            by_last[l] = by_last[l] or a
-        end
-        local c = lower(a.wmclass)
-        if c ~= "" then
-            by_class[c] = by_class[c] or a
-        end
-    end
-end
-
--- The desktop entry of a running program's app id, or nil.
-local function entry_of(app_id)
-    local l = lower(app_id)
-    if l == "" then
-        return nil
-    end
-    return by_id[l] or by_class[l] or by_last[l] or by_last[last_part(l)]
-end
+local programs_of = require("logic/programs")
+local apps_idx = programs_of.index({})
 
 -- The entry of a pinned desktop id, or nil (not installed).
 local function entry_by_id(id)
-    return by_id[lower(id)]
+    return programs_of.entry_by_id(apps_idx, id)
 end
 
 local function display_name(a)
@@ -211,19 +186,10 @@ local function rebuild()
     if fact["dock.launcher"] then
         add({ kind = 1 }, { kind = 1, name = "Applications", say = "Applications", icon = "", has_icon = false, n = 0 })
     end
-    -- Which running program each pinned id is.
-    local taken = {}
-    local running_of = {}
-    for _, p in ipairs(programs) do
-        local e = entry_of(p.app_id)
-        local key = e and lower(e.id) or nil
-        for _, id in ipairs(pinned) do
-            if not taken[p.app_id] and (lower(id) == key or lower(id) == lower(p.app_id)) and running_of[lower(id)] == nil then
-                running_of[lower(id)] = p
-                taken[p.app_id] = true
-            end
-        end
-    end
+    -- The running programs, one item per desktop entry (or per app id
+    -- without one), and which of them each pinned id is.
+    local groups = programs_of.group(apps_idx, programs)
+    local running_of, taken = programs_of.match_pinned(apps_idx, groups, pinned)
     for _, id in ipairs(pinned) do
         local e = entry_by_id(id)
         local p = running_of[lower(id)]
@@ -231,7 +197,18 @@ local function rebuild()
         local n = p and p.n or 0
         local key = key_of(lower(e and e.id or id))
         add(
-            { kind = 0, desktop = e and e.id or id, pin_id = id, entry = e, app_id = p and p.app_id, app_ids = p and { p.app_id } or {}, n = n, pinned = true, name = name, key = key },
+            {
+                kind = 0,
+                desktop = e and e.id or id,
+                pin_id = id,
+                entry = e,
+                app_id = p and p.app_ids[1],
+                app_ids = p and p.app_ids or {},
+                n = n,
+                pinned = true,
+                name = name,
+                key = key,
+            },
             {
                 kind = 0,
                 name = name,
@@ -247,28 +224,29 @@ local function rebuild()
         )
     end
     local others = {}
-    for _, p in ipairs(programs) do
-        if not taken[p.app_id] then
-            others[#others + 1] = p
+    for _, g in ipairs(groups) do
+        if not taken[g] then
+            others[#others + 1] = g
         end
     end
     if #others > 0 and #pinned > 0 then
         add({ kind = 2 }, { kind = 2, name = "", say = "", icon = "", has_icon = false, n = 0 })
     end
-    for _, p in ipairs(others) do
-        local e = entry_of(p.app_id)
-        local name = display_name(e) or (p.app_id ~= "" and p.app_id or "Window")
-        local key = key_of(e and lower(e.id) or ("app:" .. p.app_id))
+    for _, g in ipairs(others) do
+        local e = g.entry
+        local first = g.app_ids[1]
+        local name = display_name(e) or (first ~= "" and first or "Window")
+        local key = key_of(e and lower(e.id) or g.key)
         add(
-            { kind = 0, desktop = e and e.id or nil, entry = e, app_id = p.app_id, app_ids = { p.app_id }, n = p.n, pinned = false, name = name, key = key },
+            { kind = 0, desktop = e and e.id or nil, entry = e, app_id = first, app_ids = g.app_ids, n = g.n, pinned = false, name = name, key = key },
             {
                 kind = 0,
                 name = name,
-                say = say_of(name, true, p.n, false, p.focused),
+                say = say_of(name, true, g.n, false, g.focused),
                 icon = e and e.icon or "",
                 has_icon = has_icon(e),
-                n = p.n,
-                focused = p.focused == true,
+                n = g.n,
+                focused = g.focused,
                 pinned = false,
                 key = key,
                 movable = e ~= nil,
@@ -343,7 +321,7 @@ local function take_wm(raw)
 end
 
 if not sys.watch("apps", function(list)
-    index_apps(list)
+    apps_idx = programs_of.index(list)
     rebuild()
 end) then
     log("this system has no application list")
@@ -412,7 +390,7 @@ on("item_press", function(i)
     if meta.kind == 1 then
         request("launcher")
     elseif meta.app_id ~= nil then
-        request("activate", meta.app_id)
+        request("activate", table.concat(meta.app_ids, ","))
     else
         start(meta, false)
     end
@@ -536,7 +514,7 @@ on("item_menu", function(i)
     build_menu()
     fact.menu_open = true
     -- The window list and Open at Login come from the supervisor.
-    request("menu", meta.app_id or "-", meta.desktop or "-")
+    request("menu", meta.app_id and table.concat(meta.app_ids, ",") or "-", meta.desktop or "-")
 end)
 
 on("menu_ready", function()
@@ -586,9 +564,9 @@ local function do_row(r, keyboard)
     elseif act == SHOW then
         request("show", table.concat(owner.app_ids, ","), owner.name)
     elseif act == MINIMIZE then
-        request("minimize", owner.app_id)
+        request("minimize", table.concat(owner.app_ids, ","))
     elseif act == QUIT then
-        request("quit", owner.app_id, owner.desktop or "-")
+        request("quit", table.concat(owner.app_ids, ","), owner.desktop or "-")
     elseif act == KEEP then
         request("pin", owner.desktop)
     elseif act == REMOVE then

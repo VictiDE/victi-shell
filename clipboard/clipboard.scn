@@ -7,7 +7,8 @@
 // letter back), Up and Down choose, Enter puts the chosen one on the
 // clipboard (then paste it as usual) and closes, Delete removes it,
 // Shift+Delete clears everything, Escape closes. The pointer works too: a
-// row under it is chosen, a press takes it, its cross removes it.
+// row under it is chosen, a press takes it, its cross removes it, the wheel
+// (or a touchpad) moves the choice a row a notch.
 //
 // The history is the supervisor's (supervisor/src/clipboard.rs): kept in
 // memory only, bounded, never what a password manager marks as secret,
@@ -120,6 +121,9 @@ scene Clipboard {
         box { from: px, m + field_h; size: pw, border_w; color: edge; opacity: edge_alpha }
 
         // ── the entries ──────────────────────────────────────────
+        // Their room, for the wheel (before the rows: their own zones take
+        // the presses).
+        zone box list_wheel { from: px, m + field_h; size: pw, list_h + 2 * pad; role: list; label: "The entries" }
         column list {
             at: px + pad, m + field_h + pad
             gap: space_half
@@ -214,4 +218,19 @@ scene Clipboard {
     on key Delete while shown and rows > 0 { emit remove(sel) }
     on key Shift+Delete while shown { emit clear_all }
     on key Escape while shown { shown = false }
+
+    // ── the wheel ────────────────────────────────────────────────
+    // A notch moves the choice a row, whatever sent it. scaena says a
+    // wheel's click as one notch (a high-resolution wheel's as parts of
+    // one) and a touchpad's fingers as a notch for every 15 px they move,
+    // in many small parts (`wheel`, positive up). The parts are added up
+    // here (`wheel_rest`, what is left short of a row), so a run of them is
+    // as many rows as the notches it makes, not a row for each part; a
+    // turn the other way starts again from nothing.
+    fact wheel_rest = 0
+    on scroll list_wheel while shown {
+        sel = clamp(sel - sign(if(wheel * wheel_rest < 0, 0, wheel_rest) + wheel) * floor(abs(if(wheel * wheel_rest < 0, 0, wheel_rest) + wheel) + 0.001), 0, max(rows - 1, 0))
+        wheel_rest = if(wheel * wheel_rest < 0, 0, wheel_rest) + wheel - sign(if(wheel * wheel_rest < 0, 0, wheel_rest) + wheel) * floor(abs(if(wheel * wheel_rest < 0, 0, wheel_rest) + wheel) + 0.001)
+    }
+    on change shown { wheel_rest = 0 }
 }

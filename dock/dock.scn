@@ -57,8 +57,9 @@
 // Up (or the Menu key) opens the item's menu, Escape gives the keyboard back,
 // Ctrl+Left and Ctrl+Right move a kept program one place (Ctrl+Left on the
 // first running program after the hairline keeps it, last).
-// In the menu: Up and Down, Right opens Options, Left or Escape closes it,
-// Enter chooses, Escape closes.
+// In the menu: Up and Down, Right opens Options (Left where the submenu
+// opens to the left), the other arrow or Escape closes it, Enter chooses,
+// Escape closes.
 //
 // Presses act when the button goes up. A kept program pressed and moved more
 // than 6 px is carried (`lifted`): it grows a little, casts a shadow, follows
@@ -564,7 +565,8 @@ scene Dock {
                        color: fg; family: font; opacity: (1 - r.separator) * if(r.enabled, 100%, opacity_disabled) }
         path { at: space_3, rh / 2; stroke: 1.6 * ui; color: accent; opacity: if(r.checked > 0.5, 1, 0) * (1 - r.separator)
                move 1 * ui, 0; line 4 * ui, 3 * ui; line 10 * ui, -4 * ui }
-        IconChevronSmall(width - space_3 - 10 * ui, rh / 2, if(r.children > 0, 0.7, 0)) { }
+        // Options ▸: the submenu's arrow, pointing the way it opens.
+        IconSubmenu(width - space_3 - 8 * ui, rh / 2, if(r.children > 0, 1, 0) * if(r.enabled, 100%, opacity_disabled), if(sub_right, 1, -1)) { }
         FocusRing(width, rh, radius_md, focus * (1 - r.separator))
         // A separator row is inactive and says nothing: a separator to
         // assistive technology. `checked` -1 is no check item; `expanded`
@@ -611,8 +613,10 @@ scene Dock {
 
     on key Down while menu_open { menu_kb = true; emit menu_key(1) }
     on key Up while menu_open { menu_kb = true; emit menu_key(2) }
-    on key Right while menu_open { menu_kb = true; emit menu_key(3) }
-    on key Left while menu_open { menu_kb = true; emit menu_key(4) }
+    // Into the submenu the way it opens: Right, or Left where it opens to
+    // the left of the menu (near the monitor's right edge); the other way out.
+    on key Right while menu_open { menu_kb = true; emit menu_key(if(sub_right, 3, 4)) }
+    on key Left while menu_open { menu_kb = true; emit menu_key(if(sub_right, 4, 3)) }
     on key Return while menu_open { emit menu_key(5) }
     on key space while menu_open { emit menu_key(5) }
     // Escape closes the submenu if it is open (from the keys or the
