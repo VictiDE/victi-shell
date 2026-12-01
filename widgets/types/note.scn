@@ -26,7 +26,11 @@ part NoteWidget {
                                  opacity: if(typing and note_at == k, 1, 0); label: "Note" }
             zone box nhit { from: 0, 0; size: notes.$k.w, notes.$k.h; corner: radius_widget; cursor: text
                             active: not (typing and note_at == k); role: button; label: "Write in the note" }
-            on press nhit { typing = true; note_at = k; focus note.$k.text }
+            // The surface asks for the keyboard once `typing` holds, so the
+            // field is focused a frame after the press (focused in the same
+            // rule, the surface had not asked for it yet).
+            on press nhit { typing = true; note_at = k }
+            on change typing while typing and note_at == k { focus note.$k.text }
             on submit note.$k.text { typing = false; blur; emit note_done(k) }
             } }
         }
