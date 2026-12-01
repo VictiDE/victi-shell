@@ -3905,6 +3905,37 @@ def files(s):
     s.until(lambda: len(file_rows(s)) >= 2, "what is in it")
     check(True, "a path is completed")
 
+    # Another program setting the selection (wl-copy, which the compositor
+    # does not let use data-control, so it sets it as a client with a
+    # surface) while the launcher is open, just before it opens, or after the
+    # shell's own copy was read: the launcher stays open with the keyboard.
+    # (The run that once saw it close had pressed on before the launcher's
+    # own close after a copy had happened: the test's race, now waited for.)
+    def kept(what):
+        time.sleep(1.5)
+        state = (s.layer(L) is not None, (s.layer(L) or {}).get("focused"), s.get(L, "query"))
+        check(state == (True, True, "meeting"), f"{what}: the launcher stays open with the keyboard ({state})")
+        s.key("Escape")
+        s.until(lambda: s.layer(L) is None, "the launcher closed")
+
+    launcher_typed(s, "meeting")
+    finds(s, "meeting-notes.txt", "the notes found")
+    s.wl("wl-copy", "set while the launcher is open")
+    kept("the selection set while it is open")
+    s.wl("wl-copy", "set just before it opens")
+    launcher_typed(s, "meeting")
+    kept("the selection set just before it opens")
+    notes = os.path.join(home, "Documents", "notes", "meeting-notes.txt").encode()
+    launcher_typed(s, "meeting")
+    finds(s, "meeting-notes.txt", "the notes found")
+    s.chord("LeftCtrl", "c")
+    s.until(lambda: s.layer(L) is None, "the launcher closed by the copy")
+    s.until(lambda: s.wl("wl-paste", "--no-newline") == notes, "the shell's copy read")
+    s.wl("wl-copy", "taken from the shell")
+    s.until(lambda: s.wl("wl-paste", "--no-newline") == b"taken from the shell", "the selection taken")
+    launcher_typed(s, "meeting")
+    kept("the shell's copy taken by another program, then the launcher opened")
+
     # Shown in its folder by the file manager (a stand-in on the test's
     # bus: the bus would otherwise start the build machine's), and the path
     # copied.
