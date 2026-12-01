@@ -7,7 +7,7 @@ part KeyboardWidget {
         Frame(c) {
             repeat one in 0..1 { group {
                 text "{kbd.label}" { at: c.w / 2, 66; anchor: center; size: 44 * clamp(ui, 0.85, 1.2); weight: weight_light; color: fg; family: font; show: kbd.many }
-                text "{kbd.name}" { at: c.w / 2, 112; anchor: center; size: size_small; color: fg_2; family: font; width: c.w - 24; lines: 1; show: kbd.many }
+                text "{kbd.name}" { at: c.w / 2, 112; anchor: center; size: size_small; color: fg_2; family: font; width: c.w - 24; lines: 1; align: center; show: kbd.many }
                 group { move: c.w / 2 - 22, 36; show: not kbd.many; IconKeyboard(44, fg_2) { } }
                 text "One layout" { at: c.w / 2, 112; anchor: center; size: size_small; color: fg_3; family: font; show: not kbd.many }
                 text "Caps Lock" { at: c.w / 2, c.h - 22; anchor: center; size: size_caption; color: accent; family: font; show: kbd.caps }

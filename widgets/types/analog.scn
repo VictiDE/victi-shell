@@ -1,4 +1,4 @@
-// An analog clock: a dial of twelve marks, the hour and minute hands, and the
+// An analog clock (angles in degrees, as `sin` and `cos` take them): a dial of twelve marks, the hour and minute hands, and the
 // second hand (o1) where it is asked for. Sizes S, L.
 part AnalogWidget {
     model analogs max 4 { id: text; title: text; slot: number; x: number; y: number; w: number; h: number; sz: number; size: text; sizes: number; o1: number; o2: number }
@@ -7,13 +7,13 @@ part AnalogWidget {
             let cx = c.w / 2
             let cy = c.h / 2
             let R = min(c.w, c.h) / 2 - 16
-            let ha = (mod(now.hour, 12) + now.minute / 60) * 0.5236
-            let ma = (now.minute + max(sec, 0) / 60) * 0.10472
-            let sa = max(sec, 0) * 0.10472
+            let ha = (mod(now.hour, 12) + now.minute / 60) * 30
+            let ma = (now.minute + max(sec, 0) / 60) * 6
+            let sa = max(sec, 0) * 6
             ellipse { at: cx, cy; radius: R; stroke: 1.5; color: fg; opacity: 28% }
             repeat k in 0..12 {
-                line { from: cx + sin(k * 0.5236) * R * if(mod(k, 3) == 0, 0.8, 0.86), cy - cos(k * 0.5236) * R * if(mod(k, 3) == 0, 0.8, 0.86)
-                       to: cx + sin(k * 0.5236) * R * 0.94, cy - cos(k * 0.5236) * R * 0.94
+                line { from: cx + sin(k * 30) * R * if(mod(k, 3) == 0, 0.8, 0.86), cy - cos(k * 30) * R * if(mod(k, 3) == 0, 0.8, 0.86)
+                       to: cx + sin(k * 30) * R * 0.94, cy - cos(k * 30) * R * 0.94
                        width: if(mod(k, 3) == 0, 2.5, 1.2); color: fg; opacity: if(mod(k, 3) == 0, 90%, 55%) }
             }
             line { from: cx, cy; to: cx + sin(ha) * R * 0.52, cy - cos(ha) * R * 0.52; width: 4; color: fg }

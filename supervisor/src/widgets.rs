@@ -474,28 +474,33 @@ pub fn landing(r: Rect, others: &[Rect], bounds: (i64, i64), step: i64) -> Rect 
 
 /// The first place a widget of `size` fits, rows from the top left of the
 /// usable area (`usable`: x, y, width, height on the output), keeping
-/// [`MARGIN`] from its edges and [`GAP`] from the others; the top left
-/// corner of the usable area if it fits nowhere.
+/// [`MARGIN`] from its edges and [`GAP`] from the others; else touching the
+/// others and the edges; else, the desktop full, a step down and right of
+/// the top left corner for each widget there already, so none hides
+/// another one whole.
 pub fn free_spot(size: (i64, i64), others: &[Rect], usable: Rect, step: i64) -> (i64, i64) {
     let step = step.max(8);
-    let mut y = usable.y + MARGIN;
-    while y + size.1 <= usable.y + usable.h - MARGIN {
-        let mut x = usable.x + MARGIN;
-        while x + size.0 <= usable.x + usable.w - MARGIN {
-            let r = Rect {
-                x,
-                y,
-                w: size.0,
-                h: size.1,
-            };
-            if !others.iter().any(|o| r.overlaps(o, GAP - 1)) {
-                return (x, y);
+    for (margin, gap) in [(MARGIN, GAP - 1), (0, 0)] {
+        let mut y = usable.y + margin;
+        while y + size.1 <= usable.y + usable.h - margin {
+            let mut x = usable.x + margin;
+            while x + size.0 <= usable.x + usable.w - margin {
+                let r = Rect {
+                    x,
+                    y,
+                    w: size.0,
+                    h: size.1,
+                };
+                if !others.iter().any(|o| r.overlaps(o, gap)) {
+                    return (x, y);
+                }
+                x += step;
             }
-            x += step;
+            y += step;
         }
-        y += step;
     }
-    (usable.x + MARGIN, usable.y + MARGIN)
+    let k = others.len() as i64 % 8;
+    (usable.x + MARGIN + 3 * step * k, usable.y + MARGIN + 3 * step * k)
 }
 
 // ── which output an item names ────────────────────────────────────────
@@ -1115,7 +1120,15 @@ mod tests {
         let (x, y) = free_spot((w, h), &[first], usable, 8);
         assert_eq!(y, 78);
         assert!(x >= 32 + w + GAP, "beside the first, a gap away: {x}");
-        // No room anywhere: the corner.
+        // No room with the margins: against the edges and the others.
+        let snug = Rect {
+            x: 0,
+            y: 0,
+            w: 340,
+            h: 170,
+        };
+        assert_eq!(free_spot((w, h), &[], snug, 8), (0, 0));
+        // No room anywhere: a step down and right for each one there.
         let tiny = Rect {
             x: 0,
             y: 0,
@@ -1123,6 +1136,13 @@ mod tests {
             h: 200,
         };
         assert_eq!(free_spot((w, h), &[], tiny, 8), (32, 32));
+        let one = [Rect {
+            x: 0,
+            y: 0,
+            w: 300,
+            h: 200,
+        }];
+        assert_eq!(free_spot((w, h), &one, tiny, 8), (56, 56));
     }
 
     #[test]

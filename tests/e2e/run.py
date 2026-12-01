@@ -4340,6 +4340,28 @@ def widgets(s):
     check(len(widget_items(s)) == 11, f"and keeps them ({len(widget_items(s))})")
     s.msg("widgets", "on")
     s.until(lambda: s.layer(WIDGETS1) is not None, "back on", timeout=60)
+
+    # The rest of the widgets, for a second picture; a note written in.
+    for i in widget_items(s):
+        if i["on"] == "HEADLESS-1" and i["id"] != "clock-1":
+            s.msg("widgets", "remove", i["id"])
+    for kind in ("monitor", "disks", "processes", "netspeed", "workspaces", "keyboard", "nightlight", "battery",
+                 "devices", "visualizer", "shortcuts", "note"):
+        s.msg("widgets", "add", kind, "HEADLESS-1")
+    s.until(lambda: s.zone(WIDGETS1, label="Write in the note") is not None
+            and s.zone(WIDGETS1, label="Top processes") is not None, "the rest of the widgets", timeout=60)
+    note = next(i["id"] for i in widget_items(s) if i["type"] == "note" and i["on"] == "HEADLESS-1")
+    box = widget_box(s, WIDGETS1, "Write in the note")
+    s.click(box[0] + box[2] / 2, box[1] + box[3] / 2)
+    s.until(lambda: (s.layer(WIDGETS1) or {}).get("focused") is True, "a note takes the keyboard while it is written in")
+    s.type("hello")
+    s.key("Return")
+    kept = os.path.join(s.rt, "data", "scaena", "widgets", f"note-{note}.txt")
+    s.until(lambda: os.path.exists(kept) and open(kept).read() == "hello", f"the note kept in {kept}")
+    s.until(lambda: (s.layer(WIDGETS1) or {}).get("keyboard_interactivity") == "none", "and lets the keyboard go")
+    time.sleep(8)
+    s.settle()
+    s.shot("widgets-desktop-more")
     check(True, "the desktop widgets")
 
 

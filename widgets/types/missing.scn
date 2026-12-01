@@ -6,7 +6,7 @@ part MissingWidget {
     for c in missings {
         Frame(c) {
             text "Unknown widget" { at: c.w / 2, c.h / 2 - 10; anchor: center; size: size_small; weight: weight_medium; color: fg_2; family: font }
-            text "{c.kind}" { at: c.w / 2, c.h / 2 + 12; anchor: center; size: size_caption; color: fg_3; family: font; width: c.w - 20; lines: 1 }
+            text "{c.kind}" { at: c.w / 2, c.h / 2 + 12; anchor: center; size: size_caption; color: fg_3; family: font; width: c.w - 20; lines: 1; align: center }
         }
     }
 }

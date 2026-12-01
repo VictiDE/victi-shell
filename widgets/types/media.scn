@@ -17,7 +17,7 @@ part MediaWidget {
             let ty = if(big, 16 + art + 28, 34)
             let tw = c.w - tx - 20
             let none = not media.has
-            box { from: ax, 16; size: art, art; corner: radius_lg; color: song_tint; opacity: if(contrast_on, 0%, 35%) }
+            box { from: ax, 16; size: art, art; corner: radius_lg; color: song_tint; opacity: if(contrast_on, 0%, 35%); show: not none }
             image cover { at: ax, 16; size: art, art; fit: cover; show: not none }
             text "Nothing is playing" { at: c.w / 2, c.h / 2; anchor: center; size: size_body; color: fg_2; family: font; show: none }
             repeat one in 0..1 { group {
