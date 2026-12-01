@@ -78,5 +78,15 @@ for mark in dock-height dock-reserve dock-icon; do
     fi
 done
 
+# Only the polkit dialog may be the session's polkit agent: no other scene
+# declares the service or a permission for it (polkit/README.md, "Security").
+holders=$(grep -l -E '^[^/]*(service[[:space:]]+polkit\b|"polkit"|"polkit\.)' $files 2>/dev/null | tr '\n' ' ')
+if [ "$holders" = "./polkit/polkit.scn " ]; then
+    echo "ok    polkit: only polkit/polkit.scn declares the polkit service"
+else
+    echo "FAIL  polkit: the scenes that declare the polkit service are '$holders'; only ./polkit/polkit.scn may"
+    status=1
+fi
+
 echo "$checked scene(s) checked"
 exit $status

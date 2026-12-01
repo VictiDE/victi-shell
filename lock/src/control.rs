@@ -72,10 +72,22 @@ fn shell_socket() -> Option<PathBuf> {
 }
 
 /// Tells the shell the session is locked (`session locked`: it forgets the
-/// clipboard history). On a thread of its own and with short timeouts, so
-/// a shell that is missing or slow never holds the lock up; whatever goes
-/// wrong is left at that.
+/// clipboard history, and its polkit dialog keeps out of sight). On a thread
+/// of its own and with short timeouts, so a shell that is missing or slow
+/// never holds the lock up; whatever goes wrong is left at that.
 pub fn tell_shell_locked() -> Option<std::thread::JoinHandle<()>> {
+    tell_shell("session locked\n")
+}
+
+/// Tells the shell the session was unlocked (`session unlocked`: its polkit
+/// dialog may show again what waited while it was locked). The same way as
+/// [`tell_shell_locked`]; only an unlock says it, never a lock that was
+/// refused or lost (the session stays as locked as it was).
+pub fn tell_shell_unlocked() -> Option<std::thread::JoinHandle<()>> {
+    tell_shell("session unlocked\n")
+}
+
+fn tell_shell(line: &'static str) -> Option<std::thread::JoinHandle<()>> {
     let path = shell_socket()?;
     std::thread::Builder::new()
         .name("tell-shell".into())
@@ -83,7 +95,7 @@ pub fn tell_shell_locked() -> Option<std::thread::JoinHandle<()>> {
             let Ok(mut s) = UnixStream::connect(&path) else { return };
             let _ = s.set_write_timeout(Some(Duration::from_millis(500)));
             let _ = s.set_read_timeout(Some(Duration::from_millis(500)));
-            if s.write_all(b"session locked\n").is_ok() {
+            if s.write_all(line.as_bytes()).is_ok() {
                 let mut reply = String::new();
                 let _ = BufReader::new(s).read_line(&mut reply);
             }
@@ -335,7 +347,7 @@ mod tests {
     }
 
     #[test]
-    fn the_shell_is_told_when_the_session_locks() {
+    fn the_shell_is_told_when_the_session_locks_and_unlocks() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("shell.sock");
         let listener = UnixListener::bind(&path).unwrap();
@@ -347,6 +359,14 @@ mod tests {
         let mut line = String::new();
         BufReader::new(stream).read_line(&mut line).unwrap();
         assert_eq!(line, "session locked\n");
+        writeln!(w, "ok").unwrap();
+        told.join().unwrap();
+        let told = tell_shell_unlocked().expect("a socket to tell");
+        let (stream, _) = listener.accept().unwrap();
+        let mut w = stream.try_clone().unwrap();
+        let mut line = String::new();
+        BufReader::new(stream).read_line(&mut line).unwrap();
+        assert_eq!(line, "session unlocked\n");
         writeln!(w, "ok").unwrap();
         told.join().unwrap();
         // With nobody there it gives up quietly.

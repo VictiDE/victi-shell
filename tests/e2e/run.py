@@ -14,6 +14,11 @@ driven through limen's debug socket like a person would, and photographed.
     tests/e2e/run.py OUTDIR --dock     only the dock's checks
     tests/e2e/run.py OUTDIR --night-light
                                        only the night light's checks
+    tests/e2e/run.py OUTDIR --polkit   only the polkit dialog's checks, against
+                                       a fake polkit and a fake helper on the
+                                       test's private system bus
+                                       (fake_polkit.py; the real polkit is
+                                       never asked)
     tests/e2e/run.py OUTDIR --idle [SECONDS]
                                        only the wake-ups of every process at
                                        rest with victi-config's default
@@ -234,7 +239,7 @@ class Session:
 
     # ── starting and stopping ───────────────────────────────────
 
-    def start(self, victi_toml="", shell_toml=SHELL_TOML):
+    def start(self, victi_toml="", shell_toml=SHELL_TOML, polkit=False):
         self.write_config("shell.toml", shell_toml)
         self.write_config("metator.toml", METATOR_TOML)
         self.write_config("limen.toml", LIMEN_TOML)
@@ -265,6 +270,8 @@ class Session:
         import threading
         threading.Thread(target=lambda: [self.logind_lines.append(l.strip()) for l in self.logind.stdout], daemon=True).start()
         self.until(lambda: "ready" in self.logind_lines, "the fake logind")
+        if polkit:
+            self.start_polkit()
         # Stand-ins for the programs the shell runs: the lock and xdg-open
         # say they were run; a sleeping process plays the session launcher
         # that logging out ends.
@@ -298,6 +305,37 @@ class Session:
         self.spawn("shell", [self.shell, "--scenes", REPO, "--scaena", self.scaena, "--config-dir", self.config])
         self.until(lambda: self.bar_layer() is not None, "the bar")
         self.until(lambda: self.zone("victi-bar-HEADLESS-1", name="clock_hit") is not None, "the bar's clock to be laid out", timeout=60)
+
+    def start_polkit(self):
+        """A fake polkit and helper on the private system bus (fake_polkit.py):
+        the session is `e2e`, the helper's socket the fake's, the password
+        a word made now that nothing else knows."""
+        import random
+        import string
+        import threading
+        rnd = random.SystemRandom()
+        self.polkit_password = "tide" + "".join(rnd.choice(string.ascii_lowercase) for _ in range(12))
+        self.env["XDG_SESSION_ID"] = "e2e"
+        self.env["PLEAMAR_POLKIT_HELPER"] = os.path.join(self.rt, "polkit-helper.sock")
+        log = open(os.path.join(self.out, "fake-polkit.log"), "w")
+        self.polkit = subprocess.Popen(
+            [sys.executable, os.path.join(HERE, "fake_polkit.py"), self.env["DBUS_SYSTEM_BUS_ADDRESS"],
+             self.env["PLEAMAR_POLKIT_HELPER"], self.polkit_password],
+            env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True)
+        self.procs.append(("fake-polkit", self.polkit))
+        self.polkit_lines = []
+
+        def read():
+            for line in self.polkit.stdout:
+                self.polkit_lines.append(line.strip())
+                log.write(line)
+                log.flush()
+        threading.Thread(target=read, daemon=True).start()
+        self.until(lambda: "ready" in self.polkit_lines, "the fake polkit")
+
+    def polkit_order(self, line):
+        self.polkit.stdin.write(line + "\n")
+        self.polkit.stdin.flush()
 
     def stop(self):
         """Stops everything; fails if a process of the session is left."""
@@ -4077,6 +4115,214 @@ def threads_of(s):
     return out
 
 
+POLKIT = "victi-polkit"
+
+
+def polkit_result(s, cookie):
+    """What the agent answered polkit's BeginAuthentication for COOKIE: `ok`,
+    an error's name, or None while it is pending."""
+    for line in reversed(s.polkit_lines):
+        if line.startswith(f"result {cookie} "):
+            return line.split(" ", 2)[2]
+    return None
+
+
+def registrations(s):
+    return [l for l in s.polkit_lines if l.startswith("registered ")]
+
+
+def polkit(s):
+    """The polkit dialog (polkit/), against fake_polkit.py on the test's
+    private system bus: the shell registers as the agent of its session; a
+    request shows the dialog with the message, the action and the user, the
+    keyboard on its field; a wrong answer is said and asked again, with the
+    field emptied; the right one completes the request; Escape and polkit's
+    own cancel complete it as cancelled; two requests come one after the
+    other, the second counted; nothing is shown while the session is locked
+    (a request waits, and one open when it locks is hidden and emptied), and
+    everything comes back at the unlock; Caps Lock is said; another agent
+    holding the session leaves the shell passive, said once, until it goes;
+    `[polkit] agent = false` takes the shell's agent off the bus and back.
+    Throughout, what is typed is in no log, no state, nothing told."""
+    import pwd
+    me = pwd.getpwuid(os.getuid()).pw_name
+    uid = os.getuid()
+    pw = s.polkit_password
+    wrong = "wrong" + "".join(reversed(pw))[:10]
+    partial = "partial" + pw[4:9]
+    CANCELLED = "org.freedesktop.PolicyKit1.Error.Cancelled"
+
+    s.until(lambda: any(l.split()[2] == "e2e" for l in registrations(s)), "the shell to register as the agent", timeout=60)
+    check(True, "the shell registered as the authentication agent of its session (e2e)")
+    s.until(lambda: "polkit agent: the session's authentication agent" in s.msg("status"), "msg status to say it is the agent")
+    check(s.layer(POLKIT) is None, "no dialog without a request")
+
+    # ── a request, a wrong answer, the right one ────────────────
+    msg1 = "Authentication is needed to mount Test Disk"
+    s.polkit_order(f"begin c1 {uid} org.victi.test.mount {msg1}")
+    s.keyboard_on(POLKIT, "the dialog, with the keyboard")
+    s.until(lambda: s.says(POLKIT, msg1) and s.says(POLKIT, "org.victi.test.mount") and s.says(POLKIT, me),
+            "the dialog to say the message, the action and whose password")
+    s.until(lambda: s.says(POLKIT, "Password:"), "PAM's prompt")
+    check(True, f"a request shows the dialog with its message, its action and the user ({me}), the keyboard on it")
+    audit(s, POLKIT, "the dialog")
+    s.settle()
+    s.shot("polkit-01-asking")
+    watcher = subprocess.Popen([s.scaena, "--say", POLKIT, "watch", "0", "answer", "reply"], env=s.env,
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    time.sleep(0.3)
+    s.type(wrong)
+    time.sleep(0.5)
+    told = json.dumps(s.describe(POLKIT)) + json.dumps(s.state())
+    check(wrong not in told, "what is typed is in neither what the dialog tells (describe, AT-SPI's source) nor limen's state")
+    if s.get(POLKIT, "answer") == wrong:
+        print("  note: `scaena --say victi-polkit get answer` gives a secret field's text to a peer of the same user "
+              "(scaena's; polkit/README.md, \"Security\")", flush=True)
+    s.key("Return")
+    s.until(lambda: f"helper c1 {me} wrong" in s.polkit_lines, "polkit's helper to get a wrong answer")
+    s.until(lambda: s.says(POLKIT, "That was not the password"), "the dialog to say it was wrong")
+    s.until(lambda: s.get(POLKIT, "answer") == "", "the field emptied")
+    s.settle()
+    s.shot("polkit-02-wrong")
+    check(polkit_result(s, "c1") is None and s.layer(POLKIT) is not None,
+          "a wrong answer: said, the field emptied, asked again, the request still open")
+    s.type(pw)
+    s.key("Return")
+    s.until(lambda: polkit_result(s, "c1") is not None, "the request to end")
+    check(polkit_result(s, "c1") == "ok" and f"helper c1 {me} right" in s.polkit_lines, "the right answer: granted")
+    s.until(lambda: s.layer(POLKIT) is None, "the dialog to go")
+    check(s.get(POLKIT, "answer") == "", "the dialog gone, its field empty")
+    watcher.terminate()
+    watched = watcher.communicate(timeout=5)[0]
+    check(wrong not in watched and pw not in watched,
+          f"`watch` on the field says no letter of it ({len(watched.splitlines())} lines, e.g. {watched.splitlines()[:1]})")
+
+    # ── cancelled: Escape, and polkit's own ─────────────────────
+    s.polkit_order(f"begin c2 {uid} org.victi.test.mount {msg1}")
+    s.keyboard_on(POLKIT, "the dialog again")
+    s.until(lambda: s.says(POLKIT, "Password:"), "PAM's prompt")
+    s.type(partial)
+    s.key("Escape")
+    s.until(lambda: polkit_result(s, "c2") is not None, "the request to end")
+    check(polkit_result(s, "c2") == CANCELLED, "Escape: polkit is told the request was cancelled")
+    s.until(lambda: s.layer(POLKIT) is None, "the dialog to go")
+    check(s.get(POLKIT, "answer") == "", "cancelled: the field empty")
+    s.polkit_order(f"begin c3 {uid} org.victi.test.mount {msg1}")
+    s.keyboard_on(POLKIT, "the dialog again")
+    s.polkit_order("cancel c3")
+    s.until(lambda: polkit_result(s, "c3") is not None and s.layer(POLKIT) is None, "polkit's cancel to close it")
+    check(polkit_result(s, "c3") == CANCELLED, "polkit gives up on a request (CancelAuthentication): the dialog goes")
+
+    # ── two requests: one at a time, counted ────────────────────
+    msg4, msg5 = "Authentication is needed to change the system time", "Authentication is needed to run a program as root"
+    s.polkit_order(f"begin c4 {uid} org.victi.test.time {msg4}")
+    s.polkit_order(f"begin c5 {uid} org.victi.test.exec {msg5}")
+    s.keyboard_on(POLKIT, "the dialog")
+    s.until(lambda: s.says(POLKIT, msg4) and s.says(POLKIT, "Password:"), "the first request")
+    check(not s.says(POLKIT, msg5) and not s.says(POLKIT, "Request 2"), "two requests: the first alone, not counted yet")
+    s.type(pw)
+    s.key("Return")
+    s.until(lambda: polkit_result(s, "c4") == "ok", "the first granted")
+    s.until(lambda: s.says(POLKIT, msg5) and s.says(POLKIT, "Request 2") and s.says(POLKIT, "Password:"), "the second, counted")
+    check(polkit_result(s, "c5") is None and s.get(POLKIT, "answer") == "",
+          "then the second, with its own message, \"Request 2\", the field empty")
+    s.settle()
+    s.shot("polkit-03-second")
+    s.type(pw)
+    s.key("Return")
+    s.until(lambda: polkit_result(s, "c5") == "ok" and s.layer(POLKIT) is None, "the second granted and the dialog gone")
+    check(True, "both granted, one after the other")
+
+    # ── locked: nothing shown, the request waits ────────────────
+    s.msg("session", "locked")
+    s.polkit_order(f"begin c6 {uid} org.victi.test.mount {msg1}")
+    s.until(lambda: "a request waits for the session to be unlocked" in s.msg("status"), "the request held by the lock")
+    time.sleep(1.5)
+    check(s.layer(POLKIT) is None and polkit_result(s, "c6") is None,
+          "a request while the session is locked: nothing shown, the request waits")
+    s.msg("session", "unlocked")
+    s.keyboard_on(POLKIT, "the dialog after the unlock")
+    s.until(lambda: s.says(POLKIT, msg1) and s.says(POLKIT, "Password:"), "the waiting request")
+    s.type(pw)
+    s.key("Return")
+    s.until(lambda: polkit_result(s, "c6") == "ok", "the waiting request granted")
+    check(True, "unlocked: the request that waited is shown and granted")
+    s.until(lambda: s.layer(POLKIT) is None, "the dialog to go")
+    s.polkit_order(f"begin c7 {uid} org.victi.test.mount {msg1}")
+    s.keyboard_on(POLKIT, "the dialog")
+    s.until(lambda: s.says(POLKIT, "Password:"), "PAM's prompt")
+    s.type(partial)
+    s.msg("session", "locked")
+    s.until(lambda: s.layer(POLKIT) is None, "the dialog to hide")
+    check(s.get(POLKIT, "answer") == "" and polkit_result(s, "c7") is None,
+          "the session locks with the dialog open: hidden, its field emptied, the request kept")
+    s.msg("session", "unlocked")
+    s.keyboard_on(POLKIT, "the dialog after the unlock")
+    s.type(pw)
+    s.key("Return")
+    s.until(lambda: polkit_result(s, "c7") == "ok", "the request granted after the unlock")
+    check(True, "unlocked: asked again from an empty field, granted")
+    s.until(lambda: s.layer(POLKIT) is None, "the dialog to go")
+
+    # ── Caps Lock ───────────────────────────────────────────────
+    s.polkit_order(f"begin c8 {uid} org.victi.test.mount {msg1}")
+    s.keyboard_on(POLKIT, "the dialog")
+    s.key("Caps_Lock")
+    s.until(lambda: s.says(POLKIT, "Caps Lock is on"), "the dialog to say Caps Lock is on")
+    s.settle()
+    s.shot("polkit-04-caps")
+    s.key("Caps_Lock")
+    s.until(lambda: not s.says(POLKIT, "Caps Lock is on"), "Caps Lock off")
+    check(True, "Caps Lock on and off: said under the field")
+    s.key("Escape")
+    s.until(lambda: polkit_result(s, "c8") == CANCELLED, "cancelled")
+
+    # ── another agent holds the session ─────────────────────────
+    s.polkit_order("taken 1")
+    s.polkit_order("restart")
+    s.until(lambda: any(l.startswith("refused ") for l in s.polkit_lines), "polkit to refuse the shell (another agent)")
+    s.until(lambda: "not the session's agent" in s.msg("status"), "msg status to say it is passive")
+    time.sleep(7)
+    refused = sum(1 for l in s.polkit_lines if l.startswith("refused "))
+    with open(os.path.join(s.out, "shell.log"), errors="replace") as f:
+        said = f.read().count("another agent is, and I will ask again")
+    check(refused >= 2 and said == 1,
+          f"another agent holds the session: the shell stays passive, asks again ({refused} times), says so once ({said})")
+    n = len(registrations(s))
+    s.polkit_order("taken 0")
+    s.until(lambda: len(registrations(s)) > n, "the shell to take the session once it is free", timeout=90)
+    s.until(lambda: "polkit agent: the session's authentication agent" in s.msg("status"), "msg status to say it is the agent")
+    check(True, "the other agent gone: the shell is the agent again")
+
+    # ── [polkit] agent = false ──────────────────────────────────
+    s.write_config("shell.toml", SHELL_TOML + "[polkit]\nagent = false\n")
+    s.until(lambda: any(l.startswith("agent-gone ") for l in s.polkit_lines), "the agent to leave the bus")
+    s.until(lambda: "polkit agent: off" in s.msg("status"), "msg status to say it is off")
+    check(True, "[polkit] agent = false: the shell's agent leaves the bus (its host started again)")
+    n = len(registrations(s))
+    s.write_config("shell.toml", SHELL_TOML)
+    s.until(lambda: len(registrations(s)) > n, "the agent back", timeout=60)
+    check(True, "turned on again: registered again")
+
+    # ── the password nowhere ────────────────────────────────────
+    found = []
+    for root in (s.out, s.rt):
+        for d, _, files in os.walk(root):
+            for name in files:
+                path = os.path.join(d, name)
+                try:
+                    if not os.path.isfile(path) or os.path.islink(path):
+                        continue
+                    with open(path, "rb") as f:
+                        data = f.read()
+                except OSError:
+                    continue
+                for word in (pw, wrong, partial):
+                    if word.encode() in data:
+                        found.append(f"{path}: {word == pw and 'the password' or 'a typed word'}")
+    check(not found, f"what was typed is in no log and no file of the session (debug level), searched {s.out} and {s.rt}: {found}")
+
+
 def idle(s, seconds):
     """Wake-ups of every process (and its busiest threads) with nothing to do."""
     s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=90)
@@ -4134,6 +4380,14 @@ def main():
             s.start()
             print("night light:", flush=True)
             night_light(s)
+        elif "--polkit" in sys.argv:
+            # At the debug level too: the password must not reach even the
+            # most talkative log.
+            os.environ["VICTI_SHELL_LOG"] = "debug"
+            s.env["VICTI_SHELL_LOG"] = "debug"
+            s.start(polkit=True)
+            print("polkit:", flush=True)
+            polkit(s)
         else:
             s.start()
             print("checks:", flush=True)

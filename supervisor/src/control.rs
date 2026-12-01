@@ -22,7 +22,8 @@
 //! | `osd volume up\|down\|mute` · `osd mic mute` · `osd brightness up\|down` | change it and show it (key bindings) |
 //! | `osd layout NAME` · `osd caps on\|off` · `osd num on\|off` | show a keyboard change |
 //! | `session [toggle\|open\|close]` · `session lock\|logout\|suspend\|hibernate\|reboot\|poweroff` | the session menu (where the launcher opens); an action asks first |
-//! | `session locked` | the screen lock says it locked (the clipboard history is cleared) |
+//! | `session locked` | the screen lock says it locked (the clipboard history is cleared; the polkit dialog shows nothing until the unlock) |
+//! | `session unlocked` | the screen lock says it unlocked (the polkit dialog shows what waited) |
 //! | `screenshot [region\|window\|output]` | a screenshot: pick a region or a window (shown first on the output the pointer is on), or the whole output the pointer is on now (where the launcher opens) |
 //! | `clipboard [toggle\|open\|close]` · `clipboard clear` | the clipboard history (where the launcher opens) |
 //! | `settings [PAGE]` | starts `victi-settings` (on that page) |
@@ -160,6 +161,8 @@ pub enum Order {
     Session(Power),
     /// The lock says the session is locked (`session locked`).
     SessionLocked,
+    /// The lock says the session was unlocked (`session unlocked`).
+    SessionUnlocked,
     ClipboardClear,
     /// `victi-settings`, on a page if one is named.
     Settings(Option<String>),
@@ -279,6 +282,7 @@ pub fn parse(words: &[&str]) -> Result<Order, String> {
         ["session", "open"] => summon(Target::SessionMenu, "emit open"),
         ["session", "close"] => say(Target::SessionMenu, "emit close"),
         ["session", "locked"] => Ok(Order::SessionLocked),
+        ["session", "unlocked"] => Ok(Order::SessionUnlocked),
         ["session", action] if Power::parse(action).is_some() => {
             Ok(Order::Session(Power::parse(action).expect("checked")))
         }
@@ -655,6 +659,8 @@ mod tests {
         assert_eq!(parse(&["session"]), summon(Target::SessionMenu, "emit toggle"));
         assert_eq!(parse(&["session", "close"]), say(Target::SessionMenu, "emit close"));
         assert_eq!(parse(&["session", "restart"]), Ok(Order::Session(Power::Reboot)));
+        assert_eq!(parse(&["session", "locked"]), Ok(Order::SessionLocked));
+        assert_eq!(parse(&["session", "unlocked"]), Ok(Order::SessionUnlocked));
         assert_eq!(parse(&["screenshot"]), Ok(Order::Screenshot(ShotMode::Region)));
         assert_eq!(
             parse(&["screenshot", "output"]),

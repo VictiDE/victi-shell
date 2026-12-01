@@ -28,6 +28,7 @@ mod notify;
 mod picture;
 mod plan;
 mod policy;
+mod polkit;
 mod power;
 // What the session publishes for the login screen and the lock: the
 // greeter's file, so the writer and the readers share one format and one
@@ -320,6 +321,8 @@ fn run(cli: Cli) -> ExitCode {
     shell.set_shell_config(shell_config_now(dir.as_deref()));
     // The outputs (for the wallpaper) and the clipboard's history.
     shell.start_wayland();
+    // A shell started again while the session is locked keeps its polkit dialog hidden.
+    shell.learn_lock();
 
     // metator.
     {

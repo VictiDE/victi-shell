@@ -3,3 +3,9 @@
 # Only the auth stack is used (pam_authenticate), as with other screen
 # lockers: the account and the session were set up at login.
 auth include login
+# The password that unlocked the screen also unlocks the login keyring of
+# GNOME Keyring if it was locked meanwhile (pam_gnome_keyring finds the
+# running daemon through $XDG_RUNTIME_DIR/keyring). Optional, and `-` so a
+# system without the module skips the line; a keyring whose password differs
+# stays locked and asks for itself when it is next used.
+-auth optional pam_gnome_keyring.so

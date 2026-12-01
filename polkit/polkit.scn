@@ -1,0 +1,282 @@
+// The polkit dialog: the session's authentication agent. When a program asks
+// polkit for something only an administrator (or another user) may do —
+// mounting a disk, `pkexec`, a system setting, powering off with other
+// sessions open— polkit asks the session's agent for that person's password,
+// and this scene is that agent while it runs (scaena's `polkit` service).
+//
+// What it shows comes from the service and from nowhere else: what is wanted
+// (`auth.message`), the action's name in small print (`auth.action`), whose
+// password it takes (`auth.user`), what PAM asks (`auth.prompt`), what the
+// system says meanwhile (`auth.info`) and whether the last answer was wrong
+// (`auth.error`). No order of the shell's opens it, and nothing said to its
+// socket can put words of its own in it: it is shown while polkit has a
+// request pending, and only then.
+//
+// The answer goes from the field to polkit's own helper (polkit.luau,
+// `polkit.answer`), which checks it with PAM and tells polkit; the field is
+// emptied as it goes, on a wrong answer, on Cancel, when the request ends and
+// when the session locks. While the session is locked (`session.locked`,
+// which the supervisor says from victi-lock) nothing is shown and the
+// keyboard is not asked for: a request waits for the unlock.
+//
+// A modal card over a frosted scrim on the overlay level (over the bar and
+// every window, fullscreen ones too; below only the lock), on the output the
+// pointer is on when it opens (`out.current`, as the launcher), with the
+// keyboard while shown: typing goes to the field, Enter authenticates,
+// Escape cancels. Requests come one at a time; when another follows at once
+// the card says which one this is in the row ("Request 2").
+//
+// From the supervisor: the theme, `out.current`, the keyboard
+// (`kbd.many`, `kbd.label`, `kbd.name`, `kbd.caps`: the layout and Caps Lock,
+// as the bars are told them) and `session.locked`. It follows `agent.ready`
+// and `agent.held` (polkit.luau), never the field.
+
+language 0.9
+import "../lib/tokens.scn"
+import "../lib/materials.scn"
+import "../lib/controls.scn"
+import "../lib/glyphs.scn"
+import "../lib/overlay.scn"
+
+scene Polkit {
+    surface {
+        size: full, full
+        anchor: center
+        level: overlay
+        reserve: -1
+        keyboard: exclusive while shown and not session.locked
+        screens: polkit.where
+        open: (shown and not session.locked) or seen_t > 0.01
+    }
+
+    permissions { services: "polkit", "polkit.*" }
+
+    include "../lib/theme.scn"
+
+    service polkit as auth {
+        ready: bool
+        pending: bool
+        asking: bool
+        message: text
+        action: text
+        user: text
+        prompt: text
+        secret: bool
+        info: text
+        error: none | wrong
+    }
+
+    // ── from the supervisor ──────────────────────────────────────
+    text out.current = ""           // the output the person is on
+    fact session.locked = false
+    fact kbd.many = false
+    fact kbd.caps = false
+    text kbd.label = ""
+    text kbd.name = ""
+
+    // ── the logic's (polkit.luau) ────────────────────────────────
+    fact shown = false              // a request is pending and the session is not locked
+    fact nth = 0                    // which request in a row this is (1 the first)
+    text polkit.where = ""          // the output, chosen as it opens
+    fact agent.ready = false        // the scene is the session's agent (the supervisor follows it)
+    fact agent.held = false         // a request waits for the unlock (the supervisor follows it)
+    fact agent.shown = false        // shown, with the keyboard (the supervisor guards the clipboard)
+    // What is typed: the hidden field's and, for a question PAM asks openly
+    // (`auth.secret` false), the plain one's. Never followed, never logged.
+    text answer = ""
+    text reply = ""
+    event send ->                   // Enter, Authenticate
+    event dismiss ->                // Escape, Cancel
+    event shake                     // the logic's: the last answer was wrong
+    event focus_field               // the logic's: an answer is asked for
+
+    let visible = shown and not session.locked
+    let wrong = auth.error == wrong
+    let checking = visible and not auth.asking and not wrong
+
+    // ── measures ─────────────────────────────────────────────────
+    let W = screen.width
+    let H = screen.height
+    let pad = round(space_6 * ui)
+    let cw = round(min(460 * ui, W - 2 * space_6))
+    let inner = cw - 2 * pad
+    let gs = round(40 * ui)
+    let fh = round(field_height * ui)
+    let bh = round(32 * ui)
+
+    // ── opening, and the shake of a wrong answer ─────────────────
+    prop seen_t = 0 ~motion_base
+    follow seen_t = if(visible, 1, 0)
+    let seen = if(still, if(visible, 1, 0), seen_t)
+    prop jolt = 0 ~motion_lively
+    follow jolt = 0
+    on shake while not still { impulse jolt 520 }
+    prop err_t = 0 ~motion_base
+    follow err_t = if(wrong, 1, 0)
+    let err = if(still, if(wrong, 1, 0), err_t)
+
+    ScrimGlass(W, H, seen)
+    // The whole output takes the pointer while it is shown (declared first,
+    // so the card's own zones win): nothing under the scrim is pressed by
+    // mistake, and a press beside the card does nothing.
+    zone box backdrop { from: 0, 0; size: W, H; role: region; label: "Authentication dialog"; active: visible }
+
+    // ── the card ─────────────────────────────────────────────────
+    // As tall as what it says: measured below (`words`), then the field and
+    // the buttons.
+    let ch = pad + max(gs, words.height) + space_5 + fh + space_2 + round(20 * ui) + space_4 + bh + pad
+    let ccx = (W - cw) / 2
+    let ccy = (H - ch) / 2
+    group {
+        show: seen > 0.01
+        opacity: seen
+        pivot: W / 2, H / 2
+        scale: 0.97 + 0.03 * seen
+        move: ccx + jolt, ccy
+        // Opaque: glass here would show the windows through the scrim.
+        CardPlate(cw, ch, radius_xl)
+
+        // The glyph: a padlock on the accent's veil.
+        group {
+            move: pad, pad
+            box { from: 0, 0; size: gs, gs; corner: radius_lg; color: accent; opacity: if(contrast_on, 0%, 16%) }
+            box { from: 0, 0; size: gs, gs; corner: radius_lg; stroke: border_w; color: fg; opacity: if(contrast_on, 100%, 0%) }
+            group {
+                move: (gs - round(22 * ui)) / 2, (gs - round(22 * ui)) / 2
+                IconLock(round(22 * ui), if(contrast_on, fg, accent))
+            }
+        }
+        // Which request in a row, when more than one came.
+        text "Request {nth}" { at: cw - pad, pad + round(9 * ui); anchor: right center; size: size_caption; weight: weight_medium
+                               color: fg_3; family: font; show: nth > 1.5 }
+
+        // What is wanted, the action, whose password.
+        let wx = pad + gs + space_4
+        let ww = cw - wx - pad
+        column words {
+            at: wx, pad
+            gap: space_1 + 2
+            text "Authentication required" { size: size_title; weight: weight_strong; color: fg; family: font; width: ww; lines: 1 }
+            text auth.message { size: size_body; color: fg_2; family: font; width: ww; lines: 4 }
+            text auth.action { size: size_caption; color: fg_3; family: font; width: ww; lines: 1 }
+            row {
+                gap: space_1
+                align: center
+                text "As" { size: size_small; color: fg_2; family: font }
+                text auth.user { size: size_small; weight: weight_strong; color: if(contrast_on, fg, accent); family: font; width: ww - 40; lines: 1 }
+            }
+        }
+
+        // ── the field ────────────────────────────────────────────
+        let fy = pad + max(gs, words.height) + space_5
+        text auth.prompt { at: pad, fy - space_2; anchor: left bottom; size: size_caption; color: fg_3; family: font; width: inner / 2; lines: 1 }
+        box { from: pad, fy; size: inner, fh; corner: radius_md; color: fg; opacity: if(contrast_on, 0%, 7%) }
+        box { from: pad, fy; size: inner, fh; corner: radius_md; stroke: border_w; color: fg; opacity: if(contrast_on, 100%, 0%) }
+        // The ring: the accent, the danger tone after a wrong answer.
+        box {
+            from: pad - focus_ring_gap - focus_ring_width / 2, fy - focus_ring_gap - focus_ring_width / 2
+            size: inner + 2 * focus_ring_gap + focus_ring_width, fh + 2 * focus_ring_gap + focus_ring_width
+            corner: radius_md + focus_ring_gap + focus_ring_width / 2
+            stroke: focus_ring_width
+            color: mix(if(contrast_on, fg, accent), tone_danger, err)
+            opacity: if(auth.asking or wrong, 1, 0.35)
+        }
+        // An input's size is read once: it does not follow the font size.
+        // Whoever sits there types it: an agent at the desktop is not let in
+        // (`agent: no`), and a secret field never tells what it holds.
+        input answer {
+            at: pad + space_3, fy + fh / 2 - 11
+            width: inner - 2 * space_3 - 48 * ui
+            size: 16
+            color: fg
+            family: font
+            placeholder: "Password"
+            selection: accent
+            secret: true
+            agent: no
+            label: "Password"
+            show: auth.secret
+        }
+        input reply {
+            at: pad + space_3, fy + fh / 2 - 11
+            width: inner - 2 * space_3 - 48 * ui
+            size: 16
+            color: fg
+            family: font
+            placeholder: "Answer"
+            selection: accent
+            agent: no
+            label: "Answer"
+            show: not auth.secret
+        }
+        // The keyboard's layout while there is more than one, as the lock shows it.
+        text kbd.label { at: pad + inner - space_3, fy + fh / 2; anchor: right center; size: size_small; weight: weight_medium
+                         color: fg_3; family: font; show: kbd.many }
+
+        // ── what happened, under the field ───────────────────────
+        let ly = fy + fh + space_2 + round(10 * ui)
+        text "That was not the password. Try again." { at: pad, ly; anchor: left center; size: size_small; weight: weight_medium
+                                                        color: tone_danger; family: font; show: wrong and not kbd.caps }
+        text "Checking…" { at: pad, ly; anchor: left center; size: size_small; color: fg_3; family: font
+                            show: checking and auth.info == "" and not kbd.caps }
+        text auth.info { at: pad, ly; anchor: left center; size: size_small; color: fg_2; family: font; width: inner; lines: 1
+                         show: not wrong and not kbd.caps }
+        group {
+            show: kbd.caps
+            move: pad, ly - round(8 * ui)
+            IconCapsLock(round(16 * ui), tone_warning)
+        }
+        text "Caps Lock is on" { at: pad + round(22 * ui), ly; anchor: left center; size: size_small; weight: weight_medium
+                                 color: tone_warning; family: font; show: kbd.caps }
+
+        // ── the buttons, at the card's foot, the main one on the right ──
+        row {
+            at: cw - pad, ch - pad
+            anchor: right bottom
+            gap: space_2
+            align: center
+            Button("Cancel", dismiss)
+            // Letting a program through is for whoever sits there to do,
+            // not for an agent: the button is kept for a hand.
+            group {
+                size: go_row.width, bh
+                box { from: 0, 0; size: go_row.width, bh; corner: radius_md; color: accent
+                      opacity: if(auth.asking, 100% - 12% * go.pressed, opacity_disabled) }
+                row go_row {
+                    at: 0, 0
+                    padding: space_1 * ui + 2
+                    align: center
+                    space space_2 * ui
+                    text "Authenticate" { size: size_small; weight: weight_medium; color: on_accent; family: font }
+                    space space_2 * ui
+                }
+                zone box go { from: 0, 0; size: go_row.width, bh; corner: radius_md; cursor: pointer; role: button
+                              label: "Authenticate"; agent: no; active: auth.asking }
+                on press go { emit send }
+            }
+        }
+    }
+
+    // A row of key hints under the card.
+    group {
+        opacity: seen
+        show: seen > 0.01
+        row {
+            at: W / 2, ccy + ch + round(28 * ui)
+            anchor: center middle
+            gap: space_5
+            align: center
+            KeyHint("↵", "authenticate")
+            KeyHint("esc", "cancel")
+        }
+    }
+
+    // ── keys ─────────────────────────────────────────────────────
+    on change visible while visible { focus answer }
+    on focus_field while auth.secret { focus answer }
+    on focus_field while not auth.secret { focus reply }
+    on change visible while not visible { blur }
+    on submit answer { emit send }
+    on submit reply { emit send }
+    on key Escape while visible { emit dismiss }
+}
