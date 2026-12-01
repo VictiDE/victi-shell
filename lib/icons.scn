@@ -139,10 +139,17 @@ library Icons {
         text if(dir < 0, "", "") { at: s / 2, s / 2; anchor: center; size: s; color: tone; family: "Phosphor-Light" }
     }
 
-    // The tiling mode: windows in columns (columns).
-    component IconColumns(s: number, tone: color) {
+    // The scrolling mode: columns, and a new one on the right
+    // (columns-plus-right).
+    component IconScrolling(s: number, tone: color) {
         size: s, s
-        PhGlyph("", s, tone)
+        PhGlyph("", s, tone)
+    }
+
+    // The tiling mode: a master beside a stack (layout).
+    component IconTiling(s: number, tone: color) {
+        size: s, s
+        PhGlyph("", s, tone)
     }
 
     // The stacking mode: windows over each other (browsers).
