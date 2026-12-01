@@ -1852,7 +1852,20 @@ def dock_menus(s):
             s.until(shown, "the submenu")
             s.until(lambda: "expanded" in next(n for n in atspi_menu(s, "Menu of Dock A") if n["name"] == "Options")["states"],
                     "Options told expanded", timeout=30)
-            tree = atspi_menu(s, "Menu of Dock A")
+            # The submenu's own surface is told a moment after its row says
+            # expanded: waited for, not read once.
+            seen = {}
+
+            def submenu_told():
+                tree = seen["tree"] = atspi_menu(s, "Menu of Dock A")
+                return (any(n["role"] == "menu" and n["name"] == "Options" for n in tree)
+                        and any(n["name"] == "Open at Login" for n in tree)
+                        and any(n["name"] == "Remove from Dock" for n in tree))
+            try:
+                s.until(submenu_told, "the submenu told", timeout=30)
+            except Failure:
+                pass
+            tree = seen.get("tree", [])
             sub = [n for n in tree if n["role"] == "menu" and n["name"] == "Options"]
             login = next((n for n in tree if n["name"] == "Open at Login"), None)
             remove = next((n for n in tree if n["name"] == "Remove from Dock"), None)
