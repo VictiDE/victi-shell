@@ -184,6 +184,18 @@ clear_on_lock = true
 # Keep pictures too; false keeps text only.
 keep_pictures = true
 
+[player]
+# The full-screen player (Super+Alt+M, `victi-shell msg player toggle`).
+enabled = true
+# Synced lyrics from lrclib.net. Off by default: with it on, the artist, title,
+# album and length of what plays are sent there (nothing else). Off, nothing
+# is asked.
+lyrics = false
+# The spectrum of what plays along the bottom edge.
+spectrum = true
+# How many bands the spectrum has (8 to 48).
+bands = 24
+
 [night_light]
 # A warmer screen at night. The shell sets each monitor's gamma ramps
 # (wlr-gamma-control) and the display applies them after the picture is

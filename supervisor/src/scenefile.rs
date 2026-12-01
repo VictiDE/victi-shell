@@ -186,12 +186,73 @@ pub fn with_constant(source: &str, name: &str, value: &str) -> Result<String, St
     }
 }
 
-/// What the settings put into the logic of the overlays: the on-screen
-/// display's step, in per cent, and the session menu's countdown, in seconds.
+/// The player's lines that take what the settings say: the model of the
+/// spectrum's bands (its `max` is how many the service makes), and the two
+/// lines that ask for the spectrum at all (its permission and its service).
+pub const PLAYER_BANDS: &str = "// @player-bands";
+pub const PLAYER_SPECTRUM: &str = "// @player-spectrum";
+
+/// The player's source with `[player] bands` and `spectrum` written in: the
+/// bands' model holds `bands`; with the spectrum off the service is not
+/// declared and its permission not asked for, so the scene never listens.
+pub fn with_player(source: &str, bands: u32, spectrum: bool) -> Result<String, String> {
+    let mut out = String::with_capacity(source.len());
+    let (mut model, mut permission, mut service) = (false, false, false);
+    for line in source.split_inclusive('\n') {
+        let indent: String = line.chars().take_while(|c| c.is_whitespace()).collect();
+        let body = line.trim_start();
+        let end = if line.ends_with('\n') { "\n" } else { "" };
+        if line.contains(PLAYER_BANDS) {
+            let rest = body
+                .strip_prefix("model bars max ")
+                .ok_or_else(|| format!("a line marked {PLAYER_BANDS} is not `model bars max N …`"))?;
+            let after = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+            model = true;
+            out.push_str(&format!("{indent}model bars max {bands}{after}"));
+            if !after.ends_with('\n') {
+                out.push_str(end);
+            }
+        } else if line.contains(PLAYER_SPECTRUM) && body.starts_with("permissions") {
+            permission = true;
+            if spectrum {
+                out.push_str(line);
+            } else {
+                let cut = line.replace(", \"audio.spectrum\"", "");
+                if cut == line {
+                    return Err(format!(
+                        "the permissions marked {PLAYER_SPECTRUM} do not name \"audio.spectrum\""
+                    ));
+                }
+                out.push_str(&cut);
+            }
+        } else if line.contains(PLAYER_SPECTRUM) && body.starts_with("service audio.spectrum") {
+            service = true;
+            if spectrum {
+                out.push_str(line);
+            } else {
+                out.push_str(&format!("{indent}// [player] spectrum = false: not asked for. {body}"));
+            }
+        } else {
+            out.push_str(line);
+        }
+    }
+    match (model, permission, service) {
+        (true, true, true) => Ok(out),
+        _ => Err(format!(
+            "the player scene must mark its bands' model with {PLAYER_BANDS}, and its spectrum's permission and service with {PLAYER_SPECTRUM}"
+        )),
+    }
+}
+
+/// What the settings put into the overlays: the on-screen display's step,
+/// in per cent, the session menu's countdown, in seconds, and the player's
+/// bands and whether it has the spectrum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Tuning {
     pub osd_step: u32,
     pub countdown: u32,
+    pub player_bands: u32,
+    pub player_spectrum: bool,
 }
 
 impl Tuning {
@@ -199,15 +260,18 @@ impl Tuning {
     pub const SCENES: Tuning = Tuning {
         osd_step: 5,
         countdown: 10,
+        player_bands: 24,
+        player_spectrum: true,
     };
 }
 
-/// Copies `lib/`, `osd/` and `session/` of `scenes` into `dir` (replacing
-/// what was there) with the tuning written into their logic, and returns
-/// `dir`: the scenes are at `dir/osd/osd.scn` and `dir/session/session.scn`.
+/// Copies `lib/`, `osd/`, `session/` and `player/` of `scenes` into `dir`
+/// (replacing what was there) with the tuning written into them, and returns
+/// `dir`: the scenes are at `dir/osd/osd.scn`, `dir/session/session.scn` and
+/// `dir/player/player.scn`.
 pub fn prepare_tuned(scenes: &Path, dir: &Path, tuning: Tuning) -> Result<PathBuf, String> {
     let _ = fs::remove_dir_all(dir);
-    for part in ["lib", "osd", "session"] {
+    for part in ["lib", "osd", "session", "player"] {
         copy_dir(&scenes.join(part), &dir.join(part))
             .map_err(|e| format!("copying {part}/ to {}: {e}", dir.display()))?;
     }
@@ -221,6 +285,11 @@ pub fn prepare_tuned(scenes: &Path, dir: &Path, tuning: Tuning) -> Result<PathBu
         let tuned = with_constant(&source, name, &value).map_err(|e| format!("{file}: {e}"))?;
         fs::write(&path, tuned).map_err(|e| format!("writing {}: {e}", path.display()))?;
     }
+    let path = dir.join("player/player.scn");
+    let source = fs::read_to_string(&path).map_err(|e| format!("reading {}: {e}", path.display()))?;
+    let tuned = with_player(&source, tuning.player_bands, tuning.player_spectrum)
+        .map_err(|e| format!("player/player.scn: {e}"))?;
+    fs::write(&path, tuned).map_err(|e| format!("writing {}: {e}", path.display()))?;
     Ok(dir.to_path_buf())
 }
 
@@ -322,6 +391,8 @@ mod tests {
             ("osd/osd.luau", "local STEP = 0.05\nlocal x = STEP\n"),
             ("session/session.scn", "scene Session {}"),
             ("session/session.luau", "local COUNTDOWN = 10 -- s\n"),
+            ("player/player.scn", PLAYER),
+            ("player/player.luau", "-- logic"),
         ] {
             fs::create_dir_all(src.path().join(path).parent().unwrap()).unwrap();
             fs::write(src.path().join(path), text).unwrap();
@@ -331,8 +402,16 @@ mod tests {
         let tuning = Tuning {
             osd_step: 10,
             countdown: 30,
+            player_bands: 32,
+            player_spectrum: true,
         };
         assert_eq!(prepare_tuned(src.path(), &dir, tuning).unwrap(), dir);
+        assert!(
+            fs::read_to_string(dir.join("player/player.scn"))
+                .unwrap()
+                .contains("model bars max 32 { level: number }")
+        );
+        assert!(dir.join("player/player.luau").is_file());
         assert_eq!(
             fs::read_to_string(dir.join("osd/osd.luau")).unwrap(),
             "local STEP = 0.1\nlocal x = STEP\n"
@@ -357,6 +436,30 @@ mod tests {
         );
     }
 
+    const PLAYER: &str = "scene Player {\n    permissions { services: \"media\", \"audio.spectrum\" }   // @player-spectrum\n    model bars max 24 { level: number }   // @player-bands\n    service audio.spectrum as sp { bands: bars }   // @player-spectrum\n}\n";
+
+    #[test]
+    fn the_players_bands_and_spectrum_are_written_into_its_lines() {
+        let out = with_player(PLAYER, 40, true).unwrap();
+        assert!(out.contains("    model bars max 40 { level: number }   // @player-bands\n"));
+        assert!(out.contains("services: \"media\", \"audio.spectrum\""));
+        assert!(out.contains("\n    service audio.spectrum as sp"));
+        // Off: the scene neither asks for the permission nor declares the service.
+        let off = with_player(PLAYER, 24, false).unwrap();
+        assert!(off.contains("permissions { services: \"media\" }"));
+        assert!(!off.contains("\"audio.spectrum\""));
+        assert!(off.contains("    // [player] spectrum = false: not asked for. service audio.spectrum"));
+        assert!(
+            !off.lines()
+                .any(|l| l.trim_start().starts_with("service audio.spectrum"))
+        );
+        // Writing it again gives the same.
+        assert_eq!(with_player(&out, 40, true).unwrap(), out);
+        // A scene that lost a mark is refused.
+        assert!(with_player("scene Player {}\n", 24, true).is_err());
+        assert!(with_player(&PLAYER.replace("@player-bands", "x"), 24, true).is_err());
+    }
+
     #[test]
     fn the_scenes_have_the_values_the_settings_default_to() {
         // If a scene's constant moves, this is where it is noticed: the
@@ -368,5 +471,13 @@ mod tests {
         assert_eq!(with_constant(session, "COUNTDOWN", "10").unwrap(), session);
         assert_eq!(Tuning::SCENES.osd_step, 5);
         assert_eq!(Tuning::SCENES.countdown, 10);
+        // The player as it is written: 24 bands and the spectrum asked for.
+        let player = include_str!("../../player/player.scn");
+        assert_eq!(with_player(player, 24, true).unwrap(), player);
+        assert!(player.contains("model bars max 24 {"));
+        assert_eq!(
+            (Tuning::SCENES.player_bands, Tuning::SCENES.player_spectrum),
+            (24, true)
+        );
     }
 }

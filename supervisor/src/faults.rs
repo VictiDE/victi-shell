@@ -53,6 +53,7 @@ pub fn part_name(kind: &Kind) -> String {
         Kind::SessionMenu => "session menu".into(),
         Kind::Screenshot => "screenshot".into(),
         Kind::Clipboard => "clipboard history".into(),
+        Kind::Player => "player".into(),
         Kind::Component(name) => name.clone(),
         Kind::Host(name) => name.clone(),
     }

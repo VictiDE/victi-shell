@@ -1,12 +1,12 @@
 //! Which scene processes should run, from the settings and the outputs: one
 //! bar per output that gets one, the notifications, the launcher, the
 //! built-in features (a wallpaper per output, the on-screen display, the
-//! session menu, the screenshot tool, the clipboard history), and the extra
+//! session menu, the screenshot tool, the clipboard history, the player), and the extra
 //! components of `[components]`. Pure, so it is tested on its own.
 //!
 //! The built-in features run unless their own table of shell.toml says
 //! `enabled = false` (`[osd]`, `[wallpaper]`, `[session]`, `[screenshot]`,
-//! `[clipboard]`). `[components]` is for extra scenes only.
+//! `[clipboard]`, `[player]`). `[components]` is for extra scenes only.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -31,6 +31,8 @@ pub enum Kind {
     SessionMenu,
     Screenshot,
     Clipboard,
+    /// The full-screen player.
+    Player,
     Component(String),
     /// A `scaena host` that runs scenes (its role: `victi-host`; each start
     /// of it answers to a name of its own, `group::host_name`).
@@ -39,12 +41,13 @@ pub enum Kind {
 
 /// The built-in features: their name (the shell.toml table), their scene, the
 /// name they answer to.
-pub const BUILTIN: [(&str, &str, &str); 5] = [
+pub const BUILTIN: [(&str, &str, &str); 6] = [
     ("wallpaper", "wallpaper/wallpaper.scn", "victi-wallpaper"),
     ("osd", "osd/osd.scn", "victi-osd"),
     ("session", "session/session.scn", "victi-session-menu"),
     ("screenshot", "screenshot/screenshot.scn", "victi-screenshot"),
     ("clipboard", "clipboard/clipboard.scn", "victi-clipboard"),
+    ("player", "player/player.scn", "victi-player"),
 ];
 
 /// Whether a built-in feature runs (its table says `enabled`), and its scene.
@@ -56,6 +59,7 @@ pub fn builtin_scene(config: &ShellConfig, name: &str, scenes: &Path) -> Option<
         "session" => config.session.enabled,
         "screenshot" => config.screenshot.enabled,
         "clipboard" => config.clipboard.enabled,
+        "player" => config.player.enabled,
         _ => return None,
     };
     enabled.then(|| scenes.join(scene))
@@ -141,7 +145,8 @@ pub fn shell_words(words: &[String]) -> String {
 /// the clipboard's contents), and take nothing from other programs.
 pub const PRIVATE_HOST: &str = "victi-host-private";
 /// The host of everything else: the bars, the notifications, the launcher,
-/// the wallpapers, the on-screen display, the components of `[components]`.
+/// the wallpapers, the on-screen display, the player (it shows what other
+/// programs say, their covers among it), the components of `[components]`.
 pub const HOST: &str = "victi-host";
 
 /// How the scenes run: in hosts (`scaena host`, the default), or a process each.
@@ -347,6 +352,7 @@ pub fn plan_with_dock(
         ("session", Kind::SessionMenu),
         ("screenshot", Kind::Screenshot),
         ("clipboard", Kind::Clipboard),
+        ("player", Kind::Player),
     ] {
         if let Some(scene) = builtin_scene(config, name, scenes) {
             let say_name = BUILTIN
@@ -417,7 +423,8 @@ mod tests {
                 "osd",
                 "session",
                 "screenshot",
-                "clipboard"
+                "clipboard",
+                "player"
             ]
         );
         assert_eq!(p[0].say_name, "victi-bar");
@@ -452,13 +459,14 @@ mod tests {
         c.screenshot.enabled = false;
         c.clipboard.enabled = false;
         c.dock.enabled = false;
+        c.player.enabled = false;
         let p = plan(&c, None, Path::new("/s"), Path::new("/b.scn"));
         assert_eq!(keys(&p), ["notifications"]);
     }
 
     #[test]
     fn each_built_in_feature_is_turned_off_by_its_own_table() {
-        let all = ["wallpaper", "osd", "session", "screenshot", "clipboard"];
+        let all = ["wallpaper", "osd", "session", "screenshot", "clipboard", "player"];
         for off in all {
             let mut c = ShellConfig::default();
             match off {
@@ -466,7 +474,8 @@ mod tests {
                 "osd" => c.osd.enabled = false,
                 "session" => c.session.enabled = false,
                 "screenshot" => c.screenshot.enabled = false,
-                _ => c.clipboard.enabled = false,
+                "clipboard" => c.clipboard.enabled = false,
+                _ => c.player.enabled = false,
             }
             let p = plan(&c, None, Path::new("/s"), Path::new("/b.scn"));
             for name in all {
@@ -495,6 +504,13 @@ mod tests {
             p.iter()
                 .any(|p| p.key == "screenshot" && p.scene == Path::new("/s/screenshot/screenshot.scn"))
         );
+        let player = p.iter().find(|p| p.key == "player").unwrap();
+        assert_eq!(
+            (player.kind.clone(), player.say_name.as_str(), player.scene.as_path()),
+            (Kind::Player, "victi-player", Path::new("/s/player/player.scn"))
+        );
+        // One player, not one per output: it opens where it is summoned.
+        assert!(!player.args().iter().any(|a| a == "--screen"));
     }
 
     #[test]
@@ -611,6 +627,7 @@ mod tests {
         assert_eq!(host("session").as_deref(), Some(PRIVATE_HOST));
         assert_eq!(host("screenshot").as_deref(), Some(PRIVATE_HOST));
         assert_eq!(host("clipboard").as_deref(), Some(PRIVATE_HOST));
+        assert_eq!(host("player").as_deref(), Some(HOST));
         // A scene's signature names its host, so moving it is a change.
         let bar = p.iter().find(|p| p.key == "bar:DP-1").unwrap();
         assert_eq!(bar.signature_args()[0], "@victi-host");

@@ -22,6 +22,7 @@ mod feed;
 mod flatpak;
 mod group;
 mod log;
+mod lyrics;
 mod metator;
 mod nightlight;
 mod notify;
@@ -102,6 +103,8 @@ victi-shell msg COMPONENT EVENT [VALUE]
                                     saved as [screenshot] of shell.toml says
   clipboard [toggle|open|close]     the clipboard history
   clipboard clear                   forget it
+  player [toggle|open|close]        the full-screen player (what plays now)
+  player toggle|open OUTPUT         the player, on that output
   settings [PAGE]                   victi-settings, on that page (keyboard, bar, …)
   night-light [on|off|toggle|status]
                                     the night light now: on until the next morning
@@ -550,6 +553,7 @@ mod tests {
         assert_eq!(config.session, own.session);
         assert_eq!(config.screenshot, own.screenshot);
         assert_eq!(config.clipboard, own.clipboard);
+        assert_eq!(config.player, own.player);
         assert_eq!(config.night_light, own.night_light);
         assert_eq!(config.shell, own.shell);
         for table in [
@@ -558,6 +562,7 @@ mod tests {
             "[session]",
             "[screenshot]",
             "[clipboard]",
+            "[player]",
             "[night_light]",
             "[shell]",
         ] {
@@ -567,7 +572,9 @@ mod tests {
         assert_eq!(
             crate::scenefile::Tuning {
                 osd_step: own.osd.step,
-                countdown: own.session.countdown
+                countdown: own.session.countdown,
+                player_bands: own.player.bands,
+                player_spectrum: own.player.spectrum,
             },
             crate::scenefile::Tuning::SCENES
         );
