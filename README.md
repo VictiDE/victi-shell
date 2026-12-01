@@ -41,6 +41,7 @@ victi-shell msg launcher toggle       # see victi-shell --help for every order
 tests/e2e/run.py OUT --dock           # only the dock's checks
 tests/e2e/run.py OUT --night-light    # only the night light's checks
 tests/e2e/run.py OUT --widgets        # only the desktop widgets' checks (and pictures of them)
+tests/e2e/run.py OUT --glass-dim      # only light words on a lightly tinted glass with `dim` over a white window
 VICTI_SHELL_LOG=debug victi-shell     # also the routine, the hosts' own output, a bar click's traces
 ```
 

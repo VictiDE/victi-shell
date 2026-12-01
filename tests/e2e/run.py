@@ -17,6 +17,10 @@ driven through limen's debug socket like a person would, and photographed.
     tests/e2e/run.py OUTDIR --widgets  only the desktop widgets' checks
                                        (pictures of a desktop with several
                                        in OUTDIR/widgets-*.png)
+    tests/e2e/run.py OUTDIR --glass-dim
+                                       only the check that light words on
+                                       a lightly tinted glass with `dim`
+                                       read over a white window
     tests/e2e/run.py OUTDIR --idle [SECONDS]
                                        only the wake-ups of every process at
                                        rest with victi-config's default
@@ -3288,6 +3292,60 @@ def clipboard(s):
                 pass
 
 
+# ── a dimmed glass over a white window ──────────────────────────
+
+def relative_luminance(rgb):
+    def lin(c):
+        c = c / 255.0
+        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+    r, g, b = (lin(c) for c in rgb[:3])
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def brightest(path, box):
+    """The highest relative luminance in a box (x0, y0, x1, y1) of a picture."""
+    from PIL import Image
+    with Image.open(path) as im:
+        crop = im.convert("RGB").crop(box)
+        return max(relative_luminance(p) for p in crop.getdata())
+
+
+def glass_dim(s):
+    """`dim` of lib/glass.scn on limen (limen_materials_v1 version 3): two
+    popups' glass tinted 10 % over a white window (tests/e2e/glass-dim.scn),
+    light words on each. On the one with `dim` 60 % the words read at 4.5:1
+    or better, measured on limen's screenshot as WCAG says (the brightest
+    pixel of the words against the brightest of the glass beside them); on
+    the one without, the white shows through and they do not."""
+    app = "victi-e2e-white"
+    s.window(app, "ffffff")
+    rect = windows_of(s, app)[0]["rect"]
+    s.spawn("glass-dim", [s.scaena, "--scene", os.path.join(HERE, "glass-dim.scn"), "--no-hud"])
+    s.until(lambda: s.layer("glass-dim") is not None, "the glass check's scene")
+    s.settle()
+    # The scene's two glasses are at (20, 20) and (300, 20) in its surface,
+    # 240 x 180 each, its words 30 px in and 50 px down.
+    x, y = (round(v) for v in s.layer("glass-dim")["rect"][:2])
+    check(rect[0] <= x + 10 and rect[1] <= y + 10 and rect[0] + rect[2] >= x + 550 and rect[1] + rect[3] >= y + 210,
+          f"the white window ({rect}) lies under both glasses (the surface at {x}, {y})")
+    path = s.shot("glass-dim")
+    dimmed = brightest(path, (x + 225, y + 35, x + 252, y + 185))
+    plain = brightest(path, (x + 505, y + 35, x + 532, y + 185))
+    words = brightest(path, (x + 40, y + 80, x + 220, y + 140))
+    words_plain = brightest(path, (x + 320, y + 80, x + 500, y + 140))
+    contrast = (words + 0.05) / (dimmed + 0.05)
+    contrast_plain = (words_plain + 0.05) / (plain + 0.05)
+    print(f"  glass with dim: {dimmed:.3f}, without: {plain:.3f}; words {words:.3f}; "
+          f"contrast {contrast:.2f}:1 against {contrast_plain:.2f}:1", flush=True)
+    check(dimmed < 0.135, f"the white under the dimmed glass is at most the dim's grey ({dimmed:.3f})")
+    check(plain > 0.8, f"the white shows through the glass without dim ({plain:.3f})")
+    check(contrast >= 4.5, f"light words on the dimmed glass read at 4.5:1 or better ({contrast:.2f}:1)")
+    check(contrast_plain < 1.5, f"…and do not on the same glass without dim ({contrast_plain:.2f}:1)")
+    with open(os.path.join(s.out, "glass-dim.log")) as f:
+        log = f.read()
+    check("the compositor draws the backdrop's tone" in log, "limen draws the backdrop's tone (version 3)")
+
+
 # ── the night light ─────────────────────────────────────────────
 
 def kelvin_factors(kelvin):
@@ -4431,6 +4489,10 @@ def main():
             s.start()
             print("desktop widgets:", flush=True)
             widgets(s)
+        elif "--glass-dim" in sys.argv:
+            s.start()
+            print("glass dim:", flush=True)
+            glass_dim(s)
         else:
             s.start()
             print("checks:", flush=True)
