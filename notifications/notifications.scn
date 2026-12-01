@@ -200,7 +200,7 @@ scene Notifications {
                     }
                     text n.app { size: size_caption; weight: weight_medium; color: fg_2; family: font; width: text_w - 90 * ui; tight: true; lines: 1 }
                     text "·" { size: size_caption; color: fg_3; family: font }
-                    text n.ago { size: size_caption; color: fg_3; family: font }
+                    text n.ago { tabular: true; size: size_caption; color: fg_3; family: font }
                 }
                 // What.
                 row {

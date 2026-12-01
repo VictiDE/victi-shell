@@ -15,7 +15,7 @@ part ProcessesWidget {
                         show: p.index < c.o1 and p.index < floor((c.h - 48) / 26)
                         text "{p.name}" { at: 0, 11; anchor: left center; size: size_small; color: fg; family: font; width: c.w - 170; lines: 1 }
                         text "{p.memory, 0} MiB" { at: c.w - 112, 11; anchor: right center; size: size_small; color: fg_3; family: font }
-                        text "{p.cpu * 100, 1} %" { at: c.w - 32, 11; anchor: right center; size: size_small; color: fg_2; family: font }
+                        text "{p.cpu * 100, 1} %" { tabular: true; at: c.w - 32, 11; anchor: right center; size: size_small; color: fg_2; family: font }
                     }
                 }
             }

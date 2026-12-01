@@ -47,8 +47,8 @@ part Clock {
         gap: space_2
         align: center
         space bar_item_pad - space_2
-        text clock_text { size: size_body; weight: weight_medium; color: fg; family: font }
-        text date_text { size: size_body; weight: weight_regular; color: fg_2; family: font; show: clock.show_date }
+        text clock_text { tabular: true; size: size_body; weight: weight_medium; color: fg; family: font }
+        text date_text { tabular: true; size: size_body; weight: weight_regular; color: fg_2; family: font; show: clock.show_date }
         space bar_item_pad - space_2
     }
     on press clock_hit { toggle cal_open }
@@ -85,7 +85,7 @@ part Clock {
             zone box cal_region { from: 0, 0; size: cal_w, cal_h; role: region; label: "Calendar, {cal.title}" }
 
             // The month, and the way to the others.
-            text cal.title { at: cal_pad + space_1, cal_pad + cal_head / 2; anchor: left center; size: size_title; weight: weight_strong; color: fg; family: font }
+            text cal.title { tabular: true; at: cal_pad + space_1, cal_pad + cal_head / 2; anchor: left center; size: size_title; weight: weight_strong; color: fg; family: font }
             zone box cal_title_hit { from: cal_pad, cal_pad + 4; size: cal_w - 2 * cal_pad - 2 * cal_head, cal_head - 8; corner: radius_button
                                      cursor: pointer; role: button; label: "Back to this month" }
             group {
@@ -119,7 +119,7 @@ part Clock {
                         move: 2, 2
                         LitGlass(cal_cell - 4, cal_cell - 4, radius_button, if(day.today, 1, 0))
                     }
-                    text number(day.n) { at: cal_cell / 2, cal_cell / 2; anchor: center; size: size_small
+                    text number(day.n) { tabular: true; at: cal_cell / 2, cal_cell / 2; anchor: center; size: size_small
                                          weight: if(day.today, weight_strong, weight_regular)
                                          color: if(day.out, fg_3, fg); family: font
                                          opacity: if(day.out and not contrast_on, 70%, 100%) }
@@ -131,7 +131,7 @@ part Clock {
                 move: cal_pad, cal_h - cal_pad - cal_foot + space_2
                 Separator(cal_w - 2 * cal_pad)
             }
-            text cal.today { at: cal_pad + space_1, cal_h - cal_pad - cal_foot / 2 + space_1 + 2; anchor: left center; size: size_small; color: fg_2; family: font }
+            text cal.today { tabular: true; at: cal_pad + space_1, cal_h - cal_pad - cal_foot / 2 + space_1 + 2; anchor: left center; size: size_small; color: fg_2; family: font }
         }
     }
     on press cal_title_hit { emit cal_reset }

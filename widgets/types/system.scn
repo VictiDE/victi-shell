@@ -12,8 +12,8 @@ part SystemWidget {
             group {
                 show: c.sz == 0
                 shader ring { at: (c.w - rs) / 2, 14; size: rs, rs; values: sys.cpu, 7, 0.16; colors: accent, fg }
-                text "{round(sys.cpu * 100)} %" { at: c.w / 2, 14 + rs / 2; anchor: center; size: size_title; weight: weight_light; color: fg; family: font }
-                text "CPU · memory {round(sys.memory * 100)} %" { at: c.w / 2, c.h - 22; anchor: center; size: size_caption; color: fg_2; family: font }
+                text "{round(sys.cpu * 100)} %" { tabular: true; at: c.w / 2, 14 + rs / 2; anchor: center; size: size_title; weight: weight_light; color: fg; family: font }
+                text "CPU · memory {round(sys.memory * 100)} %" { tabular: true; at: c.w / 2, c.h - 22; anchor: center; size: size_caption; color: fg_2; family: font }
             }
             group {
                 show: c.sz > 0
@@ -21,9 +21,9 @@ part SystemWidget {
                 shader ring { at: 2 * gap3 + rs, 16; size: rs, rs; values: sys.memory, 6, 0.16; colors: accent, fg }
                 shader ring { at: 3 * gap3 + 2 * rs, 16; size: rs, rs; values: sys.temperature / 100, 6, 0.16
                               colors: if(sys.temperature >= 80, tone_warning, accent), fg }
-                text "{round(sys.cpu * 100)}%" { at: gap3 + rs / 2, 16 + rs / 2; anchor: center; size: size_body; color: fg; family: font }
-                text "{round(sys.memory * 100)}%" { at: 2 * gap3 + 1.5 * rs, 16 + rs / 2; anchor: center; size: size_body; color: fg; family: font }
-                text "{round(sys.temperature)}°" { at: 3 * gap3 + 2.5 * rs, 16 + rs / 2; anchor: center; size: size_body; color: fg; family: font
+                text "{round(sys.cpu * 100)}%" { tabular: true; at: gap3 + rs / 2, 16 + rs / 2; anchor: center; size: size_body; color: fg; family: font }
+                text "{round(sys.memory * 100)}%" { tabular: true; at: 2 * gap3 + 1.5 * rs, 16 + rs / 2; anchor: center; size: size_body; color: fg; family: font }
+                text "{round(sys.temperature)}°" { tabular: true; at: 3 * gap3 + 2.5 * rs, 16 + rs / 2; anchor: center; size: size_body; color: fg; family: font
                                                   show: sys.temperature > 0 }
                 text "–" { at: 3 * gap3 + 2.5 * rs, 16 + rs / 2; anchor: center; size: size_body; color: fg_3; family: font; show: sys.temperature <= 0 }
                 text "CPU" { at: gap3 + rs / 2, 30 + rs; anchor: center; size: size_caption; color: fg_2; family: font }
@@ -36,18 +36,18 @@ part SystemWidget {
                 gap: 12
                 show: c.sz >= 2
                 group { size: c.w - 40, 30
-                    text "Memory {sys.memory_used, 1} of {sys.memory_total, 1} GiB" { at: 0, 8; anchor: left center; size: size_small; color: fg_2; family: font }
+                    text "Memory {sys.memory_used, 1} of {sys.memory_total, 1} GiB" { tabular: true; at: 0, 8; anchor: left center; size: size_small; color: fg_2; family: font }
                     group { move: 0, 22; Meter(c.w - 40, sys.memory, 0.9) { } }
                 }
                 group { size: c.w - 40, 30
-                    text "Swap {round(sys.swap * 100)} %" { at: 0, 8; anchor: left center; size: size_small; color: fg_2; family: font }
+                    text "Swap {round(sys.swap * 100)} %" { tabular: true; at: 0, 8; anchor: left center; size: size_small; color: fg_2; family: font }
                     group { move: 0, 22; Meter(c.w - 40, sys.swap, 0.8) { } }
                 }
                 group { size: c.w - 40, 30; show: sys.gpu >= 0
-                    text "Graphics {round(sys.gpu * 100)} %" { at: 0, 8; anchor: left center; size: size_small; color: fg_2; family: font }
+                    text "Graphics {round(sys.gpu * 100)} %" { tabular: true; at: 0, 8; anchor: left center; size: size_small; color: fg_2; family: font }
                     group { move: 0, 22; Meter(c.w - 40, sys.gpu) { } }
                 }
-                text "Load {sys.load, 2} · up {floor(sys.uptime / 86400)} d {floor(mod(sys.uptime, 86400) / 3600)} h {floor(mod(sys.uptime, 3600) / 60)} min" {
+                text "Load {sys.load, 2} · up {floor(sys.uptime / 86400)} d {floor(mod(sys.uptime, 86400) / 3600)} h {floor(mod(sys.uptime, 3600) / 60)} min" { tabular: true;
                     size: size_small; color: fg_2; family: font }
             }
         }

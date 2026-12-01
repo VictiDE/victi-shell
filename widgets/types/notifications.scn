@@ -7,7 +7,7 @@ part NotificationsWidget {
         Frame(c) {
             repeat one in 0..1 { group {
                 group { move: c.w / 2 - 22, 26; IconBell(44, fg, notif.dnd) { } }
-                text "{notif.count}" { at: c.w / 2, 100; anchor: center; size: size_title; weight: weight_light; color: fg; family: font }
+                text "{notif.count}" { tabular: true; at: c.w / 2, 100; anchor: center; size: size_title; weight: weight_light; color: fg; family: font }
                 text "Do not disturb" { at: c.w / 2, c.h - 28; anchor: center; size: size_small; color: accent; family: font; show: notif.dnd }
                 text "Notifications" { at: c.w / 2, c.h - 28; anchor: center; size: size_small; color: fg_2; family: font; show: not notif.dnd }
                 zone box dnd { from: 0, 0; size: c.w, c.h; corner: radius_widget; cursor: pointer; role: toggle; checked: notif.dnd

@@ -19,7 +19,7 @@ part CalendarWidget {
             group {
                 show: c.sz == 0
                 text "{cal.weekday}" { at: c.w / 2, 40; anchor: center; size: size_small; weight: weight_medium; color: accent; family: font }
-                text "{now.day}" { at: c.w / 2, c.h / 2 + 6; anchor: center; size: 56 * clamp(ui, 0.85, 1.2); weight: weight_light; color: fg; family: font }
+                text "{now.day}" { tabular: true; at: c.w / 2, c.h / 2 + 6; anchor: center; size: 56 * clamp(ui, 0.85, 1.2); weight: weight_light; color: fg; family: font }
                 text "{cal.month}" { at: c.w / 2, c.h - 30; anchor: center; size: size_small; color: fg_2; family: font }
             }
             group {
@@ -32,7 +32,7 @@ part CalendarWidget {
                     let dy = 80 + floor(d.index / 7) * ch
                     box { from: dx + 3, dy + 2; size: cw - 6, ch - 4; corner: radius_md; color: accent; opacity: if(d.today and c.o1 > 0.5, 28%, 0%) }
                     box { from: dx + 3, dy + 2; size: cw - 6, ch - 4; corner: radius_md; stroke: 1; color: accent; opacity: if(d.today and c.o1 > 0.5, 90%, 0%) }
-                    text "{d.day}" { at: dx + cw / 2, dy + ch / 2; anchor: center; size: size_small; color: if(d.inm, fg, fg_3); family: font
+                    text "{d.day}" { tabular: true; at: dx + cw / 2, dy + ch / 2; anchor: center; size: size_small; color: if(d.inm, fg, fg_3); family: font
                                      weight: if(d.today, weight_strong, weight_regular); show: c.o1 > 0.5 }
                 }
                 for d in cal0 {
@@ -40,7 +40,7 @@ part CalendarWidget {
                     let ey = 80 + floor(d.index / 7) * ch
                     box { from: ex + 3, ey + 2; size: cw - 6, ch - 4; corner: radius_md; color: accent; opacity: if(d.today and c.o1 <= 0.5, 28%, 0%) }
                     box { from: ex + 3, ey + 2; size: cw - 6, ch - 4; corner: radius_md; stroke: 1; color: accent; opacity: if(d.today and c.o1 <= 0.5, 90%, 0%) }
-                    text "{d.day}" { at: ex + cw / 2, ey + ch / 2; anchor: center; size: size_small; color: if(d.inm, fg, fg_3); family: font
+                    text "{d.day}" { tabular: true; at: ex + cw / 2, ey + ch / 2; anchor: center; size: size_small; color: if(d.inm, fg, fg_3); family: font
                                      weight: if(d.today, weight_strong, weight_regular); show: c.o1 <= 0.5 }
                 }
             }

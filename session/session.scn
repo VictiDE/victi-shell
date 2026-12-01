@@ -160,9 +160,9 @@ scene SessionMenu {
     group {
         // A card stands alone: what is under it would show through its glass.
         opacity: seen * (1 - card)
-        text clock.time { at: W / 2, row_y - round(108 * ui); anchor: center; size: size_body * 3.2; weight: weight_light
+        text clock.time { tabular: true; at: W / 2, row_y - round(108 * ui); anchor: center; size: size_body * 3.2; weight: weight_light
                           color: fg; family: font }
-        text clock.date { at: W / 2, row_y - round(58 * ui); anchor: center; size: size_title; color: fg_2; family: font }
+        text clock.date { tabular: true; at: W / 2, row_y - round(58 * ui); anchor: center; size: size_title; color: fg_2; family: font }
     }
 
     // ── the tiles ────────────────────────────────────────────────

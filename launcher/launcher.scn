@@ -142,7 +142,7 @@ scene Launcher {
             selection: accent
             label: "Search applications"
         }
-        text "{matched} found" { at: px + pw - space_5, m + field_h / 2; anchor: right center; size: size_caption; color: fg_3; family: font
+        text "{matched} found" { tabular: true; at: px + pw - space_5, m + field_h / 2; anchor: right center; size: size_caption; color: fg_3; family: font
                                  show: searching and matched > 0 }
 
         // ── the hits ─────────────────────────────────────────────
@@ -211,7 +211,7 @@ scene Launcher {
             Hint("↵", "open")
             Hint("esc", "close")
         }
-        text "{total} applications" { at: px + pw - space_5, m + ph_now - foot_h / 2; anchor: right center; size: size_caption; color: fg_3; family: font }
+        text "{total} applications" { tabular: true; at: px + pw - space_5, m + ph_now - foot_h / 2; anchor: right center; size: size_caption; color: fg_3; family: font }
     }
 
     // A key and what it does.

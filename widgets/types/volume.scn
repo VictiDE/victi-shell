@@ -8,7 +8,7 @@ part VolumeWidget {
         Frame(c) {
             repeat one in 0..1 { group {
                 group { move: c.w / 2 - 24, 30; IconSpeaker(48, fg, audio.volume, audio.muted) { } }
-                text "{round(audio.volume * 100)} %" { at: c.w / 2, 104; anchor: center; size: size_title; weight: weight_light; color: if(audio.muted, fg_3, fg); family: font }
+                text "{round(audio.volume * 100)} %" { tabular: true; at: c.w / 2, 104; anchor: center; size: size_title; weight: weight_light; color: if(audio.muted, fg_3, fg); family: font }
                 box { from: 24, c.h - 30; size: c.w - 48, 6; corner: 3; color: fg; opacity: 14% }
                 box { from: 24, c.h - 30; size: max(6, (c.w - 48) * clamp(audio.volume, 0, 1)), 6; corner: 3; color: if(audio.muted, fg_3, accent) }
                 zone box vol { from: 0, 0; size: c.w, c.h; corner: radius_widget; cursor: pointer; role: slider; label: "Volume"

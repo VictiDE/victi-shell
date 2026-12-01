@@ -26,7 +26,7 @@ part Battery {
         align: center
         space bar_item_pad - space_1 - 2
         IconBattery(icon_s, fg, battery.percent, battery.charging, tone_danger)
-        text "{battery.percent}%" { size: size_small; weight: weight_medium; color: if(battery.percent < 15 and not battery.charging, tone_danger, fg); family: font }
+        text "{battery.percent}%" { tabular: true; size: size_small; weight: weight_medium; color: if(battery.percent < 15 and not battery.charging, tone_danger, fg); family: font }
         space bar_item_pad - space_1 - 2
     }
     on hover bat_hit for 500ms { tip_text = battery.tip; tip_x = mx[4] + m_battery.width / 2; tip_open = true }

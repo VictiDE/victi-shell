@@ -132,7 +132,7 @@ scene Lock {
         group {
             move: k * 16384, 0
             show: ow.$k > 0
-            text clock_text {
+            text clock_text { tabular: true;
                 at: ow.$k / 2, cy.$k - space_6 - size_body * type_lead - space_2
                 anchor: center bottom
                 size: size_body * type_display
@@ -140,7 +140,7 @@ scene Lock {
                 color: ink
                 family: font
             }
-            text date_text {
+            text date_text { tabular: true;
                 at: ow.$k / 2, cy.$k - space_6
                 anchor: center bottom
                 size: size_body * type_lead

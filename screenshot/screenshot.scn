@@ -130,7 +130,7 @@ scene Screenshot {
                 box { from: rx, ry; size: rw, rh; corner: radius_sm + 1; color: if(contrast_on, solid_plate, #000000)
                       opacity: if(contrast_on, 100%, 72%) }
                 box { from: rx, ry; size: rw, rh; corner: radius_sm + 1; stroke: 1; color: fg; opacity: if(contrast_on, 100%, 0%) }
-                text "{round(selw * shot.scale)} × {round(selh * shot.scale)}" {
+                text "{round(selw * shot.scale)} × {round(selh * shot.scale)}" { tabular: true;
                     at: rx + 7, ry + rh / 2; anchor: left center; size: size_caption; weight: weight_medium
                     color: if(contrast_on, fg, #ffffff); family: font; measure: readout }
             }
@@ -177,7 +177,7 @@ scene Screenshot {
                 CardPlate(lw, lh, radius_xl)
                 text "Choose a window" { at: space_5, round(24 * ui); anchor: left center; size: size_body; weight: weight_strong
                                          color: fg; family: font }
-                text "{wins.count} open" { at: lw - space_5, round(24 * ui); anchor: right center; size: size_caption; color: fg_3; family: font }
+                text "{wins.count} open" { tabular: true; at: lw - space_5, round(24 * ui); anchor: right center; size: size_caption; color: fg_3; family: font }
                 column {
                     at: space_2, round(44 * ui)
                     gap: space_half

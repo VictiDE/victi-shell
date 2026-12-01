@@ -288,7 +288,7 @@ scene Greeter {
         let date_h = size_body * type_lead * 1.25
         let clock_room = date_bottom - date_h - space_2 * u - space_3 * u
         let clock_px = min(size_body * type_display, clock_room / 1.2)
-        text clock_text {
+        text clock_text { tabular: true;
             at: fo_w / 2, date_bottom - date_h - space_2 * u
             anchor: center bottom
             size: max(clock_px, 1)
@@ -297,7 +297,7 @@ scene Greeter {
             family: font
             show: clock_px > size_body * 1.6
         }
-        text date_text {
+        text date_text { tabular: true;
             at: fo_w / 2, date_bottom
             anchor: center bottom
             size: size_body * type_lead

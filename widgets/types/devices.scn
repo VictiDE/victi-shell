@@ -13,7 +13,7 @@ part DevicesWidget {
                         size: c.w - 32, 34
                         show: d.connected and d.battery >= 0
                         text "{d.name}" { at: 0, 8; anchor: left center; size: size_small; color: fg; family: font; width: c.w - 100; lines: 1 }
-                        text "{round(d.battery)} %" { at: c.w - 32, 8; anchor: right center; size: size_small; color: fg_2; family: font }
+                        text "{round(d.battery)} %" { tabular: true; at: c.w - 32, 8; anchor: right center; size: size_small; color: fg_2; family: font }
                         group { move: 0, 24; Meter(c.w - 32, d.battery / 100) { } }
                     }
                 }

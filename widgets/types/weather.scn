@@ -15,10 +15,10 @@ part WeatherWidget {
             } }
             group {
                 show: wx.allowed
-                text "{wx.temp}" { at: 20, 54; anchor: left center; size: 40 * clamp(ui, 0.85, 1.2); weight: weight_light; color: fg; family: font }
+                text "{wx.temp}" { tabular: true; at: 20, 54; anchor: left center; size: 40 * clamp(ui, 0.85, 1.2); weight: weight_light; color: fg; family: font }
                 text "{wx.sky}" { at: 20, 98; anchor: left center; size: size_small; color: fg_2; family: font; width: c.w - 40; lines: 1 }
                 text "{wx.place}" { at: 20, c.h - 24; anchor: left center; size: size_caption; color: fg_3; family: font; width: c.w - 40; lines: 1 }
-                text "{wx.more}" { at: c.w - 20, 54; anchor: right center; size: size_small; color: fg_2; family: font; show: c.sz > 0 }
+                text "{wx.more}" { tabular: true; at: c.w - 20, 54; anchor: right center; size: size_small; color: fg_2; family: font; show: c.sz > 0 }
             }
         }
     }

@@ -8,11 +8,11 @@ part ClockWidget {
             let digits = if(c.sz == 0, 40, if(c.sz == 1, 64, 92)) * clamp(ui, 0.85, 1.2)
             let with_s = c.o1 > 0.5 and sec >= 0
             let lift = if(c.o2 > 0.5, digits * 0.2, 0)
-            text "{now.time}" { at: c.w / 2, c.h / 2 - lift; anchor: center; size: digits; weight: weight_light; color: fg; family: font
+            text "{now.time}" { tabular: true; at: c.w / 2, c.h / 2 - lift; anchor: center; size: digits; weight: weight_light; color: fg; family: font
                                 show: not with_s }
-            text "{now.time}:{floor(sec / 10)}{mod(sec, 10)}" { at: c.w / 2, c.h / 2 - lift; anchor: center; size: digits * 0.68
+            text "{now.time}:{floor(sec / 10)}{mod(sec, 10)}" { tabular: true; at: c.w / 2, c.h / 2 - lift; anchor: center; size: digits * 0.68
                                 weight: weight_light; color: fg; family: font; show: with_s }
-            text "{now.date}" { at: c.w / 2, c.h / 2 + digits * 0.46; anchor: center; size: if(c.sz == 0, size_small, size_body)
+            text "{now.date}" { tabular: true; at: c.w / 2, c.h / 2 + digits * 0.46; anchor: center; size: if(c.sz == 0, size_small, size_body)
                                 color: fg_2; family: font; show: c.o2 > 0.5 }
         }
     }

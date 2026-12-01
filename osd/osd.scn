@@ -94,7 +94,7 @@ scene Osd {
     let tx = pad + glyph_s + space_2
     // The number, right-aligned in the room "100%" takes.
     measure osd_digits
-    text "100%" { at: -1000, -1000; size: size_small; weight: weight_medium; family: font; measure: osd_digits; opacity: 0 }
+    text "100%" { tabular: true; at: -1000, -1000; size: size_small; weight: weight_medium; family: font; measure: osd_digits; opacity: 0 }
     let num_w = osd_digits.width
 
     // ── showing and going ────────────────────────────────────────
@@ -133,14 +133,14 @@ scene Osd {
                     move: tx, (ph - meter_h) / 2
                     GlassMeter(pw - tx - pad - num_w - space_2, meter_h, level_now, osd.quiet)
                 }
-                text osd.value { at: pw - pad, ph / 2; anchor: right center; size: size_small
+                text osd.value { tabular: true; at: pw - pad, ph / 2; anchor: right center; size: size_small
                                  weight: weight_medium; color: if(osd.quiet, fg_3, fg); family: font }
             }
             // A keyboard change: what it is now (its name in the label, for
             // assistive technology and the tooltip-less glance).
             group {
                 show: not level_kind
-                text osd.value { at: tx, ph / 2; anchor: left center; size: size_small; weight: weight_medium
+                text osd.value { tabular: true; at: tx, ph / 2; anchor: left center; size: size_small; weight: weight_medium
                                  color: if(osd.quiet, fg_2, fg); family: font; width: pw - tx - pad; lines: 1 }
             }
             zone box osd_now { from: 0, 0; size: pw, ph; corner: radius_island; role: region

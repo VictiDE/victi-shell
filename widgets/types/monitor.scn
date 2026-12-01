@@ -15,15 +15,15 @@ part MonitorWidget {
             let gh = (c.h - 24 - rows * 22) / rows
             let bw = gw / 45
             // The processor.
-            text "CPU {round(sys.cpu * 100)} %" { at: 16, 22; anchor: left center; size: size_small; color: fg_2; family: font }
+            text "CPU {round(sys.cpu * 100)} %" { tabular: true; at: 16, 22; anchor: left center; size: size_small; color: fg_2; family: font }
             for p in cpuh { box { from: 16 + p.index * bw, 32 + gh - gh * p.v; size: max(bw - 1, 1), max(1, gh * p.v); color: accent; opacity: 80% } }
             // The memory.
-            text "Memory {round(sys.memory * 100)} %" { at: 16, 22 + gh + 22; anchor: left center; size: size_small; color: fg_2; family: font }
+            text "Memory {round(sys.memory * 100)} %" { tabular: true; at: 16, 22 + gh + 22; anchor: left center; size: size_small; color: fg_2; family: font }
             for p in memh { box { from: 16 + p.index * bw, 54 + 2 * gh - gh * p.v; size: max(bw - 1, 1), max(1, gh * p.v); color: fg; opacity: 45% } }
             // The network, large only.
             group {
                 show: rows == 3
-                text "Network ↓ {net.down} ↑ {net.up}" { at: 16, 22 + 2 * (gh + 22); anchor: left center; size: size_small; color: fg_2; family: font }
+                text "Network ↓ {net.down} ↑ {net.up}" { tabular: true; at: 16, 22 + 2 * (gh + 22); anchor: left center; size: size_small; color: fg_2; family: font }
                 for p in rxh { box { from: 16 + p.index * bw, 76 + 3 * gh - gh * p.v; size: max(bw - 1, 1), max(1, gh * p.v); color: accent; opacity: 55% } }
             }
         }

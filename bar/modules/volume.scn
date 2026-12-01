@@ -30,7 +30,7 @@ part Volume {
         align: center
         space bar_item_pad - space_1 - 2
         IconSpeaker(icon_s, if(audio.muted, fg_2, fg), audio.volume, audio.muted)
-        text "{round(audio.volume * 100)}%" {
+        text "{round(audio.volume * 100)}%" { tabular: true;
             size: size_small
             weight: weight_medium
             color: if(audio.muted, fg_3, fg)
@@ -43,7 +43,7 @@ part Volume {
     }
     // The widest the number gets, measured once in the bar's font.
     measure vol_digits
-    text "100%" { at: -1000, -1000; size: size_small; weight: weight_medium; family: font; measure: vol_digits; opacity: 0 }
+    text "100%" { tabular: true; at: -1000, -1000; size: size_small; weight: weight_medium; family: font; measure: vol_digits; opacity: 0 }
 
     on scroll vol_hit { emit vol_step(wheel) }
     on press vol_hit { emit vol_mute }

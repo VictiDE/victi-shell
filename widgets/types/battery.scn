@@ -7,7 +7,7 @@ part BatteryWidget {
             group {
                 show: bat.present
                 group { move: c.w / 2 - 28, 26; IconBattery(56, fg, bat.percent, bat.charging, tone_danger) { } }
-                text "{round(bat.percent)} %" { at: c.w / 2, 104; anchor: center; size: size_title; weight: weight_light; color: fg; family: font }
+                text "{round(bat.percent)} %" { tabular: true; at: c.w / 2, 104; anchor: center; size: size_title; weight: weight_light; color: fg; family: font }
                     text "Charging" { at: c.w / 2, c.h - 26; anchor: center; size: size_small; color: fg_2; family: font; show: bat.charging }
                 text "On battery" { at: c.w / 2, c.h - 26; anchor: center; size: size_small; color: fg_2; family: font; show: not bat.charging }
             }

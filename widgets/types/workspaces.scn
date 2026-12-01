@@ -20,7 +20,7 @@ part WorkspacesWidget {
                               opacity: if(s.active, 30%, if(s.occupied, 12%, 5%)) }
                         box { from: 3, 0; size: mw - 6, 40; corner: radius_md; stroke: 1; color: if(s.urgent, tone_warning, accent)
                               opacity: if(s.active or s.urgent, 100%, 0%) }
-                        text "{s.n}" { at: mw / 2, 20; anchor: center; size: size_body; weight: if(s.active, weight_strong, weight_regular)
+                        text "{s.n}" { tabular: true; at: mw / 2, 20; anchor: center; size: size_body; weight: if(s.active, weight_strong, weight_regular)
                                        color: if(s.occupied or s.active, fg, fg_3); family: font }
                         zone box go { from: 3, 0; size: mw - 6, 40; corner: radius_md; cursor: pointer; role: tab; selected: s.active
                                       label: "Workspace {s.n}" }

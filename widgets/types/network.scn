@@ -12,7 +12,7 @@ part NetworkWidget {
             text "{net.name}" { at: c.w / 2, 108; anchor: center; size: size_body; weight: weight_medium; color: fg; family: font
                                 width: c.w - 24; lines: 1; align: center; show: net.online }
             text "Offline" { at: c.w / 2, 108; anchor: center; size: size_body; color: fg_2; family: font; show: not net.online }
-            text "{round(net.strength)} %" { at: c.w / 2, 132; anchor: center; size: size_small; color: fg_2; family: font
+            text "{round(net.strength)} %" { tabular: true; at: c.w / 2, 132; anchor: center; size: size_small; color: fg_2; family: font
                                               show: net.online and net.kind == wifi }
         }
     }
