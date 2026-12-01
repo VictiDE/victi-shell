@@ -78,6 +78,31 @@ for mark in dock-height dock-reserve dock-icon; do
     fi
 done
 
+# The player's spectrum: the supervisor writes [player] bands into the line
+# marked @player-bands and, with the spectrum off, takes out the two lines
+# marked @player-spectrum (`with_player`). Its scene is checked as it is
+# above (with the spectrum); here also without it, as the supervisor runs it
+# then.
+n=$(grep -v '^[[:space:]]*//' player/player.scn | grep -c '// @player-bands')
+m=$(grep -v '^[[:space:]]*//' player/player.scn | grep -c '// @player-spectrum')
+if [ "$n" = 1 ] && [ "$m" = 2 ]; then
+    echo "ok    player: one line carries @player-bands, two @player-spectrum"
+else
+    echo "FAIL  player: $n lines carry @player-bands (1 needed), $m @player-spectrum (2 needed)"
+    status=1
+fi
+quiet=player/.player-quiet.scn
+sed -e '/@player-spectrum/s/, "audio.spectrum"//' -e '/^[[:space:]]*service audio.spectrum.*@player-spectrum/s/^/\/\/ /' \
+    -e 's/max 24 { level: number }/max 8 { level: number }/' player/player.scn > "$quiet"
+if out=$("$scaena" --check "$quiet" 2>&1); then
+    echo "ok    player without the spectrum, with 8 bands"
+else
+    echo "FAIL  player without the spectrum, with 8 bands"
+    printf '%s\n' "$out" | sed 's/^/      /'
+    status=1
+fi
+rm -f "$quiet"
+
 # Only the polkit dialog may be the session's polkit agent: no other scene
 # declares the service or a permission for it (polkit/README.md, "Security").
 # shellcheck disable=SC2086 # one word per file, as in the loops above

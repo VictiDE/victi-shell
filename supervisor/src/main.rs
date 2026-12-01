@@ -23,6 +23,7 @@ mod files;
 mod flatpak;
 mod group;
 mod log;
+mod lyrics;
 mod memory;
 mod metator;
 mod netagent;
@@ -129,6 +130,8 @@ victi-shell msg COMPONENT EVENT [VALUE]
   clipboard clear                   forget it
   files [status]                    the launcher's index of files, as JSON
   files rebuild                     the index made again from the disk
+  player [toggle|open|close]        the full-screen player (what plays now)
+  player toggle|open OUTPUT         the player, on that output
   settings [PAGE]                   victi-settings, on that page (keyboard, bar, …)
   updates [status|check|later|run] the pending updates: count them now, put them off,
                                     or open the terminal that installs them
@@ -633,6 +636,7 @@ mod tests {
         assert_eq!(config.session, own.session);
         assert_eq!(config.screenshot, own.screenshot);
         assert_eq!(config.clipboard, own.clipboard);
+        assert_eq!(config.player, own.player);
         assert_eq!(config.night_light, own.night_light);
         assert_eq!(config.shell, own.shell);
         assert_eq!(config.polkit, own.polkit);
@@ -645,6 +649,7 @@ mod tests {
             "[session]",
             "[screenshot]",
             "[clipboard]",
+            "[player]",
             "[night_light]",
             "[shell]",
             "[polkit]",
@@ -658,7 +663,9 @@ mod tests {
         assert_eq!(
             crate::scenefile::Tuning {
                 osd_step: own.osd.step,
-                countdown: own.session.countdown
+                countdown: own.session.countdown,
+                player_bands: own.player.bands,
+                player_spectrum: own.player.spectrum,
             },
             crate::scenefile::Tuning::SCENES
         );

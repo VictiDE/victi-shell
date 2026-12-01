@@ -54,6 +54,7 @@ pub fn part_name(kind: &Kind) -> String {
         Kind::SessionMenu => "session menu".into(),
         Kind::Screenshot => "screenshot".into(),
         Kind::Clipboard => "clipboard history".into(),
+        Kind::Player => "player".into(),
         Kind::Polkit => "password dialog".into(),
         Kind::NetAgent => "network password dialog".into(),
         Kind::Component(name) => name.clone(),

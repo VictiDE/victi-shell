@@ -446,8 +446,9 @@ impl Shell {
             [_seq, "dnd"] => self.answer(&["notifications", "dnd", "toggle"]).map(|_| ()),
             [_seq, "night"] => self.answer(&["night-light", "toggle"]).map(|_| ()),
             [_seq, "settings"] => self.answer(&["settings", "widgets"]).map(|_| ()),
-            // The full-screen player, where there is one: its own order.
-            [_seq, "player"] => self.answer(&["player", "open"]).map(|_| ()),
+            // The full-screen player, where there is one: its own order, on
+            // the widget's monitor.
+            [_seq, "player"] => self.answer(&["player", "open", output]).map(|_| ()),
             _ => Err("not a request of the widgets'".into()),
         }
     }

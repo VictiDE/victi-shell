@@ -138,6 +138,11 @@ pub struct Shell {
     session_info: Arc<Feed>,
     /// What `[osd]` tells the on-screen display (how long it stays).
     osd_settings: Arc<Feed>,
+    /// What `[player]` tells the player (lyrics allowed, the spectrum shown).
+    player_settings: Arc<Feed>,
+    /// The lyrics' worker, made the first time the player asks while
+    /// `[player] lyrics` is on (never before: with it off nothing is fetched).
+    lyrics: std::sync::OnceLock<Arc<crate::lyrics::Lyrics>>,
     /// The copy of the on-screen display's and the session menu's scenes with
     /// `[osd] step` and `[session] countdown` in their logic, and what it holds.
     tuned: Mutex<Option<(scenefile::Tuning, PathBuf)>>,
@@ -481,6 +486,8 @@ impl Shell {
             walls,
             session_info: Arc::new(Feed::default()),
             osd_settings: Arc::new(Feed::new(facts::osd_lines(&victi_config::OsdConfig::default()))),
+            player_settings: Arc::new(Feed::new(facts::player_lines(&victi_config::PlayerConfig::default()))),
+            lyrics: std::sync::OnceLock::new(),
             tuned: Mutex::new(None),
             copies,
             shots: Shots::new(shots_dir),
@@ -632,12 +639,17 @@ impl Shell {
         let session = plan::builtin_scene(&config, "session", &self.paths.scenes).is_some();
         bar.push(format!("fact session.button {session}"));
         // The now-playing element's right button opens the full-screen
-        // player: only where it is installed (its scene beside the others).
-        bar.push(format!("fact player.ok {}", player_installed(&self.paths.scenes)));
+        // player: only where it is installed (its scene beside the others)
+        // and `[player] enabled`.
+        bar.push(format!(
+            "fact player.ok {}",
+            config.player.enabled && player_installed(&self.paths.scenes)
+        ));
         self.bar_settings.set(bar);
         let mut osd = facts::osd_lines(&config.osd);
         osd.extend(facts::osd_bar_lines(&config.bar, height));
         self.osd_settings.set(osd);
+        self.player_settings.set(facts::player_lines(&config.player));
         self.dock_settings.set(facts::dock_lines(&config.dock));
         self.notification_settings
             .set(facts::notification_lines(&config.notifications));
@@ -652,6 +664,8 @@ impl Shell {
         let tuning = scenefile::Tuning {
             osd_step: config.osd.step,
             countdown: config.session.countdown,
+            player_bands: config.player.bands,
+            player_spectrum: config.player.spectrum,
         };
         let mut tuned = self.tuned.lock().unwrap();
         // An old copy goes once nothing reads it (`copies`), not here.
@@ -662,14 +676,22 @@ impl Shell {
         if tuned.as_ref().is_none_or(|(t, _)| *t != tuning) {
             // A path of its own for each tuning: the scene's path is part of
             // what tells a running scene from a changed one.
-            let name = format!("scenes-tuned-{}-{}", tuning.osd_step, tuning.countdown);
+            let name = format!(
+                "scenes-tuned-{}-{}-{}-{}",
+                tuning.osd_step,
+                tuning.countdown,
+                tuning.player_bands,
+                if tuning.player_spectrum { "s" } else { "q" }
+            );
             match self
                 .copies
                 .make(&name, |dir| scenefile::prepare_tuned(&self.paths.scenes, dir, tuning))
             {
                 Ok(dir) => *tuned = Some((tuning, dir)),
                 Err(e) => {
-                    eprintln!("victi-shell: [osd] step and [session] countdown not applied: {e}");
+                    eprintln!(
+                        "victi-shell: [osd] step, [session] countdown and [player] bands and spectrum not applied: {e}"
+                    );
                     *tuned = None;
                     return;
                 }
@@ -680,6 +702,7 @@ impl Shell {
                 match p.kind {
                     Kind::Osd => p.scene = dir.join("osd/osd.scn"),
                     Kind::SessionMenu => p.scene = dir.join("session/session.scn"),
+                    Kind::Player => p.scene = dir.join("player/player.scn"),
                     _ => {}
                 }
             }
@@ -988,6 +1011,11 @@ impl Shell {
                 let n = self.deliver(&Target::SessionMenu, &crate::control::here_lines(output, "toggle"));
                 crate::debug!("the session menu's toggle queued for {n} scene(s)");
             }
+            // A now-playing element of a bar: the player on that bar's output.
+            ("player", ["toggle"]) => {
+                let n = self.deliver(&Target::Player, &crate::control::here_lines(output, "toggle"));
+                crate::debug!("the player's toggle queued for {n} scene(s)");
+            }
             ("night", ["toggle"]) => {
                 if let Err(e) = self.night_order(gamma::Order::Toggle) {
                     eprintln!("victi-shell: the bar's night light switch: {e}");
@@ -1095,6 +1123,7 @@ impl Shell {
             Target::SessionMenu => groups.values().filter(|r| r.kind == Kind::SessionMenu).collect(),
             Target::Screenshot => groups.values().filter(|r| r.kind == Kind::Screenshot).collect(),
             Target::Clipboard => groups.values().filter(|r| r.kind == Kind::Clipboard).collect(),
+            Target::Player => groups.values().filter(|r| r.kind == Kind::Player).collect(),
             Target::Named(n) => groups
                 .values()
                 .filter(|r| r.kind == Kind::Component(n.clone()))
@@ -2041,6 +2070,42 @@ impl Shell {
         }
     }
 
+    // ── the player ──────────────────────────────────────────────
+
+    /// The player's request, "SEQ lyrics JSON" (player/player.luau): the
+    /// lyrics of what plays, fetched only while `[player] lyrics` is on; off,
+    /// the player is told so and nothing goes out.
+    pub fn player_request(&self, request: &str) {
+        let mut words = request.splitn(3, ' ').skip(1);
+        match (words.next(), words.next()) {
+            (Some("lyrics"), Some(question)) => {
+                let Some(track) = crate::lyrics::Track::from_json(question) else {
+                    eprintln!("victi-shell: the player asked for lyrics without a title: {question}");
+                    return;
+                };
+                if !self.settings.lock().unwrap().0.player.lyrics {
+                    crate::debug!("player: lyrics asked for while [player] lyrics is off: not fetched");
+                    let off = crate::lyrics::off_json(&track.key());
+                    self.deliver(&Target::Player, &[format!("text lyrics.data {off}")]);
+                    return;
+                }
+                let me = self.me.clone();
+                let lyrics = self.lyrics.get_or_init(|| {
+                    crate::lyrics::Lyrics::new(move |answer| {
+                        if let Some(shell) = me.upgrade() {
+                            // Turned off while it was being fetched: not shown.
+                            if shell.settings.lock().unwrap().0.player.lyrics {
+                                shell.deliver(&Target::Player, &[format!("text lyrics.data {answer}")]);
+                            }
+                        }
+                    })
+                });
+                lyrics.ask(track);
+            }
+            _ => eprintln!("victi-shell: the player asked for something unknown: {request}"),
+        }
+    }
+
     // ── the dock ────────────────────────────────────────────────
 
     /// A fact a dock says of itself: its size at rest (`dock.box_w`,
@@ -2573,6 +2638,11 @@ impl Shell {
             ],
             Kind::Screenshot => vec![self.theme.clone()],
             Kind::Clipboard => vec![self.theme.clone(), self.current_output.clone(), self.clip_feed.clone()],
+            Kind::Player => vec![
+                self.theme.clone(),
+                self.current_output.clone(),
+                self.player_settings.clone(),
+            ],
             Kind::Polkit => vec![
                 self.theme.clone(),
                 self.current_output.clone(),
@@ -2665,6 +2735,7 @@ impl Shell {
                     }
                 }),
             }),
+            Kind::Player => Some(self.follow_text("player.req", Shell::player_request)),
             // Whether it is the agent, and a request held by the lock: never
             // the field (crate::polkit::FOLLOWED).
             Kind::Polkit => Some(Follow {
@@ -3075,6 +3146,31 @@ mod tests {
         config.notifications.do_not_disturb = true;
         shell.set_shell_config(config);
         assert_eq!(dnd(), ["fact notif.dnd true"]);
+    }
+
+    /// With `[player] lyrics` off (the default) a question of the player's
+    /// is answered "off" and the lyrics' worker is never even made: nothing
+    /// is fetched. The player is told the settings.
+    #[test]
+    fn the_player_asks_for_lyrics_and_nothing_goes_out_while_they_are_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let shell = bare_shell(dir.path());
+        assert_eq!(
+            shell.player_settings.snapshot().1,
+            ["fact player.lyrics false", "fact player.spectrum true"]
+        );
+        shell.player_request(r#"1 lyrics {"artist":"A","title":"T","album":"L","length":200}"#);
+        shell.player_request("2 lyrics not json");
+        shell.player_request("3 nonsense");
+        assert!(shell.lyrics.get().is_none());
+        let mut config = ShellConfig::default();
+        config.player.lyrics = true;
+        config.player.spectrum = false;
+        shell.set_shell_config(config);
+        assert_eq!(
+            shell.player_settings.snapshot().1,
+            ["fact player.lyrics true", "fact player.spectrum false"]
+        );
     }
 
     fn kb(layouts: &[&str], layout: u32) -> Keyboard {

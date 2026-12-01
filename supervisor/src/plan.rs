@@ -1,14 +1,14 @@
 //! Which scene processes should run, from the settings and the outputs: one
 //! bar per output that gets one, the notifications, the launcher, the
 //! built-in features (a wallpaper per output, the on-screen display, the
-//! session menu, the screenshot tool, the clipboard history, the polkit
+//! session menu, the screenshot tool, the clipboard history, the player, the polkit
 //! dialog, the network and Bluetooth dialog), and the extra components of
 //! `[components]`. Pure, so it is
 //! tested on its own.
 //!
 //! The built-in features run unless their own table of shell.toml says
 //! `enabled = false` (`[osd]`, `[wallpaper]`, `[session]`, `[screenshot]`,
-//! `[clipboard]`; the polkit dialog: `[polkit] agent = false`; the network
+//! `[clipboard]`, `[player]`; the polkit dialog: `[polkit] agent = false`; the network
 //! and Bluetooth dialog: `[network] agent` and `[bluetooth] agent`, both
 //! false).
 //! `[components]` is for extra scenes only.
@@ -39,6 +39,8 @@ pub enum Kind {
     SessionMenu,
     Screenshot,
     Clipboard,
+    /// The full-screen player.
+    Player,
     /// The polkit dialog: the session's authentication agent (polkit/).
     Polkit,
     /// The network and Bluetooth dialog: NetworkManager's secret agent and
@@ -52,12 +54,13 @@ pub enum Kind {
 
 /// The built-in features: their name (the shell.toml table), their scene, the
 /// name they answer to.
-pub const BUILTIN: [(&str, &str, &str); 7] = [
+pub const BUILTIN: [(&str, &str, &str); 8] = [
     ("wallpaper", "wallpaper/wallpaper.scn", "victi-wallpaper"),
     ("osd", "osd/osd.scn", "victi-osd"),
     ("session", "session/session.scn", "victi-session-menu"),
     ("screenshot", "screenshot/screenshot.scn", "victi-screenshot"),
     ("clipboard", "clipboard/clipboard.scn", "victi-clipboard"),
+    ("player", "player/player.scn", "victi-player"),
     ("polkit", "polkit/polkit.scn", "victi-polkit"),
     ("netagent", "netagent/netagent.scn", "victi-netagent"),
 ];
@@ -71,6 +74,7 @@ pub fn builtin_scene(config: &ShellConfig, name: &str, scenes: &Path) -> Option<
         "session" => config.session.enabled,
         "screenshot" => config.screenshot.enabled,
         "clipboard" => config.clipboard.enabled,
+        "player" => config.player.enabled,
         "polkit" => config.polkit.agent,
         "netagent" => config.network.agent || config.bluetooth.agent,
         _ => return None,
@@ -169,7 +173,8 @@ pub const DEFAULT_TERMINAL: [&str; 3] = ["victi-shell", "terminal", "--"];
 /// programs.
 pub const PRIVATE_HOST: &str = "victi-host-private";
 /// The host of everything else: the bars, the notifications, the launcher,
-/// the wallpapers, the on-screen display, the components of `[components]`.
+/// the wallpapers, the on-screen display, the player (it shows what other
+/// programs say, their covers among it), the components of `[components]`.
 pub const HOST: &str = "victi-host";
 
 /// How the scenes run: in hosts (`scaena host`, the default), or a process each.
@@ -388,6 +393,7 @@ pub fn plan_with_dock(
         ("session", Kind::SessionMenu),
         ("screenshot", Kind::Screenshot),
         ("clipboard", Kind::Clipboard),
+        ("player", Kind::Player),
         ("polkit", Kind::Polkit),
         ("netagent", Kind::NetAgent),
     ] {
@@ -469,6 +475,7 @@ mod tests {
                 "session",
                 "screenshot",
                 "clipboard",
+                "player",
                 "polkit",
                 "netagent"
             ]
@@ -505,6 +512,7 @@ mod tests {
         c.screenshot.enabled = false;
         c.clipboard.enabled = false;
         c.dock.enabled = false;
+        c.player.enabled = false;
         c.polkit.agent = false;
         c.network.agent = false;
         c.bluetooth.agent = false;
@@ -520,6 +528,7 @@ mod tests {
             "session",
             "screenshot",
             "clipboard",
+            "player",
             "polkit",
             "netagent",
         ];
@@ -535,6 +544,7 @@ mod tests {
                     c.network.agent = false;
                     c.bluetooth.agent = false;
                 }
+                "player" => c.player.enabled = false,
                 _ => c.clipboard.enabled = false,
             }
             let p = plan(&c, None, Path::new("/s"), Path::new("/b.scn"));
@@ -564,6 +574,13 @@ mod tests {
             p.iter()
                 .any(|p| p.key == "screenshot" && p.scene == Path::new("/s/screenshot/screenshot.scn"))
         );
+        let player = p.iter().find(|p| p.key == "player").unwrap();
+        assert_eq!(
+            (player.kind.clone(), player.say_name.as_str(), player.scene.as_path()),
+            (Kind::Player, "victi-player", Path::new("/s/player/player.scn"))
+        );
+        // One player, not one per output: it opens where it is summoned.
+        assert!(!player.args().iter().any(|a| a == "--screen"));
     }
 
     #[test]
@@ -680,6 +697,7 @@ mod tests {
         assert_eq!(host("session").as_deref(), Some(PRIVATE_HOST));
         assert_eq!(host("screenshot").as_deref(), Some(PRIVATE_HOST));
         assert_eq!(host("clipboard").as_deref(), Some(PRIVATE_HOST));
+        assert_eq!(host("player").as_deref(), Some(HOST));
         // The polkit dialog holds what is typed into it: with the session
         // menu, never beside a scene that takes input from other programs.
         assert_eq!(host("polkit").as_deref(), Some(PRIVATE_HOST));

@@ -6,7 +6,8 @@
 //! notifications/notifications.scn for the notifications.
 
 use victi_config::{
-    Appearance, BarConfig, BarModule, BarPosition, Corner, DockConfig, DockHide, NotificationsConfig, OsdConfig, Scheme,
+    Appearance, BarConfig, BarModule, BarPosition, Corner, DockConfig, DockHide, NotificationsConfig, OsdConfig,
+    PlayerConfig, Scheme,
 };
 
 /// The command lines that set every theme value in a scene, in a fixed order.
@@ -77,6 +78,17 @@ pub fn bar_lines(bar: &BarConfig, height: u32, notifications_enabled: bool) -> V
 /// `scenefile::prepare_tuned`).
 pub fn osd_lines(o: &OsdConfig) -> Vec<String> {
     vec![format!("fact hold_ms {}", o.timeout_ms)]
+}
+
+/// The player's settings: whether it may ask for lyrics (the supervisor
+/// fetches them, and only then), whether it shows the spectrum. `bands`
+/// and, when off, the spectrum itself go into a copy of the scene
+/// (`scenefile::with_player`).
+pub fn player_lines(p: &PlayerConfig) -> Vec<String> {
+    vec![
+        format!("fact player.lyrics {}", p.lyrics),
+        format!("fact player.spectrum {}", p.spectrum),
+    ]
 }
 
 /// Where the on-screen display's pill hangs: under the bar's islands at the
@@ -180,6 +192,21 @@ mod tests {
                 "fact high_contrast false",
                 "text font Inter",
             ]
+        );
+    }
+
+    #[test]
+    fn the_player_is_told_whether_it_may_ask_for_lyrics() {
+        let mut p = PlayerConfig::default();
+        assert_eq!(
+            player_lines(&p),
+            ["fact player.lyrics false", "fact player.spectrum true"]
+        );
+        p.lyrics = true;
+        p.spectrum = false;
+        assert_eq!(
+            player_lines(&p),
+            ["fact player.lyrics true", "fact player.spectrum false"]
         );
     }
 

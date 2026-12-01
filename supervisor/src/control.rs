@@ -26,6 +26,8 @@
 //! | `session unlocked` | the screen lock says it unlocked (the polkit dialog shows what waited) |
 //! | `screenshot [region\|window\|output]` | a screenshot: pick a region or a window (shown first on the output the pointer is on), or the whole output the pointer is on now (where the launcher opens) |
 //! | `clipboard [toggle\|open\|close]` · `clipboard clear` | the clipboard history (where the launcher opens) |
+//! | `player [toggle\|open\|close]` | the full-screen player (where the launcher opens), kept on that output while open |
+//! | `player toggle\|open OUTPUT` | the player, on that output (a bar's now-playing element) |
 //! | `settings [PAGE]` | starts `victi-settings` (on that page) |
 //! | `updates [status\|check\|later\|run]` | the pending updates (`[updates]`, see updates.rs): how many and when they were counted; count them now (even with `check` off); put off the ones there are ("Later"); start `action` ("Update…") |
 //! | `night-light [on\|off\|toggle\|status]` | the night light, for the moment: on until the next `to` of `[night_light]`, off until the next `from` (with `schedule = "manual"` or the light off in shell.toml, until it is edited); says the state after it (see nightlight.rs) |
@@ -61,6 +63,7 @@ pub enum Target {
     SessionMenu,
     Screenshot,
     Clipboard,
+    Player,
     /// Every dock.
     Docks,
     /// The dock of the output with the focus (one only).
@@ -338,6 +341,10 @@ pub fn parse(words: &[&str]) -> Result<Order, String> {
         ["clipboard", "clear"] => Ok(Order::ClipboardClear),
         ["files"] | ["files", "status"] => Ok(Order::FilesStatus),
         ["files", "rebuild"] => Ok(Order::FilesRebuild),
+        ["player"] | ["player", "toggle"] => summon(Target::Player, "emit toggle"),
+        ["player", "open"] => summon(Target::Player, "emit open"),
+        ["player", "close"] => say(Target::Player, "emit close"),
+        ["player", e @ ("toggle" | "open"), output] => Ok(Order::Say(Target::Player, here_lines(Some(output), e))),
         ["dock", "focus"] => say(Target::FocusedDock, "emit kb_enter"),
         ["dock", "pin", id] => Ok(Order::Dock(DockOrder::Pin(crate::dock::Pin::Add(
             (*id).to_owned(),
@@ -428,6 +435,7 @@ pub fn parse(words: &[&str]) -> Result<Order, String> {
                 "session" => Target::SessionMenu,
                 "screenshot" => Target::Screenshot,
                 "clipboard" => Target::Clipboard,
+                "player" => Target::Player,
                 other => Target::Named(other.to_owned()),
             };
             Ok(Order::Say(target, vec![format!("emit {event}{value}")]))
@@ -782,6 +790,26 @@ mod tests {
         assert_eq!(parse(&["files"]), Ok(Order::FilesStatus));
         assert_eq!(parse(&["files", "status"]), Ok(Order::FilesStatus));
         assert_eq!(parse(&["files", "rebuild"]), Ok(Order::FilesRebuild));
+        assert_eq!(parse(&["player"]), summon(Target::Player, "emit toggle"));
+        assert_eq!(parse(&["player", "toggle"]), summon(Target::Player, "emit toggle"));
+        assert_eq!(parse(&["player", "open"]), summon(Target::Player, "emit open"));
+        assert_eq!(parse(&["player", "close"]), say(Target::Player, "emit close"));
+        assert_eq!(
+            parse(&["player", "toggle", "DP-1"]),
+            Ok(Order::Say(
+                Target::Player,
+                vec!["text out.here DP-1".into(), "emit toggle_here".into()]
+            ))
+        );
+        assert_eq!(
+            parse(&["player", "open", "HDMI-A-1"]),
+            Ok(Order::Say(
+                Target::Player,
+                vec!["text out.here HDMI-A-1".into(), "emit open_here".into()]
+            ))
+        );
+        assert!(parse(&["player", "close", "DP-1"]).is_err());
+        assert_eq!(parse(&["player", "play_pause"]), say(Target::Player, "emit play_pause"));
         assert_eq!(parse(&["osd", "flash"]), say(Target::Osd, "emit flash"));
         assert_eq!(parse(&["settings"]), Ok(Order::Settings(None)));
         assert_eq!(

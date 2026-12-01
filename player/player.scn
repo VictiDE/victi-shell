@@ -1,0 +1,793 @@
+// The player, full screen: what plays now over its own cover, blurred.
+//
+// `victi-shell msg player toggle` (Super+Alt+M, the media key) opens it on
+// the output the pointer is on (`out.current`; from a place, `out.here` and
+// `toggle_here`), on the overlay level, and it stays on that output while it
+// is open. It takes the keyboard while open.
+//
+//   wide screens    the cover block on the left, the lyrics on the right
+//   narrow, tall    the cover block on top, the lyrics under it
+//   no lyrics       the cover block alone, in the middle
+//
+// The cover block: the cover (a plate with a note when there is none), the
+// title, the artist and the album; the progress as a wave in the cover's
+// colour that travels while it plays (a press or a drag along it seeks);
+// the time gone and the time left; shuffle, previous, play or pause (round,
+// on the accent), next, loop; the player's own volume; and when several
+// players are there, one chip for each to choose from. Under it all the
+// cover twice, blurred and drifting; along the bottom the spectrum of what
+// plays, in the cover's colour ([player] spectrum, bands).
+//
+// Keys: Space plays and pauses, ← → seek 5 s, N and P the next and the
+// previous track, S shuffle, R loop, ↑ ↓ the player's volume (or scroll
+// lyrics that are not timed), Tab and Shift+Tab the next or the previous
+// player, Escape closes. With nothing to play for 4 s it closes itself.
+//
+// Lyrics: only with [player] lyrics on (off by default): the supervisor asks
+// lrclib.net for the artist, title, album and length (`player.req`, "SEQ
+// lyrics JSON"), and answers `lyrics.data`. Timed ones scroll with the song,
+// the line being sung large two fifths of the way down; a press on a line
+// goes to it.
+//
+// The player's own look, not the shell's glass (by decision): the
+// cover's colour, round controls, the play button on the accent. High
+// contrast: a plain backdrop, no washes, no spectrum, outlined buttons.
+// Reduced motion: no wave, no drift, every spring a cut.
+//
+// The lines marked `// @player-bands` and `// @player-spectrum` are written
+// by the supervisor into a copy when [player] bands is not 24 or spectrum is
+// off (supervisor/src/scenefile.rs): with the spectrum off the scene does not
+// ask for it at all.
+
+language 0.9
+import "../lib/tokens.scn"
+import "../lib/materials.scn"
+import "../lib/controls.scn"
+import "../lib/icons.scn"
+import "../lib/overlay.scn"
+
+scene Player {
+    surface {
+        size: full, full
+        anchor: center
+        level: overlay
+        reserve: -1
+        keyboard: exclusive while shown
+        screens: player.where
+        open: shown or seen_t > 0.01
+    }
+
+    permissions { services: "media", "media.*", "audio.spectrum" }          // @player-spectrum
+
+    include "../lib/theme.scn"
+
+    text out.current = ""           // the supervisor's: the output the person is on
+    text out.here = ""              // the output of the place it was opened from
+    text player.where = ""
+
+    // ── from the supervisor ──────────────────────────────────────
+    fact player.lyrics = false      // [player] lyrics
+    fact player.spectrum = true     // [player] spectrum
+    text lyrics.data = ""           // its answer to "SEQ lyrics …"
+
+    // ── orders ───────────────────────────────────────────────────
+    event toggle ->
+    event open ->
+    event close ->
+    event toggle_here ->
+    event open_here ->
+
+    // ── what plays ───────────────────────────────────────────────
+    model srcs max 6 { id: text; name: text; playing: bool; chosen: bool }
+    service media as song {
+        playing: bool; title: text; artist: text; album: text
+        length: number; position: number; rate: number = 1; can_seek: bool
+        art_tinted: bool; art_r: number; art_g: number; art_b: number
+        shuffle: bool; loop_status: none | track | playlist; volume: number; can_control: bool
+        players: srcs
+    }
+    model bars max 24 { level: number }                                      // @player-bands
+    service audio.spectrum as sp { bands: bars }                             // @player-spectrum
+
+    // ── the logic's ──────────────────────────────────────────────
+    fact shown = false
+    fact kb_used = false
+    fact has_player = false
+    fact src_cur = -1
+    text art.a = ""
+    text art.b = ""
+    fact art_front = 0
+    fact art_a_on = false
+    fact art_b_on = false
+    fact lyr_mode: off | missing | loading | synced | plain = off
+    fact lyr_loading = false
+    fact plain_off = 0
+    model lyr max 120 { t: number = -1; words: text; gap: bool }
+    text player.req = ""
+    event play_pause ->
+    event next_track ->
+    event prev_track ->
+    event seek_frac ->              // (0..1): a press or a drag let go on the progress line
+    event seek_to ->                // (seconds): the keys, a line of the lyrics
+    event shuffle_t ->
+    event loop_t ->
+    event vol_set ->                // (0..1)
+    event vol_step ->               // (1 | -1)
+    event choose ->                 // (k): a player's chip
+    event choose_next ->            // (1 | -1)
+
+    image wash_a = from art.a, 96, 96
+    image wash_b = from art.b, 96, 96
+    image cover_a = from art.a, 640, 640
+    image cover_b = from art.b, 640, 640
+
+    // ── where the song is ────────────────────────────────────────
+    // The service says where the song was at its last report (a new song, a
+    // pause, a seek); in between the scene carries it on with a clock of its
+    // own that runs only while the player is shown and the song plays, so
+    // the closed player costs nothing. (Reduced motion stops what spins: the
+    // clock then goes in quarter seconds.)
+    prop pclock = 0
+    spin pclock by if(shown and song.playing, 1, 0)
+    every 250ms while shown and song.playing and motion.reduced { pclock: pclock + 0.25 ~0ms }
+    fact heard = 0
+    on change song.position { heard = pclock }
+    let el = clamp(song.position + if(song.playing, (pclock - heard) * max(song.rate, 0), 0), 0, if(song.length > 0, song.length, 100000))
+    let left_s = max(song.length - el, 0)
+
+    // A press or a drag along the line shows where it would go; let go, it
+    // stays there until the player says where it went (1.5 s at most).
+    fact dragging = false
+    fact held = false
+    fact drag_frac = 0
+    on change song.position { held = false }
+    on still held for 1500ms while held { held = false }
+    let frac_now = if(song.length > 0, clamp(el / song.length, 0, 1), 0)
+    let frac = if(dragging or held, drag_frac, frac_now)
+
+    // ── motion ───────────────────────────────────────────────────
+    // The entrance (the earlier design's: the backdrop, then the cover block, then the
+    // lyrics, each eased out of one run of 760 ms, twice the emphasized
+    // duration); the way out is the standard 240 ms.
+    prop seen_t = 0
+    layer reveal {
+        up while shown { seen_t: 1 ~760ms }
+        down { seen_t: 0 ~dur_std }
+    }
+    let seen = if(still, if(shown, 1, 0), seen_t)
+    let back_in = 1 - pow(1 - clamp(seen / 0.6, 0, 1), 3)
+    let block_in = 1 - pow(1 - clamp((seen - 0.15) / 0.7, 0, 1), 3)
+    let lyr_in = 1 - pow(1 - clamp((seen - 0.3) / 0.7, 0, 1), 3)
+
+    // The lyrics' column comes and goes with what there is to show.
+    let has_lyrics = lyr_mode == synced or lyr_mode == plain
+    prop split_t = 0 ~570ms
+    follow split_t = if(has_lyrics, 1, 0)
+    let split = if(still or seen < 0.99, if(has_lyrics, 1, 0), split_t)
+
+    // The cover's colour, eased (it comes a moment after the cover); the
+    // accent while there is none, or the cover has none (`art_tinted`).
+    let art_on_t = art_a_on or art_b_on
+    prop tr = 0.357 ~dur_std
+    prop tg = 0.553 ~dur_std
+    prop tb = 0.937 ~dur_std
+    follow tr = if(song.art_tinted and art_on_t, song.art_r, accent_r)
+    follow tg = if(song.art_tinted and art_on_t, song.art_g, accent_g)
+    follow tb = if(song.art_tinted and art_on_t, song.art_b, accent_b)
+    let tint = if(contrast_on, fg, if(still, if(song.art_tinted and art_on_t, rgb(song.art_r, song.art_g, song.art_b), accent), rgb(tr, tg, tb)))
+
+    // The two slots of the cover: the newer one in front, fading in.
+    prop op_a_t = 0 ~760ms
+    prop op_b_t = 0 ~760ms
+    follow op_a_t = if(art_a_on, 1, 0)
+    follow op_b_t = if(art_b_on, 1, 0)
+    let op_a = if(still, if(art_a_on, 1, 0), op_a_t)
+    let op_b = if(still, if(art_b_on, 1, 0), op_b_t)
+    let art_on = max(op_a, op_b)
+
+    // The backdrop's slow drift (degrees, while it plays), the wave's phase
+    // (radians), the wave's height (flat when paused, eased), the cover
+    // stepping back a little when paused.
+    prop drift = 0
+    spin drift by if(shown and song.playing and not still and not contrast_on, 4.01, 0)
+    prop wphase = 0
+    spin wphase by if(shown and song.playing and not still, 3.9, 0)
+    prop amp_t = 0 ~dur_emph
+    follow amp_t = if(song.playing, 1, 0)
+    let amp = if(still, 0, amp_t)
+    prop cover_s_t = 1 ~dur_emph
+    follow cover_s_t = if(song.playing, 1, 0.94)
+    let cover_s = if(still, if(song.playing, 1, 0.94), cover_s_t)
+    prop knob_t = 0.7 ~dur_fast
+    follow knob_t = if(dragging, 1, if(seekz.hover > 0.5, 0.9, 0.7))
+    let knob = if(song.can_seek and song.length > 0, if(still, if(dragging, 1, 0.7), knob_t), 0)
+
+    // ── measures ─────────────────────────────────────────────────
+    let W = screen.width
+    let H = screen.height
+    let u = round(30 * ui)                       // the unit of the player's layout
+    let gap = round(space_2 * ui)
+    let p_edge = round(max(2 * space_3, min(W, H) * 0.05))
+    let wide = W > H * 1.2 and W >= u * 40
+    let col_gap = u * 2
+    let box_w = min(W - 2 * p_edge, u * 64 + col_gap)
+    let box_x = (W - box_w) / 2
+    let half_w = (box_w - col_gap) / 2
+    // Type: the shared sizes, grown for a screen read from across the room.
+    let t_size = round(size_headline * 1.25)     // the title: the earlier design's title × 1.25
+    let a_size = round(t_size * 0.7)             // the artist
+    let al_size = round(size_large)              // the album
+    let lyr_size = round(max(size_headline * 1.2, min(H, W * 1.2) * 0.032 * ui))
+    let ctl = round(u * 1.5)                     // a control's diameter
+    let wave_h = round(u * 1.1)
+    let vol_h = round(u * 0.8)
+    let several = srcs.count > 1
+    let chip_rows = if(several, ceil(min(srcs.count, 6) / 3), 0)
+    let chip_h = u
+    let chips_h = if(several, gap * 2 + chip_rows * chip_h + (chip_rows - 1) * round(gap * 0.5), 0)
+    // What the block holds under the cover at its tallest (a title of two
+    // rows): the cover gives way to it on a low screen.
+    let under = gap * 8.75 + t_size * 2.6 + a_size * 1.3 + al_size * 1.3 + wave_h + size_small * 1.5 + ctl * 1.15 + vol_h + chips_h
+    let cs = round(max(u * 6, if(wide, min(min(H * 0.38, u * 18), min(half_w, H - 2 * p_edge - under)), min(min(H * 0.26, u * 14), W - 2 * p_edge))))
+    let rc = radius_panel
+    // The block's rows, from its top.
+    measure m_title
+    let y_title = cs + gap * 3
+    let y_artist = y_title + m_title.height + round(gap * 0.5)
+    let y_album = y_artist + round(a_size * 1.3)
+    let y_wave = y_album + round(al_size * 1.3) + gap * 2
+    let y_times = y_wave + wave_h
+    let y_ctl = y_times + round(size_small * 1.5) + round(gap * 1.5)
+    let y_vol = y_ctl + round(ctl * 1.15) + gap
+    let y_chips = y_vol + vol_h + gap * 2
+    let block_h = y_vol + vol_h + chips_h
+    let block_x = if(wide, mix((W - cs) / 2, box_x + (half_w - cs) / 2, split), (W - cs) / 2)
+    let block_y = max(p_edge, if(wide, (H - block_h) / 2, mix((H - block_h) / 2, p_edge + u * 1.5, split)))
+    // The lyrics' column.
+    let lx = if(wide, box_x + half_w + col_gap, p_edge)
+    let ly = if(wide, p_edge + u, p_edge + u * 1.5 + block_h + gap * 3)
+    let lw = if(wide, half_w, W - 2 * p_edge)
+    let lh = max(0, if(wide, H - 2 * (p_edge + u), H - ly - p_edge))
+    // The volume's line and the players' chips.
+    let vw = round(cs * 0.6)
+    let vol_x = round((cs - vw) / 2 + vol_h * 0.6)
+    let chip_w = round((cs - gap) / max(min(srcs.count, 3), 2))
+    // The spectrum's height.
+    let sh = round(H * 0.22)
+    let bg_c = if(scheme == light, #f4f5f7, #0e0f11)
+
+    // ── the spectrum's outline ───────────────────────────────────
+    // Low notes in the middle, high ones out to both edges: 24 points a side
+    // read from however many bands there are, joined by curves through the
+    // points between them. Eight paths, melted into one body (a path holds
+    // 192 points and one stroke).
+    let nb = max(bars.count, 2)
+    let sv[24]
+    repeat m in 0..24 {
+        let at = m / 23 * (nb - 1)
+        let i0 = floor(at)
+        sv[m] = mix(bars[i0].level, bars[min(i0 + 1, nb - 1)].level, at - i0)
+    }
+    let px[47]
+    let py[47]
+    repeat j in 0..47 {
+        px[j] = W / 2 + (j - 23) / 23 * (W / 2 + 2)
+        py[j] = H + 2 - (0.03 + 0.97 * clamp(sv[abs(j - 23)], 0, 1)) * sh
+    }
+    prop spec_t = 0 ~760ms
+    follow spec_t = if(song.playing, 1, 0)
+    let spec_on = if(still, if(song.playing, 1, 0), spec_t)
+
+    // ── the lyrics' rows ─────────────────────────────────────────
+    // Each row is as tall as its words wrap to (`lm.N`, measured where they
+    // are drawn, at the end);
+    // the line being sung is the last that has started, a quarter second
+    // early, and the column scrolls to put it two fifths of the way down.
+    let lyr_show = lyr_in * split
+    let plain = lyr_mode == plain
+    let lsz = if(plain, round(lyr_size * 0.7), lyr_size)
+    let lpad = round(lsz * 0.45)
+    let lyr_y[120]
+    let lyr_h[120]
+    let lacc = 0
+    let lcur = -1
+    repeat i in 0..120 {
+        measure lm.$i
+        lyr_h[i] = if(i < lyr.count, if(lyr.$i.gap, lsz, lm.$i.height) + 2 * lpad, 0)
+        lyr_y[i] = lacc
+        lacc += lyr_h[i]
+        lcur = if(i < lyr.count and lyr.$i.t >= 0 and lyr.$i.t <= el + 0.25, i, lcur)
+    }
+    let cur_mid = if(lcur >= 0, lyr_y[lcur] + lyr_h[lcur] / 2, 0)
+    let lscroll_to = if(plain, plain_off - lh * 0.16, cur_mid - lh * 0.4)
+    prop lscroll_t = 0 ~760ms
+    follow lscroll_t = lscroll_to
+    let lsc = if(still or lyr_show < 0.01, lscroll_to, lscroll_t)
+    prop lcf_t = 0 ~dur_emph
+    follow lcf_t = max(lcur, 0)
+    let lcf = if(still, max(lcur, 0), lcf_t)
+    // The next song's lines come in, not pop: the last ones fade while asked for.
+    prop lfresh_t = 1 ~dur_emph
+    follow lfresh_t = if(lyr_loading, 0.3, 1)
+    let lfresh = if(still, if(lyr_loading, 0.3, 1), lfresh_t)
+
+    // ── pieces ───────────────────────────────────────────────────
+    // The player's glyphs, solid shapes in an `s` square (the earlier design's own, not
+    // the icon font: they read as controls, not as text). 0 play, 1 pause,
+    // 2 previous, 3 next, 4 shuffle, 5 loop, 6 a note, 7 loop one, 8 close.
+    component Glyph(kind: number, s: number, tone: color) {
+        size: s, s
+        path { color: tone; show: kind == 0
+               move s * 0.2, s * 0.08; line s * 0.95, s * 0.5; line s * 0.2, s * 0.92; close }
+        group {
+            show: kind == 1
+            box { from: s * 0.14, s * 0.06; size: s * 0.26, s * 0.88; corner: s * 0.07; color: tone }
+            box { from: s * 0.6, s * 0.06; size: s * 0.26, s * 0.88; corner: s * 0.07; color: tone }
+        }
+        group {
+            show: kind == 2
+            box { from: s * 0.06, s * 0.1; size: s * 0.16, s * 0.8; corner: s * 0.05; color: tone }
+            path { color: tone; move s * 0.94, s * 0.1; line s * 0.26, s * 0.5; line s * 0.94, s * 0.9; close }
+        }
+        group {
+            show: kind == 3
+            box { from: s * 0.78, s * 0.1; size: s * 0.16, s * 0.8; corner: s * 0.05; color: tone }
+            path { color: tone; move s * 0.06, s * 0.1; line s * 0.74, s * 0.5; line s * 0.06, s * 0.9; close }
+        }
+        group {
+            show: kind == 4
+            path { stroke: s * 0.1; color: tone; move s * 0.06, s * 0.3; line s * 0.3, s * 0.3; line s * 0.6, s * 0.7; line s * 0.8, s * 0.7 }
+            path { stroke: s * 0.1; color: tone; move s * 0.06, s * 0.7; line s * 0.3, s * 0.7; line s * 0.6, s * 0.3; line s * 0.8, s * 0.3 }
+            path { color: tone; move s * 0.76, s * 0.14; line s * 0.98, s * 0.3; line s * 0.76, s * 0.46; close }
+            path { color: tone; move s * 0.76, s * 0.54; line s * 0.98, s * 0.7; line s * 0.76, s * 0.86; close }
+        }
+        group {
+            show: kind == 5 or kind == 7
+            box { from: s * 0.08, s * 0.26; size: s * 0.84, s * 0.5; corner: s * 0.2; stroke: s * 0.1; color: tone }
+            path { color: tone; move s * 0.48, s * 0.1; line s * 0.7, s * 0.26; line s * 0.48, s * 0.42; close }
+            text "1" { at: s * 0.5, s * 0.52; anchor: center; size: s * 0.36; weight: 700; color: tone; show: kind == 7 }
+        }
+        group {
+            show: kind == 6
+            ellipse { at: s * 0.3, s * 0.76; radius: s * 0.15; scale: 1.25, 1; color: tone }
+            box { from: s * 0.41, s * 0.1; size: s * 0.09, s * 0.66; color: tone }
+            path { color: tone; move s * 0.45, s * 0.1; line s * 0.82, s * 0.22; line s * 0.82, s * 0.38; line s * 0.45, s * 0.27; close }
+        }
+        group {
+            show: kind == 8
+            line { from: s * 0.2, s * 0.2; to: s * 0.8, s * 0.8; width: s * 0.1; color: tone }
+            line { from: s * 0.8, s * 0.2; to: s * 0.2, s * 0.8; width: s * 0.1; color: tone }
+        }
+    }
+
+    // A round button of the player's: a faint veil of the text colour (the
+    // main one, play, on the accent), outlined in high contrast; it gives a
+    // little when pressed and grows a little under the pointer.
+    component RoundBtn(d: number, kind: number, press: event, name: text, main: bool = false, enabled: bool = true) {
+        size: d, d
+        group {
+            pivot: d / 2, d / 2
+            scale: if(still, 1, 1 - 0.14 * hit.pressed + 0.06 * hit.hover * (1 - hit.pressed))
+            opacity: if(enabled, 1, opacity_disabled)
+            ellipse { at: d / 2, d / 2; radius: d / 2; color: if(main, if(contrast_on, fg, accent), fg)
+                      opacity: if(main, 1, if(contrast_on, 0, 0.06 + 0.06 * hit.hover + 0.12 * hit.pressed)) }
+            ellipse { at: d / 2, d / 2; radius: d / 2 - border_w; stroke: border_w; color: fg; opacity: if(contrast_on and not main, 1, 0) }
+            group {
+                move: round(d * 0.29), round(d * 0.29)
+                Glyph(kind, round(d * 0.42), if(main, if(contrast_on, solid_plate, on_accent), fg))
+            }
+        }
+        zone ellipse hit { at: d / 2, d / 2; radius: d / 2; cursor: if(enabled, pointer, not_allowed); role: button; label: name; active: enabled }
+        on press hit { emit press }
+    }
+
+    // A round switch of the player's (shuffle, loop): lit while on, with
+    // the glyph in the accent.
+    component RoundToggle(d: number, kind: number, press: event, name: text, on: bool, enabled: bool = true) {
+        size: d, d
+        group {
+            pivot: d / 2, d / 2
+            scale: if(still, 1, 1 - 0.14 * hit.pressed + 0.06 * hit.hover * (1 - hit.pressed))
+            opacity: if(enabled, 1, opacity_disabled)
+            ellipse { at: d / 2, d / 2; radius: d / 2; color: fg
+                      opacity: if(contrast_on, if(on, 1, 0), 0.06 + 0.2 * if(on, 1, 0) + 0.06 * hit.hover + 0.12 * hit.pressed) }
+            ellipse { at: d / 2, d / 2; radius: d / 2 - border_w; stroke: border_w; color: fg; opacity: if(contrast_on, 1, 0) }
+            group {
+                move: round(d * 0.27), round(d * 0.27)
+                Glyph(kind, round(d * 0.46), if(contrast_on, if(on, solid_plate, fg), if(on, accent, fg)))
+            }
+        }
+        zone ellipse hit { at: d / 2, d / 2; radius: d / 2; cursor: if(enabled, pointer, not_allowed); role: toggle; label: name; checked: on
+                           active: enabled }
+        on press hit { emit press }
+    }
+
+    // ── the backdrop ─────────────────────────────────────────────
+    // Opaque: the cover, blurred, is all there is behind (no glass of the
+    // compositor's), over the backdrop's own colour, never a blank frame.
+    box { from: 0, 0; size: W, H; color: if(contrast_on, solid_plate, bg_c); opacity: back_in }
+    // The cover twice, small and stretched (a blur this soft has no detail
+    // to lose), one turned round, drifting against each other while it plays.
+    group {
+        show: not contrast_on and art_on > 0.001
+        opacity: back_in
+        blur: round(40 * ui)
+        saturation: 0.35
+        brightness: if(scheme == light, 1.05, 0.72)
+        group {
+            z: if(art_front == 0, 1, 0)
+            opacity: op_a
+            image wash_a { at: -W * 0.25 + cos(drift) * W * 0.08, -H * 0.25 + sin(drift) * H * 0.08; size: W * 1.5, H * 1.5; fit: cover }
+            group {
+                pivot: W / 2, H / 2
+                rotate: 180deg
+                opacity: 0.5
+                image wash_a { at: -W * 0.5 - cos(drift * 2) * W * 0.1, -H * 0.5 + sin(drift) * H * 0.1; size: W * 2, H * 2; fit: cover }
+            }
+        }
+        group {
+            z: if(art_front == 1, 1, 0)
+            opacity: op_b
+            image wash_b { at: -W * 0.25 + cos(drift) * W * 0.08, -H * 0.25 + sin(drift) * H * 0.08; size: W * 1.5, H * 1.5; fit: cover }
+            group {
+                pivot: W / 2, H / 2
+                rotate: 180deg
+                opacity: 0.5
+                image wash_b { at: -W * 0.5 - cos(drift * 2) * W * 0.1, -H * 0.5 + sin(drift) * H * 0.1; size: W * 2, H * 2; fit: cover }
+            }
+        }
+    }
+    // No cover: a soft light of the colour there is instead.
+    group {
+        show: not contrast_on and art_on < 0.999
+        opacity: back_in * (1 - art_on) * 0.32
+        body {
+            gradient: radial W / 2, H * 0.45 radius max(W, H) * 0.62, tint, bg_c
+            box { from: 0, 0; size: W, H }
+        }
+    }
+    // So the words always read: the backdrop's colour over it, deeper at
+    // the top and the bottom.
+    group {
+        show: not contrast_on
+        opacity: back_in
+        box { from: 0, 0; size: W, H; color: bg_c; opacity: if(scheme == light, 0.66, 0.64) }
+        group {
+            mask: 0, 0 to 0, H * 0.45
+            box { from: 0, 0; size: W, H * 0.45; color: bg_c; opacity: 0.22 }
+        }
+        group {
+            mask: 0, H to 0, H * 0.45
+            box { from: 0, H * 0.45; size: W, H * 0.55; color: bg_c; opacity: 0.3 }
+        }
+    }
+    // The spectrum, along the bottom edge: one soft outline in the cover's
+    // colour, sinking away when the music stops.
+    group {
+        show: player.spectrum and not contrast_on and spec_on > 0.001 and has_player
+        opacity: back_in * spec_on * 0.42
+        mask: 0, H - sh to 0, H + sh * 0.25
+        body {
+            color: tint
+            path {
+                move px.0, H + 2
+                line px.0, py.0
+                curve (px.1 + px.2) / 2, (py.1 + py.2) / 2 via px.1, py.1
+                curve (px.2 + px.3) / 2, (py.2 + py.3) / 2 via px.2, py.2
+                curve (px.3 + px.4) / 2, (py.3 + py.4) / 2 via px.3, py.3
+                curve (px.4 + px.5) / 2, (py.4 + py.5) / 2 via px.4, py.4
+                curve (px.5 + px.6) / 2, (py.5 + py.6) / 2 via px.5, py.5
+                curve (px.6 + px.7) / 2, (py.6 + py.7) / 2 via px.6, py.6
+                line (px.6 + px.7) / 2, H + 2
+                close
+            }
+            path {
+                move (px.6 + px.7) / 2, H + 2
+                line (px.6 + px.7) / 2, (py.6 + py.7) / 2
+                curve (px.7 + px.8) / 2, (py.7 + py.8) / 2 via px.7, py.7
+                curve (px.8 + px.9) / 2, (py.8 + py.9) / 2 via px.8, py.8
+                curve (px.9 + px.10) / 2, (py.9 + py.10) / 2 via px.9, py.9
+                curve (px.10 + px.11) / 2, (py.10 + py.11) / 2 via px.10, py.10
+                curve (px.11 + px.12) / 2, (py.11 + py.12) / 2 via px.11, py.11
+                curve (px.12 + px.13) / 2, (py.12 + py.13) / 2 via px.12, py.12
+                line (px.12 + px.13) / 2, H + 2
+                close
+            }
+            path {
+                move (px.12 + px.13) / 2, H + 2
+                line (px.12 + px.13) / 2, (py.12 + py.13) / 2
+                curve (px.13 + px.14) / 2, (py.13 + py.14) / 2 via px.13, py.13
+                curve (px.14 + px.15) / 2, (py.14 + py.15) / 2 via px.14, py.14
+                curve (px.15 + px.16) / 2, (py.15 + py.16) / 2 via px.15, py.15
+                curve (px.16 + px.17) / 2, (py.16 + py.17) / 2 via px.16, py.16
+                curve (px.17 + px.18) / 2, (py.17 + py.18) / 2 via px.17, py.17
+                curve (px.18 + px.19) / 2, (py.18 + py.19) / 2 via px.18, py.18
+                line (px.18 + px.19) / 2, H + 2
+                close
+            }
+            path {
+                move (px.18 + px.19) / 2, H + 2
+                line (px.18 + px.19) / 2, (py.18 + py.19) / 2
+                curve (px.19 + px.20) / 2, (py.19 + py.20) / 2 via px.19, py.19
+                curve (px.20 + px.21) / 2, (py.20 + py.21) / 2 via px.20, py.20
+                curve (px.21 + px.22) / 2, (py.21 + py.22) / 2 via px.21, py.21
+                curve (px.22 + px.23) / 2, (py.22 + py.23) / 2 via px.22, py.22
+                curve (px.23 + px.24) / 2, (py.23 + py.24) / 2 via px.23, py.23
+                curve (px.24 + px.25) / 2, (py.24 + py.25) / 2 via px.24, py.24
+                line (px.24 + px.25) / 2, H + 2
+                close
+            }
+            path {
+                move (px.24 + px.25) / 2, H + 2
+                line (px.24 + px.25) / 2, (py.24 + py.25) / 2
+                curve (px.25 + px.26) / 2, (py.25 + py.26) / 2 via px.25, py.25
+                curve (px.26 + px.27) / 2, (py.26 + py.27) / 2 via px.26, py.26
+                curve (px.27 + px.28) / 2, (py.27 + py.28) / 2 via px.27, py.27
+                curve (px.28 + px.29) / 2, (py.28 + py.29) / 2 via px.28, py.28
+                curve (px.29 + px.30) / 2, (py.29 + py.30) / 2 via px.29, py.29
+                curve (px.30 + px.31) / 2, (py.30 + py.31) / 2 via px.30, py.30
+                line (px.30 + px.31) / 2, H + 2
+                close
+            }
+            path {
+                move (px.30 + px.31) / 2, H + 2
+                line (px.30 + px.31) / 2, (py.30 + py.31) / 2
+                curve (px.31 + px.32) / 2, (py.31 + py.32) / 2 via px.31, py.31
+                curve (px.32 + px.33) / 2, (py.32 + py.33) / 2 via px.32, py.32
+                curve (px.33 + px.34) / 2, (py.33 + py.34) / 2 via px.33, py.33
+                curve (px.34 + px.35) / 2, (py.34 + py.35) / 2 via px.34, py.34
+                curve (px.35 + px.36) / 2, (py.35 + py.36) / 2 via px.35, py.35
+                curve (px.36 + px.37) / 2, (py.36 + py.37) / 2 via px.36, py.36
+                line (px.36 + px.37) / 2, H + 2
+                close
+            }
+            path {
+                move (px.36 + px.37) / 2, H + 2
+                line (px.36 + px.37) / 2, (py.36 + py.37) / 2
+                curve (px.37 + px.38) / 2, (py.37 + py.38) / 2 via px.37, py.37
+                curve (px.38 + px.39) / 2, (py.38 + py.39) / 2 via px.38, py.38
+                curve (px.39 + px.40) / 2, (py.39 + py.40) / 2 via px.39, py.39
+                curve (px.40 + px.41) / 2, (py.40 + py.41) / 2 via px.40, py.40
+                curve (px.41 + px.42) / 2, (py.41 + py.42) / 2 via px.41, py.41
+                curve (px.42 + px.43) / 2, (py.42 + py.43) / 2 via px.42, py.42
+                line (px.42 + px.43) / 2, H + 2
+                close
+            }
+            path {
+                move (px.42 + px.43) / 2, H + 2
+                line (px.42 + px.43) / 2, (py.42 + py.43) / 2
+                curve (px.43 + px.44) / 2, (py.43 + py.44) / 2 via px.43, py.43
+                curve (px.44 + px.45) / 2, (py.44 + py.45) / 2 via px.44, py.44
+                curve (px.45 + px.46) / 2, (py.45 + py.46) / 2 via px.45, py.45
+                line px.46, py.46
+                line px.46, H + 2
+                close
+            }
+        }
+    }
+
+    // ── nothing to play ──────────────────────────────────────────
+    group {
+        show: not has_player
+        opacity: back_in
+        group { move: W / 2 - round(24 * ui), H / 2 - round(64 * ui); Glyph(6, round(48 * ui), fg_3) }
+        text "Nothing playing" { at: W / 2, H / 2 + round(8 * ui); anchor: center; size: al_size; color: fg_2; family: font }
+    }
+
+    // ── the cover block ──────────────────────────────────────────
+    group {
+        show: has_player
+        opacity: block_in
+        move: block_x, block_y + (1 - block_in) * u
+        // The cover, with a glow of its colour under it; a plate with a
+        // note while there is none.
+        group {
+            pivot: cs / 2, cs / 2
+            scale: cover_s
+            body {
+                color: bg_c
+                shadow: 0, round(cs * 0.07), round(cs * 0.28), if(contrast_on, 0%, if(scheme == light, 40%, 60%)) * art_on, tint
+                box { from: 0, 0; size: cs, cs; corner: rc }
+            }
+            box { from: 0, 0; size: cs, cs; corner: rc; color: fg; opacity: if(contrast_on, 0, 0.08) * (1 - art_on) }
+            box { from: 0, 0; size: cs, cs; corner: rc; stroke: border_w; color: fg; opacity: if(contrast_on, 1, 0) * (1 - art_on) }
+            group {
+                opacity: 1 - art_on
+                move: round(cs * 0.35), round(cs * 0.35)
+                Glyph(6, round(cs * 0.3), fg_2)
+            }
+            group {
+                clip box { from: 0, 0; size: cs, cs; corner: rc }
+                group {
+                    z: if(art_front == 0, 1, 0)
+                    opacity: op_a
+                    image cover_a { at: 0, 0; size: cs, cs; fit: cover }
+                }
+                group {
+                    z: if(art_front == 1, 1, 0)
+                    opacity: op_b
+                    image cover_b { at: 0, 0; size: cs, cs; fit: cover }
+                }
+            }
+        }
+        // The track.
+        text song.title { at: 0, y_title; anchor: left top; width: cs; lines: 2; size: t_size; weight: weight_strong
+                          color: fg; family: font; measure: m_title; shadow: 0, 1, 10, if(contrast_on, 0%, 35%) }
+        text song.artist { at: 0, y_artist; anchor: left top; width: cs; lines: 1; size: a_size; color: fg
+                           opacity: if(contrast_on, 1, 0.75); family: font }
+        text song.album { at: 0, y_album; anchor: left top; width: cs; lines: 1; size: al_size; color: fg
+                          opacity: if(contrast_on, 1, 0.5); family: font }
+        // The wave: up to where the song is, a sine that travels while it
+        // plays. A press or a drag along it seeks, on letting go.
+        // A path of 160 points (a path holds 512): the points past where
+        // the song is lie on its end.
+        let w_end = cs * frac
+        let w_mid = y_wave + wave_h / 2
+        let w_a = amp * wave_h * 0.2
+        let w_k = u * 0.3
+        let w_ph = mod(wphase, 6.283185)
+        let w_line = max(3, round(u * 0.12))
+        box { from: w_end, w_mid - w_line / 2; size: max(cs - w_end, 0), w_line; corner: w_line / 2; color: fg
+              opacity: if(contrast_on, 0.5, 0.22) }
+        path {
+            at: 0, w_mid
+            stroke: w_line
+            color: tint
+            show: w_end > 1
+            move 0, w_a * sin(-w_ph * 57.29578)
+            repeat k in 1..160 {
+                line min(k * cs / 159, w_end), w_a * sin((min(k * cs / 159, w_end) / w_k - w_ph) * 57.29578)
+            }
+        }
+        box { at: w_end, w_mid; size: w_line + 2, max(wave_h * knob, 0.01); corner: (w_line + 2) / 2; color: fg; opacity: if(knob > 0.01, 1, 0) }
+        zone box seekz { from: 0, y_wave; size: cs, wave_h; cursor: pointer; role: slider; label: "Position"
+                         value: "{el, time}"; active: song.can_seek and song.length > 0 }
+        text "{el, time}" { at: 0, y_times + round(size_small * 0.75); anchor: left center; size: size_small; color: fg_2; family: font
+                            show: song.length > 0 or el > 0 }
+        text "-{left_s, time}" { at: cs, y_times + round(size_small * 0.75); anchor: right center; size: size_small; color: fg_2
+                                 family: font; show: song.length > 0 }
+        // Shuffle, previous, play or pause, next, loop.
+        row {
+            at: cs / 2, y_ctl + round(ctl * 1.15) / 2
+            anchor: center middle
+            gap: round(gap * 0.6)
+            align: center
+            RoundToggle(round(ctl * 0.78), 4, shuffle_t, "Shuffle", song.shuffle, song.can_control)
+            RoundBtn(ctl, 2, prev_track, "Previous")
+            group {
+                size: round(ctl * 1.15), round(ctl * 1.15)
+                let pd = round(ctl * 1.15)
+                group {
+                    pivot: pd / 2, pd / 2
+                    scale: if(still, 1, 1 - 0.14 * play_hit.pressed + 0.06 * play_hit.hover * (1 - play_hit.pressed))
+                    ellipse { at: pd / 2, pd / 2; radius: pd / 2; color: if(contrast_on, fg, accent) }
+                    group {
+                        move: round(pd * 0.29), round(pd * 0.29)
+                        Glyph(if(song.playing, 1, 0), round(pd * 0.42), if(contrast_on, solid_plate, on_accent))
+                    }
+                }
+                zone ellipse play_hit { at: pd / 2, pd / 2; radius: pd / 2; cursor: pointer; role: button
+                                        label: pick(song.playing, "Play", "Pause") }
+                on press play_hit { emit play_pause }
+            }
+            RoundBtn(ctl, 3, next_track, "Next")
+            RoundToggle(round(ctl * 0.78), if(song.loop_status == track, 7, 5), loop_t, "Loop", song.loop_status == track or song.loop_status == playlist, song.can_control)
+        }
+        // The player's own volume.
+        group {
+            show: song.can_control
+            move: 0, y_vol
+            let vs = round(vol_h * 0.7)
+            group { move: vol_x - vs - gap, round((vol_h - vs) / 2); IconSpeaker(vs, fg_2, song.volume, song.volume < 0.005) }
+            box { from: vol_x, round(vol_h / 2) - 2; size: vw, 4; corner: 2; color: fg; opacity: if(contrast_on, 0.45, 0.18) }
+            box { from: vol_x, round(vol_h / 2) - 2; size: max(vw * clamp(song.volume, 0, 1), 4), 4; corner: 2; color: tint }
+            ellipse { at: vol_x + vw * clamp(song.volume, 0, 1), round(vol_h / 2); radius: round(vol_h * 0.16) + 2 * volz.hover; color: fg }
+        }
+        zone box volz { from: vol_x - 6, y_vol; size: vw + 12, vol_h; cursor: pointer; role: slider; label: "Volume"
+                        value: "{round(song.volume * 100)} %"; active: song.can_control }
+        // Several players: which one this is, and the others to choose.
+        row {
+            show: several
+            at: cs / 2, y_chips
+            anchor: center top
+            gap: round(gap * 0.5)
+            wrap: 3
+            for p in srcs {
+                group {
+                    size: chip_w, chip_h
+                    let on = src_cur == p.index
+                    box { from: 0, 0; size: chip_w, chip_h; corner: radius_button; color: fg
+                          opacity: if(contrast_on, if(on, 1, 0), if(on, 0.18, 0.05 + 0.06 * chip.hover)) }
+                    box { from: 0, 0; size: chip_w, chip_h; corner: radius_button; stroke: border_w; color: fg; opacity: if(contrast_on, 1, 0) }
+                    text p.name { at: chip_w / 2, chip_h / 2; anchor: center; width: chip_w - 2 * gap; lines: 1; align: center
+                                  size: size_small; color: if(contrast_on and on, solid_plate, fg); opacity: if(on, 1, 0.7); family: font }
+                    zone box chip { from: 0, 0; size: chip_w, chip_h; corner: radius_button; cursor: pointer; role: tab; label: p.name
+                                    selected: on }
+                    on press chip { emit choose(p.index) }
+                }
+            }
+        }
+    }
+
+    // ── the corners: whose music it is, and the way out ──────────
+    group {
+        show: has_player
+        opacity: back_in * 0.6
+        move: p_edge, p_edge
+        Glyph(6, round(icon_md * ui), fg)
+        text srcs[src_cur].name { at: round(icon_md * ui) + gap, round(icon_md * ui) / 2; anchor: left center; size: size_body; color: fg; family: font }
+    }
+    group {
+        move: W - p_edge - round(u * 1.2), p_edge
+        opacity: back_in
+        RoundBtn(round(u * 1.2), 8, close, "Close")
+    }
+    row {
+        show: has_player
+        at: W / 2, H - round(p_edge / 2)
+        anchor: center bottom
+        gap: space_5
+        align: center
+        opacity: back_in * 0.8
+        KeyHint("space", "play")
+        KeyHint("← →", "seek")
+        KeyHint("n  p", "track")
+        KeyHint("esc", "close")
+    }
+
+    // ── the lyrics ───────────────────────────────────────────────
+    // Last, under a clip of their own (a loose clip reaches to the end).
+    zone box lyrz { from: lx, ly; size: lw, lh; role: list; label: "Lyrics"; show: has_lyrics; active: plain and lyr_show > 0.5 }
+    on scroll lyrz { plain_off = clamp(plain_off - wheel * lsz * 2, 0, max(lacc - lh * 0.5, 0)) }
+    clip box { from: lx - lpad, ly; size: lw + 2 * lpad, lh }
+    repeat i in 0..120 {
+        let yy = lyr_y[i] - lsc
+        let mid = yy + lyr_h[i] / 2
+        let away = abs(i - lcf)
+        let o = if(plain, 0.85, if(away < 1, 1 - 0.5 * away, max(0.18, 0.5 * pow(0.72, away - 1))))
+        let sc = if(plain, 1, if(away < 1, 1 - 0.1 * away, max(0.84, 0.9 - 0.06 * (away - 1))))
+        // Faded out towards the column's top and bottom, rather than cut by them.
+        let f1 = clamp(mid / max(lh * 0.16, 1), 0, 1)
+        let f2 = clamp((lh - mid) / max(lh * 0.26, 1), 0, 1)
+        let fade = f1 * f1 * (3 - 2 * f1) * f2 * f2 * (3 - 2 * f2)
+        group {
+            show: i < lyr.count
+            opacity: lyr_show * o * fade * lfresh
+            pivot: if(wide, lx, lx + lw / 2), ly + mid
+            scale: sc
+            text lyr.$i.words { at: if(wide, lx, lx + (lw - lm.$i.width) / 2), ly + yy + lpad; anchor: left top; width: lw; tight: true
+                                size: lsz; weight: if(plain, weight_medium, weight_strong); color: fg; family: font; measure: lm.$i
+                                show: not lyr.$i.gap }
+            group { move: if(wide, lx, lx + (lw - lsz) / 2), ly + yy + lpad; show: lyr.$i.gap; Glyph(6, lsz, fg) }
+        }
+        zone box lhit.$i { from: lx, ly + yy; size: lw, max(lyr_h[i], 1); cursor: pointer; role: item; show: i < lyr.count
+                           label: pick(lyr.$i.gap, lyr.$i.words, "Instrumental")
+                           active: lyr_mode == synced and i < lyr.count and mid > 0 and mid < lh and lyr_show > 0.5 }
+        on press lhit.$i { emit seek_to(lyr.$i.t) }
+    }
+
+    // ── keys ─────────────────────────────────────────────────────
+    on key Escape while shown { emit close }
+    on key space while shown { emit play_pause }
+    on key Left while shown and song.can_seek { emit seek_to(max(el - 5, 0)) }
+    on key Right while shown and song.can_seek { emit seek_to(el + 5) }
+    on key n while shown { emit next_track }
+    on key p while shown { emit prev_track }
+    on key s while shown { emit shuffle_t }
+    on key r while shown { emit loop_t }
+    on key Up while shown and plain { plain_off = max(plain_off - lsz * 3, 0) }
+    on key Down while shown and plain { plain_off = min(plain_off + lsz * 3, max(lacc - lh * 0.5, 0)) }
+    on key Up while shown and not plain { emit vol_step(1) }
+    on key Down while shown and not plain { emit vol_step(-1) }
+    on key Tab while shown { emit choose_next(1) }
+    on key Shift+Tab while shown { emit choose_next(-1) }
+
+    // The progress line: a press or a drag shows where, letting go goes there.
+    on press seekz { dragging = true; drag_frac = clamp(local.x / cs, 0, 1) }
+    on drag seekz { drag_frac = clamp(local.x / cs, 0, 1) }
+    on release seekz { dragging = false; held = true; emit seek_frac(drag_frac) }
+    // The volume's line: a press or a drag sets it, the wheel steps it.
+    on press volz { emit vol_set(clamp((local.x - vol_x) / vw, 0, 1)) }
+    on drag volz { emit vol_set(clamp((local.x - vol_x) / vw, 0, 1)) }
+    on scroll volz { emit vol_step(sign(wheel)) }
+}
