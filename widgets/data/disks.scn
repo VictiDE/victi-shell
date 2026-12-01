@@ -1,0 +1,5 @@
+// Each real file system's use (scaena's `system.disks`), every 30 s while shown.
+part DisksData {
+    model disk max 12 { mount: text; used: number; capacity: number; fraction: number }
+    service system.disks as fs { disks: disk }
+}

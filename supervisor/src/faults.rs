@@ -49,6 +49,7 @@ pub fn part_name(kind: &Kind) -> String {
         Kind::Launcher => "launcher".into(),
         Kind::Dock(_) => "dock".into(),
         Kind::Wallpaper(_) => "wallpaper".into(),
+        Kind::Widgets(_) => "desktop widgets".into(),
         Kind::Osd => "on-screen display".into(),
         Kind::SessionMenu => "session menu".into(),
         Kind::Screenshot => "screenshot".into(),

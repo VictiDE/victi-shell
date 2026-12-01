@@ -27,6 +27,9 @@ pub enum Kind {
     /// The desktop's picture on one output (or, with no window manager to
     /// name them, on the one the compositor chooses).
     Wallpaper(Option<String>),
+    /// The desktop widgets of one output (`widgets/`): only where there are
+    /// some, or while the edit mode is on.
+    Widgets(String),
     Osd,
     SessionMenu,
     Screenshot,
@@ -94,7 +97,11 @@ impl Planned {
             return vec!["host".into()];
         }
         let mut args: Vec<OsString> = vec!["--scene".into(), self.scene.clone().into()];
-        if let Kind::Bar(Some(output)) | Kind::Wallpaper(Some(output)) | Kind::Dock(Some(output)) = &self.kind {
+        if let Kind::Bar(Some(output))
+        | Kind::Wallpaper(Some(output))
+        | Kind::Dock(Some(output))
+        | Kind::Widgets(output) = &self.kind
+        {
             args.push("--screen".into());
             args.push(output.into());
         }
@@ -209,6 +216,19 @@ pub fn with_hosts(planned: Vec<Planned>, hosting: Hosting) -> Vec<Planned> {
         .collect();
     out.extend(scenes);
     out
+}
+
+/// One output's desktop widgets, from `scene` (a prepared copy with the
+/// parts its widgets need, `widgets::prepare`).
+pub fn widgets(output: &str, scene: PathBuf) -> Planned {
+    Planned {
+        key: format!("widgets:{output}"),
+        kind: Kind::Widgets(output.to_owned()),
+        say_name: format!("victi-widgets-{}", tidy(output)),
+        scene,
+        host: None,
+        terminal: None,
+    }
 }
 
 /// An output name as part of a socket name: letters, digits, `-`, `_` and `.`.

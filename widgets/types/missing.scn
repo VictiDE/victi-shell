@@ -1,0 +1,12 @@
+// A widget of a type this version does not know (a later version's, one
+// since removed): kept in shell.toml as it is, shown as a plate that says so,
+// which the edit mode can remove.
+part MissingWidget {
+    model missings max 8 { id: text; title: text; slot: number; x: number; y: number; w: number; h: number; sz: number; size: text; sizes: number; o1: number; o2: number; kind: text }
+    for c in missings {
+        Frame(c) {
+            text "Unknown widget" { at: c.w / 2, c.h / 2 - 10; anchor: center; size: size_small; weight: weight_medium; color: fg_2; family: font }
+            text "{c.kind}" { at: c.w / 2, c.h / 2 + 12; anchor: center; size: size_caption; color: fg_3; family: font; width: c.w - 20; lines: 1 }
+        }
+    }
+}

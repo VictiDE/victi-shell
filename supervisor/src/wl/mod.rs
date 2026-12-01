@@ -62,6 +62,10 @@ pub struct OutputInfo {
     pub transform: Transform,
     /// Where it is in the layout and how big, in logical pixels (`xdg_output`).
     pub logical: (i32, i32, i32, i32),
+    /// The monitor's make and model, as `wl_output.geometry` says them
+    /// (the desktop widgets know a monitor by them).
+    pub make: String,
+    pub model: String,
 }
 
 impl OutputInfo {
@@ -83,6 +87,8 @@ pub(crate) struct Output {
     transform: Transform,
     logical_pos: Option<(i32, i32)>,
     logical_size: Option<(i32, i32)>,
+    make: String,
+    model: String,
 }
 
 impl Output {
@@ -100,6 +106,8 @@ impl Output {
             mode: self.mode,
             transform: self.transform,
             logical: (x, y, w, h),
+            make: self.make.clone(),
+            model: self.model.clone(),
         })
     }
 }
@@ -226,6 +234,8 @@ impl Client {
             transform: Transform::Normal,
             logical_pos: None,
             logical_size: None,
+            make: String::new(),
+            model: String::new(),
         });
         self.outputs_changed = true;
     }
@@ -300,9 +310,14 @@ impl Dispatch<wl_output::WlOutput, u32> for Client {
         let Some(o) = state.output_mut(*global) else { return };
         match event {
             wl_output::Event::Geometry {
-                transform: WEnum::Value(t),
-                ..
-            } => o.transform = Transform::from_wl(t),
+                transform, make, model, ..
+            } => {
+                if let WEnum::Value(t) = transform {
+                    o.transform = Transform::from_wl(t);
+                }
+                o.make = make;
+                o.model = model;
+            }
             wl_output::Event::Mode {
                 flags, width, height, ..
             } => {

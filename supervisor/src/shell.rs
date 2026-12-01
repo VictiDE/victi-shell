@@ -35,6 +35,8 @@ use crate::wl::gamma::{self, NightLight};
 use crate::wl::selection::Keeper;
 use crate::wl::watch::{Content, Keeps, Listener, Watch};
 
+mod desk;
+
 /// Where things are.
 pub struct Paths {
     /// The shell's scenes (`bar/`, `lib/`, …).
@@ -158,6 +160,8 @@ pub struct Shell {
     keyboard: Mutex<Option<Keyboard>>,
     /// The night light's thread (`wl::gamma`), once there is a display.
     night: Mutex<Option<Arc<NightLight>>>,
+    /// The desktop widgets: the edit mode, the outputs, each one's feeds.
+    desk: Mutex<desk::Desk>,
     /// What the bars show of it: `fact nl.ok`, `fact nl.on`, `text nl.tip`.
     night_feed: Arc<Feed>,
 }
@@ -309,6 +313,7 @@ struct Heard(Weak<Shell>);
 impl Listener for Heard {
     fn outputs(&self, outputs: Vec<OutputInfo>) {
         if let Some(shell) = self.0.upgrade() {
+            shell.widget_screens(outputs.clone());
             shell.walls.set_outputs(outputs);
         }
     }
@@ -425,6 +430,7 @@ impl Shell {
             keyboard: Mutex::new(None),
             night: Mutex::new(None),
             night_feed: Arc::new(Feed::new(night_lines(None))),
+            desk: Mutex::new(desk::Desk::default()),
         })
     }
 
@@ -494,6 +500,7 @@ impl Shell {
         {
             n.set_config(config.night_light.clone());
         }
+        self.refresh_widgets();
         self.refresh_settings();
     }
 
@@ -701,6 +708,8 @@ impl Shell {
         drop(wm);
         // Not under the lock: telling the display looks at the state again.
         self.keyboard_changed(state.and_then(|s| s.keyboard.as_ref()));
+        // A window full screen over an output, an output gone or come.
+        self.refresh_widgets();
         if outputs_changed {
             self.wake();
         }
@@ -1033,6 +1042,7 @@ impl Shell {
             crate::control::Order::Settings(page) => self.open_settings(page.as_deref()).map(|()| String::new()),
             crate::control::Order::Dock(order) => self.dock_order(order),
             crate::control::Order::NightLight(order) => self.night_order(order),
+            crate::control::Order::Widgets(order) => self.widgets_order(order),
         }
     }
 
@@ -2026,6 +2036,7 @@ impl Shell {
             Kind::Dock(Some(output)) => vec![self.theme.clone(), self.dock_settings.clone(), self.dock_feed(output)],
             Kind::Dock(None) => vec![self.theme.clone(), self.dock_settings.clone(), self.no_wm_dock.clone()],
             Kind::Wallpaper(output) => vec![self.theme.clone(), self.walls.feed(output.as_deref())],
+            Kind::Widgets(output) => self.widgets_feeds(output),
             Kind::Osd => vec![
                 self.theme.clone(),
                 self.primary_output.clone(),
@@ -2103,6 +2114,7 @@ impl Shell {
                     }),
                 })
             }
+            Kind::Widgets(output) => Some(self.widgets_follow(output)),
             Kind::SessionMenu => Some(self.follow_text("session.req", Shell::session_request)),
             Kind::Screenshot => Some(self.follow_text("shot.req", Shell::shot_request)),
             Kind::Clipboard => Some(self.follow_text("clip.req", Shell::clip_request)),
@@ -2228,6 +2240,7 @@ impl Shell {
         let dock_scene = if config.dock.enabled { self.dock_scene() } else { None };
         let dock_path = dock_scene.clone().unwrap_or_default();
         let mut planned = plan::plan_with_dock(&config, outputs.as_deref(), &self.paths.scenes, &bar_path, &dock_path);
+        planned.extend(self.widget_plan());
         if bar_scene.is_none() {
             planned.retain(|p| !matches!(p.kind, Kind::Bar(_)));
         }

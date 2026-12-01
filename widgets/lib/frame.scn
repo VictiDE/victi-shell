@@ -1,0 +1,128 @@
+// frame: what every desktop widget shares: its plate of glass, the frame
+// that places it and, in the edit mode, moves it, sizes it and removes it,
+// and the few pieces the widgets draw their figures with (a meter, a ring,
+// a title).
+//
+// A widget's part (widgets/types/*.scn) draws its content inside
+// `Frame(r) { … }`, from the plate's own top left corner, `r.w` × `r.h`
+// (the earlier design's grid: cells of `widget_cell`, `widget_gap` between two). The
+// frame reads the scene's facts (`wid.editing`, `sel`, `mv.*`) and emits
+// its events (`moved`, `remove`, `resize`, `edit_me`, `landed`): it belongs
+// to widgets/widgets.scn and is not a library for other scenes.
+//
+// The plate is limen's glass (limen_materials_v1), as every glass of the
+// shell: a scene asks for the name. WidgetGlass is the design's "widget
+// glass": radius_widget, tinted enough that the
+// figures read over a bright wallpaper (no adaptive dim on limen yet: a
+// tint of 22 % as the earlier design's would not). High contrast makes it an opaque
+// plate with a full-strength border, as everywhere.
+
+language 0.9
+import "../../lib/materials.scn"
+import "../../lib/controls.scn"
+import "../../lib/icons.scn"
+
+library WidgetFrame {
+    // The plate. No shadow: a widget lies on the desktop, it does not float.
+    component WidgetGlass(w: number, h: number) {
+        size: w, h
+        body {
+            color: mix(glass_tint, solid_plate, contrast_on)
+            glass: 100% - 100% * contrast_on
+            frost: 100%
+            tint: if(scheme == light, 72%, 58%)
+            refraction: 40%
+            dispersion: 0%
+            highlight: 50%
+            border: border_w, edge_line
+            box { from: 0, 0; size: w, h; corner: radius_widget }
+        }
+    }
+
+    // A widget: its plate at its place, its content, and in the edit mode a
+    // hand to move it, a button for its next size and one to remove it.
+    // `r` is a record of a type's model (widgets.luau): id, title, slot,
+    // x, y, w, h, sz.
+    component Frame(r: record) {
+        size: r.w, r.h
+        // How far it is being carried, while it is.
+        prop ox = 0 ~motion_fast
+        prop oy = 0 ~motion_fast
+        let fx = r.x + ox
+        let fy = r.y + oy
+        let chosen = wid.editing and sel == r.slot
+
+        // Outside the edit mode the plate is the widget's: a right press
+        // opens the edit mode on it, the rest is its content's.
+        zone box plate { from: fx, fy; size: r.w, r.h; corner: radius_widget; active: not wid.editing
+                         role: region; label: r.title }
+        on press right plate { sel = r.slot; emit edit_me }
+
+        // Where it will land, while it is carried: the grid's place.
+        box { from: round(fx / wid.grid) * wid.grid, round(fy / wid.grid) * wid.grid; size: r.w, r.h
+              corner: radius_widget; stroke: 1.5; color: accent
+              opacity: if(wid.editing and abs(ox) + abs(oy) > 3, 70%, 0%) }
+
+        group {
+            move: fx, fy
+            scale: if(chosen and abs(ox) + abs(oy) > 3, 1.02, 1)
+            WidgetGlass(r.w, r.h) { }
+            group {
+                opacity: if(wid.editing, 72%, 100%)
+                children
+            }
+            // The edit mode's outline: the chosen one in the accent.
+            box { from: 0, 0; size: r.w, r.h; corner: radius_widget; stroke: if(chosen, 2.5, 1)
+                  color: if(chosen, accent, fg); opacity: if(wid.editing, if(chosen, 100%, 35%), 0%) }
+        }
+
+        // ── the edit mode ───────────────────────────────────────
+        zone box grab { from: fx, fy; size: r.w, r.h; corner: radius_widget; active: wid.editing
+                        cursor: grab; role: button; label: "Move {r.title}" }
+        on press grab { sel = r.slot }
+        on drag grab { ox: drag.dx ~0ms; oy: drag.dy ~0ms }
+        on release grab while abs(ox) + abs(oy) > 3 { mv.slot = r.slot; mv.x = fx; mv.y = fy; emit moved }
+        on release grab while abs(ox) + abs(oy) <= 3 { ox: 0 ~0ms; oy: 0 ~0ms }
+        on landed { ox: 0 ~0ms; oy: 0 ~0ms }
+
+        // Its size: the letter of the one it has; a press, the next.
+        group {
+            move: fx + 10, fy + 10
+            show: wid.editing
+            box { from: 0, 0; size: 28, 22; corner: radius_sm; color: mix(glass_tint, solid_plate, 0.6); opacity: 92% }
+            Plate(28, 22, sizer.hover, sizer.pressed, 0, radius_sm) { }
+            text "{upper(r.size)}" { at: 14, 11; anchor: center; size: size_caption; weight: weight_strong; color: fg; family: font }
+        }
+        zone box sizer { from: fx + 10, fy + 10; size: 28, 22; corner: radius_sm; active: wid.editing and r.sizes > 1
+                         cursor: pointer; role: button; label: "Next size of {r.title}" }
+        on press sizer { sel = r.slot; emit resize(r.slot) }
+
+        // Removing it.
+        group {
+            move: fx + r.w - 34, fy + 10
+            show: wid.editing
+            box { from: 0, 0; size: 24, 24; corner: radius_sm; color: mix(glass_tint, solid_plate, 0.6); opacity: 92% }
+            box { from: 0, 0; size: 24, 24; corner: radius_sm; color: tone_danger; opacity: if(close.hover, 30%, 0%) }
+            group { move: 5, 5; IconClose(14, fg) { } }
+        }
+        zone box close { from: fx + r.w - 34, fy + 10; size: 24, 24; corner: radius_sm; active: wid.editing
+                         cursor: pointer; role: button; label: "Remove {r.title}" }
+        on press close { emit remove(r.slot) }
+    }
+
+    // A widget's heading: a small title in the secondary colour.
+    component Heading(label: text, w: number) {
+        size: w, 18
+        text label { at: 0, 9; anchor: left center; size: size_caption; weight: weight_medium; color: fg_2; family: font
+                     width: w; lines: 1 }
+    }
+
+    // A level (0 to 1) as a track and its fill: the accent, the warning's
+    // colour past `warn`.
+    component Meter(w: number, level: number, warn: number = 2) {
+        size: w, 6
+        box { from: 0, 0; size: w, 6; corner: 3; color: fg; opacity: if(contrast_on, 30%, 14%) }
+        box { from: 0, 0; size: max(w * clamp(level, 0, 1), 6), 6; corner: 3
+              color: if(level >= warn, tone_warning, if(contrast_on, fg, accent)); opacity: if(level > 0.001, 1, 0) }
+    }
+}

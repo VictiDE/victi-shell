@@ -1,0 +1,49 @@
+// A row of programs to start (desktop ids, the option `apps`; without one,
+// the dock's kept programs): a press starts one, as the launcher does.
+// Sizes S, M.
+part ShortcutsWidget {
+    model shortcutss max 3 { id: text; title: text; slot: number; x: number; y: number; w: number; h: number; sz: number; size: text; sizes: number; o1: number; o2: number; list apps max 8 { name: text; icon: image 40, 40 } }
+    event launch ->
+    for c in shortcutss {
+        Frame(c) {
+            grid {
+                at: 12, 12
+                columns: 2
+                width: 132
+                gap: 0
+                show: c.sz == 0
+                for a in c.apps {
+                    group {
+                        size: 66, 68
+                        show: a.index < 4
+                        Plate(58, 62, ap.hover, ap.pressed, 0, radius_lg) { }
+                        image a.icon { at: 13, 8; size: 32, 32 }
+                        text "{a.name}" { at: 29, 52; anchor: center; size: size_caption; color: fg_2; family: font; width: 54; lines: 1 }
+                        zone box ap { from: 0, 0; size: 58, 62; corner: radius_lg; cursor: pointer; role: button; label: "Start {a.name}" }
+                        on press ap { emit launch(c.slot * 16 + a.index) }
+                    }
+                }
+            }
+            grid {
+                at: 3, 46
+                columns: 5
+                width: 330
+                gap: 0
+                show: c.sz > 0
+                for a in c.apps {
+                    group {
+                        size: 66, 68
+                        show: a.index < 5
+                        Plate(58, 62, ap.hover, ap.pressed, 0, radius_lg) { }
+                        image a.icon { at: 13, 8; size: 32, 32 }
+                        text "{a.name}" { at: 29, 52; anchor: center; size: size_caption; color: fg_2; family: font; width: 54; lines: 1 }
+                        zone box ap { from: 0, 0; size: 58, 62; corner: radius_lg; cursor: pointer; role: button; label: "Start {a.name}" }
+                        on press ap { emit launch(c.slot * 16 + a.index) }
+                    }
+                }
+            }
+            text "No programs: choose them in Settings" { at: c.w / 2, c.h / 2; anchor: center; size: size_small; color: fg_3; family: font
+                                                          width: c.w - 24; lines: 2; align: center; show: c.apps.count == 0 }
+        }
+    }
+}

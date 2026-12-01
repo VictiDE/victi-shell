@@ -42,6 +42,7 @@ mod scenefile;
 mod screenshot;
 mod shell;
 mod wallpaper;
+mod widgets;
 mod wl;
 mod x11;
 

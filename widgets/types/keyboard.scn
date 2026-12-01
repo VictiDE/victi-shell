@@ -1,0 +1,20 @@
+// The keyboard's layout (metator's): its short label large, its name under
+// it; a press switches to the next. Size S.
+part KeyboardWidget {
+    model keyboards max 2 { id: text; title: text; slot: number; x: number; y: number; w: number; h: number; sz: number; size: text; sizes: number; o1: number; o2: number }
+    event kb_next ->
+    for c in keyboards {
+        Frame(c) {
+            repeat one in 0..1 { group {
+                text "{kbd.label}" { at: c.w / 2, 66; anchor: center; size: 44 * clamp(ui, 0.85, 1.2); weight: weight_light; color: fg; family: font; show: kbd.many }
+                text "{kbd.name}" { at: c.w / 2, 112; anchor: center; size: size_small; color: fg_2; family: font; width: c.w - 24; lines: 1; show: kbd.many }
+                group { move: c.w / 2 - 22, 36; show: not kbd.many; IconKeyboard(44, fg_2) { } }
+                text "One layout" { at: c.w / 2, 112; anchor: center; size: size_small; color: fg_3; family: font; show: not kbd.many }
+                text "Caps Lock" { at: c.w / 2, c.h - 22; anchor: center; size: size_caption; color: accent; family: font; show: kbd.caps }
+                zone box layout { from: 0, 0; size: c.w, c.h; corner: radius_widget; cursor: pointer; role: button; label: "Next keyboard layout"
+                                  active: kbd.many }
+                on press layout { emit kb_next }
+            } }
+        }
+    }
+}

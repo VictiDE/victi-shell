@@ -1,0 +1,57 @@
+// Now playing: the cover, the title and the artist, how far it has played,
+// previous, play or pause, next, and the full-screen player (its own order,
+// `victi-shell msg player open`, where the shell has one). Media keeps its
+// own look: the cover's colour. Sizes M, L.
+part MediaWidget {
+    model medias max 2 { id: text; title: text; slot: number; x: number; y: number; w: number; h: number; sz: number; size: text; sizes: number; o1: number; o2: number }
+    event media_prev ->
+    event media_toggle ->
+    event media_next ->
+    event media_full ->
+    for c in medias {
+        Frame(c) {
+            let big = c.sz >= 2
+            let art = if(big, 176, c.h - 32)
+            let ax = if(big, (c.w - art) / 2, 16)
+            let tx = if(big, 20, 16 + art + 16)
+            let ty = if(big, 16 + art + 28, 34)
+            let tw = c.w - tx - 20
+            let none = not media.has
+            box { from: ax, 16; size: art, art; corner: radius_lg; color: song_tint; opacity: if(contrast_on, 0%, 35%) }
+            image cover { at: ax, 16; size: art, art; fit: cover; show: not none }
+            text "Nothing is playing" { at: c.w / 2, c.h / 2; anchor: center; size: size_body; color: fg_2; family: font; show: none }
+            repeat one in 0..1 { group {
+                show: not none
+                text "{song.title}" { at: tx, ty; anchor: left center; size: size_body; weight: weight_medium; color: fg; family: font; width: tw; lines: 1 }
+                text "{song.artist}" { at: tx, ty + 22; anchor: left center; size: size_small; color: fg_2; family: font; width: tw; lines: 1 }
+                // How far it has played.
+                box { from: tx, ty + 42; size: tw, 4; corner: 2; color: fg; opacity: 16% }
+                box { from: tx, ty + 42; size: tw * clamp(song.position / max(song.length, 1), 0, 1), 4; corner: 2; color: song_tint
+                      show: song.length > 0 }
+                // Previous, play or pause, next; the full player, right.
+                let by = c.h - 34
+                path { at: tx + 2, by - 7; color: fg; move 12, 0; line 2, 7; line 12, 14; close }
+                box { from: tx, by - 7; size: 2.5, 14; color: fg }
+                ellipse { at: tx + 56, by; radius: 17; color: song_tint }
+                path { at: tx + 50, by - 8; color: if(contrast_on, solid_plate, #ffffff); show: not song.playing; move 0, 0; line 14, 8; line 0, 16; close }
+                box { from: tx + 49, by - 7; size: 4.5, 14; corner: 1; color: if(contrast_on, solid_plate, #ffffff); show: song.playing }
+                box { from: tx + 58, by - 7; size: 4.5, 14; corner: 1; color: if(contrast_on, solid_plate, #ffffff); show: song.playing }
+                path { at: tx + 88, by - 7; color: fg; move 0, 0; line 10, 7; line 0, 14; close }
+                box { from: tx + 98, by - 7; size: 2.5, 14; color: fg }
+                // The full-screen player: four corners.
+                let px = c.w - 38
+                box { from: px, by - 9; size: 18, 18; corner: radius_sm; stroke: 1.5; color: fg; opacity: 70% }
+                box { from: px + 5, by - 4; size: 8, 8; corner: 1; color: fg; opacity: 70% }
+                zone box mprev { from: tx - 4, by - 16; size: 28, 32; corner: radius_md; cursor: pointer; role: button; label: "Previous" }
+                on press mprev { emit media_prev }
+                zone box mplay { from: tx + 38, by - 18; size: 36, 36; corner: radius_md; cursor: pointer; role: button
+                                 label: if(song.playing, "Pause", "Play") }
+                on press mplay { emit media_toggle }
+                zone box mnext { from: tx + 84, by - 16; size: 28, 32; corner: radius_md; cursor: pointer; role: button; label: "Next" }
+                on press mnext { emit media_next }
+                zone box mfull { from: px - 6, by - 15; size: 30, 30; corner: radius_md; cursor: pointer; role: button; label: "Open the player" }
+                on press mfull { emit media_full }
+            } }
+        }
+    }
+}

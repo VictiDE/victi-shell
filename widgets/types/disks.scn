@@ -1,0 +1,24 @@
+// Each disk (real file system, each device once): how full, as a meter, and
+// how much in GiB (scaena's `system.disks`, every 30 s while shown).
+// Sizes M, L.
+part DisksWidget {
+    model diskws max 2 { id: text; title: text; slot: number; x: number; y: number; w: number; h: number; sz: number; size: text; sizes: number; o1: number; o2: number }
+    for c in diskws {
+        Frame(c) {
+            group { move: 16, 14; Heading("Disks", c.w - 32) { } }
+            column {
+                at: 16, 42
+                gap: 10
+                for d in disk {
+                    group {
+                        size: c.w - 32, 32
+                        show: d.index < floor((c.h - 50) / 42)
+                        text "{d.mount}" { at: 0, 8; anchor: left center; size: size_small; color: fg; family: font; width: c.w - 150; lines: 1 }
+                        text "{d.used, 0} / {d.capacity, 0} GiB" { at: c.w - 32, 8; anchor: right center; size: size_small; color: fg_2; family: font }
+                        group { move: 0, 22; Meter(c.w - 32, d.fraction, 0.9) { } }
+                    }
+                }
+            }
+        }
+    }
+}

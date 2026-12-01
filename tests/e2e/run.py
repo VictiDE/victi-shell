@@ -14,6 +14,9 @@ driven through limen's debug socket like a person would, and photographed.
     tests/e2e/run.py OUTDIR --dock     only the dock's checks
     tests/e2e/run.py OUTDIR --night-light
                                        only the night light's checks
+    tests/e2e/run.py OUTDIR --widgets  only the desktop widgets' checks
+                                       (pictures of a desktop with several
+                                       in OUTDIR/widgets-*.png)
     tests/e2e/run.py OUTDIR --idle [SECONDS]
                                        only the wake-ups of every process at
                                        rest with victi-config's default
@@ -4108,6 +4111,240 @@ def idle(s, seconds):
         print(f"IDLE   the shell (supervisor and its scenes): {shell_total:.1f} wake-ups/s, "
               f"{shell_own:.1f} without the card driver's threads", flush=True)
 
+# ── the desktop widgets ──────────────────────────────────────────
+
+WIDGETS1 = "victi-widgets-HEADLESS-1"
+
+
+def widget_items(s):
+    """`msg widgets list`: one dict a widget."""
+    out = s.msg("widgets", "list")
+    return [json.loads(l) for l in out.splitlines() if l.strip()]
+
+
+def widget_item(s, wid):
+    return next((i for i in widget_items(s) if i["id"] == wid), None)
+
+
+def widget_box(s, scene, label):
+    """A zone's box on the screen (the surface covers its output from its corner)."""
+    z = s.zone(scene, label=label)
+    if z is None:
+        return None
+    layer = s.layer(scene) or {}
+    rect = layer.get("rect") or [0, 0, 0, 0]
+    b = z["box"]
+    return [b[0] + rect[0], b[1] + rect[1], b[2], b[3]]
+
+
+def scene_threads(s, name, thread):
+    """Context switches so far of one thread name in the processes whose
+    `--answer-as` is `name` (a scene in a process of its own)."""
+    total = None
+    for (pid, pname), tasks in threads_of(s).items():
+        if pname == f"scaena {name}":
+            total = (total or 0) + sum(n for (tid, t), n in tasks.items() if t == thread)
+    return total
+
+
+def scene_wakes(s, name, seconds):
+    """Every thread's wake-ups of a scene's own process in that time."""
+    def count():
+        for (pid, pname), tasks in threads_of(s).items():
+            if pname == f"scaena {name}":
+                return {t: n for (tid, t), n in tasks.items()}
+        return None
+    a = count()
+    time.sleep(seconds)
+    b = count()
+    if a is None or b is None:
+        return None
+    return {t: b.get(t, 0) - a.get(t, 0) for t in b}
+
+
+def widgets(s):
+    """The desktop widgets: nothing on the desktop and nothing running by
+    default; `msg widgets add` putting a clock on the output named, on the
+    bottom layer under the windows, saved in shell.toml with the output's
+    make and model; the edit mode over the windows; a drag that moves it,
+    landing on the grid, saved, and kept across a supervisor killed and
+    started again; a full-screen window closing the surface and stopping
+    the clock's seconds (the scene's wake-ups counted, the scene in a
+    process of its own); the weather asking nothing of the internet until
+    shell.toml allows it; a second output with a layout of its own, which
+    comes back on another connector; pictures of a desktop with several."""
+    # A stand-in for curl that says it was run: nothing may run it unasked.
+    curl = os.path.join(s.rt, "bin", "curl")
+    with open(curl, "w") as f:
+        f.write(f"#!/bin/sh\necho \"$@\" >> {s.rt}/curl.ran\nexit 7\n")
+    os.chmod(curl, 0o755)
+
+    s.wm_action("focus-workspace", "8")
+    s.until(lambda: not any(w["visible"] for w in s.windows()), "an empty workspace")
+    check(widget_items(s) == [], "no widgets by default")
+    check(not any(n.startswith("victi-widgets") for n in s.mapped_layers()), "no widget surface by default")
+    check("widgets:" not in s.msg("status"), "nothing runs for the widgets on an empty desktop")
+
+    # A clock, on the output named.
+    wid = s.msg("widgets", "add", "clock", "HEADLESS-1")
+    check(wid == "clock-1", f"`msg widgets add` answers the new widget's id ({wid!r})")
+    s.until(lambda: s.layer(WIDGETS1) is not None, "the widgets' surface on HEADLESS-1", timeout=60)
+    layer = s.layer(WIDGETS1)
+    check(layer["layer"] == "bottom" and layer["output"] == "HEADLESS-1",
+          f"on the bottom layer of HEADLESS-1, under the windows ({layer['layer']}, {layer['output']})")
+    check(layer["keyboard_interactivity"] == "none", f"it does not take the keyboard ({layer['keyboard_interactivity']})")
+    s.until(lambda: s.zone(WIDGETS1, label="Clock") is not None, "the clock's plate", timeout=30)
+    item = widget_item(s, "clock-1")
+    check(item["output"] == "VictiDE limen headless" and item["on"] == "HEADLESS-1",
+          f"saved under the output's make and model, on HEADLESS-1 now ({item})")
+    with open(os.path.join(s.config, "shell.toml")) as f:
+        toml = f.read()
+    check('[[widgets.item]]\nid = "clock-1"\ntype = "clock"' in toml, "written into shell.toml as [[widgets.item]]")
+    check(toml.startswith("version = 1\n[bar]"), "the rest of shell.toml kept as it was")
+    box = widget_box(s, WIDGETS1, "Clock")
+    check(box is not None and box[0] == item["x"] and box[1] == item["y"],
+          f"drawn where it is saved ({box}, {item['x']}, {item['y']})")
+    # It takes no room from the windows: a window opened now fills the output's usable area.
+    s.window("victi-wid-win", "30506f")
+    win = next(w for w in s.windows() if w["app_id"] == "victi-wid-win")
+    shot = s.shot("widgets-under-a-window")
+    check(win["visible"], "a window opens over the widgets")
+    s.wm_action("close-window")
+    s.until(lambda: not any(w["app_id"] == "victi-wid-win" for w in s.windows()), "the window closed")
+
+    # The edit mode: over the windows, the gallery, a drag.
+    s.msg("widgets", "edit")
+    s.until(lambda: (s.layer(WIDGETS1) or {}).get("layer") == "overlay", "the edit mode raises the widgets over everything")
+    s.until(lambda: s.zone(WIDGETS1, label="Add Calendar") is not None, "the gallery")
+    s.settle()
+    s.shot("widgets-edit-mode")
+    grab = widget_box(s, WIDGETS1, "Move Clock")
+    x0, y0 = grab[0] + grab[2] / 2, grab[1] + grab[3] / 2
+    dx, dy = 251, 133
+    s.pointer(x0, y0)
+    time.sleep(0.2)
+    s.debug(f"button {BTN_LEFT} press")
+    time.sleep(0.1)
+    for i in range(1, 16):
+        s.pointer(x0 + dx * i / 15, y0 + dy * i / 15)
+        time.sleep(0.03)
+    time.sleep(0.3)
+    s.debug(f"button {BTN_LEFT} release")
+    want = (round((item["x"] + dx) / 8) * 8, round((item["y"] + dy) / 8) * 8)
+    s.until(lambda: (widget_item(s, "clock-1")["x"], widget_item(s, "clock-1")["y"]) == want,
+            f"the drag lands on the grid at {want}")
+    s.settle()
+    box = widget_box(s, WIDGETS1, "Move Clock")
+    check(box is not None and (box[0], box[1]) == want, f"drawn where it landed ({box})")
+    # Escape ends the edit mode.
+    s.key("Escape")
+    s.until(lambda: (s.layer(WIDGETS1) or {}).get("layer") == "bottom", "Escape: back under the windows")
+
+    # A supervisor killed and started again: the clock where it was left.
+    argv = next(p.args for n, p in s.procs if n == "shell")
+    for n, p in [(n, p) for n, p in s.procs if n == "shell"]:
+        p.kill()
+        p.wait(10)
+    s.procs = [("shell-widgets-killed" if n == "shell" else n, p) for n, p in s.procs]
+    os.replace(os.path.join(s.out, "shell.log"), os.path.join(s.out, "shell-widgets-killed.log"))
+    s.spawn("shell", argv)
+    s.until(lambda: widget_box(s, WIDGETS1, "Clock") is not None, "the clock back after the supervisor's restart", timeout=60)
+    box = widget_box(s, WIDGETS1, "Clock")
+    check((box[0], box[1]) == want, f"in the same place after a restart ({box}, {want})")
+
+    # Several, for the pictures and the rest.
+    for kind in ("calendar", "system", "analog", "media", "notifications", "volume", "network", "moon", "weather"):
+        s.msg("widgets", "add", kind, "HEADLESS-1")
+    s.msg("widgets", "set", "analog-1", "seconds", "on")
+    s.until(lambda: s.zone(WIDGETS1, label="Weather") is not None and s.zone(WIDGETS1, label="Analog clock") is not None,
+            "the widgets added", timeout=60)
+    time.sleep(3)
+    s.settle()
+    s.shot("widgets-desktop-dark")
+    check(s.ran("curl") == [], f"the weather asks nothing of the internet while it is not allowed ({s.ran('curl')})")
+    s.write_config("victi.toml", "version = 1\n[appearance]\nscheme = \"light\"\n")
+    time.sleep(2)
+    s.settle()
+    s.shot("widgets-desktop-light")
+    s.write_config("victi.toml", "version = 1\n")
+    time.sleep(1)
+
+    # A full-screen window: the surface closes, the seconds stop.
+    s.msg("widgets", "set", "clock-1", "seconds", "on")
+    s.until(lambda: s.get(WIDGETS1, "sec") not in ("", "-1"), "the seconds shown")
+    s.settle()
+    shown = host_wakes(s, 6)
+    print(f"WAKES  shown: the host's clock thread {shown.get('clock') if shown else None} in 6 s, "
+          f"all its threads {sum(shown.values()) if shown else None}", flush=True)
+    check(shown is not None and shown.get("clock", 0) >= 5,
+          f"shown with its seconds, the clock's thread wakes every second ({shown and shown.get('clock')} in 6 s)")
+    s.window("victi-wid-full", "101010")
+    s.wm_action("toggle-fullscreen")
+    s.until(lambda: s.get(WIDGETS1, "wid.covered") == "true", "told a full-screen window covers the output")
+    s.until(lambda: s.layer(WIDGETS1) is None, "the widgets' surface closed under the full-screen window")
+    before = s.get(WIDGETS1, "sec")
+    covered = host_wakes(s, 6)
+    after = s.get(WIDGETS1, "sec")
+    check(before == after, f"no seconds told while covered ({before} → {after})")
+    print(f"WAKES  covered: the host's clock thread {covered.get('clock') if covered else None} in 6 s, "
+          f"all its threads {sum(covered.values()) if covered else None}", flush=True)
+    check(covered is not None and covered.get("clock", 0) <= 1,
+          f"the clock's thread sleeps while the widgets are covered ({covered and covered.get('clock')} wake-ups in 6 s)")
+    s.wm_action("toggle-fullscreen")
+    s.until(lambda: s.layer(WIDGETS1) is not None, "back when the window leaves full screen")
+    s.until(lambda: s.get(WIDGETS1, "sec") != after, "the seconds again")
+    s.wm_action("close-window")
+    s.until(lambda: not any(w["app_id"] == "victi-wid-full" for w in s.windows()), "the full-screen window closed")
+
+    # A second output, with a layout of its own; it comes back on another connector.
+    s.debug("output-add 1280x720+1280+0:make=Acme:model=Panel")
+    s.until(lambda: len(s.state()["outputs"]) == 2, "a second output")
+    second = next(o["name"] for o in s.state()["outputs"] if o["name"] != "HEADLESS-1")
+    w2 = f"victi-widgets-{second}"
+    check(s.layer(w2) is None, "no widgets on an output that has none")
+    nid = s.msg("widgets", "add", "note", second)
+    s.until(lambda: s.zone(w2, label="Note") is not None, "a note on the second output", timeout=60)
+    item = widget_item(s, nid)
+    check(item["output"] == "Acme Panel" and item["on"] == second, f"saved under its make and model ({item})")
+    check(s.zone(w2, label="Clock") is None and s.zone(WIDGETS1, label="Note") is None,
+          "each output shows its own widgets")
+    s.debug(f"output-remove {second}")
+    s.until(lambda: len(s.state()["outputs"]) == 1, "the second output unplugged")
+    check(widget_item(s, nid)["on"] is None, "its note kept while it is away")
+    s.debug("output-add 1280x720+1280+0:make=Acme:model=Panel:name=DP-7")
+    s.until(lambda: s.zone("victi-widgets-DP-7", label="Note") is not None,
+            "the same monitor on another connector: its note back", timeout=60)
+    s.debug("output-remove DP-7")
+    s.until(lambda: len(s.state()["outputs"]) == 1, "the monitor unplugged again")
+
+    # Off: every widget hidden, the layout kept.
+    s.msg("widgets", "off")
+    s.until(lambda: s.layer(WIDGETS1) is None, "[widgets] enabled = false hides them")
+    check(len(widget_items(s)) == 11, f"and keeps them ({len(widget_items(s))})")
+    s.msg("widgets", "on")
+    s.until(lambda: s.layer(WIDGETS1) is not None, "back on", timeout=60)
+    check(True, "the desktop widgets")
+
+
+def host_wakes(s, seconds):
+    """Wake-ups of the main scene host's threads in that time, by thread
+    name (the host runs the bar, the dock, the wallpaper and the widgets;
+    a service's provider is a thread of its own: `clock` for the clock's
+    minutes and seconds)."""
+    def count():
+        for (pid, name), tasks in threads_of(s).items():
+            if name.startswith("scaena victi-host.") and "private" not in name:
+                out = {}
+                for (tid, t), n in tasks.items():
+                    out[t] = out.get(t, 0) + n
+                return out
+        return None
+    a = count()
+    time.sleep(seconds)
+    b = count()
+    if a is None or b is None:
+        return None
+    return {t: b.get(t, 0) - a.get(t, 0) for t in b}
 
 def main():
     if len(sys.argv) < 2:
@@ -4134,6 +4371,10 @@ def main():
             s.start()
             print("night light:", flush=True)
             night_light(s)
+        elif "--widgets" in sys.argv:
+            s.start()
+            print("desktop widgets:", flush=True)
+            widgets(s)
         else:
             s.start()
             print("checks:", flush=True)

@@ -1,0 +1,18 @@
+// What plays, in bars (scaena's audio.spectrum, its own permission): in the
+// cover's colour, from the bottom or mirrored round the middle (o1). The
+// bands are streamed only while this is shown. Sizes M, L, XL.
+part VisualizerWidget {
+    model visualizers max 2 { id: text; title: text; slot: number; x: number; y: number; w: number; h: number; sz: number; size: text; sizes: number; o1: number; o2: number }
+    for c in visualizers {
+        Frame(c) {
+            let n = max(bands.count, 1)
+            let bw = (c.w - 32) / n
+            let room = c.h - 32
+            for b in bands {
+                let bh = max(3, room * b.level)
+                box { from: 16 + b.index * bw + 1.5, if(c.o1 > 0.5, c.h / 2 - bh / 2, c.h - 16 - bh); size: max(bw - 3, 2), bh
+                      corner: min(3, bw / 3); color: mix(song_tint, accent, 0.25); opacity: 85% }
+            }
+        }
+    }
+}

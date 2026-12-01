@@ -49,6 +49,11 @@ library Tokens {
     let opacity_muted    = 60%
     let opacity_disabled = 38%
 
+    // ── the desktop widgets (the earlier design's grid) ────
+    let widget_cell   = 72  // a cell of the desktop's grid
+    let widget_gap    = 16  // between two cells, and between two widgets
+    let radius_widget = 25  // a widget's plate (a panel's radius × 1.25)
+
     // ── component sizes ──────────────────────────────────────────
     let bar_height        = 40   // also written out in bar/bar.scn's surface, which takes no names
     let frame_border      = 1.5   // width of the line round a window frame
