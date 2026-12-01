@@ -892,13 +892,15 @@ impl Shell {
     /// what the subscription said; without metator, nothing (the scene keeps
     /// what `out.current` says, the bar's monitor).
     fn current_output(&self) -> Option<String> {
+        self.state_now()?.current_output().map(|o| o.name.clone())
+    }
+
+    /// metator's state asked at once (see [`Shell::current_output`]), else
+    /// what the subscription said; without metator, none.
+    fn state_now(&self) -> Option<metator::State> {
         let known = self.wm.lock().unwrap().state.clone()?;
         let fresh = metator::socket_path().and_then(|p| metator::ask_state(&p, SUMMON_ASK).ok());
-        fresh
-            .as_ref()
-            .unwrap_or(&known)
-            .current_output()
-            .map(|o| o.name.clone())
+        Some(fresh.unwrap_or(known))
     }
 
     /// The lines of a summoning order, after `text out.current NAME`, so the
@@ -1227,11 +1229,10 @@ impl Shell {
     // ── screenshots ─────────────────────────────────────────────
 
     fn screenshot(&self, mode: ShotMode) -> Result<String, String> {
-        let (focused_output, focus_window, geoms) = {
+        let (focus_window, geoms) = {
             let wm = self.wm.lock().unwrap();
             match &wm.state {
                 Some(s) => (
-                    s.focused_output().map(|o| o.name.clone()),
                     s.focus.as_ref().map(|f| screenshot::Focused {
                         window: f.window.clone(),
                         app_id: f.app_id.clone(),
@@ -1239,13 +1240,14 @@ impl Shell {
                     }),
                     s.windows.clone(),
                 ),
-                None => (None, None, Vec::new()),
+                None => (None, Vec::new()),
             }
         };
-        // The whole output at once is a capture, not something shown: the
-        // output with the focus, as before. The tool opens where the person is.
+        // Where the person is (the pointer's output, as the launcher): the
+        // whole of it at once, or the tool shown there first.
+        let output = screenshot::shot_output(self.state_now().as_ref());
         if mode == ShotMode::Output {
-            let img = Shots::output_now(focused_output.as_deref())?;
+            let img = Shots::output_now(output.as_deref())?;
             return self.shot_taken(img).map(|p| p.display().to_string());
         }
         if !self
@@ -1257,9 +1259,7 @@ impl Shell {
         {
             return Err("the screenshot tool is not running".into());
         }
-        let lines = self
-            .shots
-            .begin(mode, self.current_output().as_deref(), focus_window, geoms)?;
+        let lines = self.shots.begin(mode, output.as_deref(), focus_window, geoms)?;
         self.deliver(&Target::Screenshot, &lines);
         Ok(String::new())
     }
