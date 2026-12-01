@@ -1,5 +1,7 @@
 -- The launcher's logic: which applications match what is typed, in which
--- order, and opening the chosen one.
+-- order, and opening the chosen one; and the files the supervisor finds
+-- for the same words (`text files.req` out, `text files.hits` back: rows to
+-- show, never paths), below them.
 --
 -- Matching is fuzzy: every word typed must be found in an entry, as a whole
 -- prefix of its name (best), the start of a word in it, anywhere in it, or
@@ -109,14 +111,83 @@ end
 
 local current = {}
 
+-- The supervisor's files: requests "SEQ WORDS…", and what it last said.
+local fseq = 0
+local function ask(...)
+    fseq += 1
+    local words = { tostring(fseq) }
+    for _, w in ipairs({ ... }) do
+        words[#words + 1] = tostring(w)
+    end
+    text["files.req"] = table.concat(words, " ")
+end
+
+local fround = 0 -- the supervisor's list the rows are of
+local fcomplete = {} -- what Tab puts in the field, by row
+
+local function trim(s)
+    return (string.gsub(s or "", "^%s+", ""):gsub("%s+$", ""))
+end
+
+local function ago(t)
+    local s = os.time() - (t or 0)
+    if not t or t <= 0 then
+        return ""
+    elseif s < 60 then
+        return "now"
+    elseif s < 3600 then
+        return tostring(s // 60) .. " min ago"
+    elseif s < 86400 then
+        return tostring(s // 3600) .. " h ago"
+    elseif os.date("%Y", t) == os.date("%Y") then
+        return os.date("%d %b", t)
+    end
+    return os.date("%d %b %Y", t)
+end
+
+local function show_files(list)
+    local rows = {}
+    fcomplete = {}
+    for i, h in ipairs(list) do
+        local when = ago(h.t)
+        rows[i] = {
+            pre = h.pre or "",
+            mid = h.mid or "",
+            post = h.post or "",
+            place = h["where"] or "",
+            when = when,
+            glyph = h.g or "",
+            say = (h.say or "") .. (when ~= "" and (", modified " .. when) or ""),
+        }
+        fcomplete[i] = h.complete or ""
+    end
+    model.files = rows
+end
+
+on("text:files.hits", function(raw)
+    local ok, v = pcall(json.decode, raw)
+    if not ok or type(v) ~= "table" then
+        return
+    end
+    -- Rows for words no longer in the field are not shown.
+    if trim(v.q) ~= trim(text.query) then
+        return
+    end
+    fround = v.gen or 0
+    show_files(v.hits or {})
+end)
+
 local function filter()
     local q = lower(text.query)
     local words = {}
     for w in string.gmatch(q, "%S+") do
         words[#words + 1] = w
     end
+    -- A path being typed: files only.
+    local path = string.sub(q, 1, 1) == "/" or string.sub(q, 1, 2) == "~/"
+    fact.pathmode = path
     local ranked = {}
-    for _, a in ipairs(apps) do
+    for _, a in ipairs(path and {} or apps) do
         local s
         if #words == 0 then
             s = used(a.id)
@@ -150,6 +221,13 @@ local function filter()
     fact.sel = 0
     fact.matched = #ranked
     fact.searching = #words > 0
+    -- The files for these words come a moment later; what was found for
+    -- the words before goes at once.
+    if fround ~= 0 then
+        model.files = {}
+        fround = 0
+    end
+    ask("q", text.query or "")
 end
 
 if not sys.watch("apps", function(list)
@@ -183,12 +261,45 @@ on("launch", function(i)
     shown_changed(false)
 end)
 
+local function close()
+    fact.shown = false
+    shown_changed(false)
+end
+
+on("open_file", function(i)
+    ask("open", fround, i)
+    close()
+end)
+
+on("reveal_file", function(i)
+    ask("reveal", fround, i)
+    close()
+end)
+
+on("copy_file", function(i)
+    ask("copy", fround, i)
+    close()
+end)
+
+-- Tab on a path: the chosen one into the field, the cursor after it.
+on("complete_file", function(i)
+    local c = fcomplete[i + 1]
+    if c and c ~= "" then
+        text.query = c
+        filter()
+        emit("completed")
+    end
+end)
+
 -- Closed: the field is empty again for the next time. (The surface needs
 -- no care: scaena takes a closed layer surface off the screen by itself.)
 -- A rule's change is heard here; the logic's own is passed by hand.
 function shown_changed(open)
     if not open then
         text.query = ""
+    else
+        -- Folders the index cannot watch are looked at again (now and then).
+        ask("shown")
     end
     filter()
 end

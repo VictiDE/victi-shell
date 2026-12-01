@@ -1,6 +1,11 @@
 // The launcher: a search field over the applications installed (desktop
 // entries, scaena's `apps` service), the best matches under it with their
-// icons, the ones used most and most lately first.
+// icons, the ones used most and most lately first; under them, files found
+// by name in the shell's index of the person's folders (`[launcher.files]`,
+// the supervisor's supervisor/src/files): a glyph of their kind, the name
+// with what matched lit, the folder dimmed, when it was modified. A query
+// that starts with `/` or `~/` completes a path instead (Tab takes the
+// chosen one into the field).
 //
 // It opens from outside: `victi-shell msg launcher toggle` (bind it to a key
 // in metator.toml: spawn = ["victi-shell", "msg", "launcher", "toggle"]),
@@ -9,14 +14,17 @@
 // focus, else the primary one); `msg launcher toggle OUTPUT` (`toggle_here`, with `out.here`)
 // opens it on that output. Open, it takes the
 // keyboard (exclusive): typing filters, Up and Down (or Tab and Shift+Tab)
-// choose, Enter opens the chosen one, Escape closes. The pointer works too:
+// choose, Enter opens the chosen one, Escape closes; on a file, Ctrl+O shows
+// it in the file manager and Alt+C copies its path. The pointer works too:
 // a row under it is chosen, a press opens it, the wheel moves the choice a
 // row a notch, and a touchpad's fingers a row for every row they travel.
 //
 // Every entry is started by scaena (`apps.launch`: detached, field codes
 // dropped, with an xdg-activation token); one that runs in a terminal opens
 // in [launcher] terminal, which the supervisor gives this scene as
-// `--terminal`.
+// `--terminal`. A file is opened by the supervisor (`text files.req`), in
+// its type's default application, never run; the scene never sees its
+// path, only what to show of it.
 //
 // Closed, scaena unmaps the layer surface (its `open:` is false), so it costs
 // nothing on screen and takes no clicks.
@@ -59,11 +67,23 @@ scene Launcher {
     text query = ""
     // The best matches, as launcher.luau ranks them.
     model hits max 8 { name: text; detail: text; icon: image 64, 64; has_icon: bool; terminal: bool }
+    // The files found, as the supervisor ranks them (the name in three
+    // parts round what matched).
+    model files max 8 { pre: text; mid: text; post: text; place: text; when: text; glyph: text; say: text }
+    fact files.on = false           // the supervisor's: finding files is on
+    text files.req = ""             // to the supervisor: "SEQ q WORDS…", "SEQ open ROUND N"…
+    text files.hits = ""            // from the supervisor: the rows, JSON
+    fact pathmode = false           // a path is typed: Tab completes it
     fact sel = 0
     fact total = 0                  // how many entries there are
     fact matched = 0                // how many match the query
     fact searching = false          // something is typed
     event launch ->                 // (i): open the i-th hit
+    event open_file ->              // (i): open the i-th file
+    event reveal_file ->            // (i): show it in the file manager
+    event copy_file ->              // (i): copy its path
+    event complete_file ->          // (i): its path into the field
+    event completed                 // the logic changed the field: the cursor to its end
 
     // Where it opens is chosen as it opens, never while it closes, so a
     // launcher that closes fades out where it was. (`while` reads `shown` as
@@ -88,12 +108,22 @@ scene Launcher {
     let field_h = round((launcher_field_h + 2 * space_2) * ui)
     let row_h = round(52 * ui)
     let foot_h = round(38 * ui)
+    let cap_h = round(26 * ui)
     let pad = space_2
-    // As many rows as fit the surface at this font size.
-    let rows_fit = floor((surf_h - 2 * m - field_h - foot_h - 2 * pad) / (row_h + space_half))
-    let rows = min(hits.count, rows_fit)
-    let empty = hits.count == 0
-    let list_h = if(empty, round(64 * ui), rows * (row_h + space_half) - space_half)
+    // A caption over each section while both are there ("Files" alone too).
+    let has_files = files.count > 0
+    let both = hits.count > 0 and has_files
+    let caps = if(has_files, 1, 0) + if(both, 1, 0)
+    // As many rows as fit the surface at this font size; with files, the
+    // applications keep all but four of them (or what the files leave).
+    let rows_fit = floor((surf_h - 2 * m - field_h - foot_h - 2 * pad - caps * (cap_h + space_half)) / (row_h + space_half))
+    let ashow = min(hits.count, if(has_files, max(rows_fit - min(files.count, 4), 1), rows_fit))
+    let fshow = min(files.count, max(rows_fit - ashow, 0))
+    let rows = ashow + fshow
+    let empty = rows == 0
+    let list_h = if(empty, round(64 * ui), rows * (row_h + space_half) - space_half + caps * (cap_h + space_half))
+    // Where the files' rows begin, for the choice.
+    let on_file = sel >= ashow and fshow > 0
     let ph = field_h + pad + list_h + pad + foot_h
 
     // ── opening ──────────────────────────────────────────────────
@@ -138,9 +168,9 @@ scene Launcher {
             size: 18
             color: fg
             family: font
-            placeholder: "Search applications"
+            placeholder: "Search applications and files"
             selection: accent
-            label: "Search applications"
+            label: "Search applications and files"
         }
         text "{matched} found" { tabular: true; at: px + pw - space_5, m + field_h / 2; anchor: right center; size: size_caption; color: fg_3; family: font
                                  show: searching and matched > 0 }
@@ -152,10 +182,11 @@ scene Launcher {
         column list {
             at: px + pad, m + field_h + pad
             gap: space_half
+            Caption("Applications") { show: both }
             for h in hits {
                 group {
                     size: pw - 2 * pad, row_h
-                    show: h.index < rows_fit
+                    show: h.index < ashow
                     let on = sel == h.index
                     prop lit = 0 ~motion_fast
                     follow lit = if(on, 1, 0)
@@ -197,8 +228,59 @@ scene Launcher {
                     on press row_hit { emit launch(h.index) }
                 }
             }
+            Caption("Files") { show: has_files }
+            for f in files {
+                group {
+                    size: pw - 2 * pad, row_h
+                    show: f.index < fshow
+                    let on = sel == ashow + f.index
+                    prop lit = 0 ~motion_fast
+                    follow lit = if(on, 1, 0)
+                    let l = if(still, if(on, 1, 0), lit)
+                    let tw = pw - 2 * pad - icon_lg * ui - 2 * space_4 - space_3 - 110 * ui
+                    Plate(pw - 2 * pad, row_h, file_hit.hover * (1 - l), file_hit.pressed, l, radius_inner)
+                    // Its kind: a Phosphor glyph on a faint plate, where an
+                    // application has its icon.
+                    group {
+                        move: space_4, (row_h - icon_lg * ui) / 2
+                        box { from: 0, 0; size: icon_lg * ui, icon_lg * ui; corner: radius_button; color: fg; opacity: if(contrast_on, 0%, 7%) }
+                        group {
+                            move: (icon_lg - icon_md) * ui / 2, (icon_lg - icon_md) * ui / 2
+                            PhGlyph(f.glyph, icon_md * ui, fg_2)
+                        }
+                    }
+                    column {
+                        at: space_4 + icon_lg * ui + space_3, row_h / 2
+                        anchor: left middle
+                        gap: 1
+                        // The name, what matched lit.
+                        row {
+                            text f.pre { size: size_body; weight: weight_medium; color: fg; family: font; measure: pre_w; lines: 1 }
+                            text f.mid { size: size_body; weight: weight_medium; color: if(contrast_on, fg, accent); family: font; measure: mid_w; lines: 1 }
+                            text f.post { size: size_body; weight: weight_medium; color: fg; family: font
+                                          width: max(tw - pre_w.width - mid_w.width, 8); lines: 1 }
+                        }
+                        text f.place { size: size_small; color: fg_3; family: font; width: tw; lines: 1 }
+                    }
+                    measure pre_w
+                    measure mid_w
+                    // When it was modified; Enter's sign on the chosen one.
+                    row {
+                        at: pw - 2 * pad - space_4, row_h / 2
+                        anchor: right middle
+                        gap: space_2
+                        align: center
+                        text f.when { size: size_caption; color: fg_3; family: font; tabular: true }
+                        text "↵" { size: size_caption; weight: weight_medium; color: fg_2; family: font; opacity: l }
+                    }
+                    zone box file_hit { from: 0, 0; size: pw - 2 * pad, row_h; corner: radius_inner; cursor: pointer; role: item; label: f.say; selected: on }
+                    on enter file_hit { sel = ashow + f.index }
+                    on press file_hit { emit open_file(f.index) }
+                }
+            }
         }
-        text "No applications match" { at: px + pw / 2, m + field_h + pad + list_h / 2; anchor: center; size: size_body; color: fg_3; family: font; show: empty }
+        text "Nothing matches" { at: px + pw / 2, m + field_h + pad + list_h / 2; anchor: center; size: size_body; color: fg_3; family: font; show: empty and searching }
+        text "Type to search applications and files" { at: px + pw / 2, m + field_h + pad + list_h / 2; anchor: center; size: size_body; color: fg_3; family: font; show: empty and not searching }
 
         // ── hints ────────────────────────────────────────────────
         box { from: px, m + ph_now - foot_h; size: pw, border_w; color: edge; opacity: edge_alpha }
@@ -209,9 +291,18 @@ scene Launcher {
             align: center
             Hint("↑↓", "choose")
             Hint("↵", "open")
-            Hint("esc", "close")
+            Hint("esc", "close") { show: not on_file }
+            Hint("ctrl O", "show in folder") { show: on_file }
+            Hint("alt C", "copy path") { show: on_file }
+            Hint("tab", "complete") { show: on_file and pathmode }
         }
         text "{total} applications" { tabular: true; at: px + pw - space_5, m + ph_now - foot_h / 2; anchor: right center; size: size_caption; color: fg_3; family: font }
+    }
+
+    // A section's caption: "Applications", "Files".
+    component Caption(words: text) {
+        size: pw - 2 * pad, cap_h
+        text words { at: space_4, cap_h / 2; anchor: left center; size: size_caption; weight: weight_medium; color: fg_3; family: font; tracking: 0.4 }
     }
 
     // A key and what it does.
@@ -239,11 +330,16 @@ scene Launcher {
     // ── keys ─────────────────────────────────────────────────────
     on key Down while shown { sel = min(sel + 1, max(rows - 1, 0)) }
     on key Up while shown { sel = max(sel - 1, 0) }
-    on key Tab while shown { sel = if(sel + 1 >= rows, 0, sel + 1) }
+    on key Tab while shown and not pathmode { sel = if(sel + 1 >= rows, 0, sel + 1) }
+    on key Tab while shown and pathmode and on_file { emit complete_file(sel - ashow) }
+    on completed { focus query }
     on key Shift+Tab while shown { sel = if(sel <= 0, max(rows - 1, 0), sel - 1) }
     on key Ctrl+n while shown { sel = min(sel + 1, max(rows - 1, 0)) }
     on key Ctrl+p while shown { sel = max(sel - 1, 0) }
-    on submit query { emit launch(sel) }
+    on submit query while sel < ashow or fshow == 0 { emit launch(sel) }
+    on submit query while sel >= ashow and fshow > 0 { emit open_file(sel - ashow) }
+    on key Ctrl+o while shown and on_file { emit reveal_file(sel - ashow) }
+    on key Alt+c while shown and on_file { emit copy_file(sel - ashow) }
     on key Escape while shown { shown = false }
 
     // ── the wheel and the touchpad ───────────────────────────────
