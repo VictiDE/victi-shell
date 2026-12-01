@@ -23,7 +23,7 @@
 //! | `osd layout NAME` · `osd caps on\|off` · `osd num on\|off` | show a keyboard change |
 //! | `session [toggle\|open\|close]` · `session lock\|logout\|suspend\|hibernate\|reboot\|poweroff` | the session menu (where the launcher opens); an action asks first |
 //! | `session locked` | the screen lock says it locked (the clipboard history is cleared) |
-//! | `screenshot [region\|window\|output]` | a screenshot: pick a region or a window (shown first on the output the pointer is on), or the whole output with the focus now |
+//! | `screenshot [region\|window\|output]` | a screenshot: pick a region or a window (shown first on the output the pointer is on), or the whole output the pointer is on now (where the launcher opens) |
 //! | `clipboard [toggle\|open\|close]` · `clipboard clear` | the clipboard history (where the launcher opens) |
 //! | `settings [PAGE]` | starts `victi-settings` (on that page) |
 //! | `night-light [on\|off\|toggle\|status]` | the night light, for the moment: on until the next `to` of `[night_light]`, off until the next `from` (with `schedule = "manual"` or the light off in shell.toml, until it is edited); says the state after it (see nightlight.rs) |

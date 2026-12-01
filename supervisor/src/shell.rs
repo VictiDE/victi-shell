@@ -361,11 +361,25 @@ impl Shell {
             .map(|d| d.join("victi-shell/wallpaper"))
             .unwrap_or_else(|| paths.own.join("wallpaper"));
         let wall_state = user_dir("XDG_STATE_HOME", ".local/state").map(|d| d.join("victi-shell/wallpaper.json"));
+        // The wallpaper published for the lock (the session's own state) and
+        // for the login screen (the system's directory, where one is installed).
+        let mut login_roots: Vec<(PathBuf, bool)> = user_dir("XDG_STATE_HOME", ".local/state")
+            .map(|d| (d.join("victi-shell/login-screen"), true))
+            .into_iter()
+            .collect();
+        login_roots.push((
+            std::env::var_os("VICTI_GREETER_PUBLIC")
+                .filter(|v| !v.is_empty())
+                .map_or_else(|| PathBuf::from(crate::published::ROOT), PathBuf::from),
+            false,
+        ));
         let exe = std::env::current_exe().ok();
         let wall_picture = crate::wallpaper::default_picture(&paths.scenes, exe.as_deref());
         let config = ShellConfig::default();
         let appearance = Appearance::default();
         let copies = Copies::new(paths.own.clone());
+        let walls = Wallpapers::new(wall_cache, wall_state, wall_picture);
+        walls.set_login_roots(login_roots);
         Arc::new_cyclic(|me| Shell {
             paths,
             stop,
@@ -395,7 +409,7 @@ impl Shell {
             inboxes: Mutex::new(HashMap::new()),
             wake: (Mutex::new(0), Condvar::new()),
             me: me.clone(),
-            walls: Wallpapers::new(wall_cache, wall_state, wall_picture),
+            walls,
             session_info: Arc::new(Feed::default()),
             osd_settings: Arc::new(Feed::new(facts::osd_lines(&victi_config::OsdConfig::default()))),
             tuned: Mutex::new(None),
@@ -895,13 +909,15 @@ impl Shell {
     /// what the subscription said; without metator, nothing (the scene keeps
     /// what `out.current` says, the bar's monitor).
     fn current_output(&self) -> Option<String> {
+        self.state_now()?.current_output().map(|o| o.name.clone())
+    }
+
+    /// metator's state asked at once (see [`Shell::current_output`]), else
+    /// what the subscription said; without metator, none.
+    fn state_now(&self) -> Option<metator::State> {
         let known = self.wm.lock().unwrap().state.clone()?;
         let fresh = metator::socket_path().and_then(|p| metator::ask_state(&p, SUMMON_ASK).ok());
-        fresh
-            .as_ref()
-            .unwrap_or(&known)
-            .current_output()
-            .map(|o| o.name.clone())
+        Some(fresh.unwrap_or(known))
     }
 
     /// The lines of a summoning order, after `text out.current NAME`, so the
@@ -1230,11 +1246,10 @@ impl Shell {
     // ── screenshots ─────────────────────────────────────────────
 
     fn screenshot(&self, mode: ShotMode) -> Result<String, String> {
-        let (focused_output, focus_window, geoms) = {
+        let (focus_window, geoms) = {
             let wm = self.wm.lock().unwrap();
             match &wm.state {
                 Some(s) => (
-                    s.focused_output().map(|o| o.name.clone()),
                     s.focus.as_ref().map(|f| screenshot::Focused {
                         window: f.window.clone(),
                         app_id: f.app_id.clone(),
@@ -1242,13 +1257,14 @@ impl Shell {
                     }),
                     s.windows.clone(),
                 ),
-                None => (None, None, Vec::new()),
+                None => (None, Vec::new()),
             }
         };
-        // The whole output at once is a capture, not something shown: the
-        // output with the focus, as before. The tool opens where the person is.
+        // Where the person is (the pointer's output, as the launcher): the
+        // whole of it at once, or the tool shown there first.
+        let output = screenshot::shot_output(self.state_now().as_ref());
         if mode == ShotMode::Output {
-            let img = Shots::output_now(focused_output.as_deref())?;
+            let img = Shots::output_now(output.as_deref())?;
             return self.shot_taken(img).map(|p| p.display().to_string());
         }
         if !self
@@ -1260,9 +1276,7 @@ impl Shell {
         {
             return Err("the screenshot tool is not running".into());
         }
-        let lines = self
-            .shots
-            .begin(mode, self.current_output().as_deref(), focus_window, geoms)?;
+        let lines = self.shots.begin(mode, output.as_deref(), focus_window, geoms)?;
         self.deliver(&Target::Screenshot, &lines);
         Ok(String::new())
     }
@@ -1332,7 +1346,8 @@ impl Shell {
                     let Some(shell) = me.upgrade() else { return };
                     match key {
                         "default" | "open" => {
-                            if let Err(e) = exec::spawn_detached(&["xdg-open".to_owned(), p.clone()]) {
+                            // The image viewer chosen (mimeapps.list).
+                            if let Err(e) = exec::spawn_detached(&exec::open_words(&p)) {
                                 eprintln!("victi-shell: cannot open {p}: {e}");
                             }
                         }

@@ -83,6 +83,8 @@ pub struct Around {
     pub date: String,
     pub host: String,
     pub large_text: bool,
+    /// The wallpaper of the person last picked.
+    pub wall: crate::wallpaper::Shown,
 }
 
 /// The facts and texts for what is shown. Never anything typed into a
@@ -154,7 +156,13 @@ pub fn values(s: &Shown, around: &Around) -> Vec<Value> {
         text("date_text", around.date.clone()),
         text("host_name", around.host.clone()),
         fact("large_text", around.large_text),
+        fact("wall.kind", around.wall.kind),
+        text("wall.file", around.wall.file.clone()),
+        fact("wall.contain", around.wall.contain),
     ]);
+    for (c, value) in ["r", "g", "b"].iter().zip(around.wall.rgb) {
+        v.push(fact(format!("wall.{c}"), format!("{:.4}", f64::from(value) / 255.0)));
+    }
     v
 }
 
@@ -442,6 +450,7 @@ mod tests {
             initials: "A".into(),
             face: None,
             hue: 0,
+            uid: None,
         }];
         let sessions = vec![Session {
             id: "victi".into(),
@@ -479,6 +488,7 @@ mod tests {
             initials: "A".into(),
             face: None,
             hue: 0,
+            uid: None,
         }];
         let (mut g, _) = Greeter::new(users, vec![], Wrappers::default(), Memory::default());
         let now = Instant::now();
@@ -547,6 +557,7 @@ mod tests {
             initials: login.to_uppercase(),
             face: None,
             hue: 0,
+            uid: None,
         };
         let sessions = vec![Session {
             id: "victi".into(),

@@ -10,6 +10,14 @@
 // today, each named once below: when limen's adaptive dim
 // arrives, lowering them is a change to these lets and nothing else.
 //
+// `dim` (0 to 1; 0 is the look without it) asks limen to keep what shows
+// through under a grey of 1 − dim, the darker the less (limen_materials_v1
+// version 3, scaena's `dim:`): light words then read over a white window
+// through a much lighter tint. On a compositor without it, scaena lays a
+// black veil instead. The popup, the card and the panel also take their
+// `tint` as a parameter, defaulting to their named tint below, so a lighter
+// one can be tried with a dim (tests/e2e/glass-dim.plm shows the pair).
+//
 // The same contract as lib/materials.scn (whose tints and opaque fills these
 // reuse): a scene asks for the name, never writes glass properties itself,
 // and on limen the compositor draws the glass (limen_materials_v1) while the
@@ -39,6 +47,9 @@ library Glass {
     let tint_note  = 94%       // a notification card
     let tint_panel = 96%       // the launcher's panel and the notification centre
     let tint_dock  = tint_island
+    // limen's adaptive dim under the glass (0: none).
+    let dim_island = 0
+    let dim_sheet  = 0
     // TODO(scaena, blur above σ 8): the earlier design's bar glass blurs about as much
     // as `frost: 75 %` of a full blur, and its launcher barely (20 %). scaena
     // asks limen for at most σ 8 px (frost 100 %) today.
@@ -52,13 +63,14 @@ library Glass {
     // of the text colour at 8 % round it.
     // TODO(limen, island light): the earlier design's islands have an inner rim and
     // catch one lamp by where they are; limen's rim light cannot yet.
-    component IslandGlass(w: number, h: number, radius: number = radius_island) {
+    component IslandGlass(w: number, h: number, radius: number = radius_island, tint: number = tint_island, dim: number = dim_island) {
         size: w, h
         body {
             color: mix(glass_tint, solid_plate, contrast_on)
             glass: 100% - 100% * contrast_on
             frost: frost_glass
-            tint: tint_island
+            tint: tint
+            dim: dim
             refraction: 100%
             dispersion: 0%
             highlight: highlight_island
@@ -69,13 +81,14 @@ library Glass {
 
     // The bar's strip as it was (one square strip across the screen): kept
     // for scenes outside this repository; the bar is islands now.
-    component StripGlass(w: number, h: number) {
+    component StripGlass(w: number, h: number, dim: number = 0) {
         size: w, h
         body {
             color: mix(glass_tint, solid_plate, contrast_on)
             glass: 100% - 100% * contrast_on
             frost: frost_glass
             tint: tint_island
+            dim: dim
             refraction: 40%
             dispersion: 0%
             highlight: highlight_island
@@ -88,13 +101,14 @@ library Glass {
     // off the windows it comes up over. The shadow reaches 16 px below and
     // 10 around: the dock's surface ends at the screen's edge, where it is
     // cut on purpose.
-    component DockGlass(w: number, h: number, radius: number = radius_panel) {
+    component DockGlass(w: number, h: number, radius: number = radius_panel, dim: number = 0) {
         size: w, h
         body {
             color: mix(glass_tint, solid_plate, contrast_on)
             glass: 100% - 100% * contrast_on
             frost: frost_glass
             tint: tint_dock
+            dim: dim
             refraction: 60%
             dispersion: 0%
             highlight: highlight_island
@@ -111,13 +125,14 @@ library Glass {
     // TODO(limen, joined glass): the earlier design's sheets flow out of their island
     // as one drop of glass; until limen can join regions, a sheet is its own
     // rounded piece a gap under its island.
-    component PopupGlass(w: number, h: number, radius: number = radius_panel) {
+    component PopupGlass(w: number, h: number, radius: number = radius_panel, tint: number = tint_sheet, dim: number = dim_sheet) {
         size: w, h
         body {
             color: mix(glass_tint, solid_plate, contrast_on)
             glass: 100% - 100% * contrast_on
             frost: frost_glass
-            tint: tint_sheet
+            tint: tint
+            dim: dim
             refraction: 18%
             dispersion: 0%
             highlight: highlight_sheet
@@ -130,13 +145,14 @@ library Glass {
     // A notification card: a little clearer than a sheet, as it sits over
     // windows for seconds, not while it is being read on purpose. `lift` (0
     // to 1) is how far it stands off them: a card being dragged lifts.
-    component NoteGlass(w: number, h: number, radius: number = radius_panel, lift: number = 0) {
+    component NoteGlass(w: number, h: number, radius: number = radius_panel, lift: number = 0, tint: number = tint_note, dim: number = 0) {
         size: w, h
         body {
             color: mix(glass_tint, solid_plate, contrast_on)
             glass: 100% - 100% * contrast_on
             frost: frost_glass
-            tint: tint_note
+            tint: tint
+            dim: dim
             refraction: 22%
             dispersion: 0%
             highlight: highlight_sheet
@@ -151,13 +167,14 @@ library Glass {
     // px below, 16 around).
     // TODO(limen, vibrance and dim): the earlier design's launcher is nearly
     // clear glass (frost 20 %, vibrance 0.45, its own dim).
-    component PanelGlass(w: number, h: number, radius: number = radius_panel) {
+    component PanelGlass(w: number, h: number, radius: number = radius_panel, tint: number = tint_panel, dim: number = 0) {
         size: w, h
         body {
             color: mix(glass_tint, solid_plate, contrast_on)
             glass: 100% - 100% * contrast_on
             frost: frost_glass
-            tint: tint_panel
+            tint: tint
+            dim: dim
             refraction: 25%
             dispersion: 0%
             highlight: highlight_sheet
