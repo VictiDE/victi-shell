@@ -800,6 +800,11 @@ impl Shell {
                 let n = self.deliver(&Target::SessionMenu, &crate::control::here_lines(output, "toggle"));
                 crate::debug!("the session menu's toggle queued for {n} scene(s)");
             }
+            // A now-playing element of a bar: the player on that bar's output.
+            ("player", ["toggle"]) => {
+                let n = self.deliver(&Target::Player, &crate::control::here_lines(output, "toggle"));
+                crate::debug!("the player's toggle queued for {n} scene(s)");
+            }
             ("night", ["toggle"]) => {
                 if let Err(e) = self.night_order(gamma::Order::Toggle) {
                     eprintln!("victi-shell: the bar's night light switch: {e}");
