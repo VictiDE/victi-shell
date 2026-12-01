@@ -3920,14 +3920,16 @@ def files(s):
     s.chord("LeftCtrl", "o")
     s.until(lambda: len([l for l in fm_lines if l.startswith("ShowItems")]) == shown + 1, "Ctrl+O too")
     s.until(lambda: s.layer(L) is None, "the launcher to close")
-    want = os.path.join(home, "Documents", "notes", "meeting-notes.txt").encode()
-    for keys, what in ((("LeftCtrl", "c"), "Ctrl+C"), (("LeftAlt", "c"), "Alt+C")):
-        s.wl("wl-copy", "something else")
-        s.until(lambda: s.wl("wl-paste", "--no-newline") == b"something else", "the clipboard set aside")
-        launcher_typed(s, "meeting")
-        finds(s, "meeting-notes.txt", "the notes found again")
+    # Copied: two files one after the other, so each key changes what the
+    # clipboard holds.
+    for word, rel, keys, what in (("meeting", "Documents/notes/meeting-notes.txt", ("LeftCtrl", "c"), "Ctrl+C"),
+                                  ("tide-song", "Music/tide-song.flac", ("LeftAlt", "c"), "Alt+C")):
+        launcher_typed(s, word)
+        finds(s, os.path.basename(rel), f"{os.path.basename(rel)} found")
         s.chord(*keys)
+        want = os.path.join(home, rel).encode()
         s.until(lambda: s.wl("wl-paste", "--no-newline") == want, f"{what} to copy its path")
+        s.until(lambda: s.layer(L) is None, "the launcher to close")
     check(True, "Ctrl+Enter (and Ctrl+O) shows a file in its folder, Ctrl+C (and Alt+C) copies its path")
     if s.layer(L) is not None:
         s.key("Escape")
