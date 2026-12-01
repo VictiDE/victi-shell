@@ -49,6 +49,7 @@ use victi_config::{WallpaperConfig, WallpaperFit, WallpaperMode, WallpaperOutput
 use crate::control::Wallpaper as Order;
 use crate::feed::Feed;
 use crate::picture::{Fit, Image, Rect, fit_to, parse_hex};
+use crate::published;
 use crate::wl::OutputInfo;
 
 /// The picture VictiDE ships as its wallpaper, by its file name.
@@ -453,6 +454,9 @@ pub struct Wallpapers {
     work: Sender<u64>,
     /// [`KEEP_TOLD`] in milliseconds (shorter in the tests).
     keep_told_ms: AtomicU64,
+    /// Where the wallpaper is published for the login screen and the lock
+    /// (`published.rs`): each root, and whether to make it when missing.
+    login_roots: Mutex<Vec<(PathBuf, bool)>>,
 }
 
 struct Inner {
@@ -462,6 +466,9 @@ struct Inner {
     chosen: Option<Chosen>,
     outputs: Vec<OutputInfo>,
     generation: u64,
+    /// `[wallpaper]`'s `enabled` and `login_screen`: the login screen and
+    /// the lock show it too.
+    login: bool,
 }
 
 /// A run-time choice, as it is kept in the state file: the choices, flat, and
@@ -502,6 +509,7 @@ impl Wallpapers {
                 chosen,
                 outputs: Vec::new(),
                 generation: 0,
+                login: true,
             }),
             cache,
             state_file,
@@ -510,6 +518,7 @@ impl Wallpapers {
             feeds: Mutex::new(HashMap::new()),
             work: tx,
             keep_told_ms: AtomicU64::new(KEEP_TOLD.as_millis() as u64),
+            login_roots: Mutex::new(Vec::new()),
         });
         let weak = Arc::downgrade(&w);
         std::thread::Builder::new()
@@ -534,6 +543,16 @@ impl Wallpapers {
         feed
     }
 
+    /// Where to publish the wallpaper for the login screen and the lock:
+    /// roots under which `UID/` is written (`published::publish`), each with
+    /// whether to make it when it is missing (the session's own; the login
+    /// screen's is the system's, made by tmpfiles, and missing where no login
+    /// screen is installed).
+    pub fn set_login_roots(&self, roots: Vec<(PathBuf, bool)>) {
+        *self.login_roots.lock().unwrap() = roots;
+        self.refresh();
+    }
+
     pub fn set_outputs(&self, outputs: Vec<OutputInfo>) {
         {
             let mut i = self.inner.lock().unwrap();
@@ -550,6 +569,9 @@ impl Wallpapers {
     pub fn set_config(&self, config: WallpaperConfig) {
         {
             let mut i = self.inner.lock().unwrap();
+            let login = config.enabled && config.login_screen;
+            let login_changed = i.login != login;
+            i.login = login;
             let config = shown(&config);
             let mut forgot = false;
             if let Some(c) = &mut i.chosen {
@@ -568,7 +590,7 @@ impl Wallpapers {
                     "victi-shell: [wallpaper] of shell.toml changed: the choice made with `msg wallpaper` is let go"
                 );
             }
-            if i.base == config && !forgot {
+            if i.base == config && !forgot && !login_changed {
                 return;
             }
             i.base = config;
@@ -686,6 +708,122 @@ fn sweep(cache: &Path, used: &HashSet<String>, told: &HashMap<String, Instant>, 
     again
 }
 
+/// What is published: the wallpaper, and the PNG of a person's own picture.
+pub type Publication = (LoginWall, Option<Vec<u8>>);
+
+/// What the login screen and the lock are to show for `choice`: nothing
+/// (the shell's own gradient: they have their own), VictiDE's own picture by
+/// its name, a colour, or a person's own picture made smaller (the PNG with
+/// it). `shipped` is VictiDE's default picture where it is installed.
+pub fn login_wall(choice: &Choice, shipped: Option<&Path>) -> Result<Option<Publication>, String> {
+    let fit_of = |fit: &str| match Fit::parse(fit).unwrap_or_default() {
+        Fit::Contain | Fit::Center => published::Fit::Contain,
+        Fit::Cover | Fit::Tile => published::Fit::Cover,
+    };
+    let builtin = |name: &str, fit: &str, background: &str| LoginWall::Builtin {
+        name: name.to_owned(),
+        fit: fit_of(fit),
+        background: parse_hex(background).unwrap_or([0, 0, 0]),
+    };
+    Ok(match choice {
+        Choice::Generated => None,
+        Choice::Default { fit, background } => shipped.map(|p| {
+            let name = p
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            (builtin(&name, fit, background), None)
+        }),
+        Choice::Color { color } => Some((LoginWall::Color(parse_hex(color).unwrap_or([0x1e, 0x21, 0x27])), None)),
+        Choice::Picture { path, fit, background } => {
+            if let Some(name) = shipped_name(Path::new(path), shipped) {
+                return Ok(Some((builtin(&name, fit, background), None)));
+            }
+            let img = Image::open(Path::new(path))?;
+            let small = img.thumbnail(published::PUBLISH_BOX.0, published::PUBLISH_BOX.1);
+            drop(img);
+            let fit = fit_of(fit);
+            let background = parse_hex(background).unwrap_or_else(|| match fit {
+                published::Fit::Contain => mean_colour(&small),
+                published::Fit::Cover => [0, 0, 0],
+            });
+            let png = small.encode_png(false)?;
+            Some((LoginWall::Picture { fit, background }, Some(png)))
+        }
+    })
+}
+
+pub use crate::published::Wall as LoginWall;
+
+/// The name of one of VictiDE's own wallpapers if `path` is one of them, in
+/// the shipped picture's directory (or the system's).
+fn shipped_name(path: &Path, shipped: Option<&Path>) -> Option<String> {
+    let stem = path.file_stem()?.to_str()?;
+    if path.extension()? != "png" || !published::BUILTIN.contains(&stem) {
+        return None;
+    }
+    let dir = std::fs::canonicalize(path.parent()?).ok()?;
+    let mut known = vec![PathBuf::from("/usr/share/victi/wallpapers")];
+    known.extend(shipped.and_then(Path::parent).map(Path::to_path_buf));
+    known
+        .iter()
+        .filter_map(|d| std::fs::canonicalize(d).ok())
+        .any(|d| d == dir)
+        .then(|| stem.to_owned())
+}
+
+/// Publishes the first output's wallpaper for the login screen and the lock
+/// (or takes it back, with `login_screen = false`), once for each change:
+/// `last` is what was published last, and the answer what is now.
+fn publish_login(w: &Wallpapers, saved: &Saved, outputs: &[OutputInfo], last: Option<String>) -> Option<String> {
+    let roots = w.login_roots.lock().unwrap().clone();
+    if roots.is_empty() {
+        return last;
+    }
+    let on = w.inner.lock().unwrap().login;
+    let choice = outputs
+        .first()
+        .map_or(&saved.all, |o| saved.for_output(&o.name))
+        .clone();
+    let source = match &choice {
+        Choice::Picture { path, .. } => std::fs::metadata(path)
+            .map(|m| format!("{} {:?}", m.len(), m.modified().ok()))
+            .unwrap_or_default(),
+        _ => String::new(),
+    };
+    let key = format!("{on}|{choice:?}|{source}|{roots:?}");
+    if last.as_deref() == Some(key.as_str()) {
+        return last;
+    }
+    // SAFETY: getuid cannot fail.
+    let uid = unsafe { libc::getuid() };
+    let wall = if on {
+        login_wall(&choice, w.picture.as_deref())
+    } else {
+        Ok(None)
+    };
+    let wall = match wall {
+        Ok(wall) => wall,
+        Err(e) => {
+            eprintln!("victi-shell: wallpaper for the login screen: {e}");
+            return Some(key);
+        }
+    };
+    for (root, make) in &roots {
+        if *make && wall.is_some() {
+            let _ = std::fs::create_dir_all(root);
+        }
+        let done = match &wall {
+            Some((wall, png)) => published::publish(root, uid, wall, png.as_deref()).map(|_| ()),
+            None => published::unpublish(root, uid),
+        };
+        if let Err(e) = done {
+            eprintln!("victi-shell: wallpaper for the login screen: {e}");
+        }
+    }
+    Some(key)
+}
+
 fn worker(me: Weak<Wallpapers>, rx: Receiver<u64>) {
     let mut decoded: Option<(PathBuf, std::time::SystemTime, Arc<Image>)> = None;
     // When a scene was last told each picture's copy, by the file's key.
@@ -694,6 +832,8 @@ fn worker(me: Weak<Wallpapers>, rx: Receiver<u64>) {
     // when the copies kept for a while are looked at again.
     let mut shown: Option<(u64, HashSet<String>)> = None;
     let mut sweep_at: Option<Instant> = None;
+    // What was last published for the login screen (`publish_login`).
+    let mut published: Option<String> = None;
     loop {
         let asked = match sweep_at {
             Some(at) => match rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
@@ -799,6 +939,8 @@ fn worker(me: Weak<Wallpapers>, rx: Receiver<u64>) {
         // again). Not before the outputs are known: at the start that would
         // be all of them, and the next login would decode again.
         if w.current(generation) && !outputs.is_empty() {
+            let effective = w.inner.lock().unwrap().effective();
+            published = publish_login(&w, &effective, &outputs, published);
             let keep = Duration::from_millis(w.keep_told_ms.load(Ordering::Relaxed));
             sweep_at = sweep(&w.cache, &used, &told, keep);
             told.retain(|_, at| at.elapsed() < keep);
@@ -967,6 +1109,98 @@ mod tests {
             again.inner.lock().unwrap().effective().all,
             Choice::Picture { .. }
         ));
+    }
+
+    /// The first output's wallpaper is published for the login screen and the
+    /// lock: a colour as it is, VictiDE's own by name, a person's own picture
+    /// as a smaller PNG copy; `login_screen = false` takes it back.
+    #[test]
+    fn the_wallpaper_is_published_for_the_login_screen_and_taken_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cache, state) = cache_and_state(dir.path());
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../wallpapers/victi-tide.png");
+        let w = Wallpapers::new(cache, state, Some(shipped.clone()));
+        let own = dir.path().join("own");
+        let public = dir.path().join("public");
+        std::fs::create_dir(&public).unwrap();
+        w.set_login_roots(vec![(own.clone(), true), (public.clone(), false)]);
+        w.set_outputs(vec![
+            output("DP-1", 0, (200, 100), Transform::Normal, (200, 100)),
+            output("HDMI-A-1", 200, (100, 100), Transform::Normal, (100, 100)),
+        ]);
+        // SAFETY: getuid cannot fail.
+        let uid = unsafe { libc::getuid() };
+        let wait = |root: &Path, want: &dyn Fn(&Option<published::Found>) -> bool| {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            loop {
+                let got = published::read(root, uid).unwrap();
+                if want(&got) {
+                    return got;
+                }
+                assert!(std::time::Instant::now() < end, "never published as wanted: {got:?}");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        // By default: VictiDE's own picture, by name, for both.
+        for root in [&own, &public] {
+            let got = wait(root, &|f| f.is_some());
+            assert_eq!(
+                got.unwrap().wall,
+                LoginWall::Builtin {
+                    name: "victi-tide".into(),
+                    fit: published::Fit::Cover,
+                    background: [0, 0, 0]
+                }
+            );
+        }
+        // The first output's own colour.
+        w.set_config(config(
+            "[wallpaper]\nmode = \"color\"\ncolor = \"#102030\"\n[wallpaper.outputs.HDMI-A-1]\nmode = \"generated\"",
+        ));
+        wait(&public, &|f| {
+            f.as_ref()
+                .is_some_and(|f| f.wall == LoginWall::Color([0x10, 0x20, 0x30]))
+        });
+        // A picture of one's own: a copy, made smaller, never the file.
+        let src = dir.path().join("photo.png");
+        Image::filled(3000, 1000, [10, 200, 10]).save_png(&src, true).unwrap();
+        w.set_config(config(&format!(
+            "[wallpaper]\nmode = \"picture\"\npath = \"{}\"\nfit = \"contain\"",
+            src.display()
+        )));
+        let got = wait(&public, &|f| {
+            f.as_ref().is_some_and(|f| matches!(f.wall, LoginWall::Picture { .. }))
+        })
+        .unwrap();
+        assert_eq!(
+            got.wall,
+            LoginWall::Picture {
+                fit: published::Fit::Contain,
+                background: [8, 160, 8]
+            }
+        );
+        let png = got.picture.unwrap();
+        assert_eq!(published::png_size(&png), Ok((2560, 853)));
+        assert_ne!(png, std::fs::read(&src).unwrap());
+        // The shipped pictures named as such are published by name.
+        w.set_config(config(&format!(
+            "[wallpaper]\nmode = \"picture\"\npath = \"{}\"",
+            shipped.with_file_name("victi-blinds.png").display()
+        )));
+        wait(&own, &|f| {
+            f.as_ref()
+                .is_some_and(|f| matches!(&f.wall, LoginWall::Builtin { name, .. } if name == "victi-blinds"))
+        });
+        assert!(!own.join(uid.to_string()).join(published::PICTURE).exists());
+        // Off: taken back from both.
+        w.set_config(config("[wallpaper]\nlogin_screen = false"));
+        wait(&own, &|f| f.is_none());
+        wait(&public, &|f| f.is_none());
+        assert!(!public.join(uid.to_string()).exists());
+        // The shell's own gradient: nothing to publish (both have their own).
+        let choice = Choice::Generated;
+        assert!(login_wall(&choice, Some(&shipped)).unwrap().is_none());
+        assert!(login_wall(&Choice::default(), None).unwrap().is_none());
     }
 
     fn config(toml: &str) -> WallpaperConfig {

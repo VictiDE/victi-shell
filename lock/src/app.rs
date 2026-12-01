@@ -398,6 +398,12 @@ impl Client {
             scene: None,
             starting: Some(starting),
             user: settings.user.clone(),
+            // SAFETY: getuid cannot fail.
+            wall: crate::wallpaper::values(
+                crate::wallpaper::own_root().as_deref(),
+                unsafe { libc::getuid() },
+                &settings.scene,
+            ),
             state: Lock::new(),
             confirmed: false,
             held: None,
@@ -747,6 +753,8 @@ struct Screen {
     starting: Option<Starting>,
     /// The user's name, told to the scene.
     user: String,
+    /// The wallpaper published for the lock, read at this lock.
+    wall: Vec<crate::wallpaper::Value>,
     state: Lock,
     confirmed: bool,
     held: Option<Held>,
@@ -917,6 +925,13 @@ impl Screen {
     /// surface has its size.
     fn scene_ready(&mut self, mut scene: LockScene) {
         scene.text("user_name", &self.user);
+        for (text, name, value) in &self.wall {
+            if *text {
+                scene.text(name, value);
+            } else {
+                scene.fact(name, value);
+            }
+        }
         if !scene.draws_glass() {
             eprintln!("victi-lock: the compositor has no limen_materials_v1: scaena draws the card's glass");
         }

@@ -14,9 +14,13 @@ mod app;
 mod clock;
 mod ipc;
 mod keys;
+mod lastlogin;
 mod link;
 mod memory;
 mod power;
+// Shared with the supervisor (which publishes) and the lock: this side reads.
+#[allow(dead_code)]
+mod published;
 mod scene;
 #[path = "../../lock/src/secret.rs"]
 mod secret;
@@ -24,6 +28,7 @@ mod sessions;
 mod state;
 mod theme;
 mod users;
+mod wallpaper;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -41,6 +46,9 @@ const HELP: &str = "victi-greeter [options]
   --config-dir DIR      where the system's victi.toml is (default: /etc/victi)
   --state-dir DIR       what it remembers: the last user, each user's session,
                         accessibility (default: /var/lib/victi-greeter)
+  --wtmp FILE           with nothing remembered yet, the last login at this
+                        machine's screen there is picked (default:
+                        /var/log/wtmp; \"\" for none)
   --sessions-dir DIR    look for Wayland sessions here (repeat; default:
                         wayland-sessions of $XDG_DATA_DIRS, else of
                         /usr/local/share and /usr/share)
@@ -57,8 +65,14 @@ const HELP: &str = "victi-greeter [options]
                         of the system's database (for tests)
   --login-defs FILE     UID_MIN and UID_MAX (default: /etc/login.defs)
   --accounts-dir DIR    AccountsService's directory (default: /var/lib/AccountsService)
-  --no-faces            show initials, no pictures
+  --no-faces            show initials, no pictures (nor a person's own wallpaper)
+  --published-dir DIR   where sessions publish their wallpaper for the login
+                        screen (default: /var/lib/victi-greeter-public)
+  --no-wallpapers       the login screen's own backdrop, never a person's wallpaper
   --no-power            no suspend, restart and power off buttons
+  --plain-backdrop      a flat colour for a backdrop instead of its shader,
+  --no-glass            and an opaque card instead of glass: to tell which a
+                        graphics driver's fault comes from (README)
   --linger MS           after greetd said yes, keep the last frame this long
                         while the compositor goes away (default: 3000)
   -h, --help            this text
@@ -69,6 +83,7 @@ struct Cli {
     scene: Option<PathBuf>,
     config_dir: PathBuf,
     state_dir: PathBuf,
+    wtmp: Option<PathBuf>,
     sessions_dirs: Vec<PathBuf>,
     xsessions_dirs: Vec<PathBuf>,
     x11_wrapper: Vec<String>,
@@ -78,8 +93,12 @@ struct Cli {
     login_defs: PathBuf,
     accounts_dir: PathBuf,
     faces: bool,
+    published_dir: PathBuf,
+    wallpapers: bool,
     power: bool,
     linger: Duration,
+    plain_backdrop: bool,
+    no_glass: bool,
 }
 
 enum Parsed {
@@ -97,6 +116,7 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
         scene: None,
         config_dir: PathBuf::from("/etc/victi"),
         state_dir: PathBuf::from("/var/lib/victi-greeter"),
+        wtmp: Some(PathBuf::from("/var/log/wtmp")),
         sessions_dirs: Vec::new(),
         xsessions_dirs: Vec::new(),
         x11_wrapper: sessions::Wrappers::default().x11,
@@ -106,8 +126,12 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
         login_defs: PathBuf::from("/etc/login.defs"),
         accounts_dir: PathBuf::from("/var/lib/AccountsService"),
         faces: true,
+        published_dir: PathBuf::from(published::ROOT),
+        wallpapers: true,
         power: true,
         linger: Duration::from_millis(3000),
+        plain_backdrop: false,
+        no_glass: false,
     };
     let mut it = args.into_iter();
     while let Some(arg) = it.next() {
@@ -116,6 +140,7 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
             "--scene" => cli.scene = Some(PathBuf::from(value("--scene")?)),
             "--config-dir" => cli.config_dir = PathBuf::from(value("--config-dir")?),
             "--state-dir" => cli.state_dir = PathBuf::from(value("--state-dir")?),
+            "--wtmp" => cli.wtmp = Some(PathBuf::from(value("--wtmp")?)).filter(|p| !p.as_os_str().is_empty()),
             "--sessions-dir" => cli.sessions_dirs.push(PathBuf::from(value("--sessions-dir")?)),
             "--xsessions-dir" => cli.xsessions_dirs.push(PathBuf::from(value("--xsessions-dir")?)),
             "--x11-wrapper" => cli.x11_wrapper = words(&value("--x11-wrapper")?),
@@ -125,7 +150,11 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
             "--login-defs" => cli.login_defs = PathBuf::from(value("--login-defs")?),
             "--accounts-dir" => cli.accounts_dir = PathBuf::from(value("--accounts-dir")?),
             "--no-faces" => cli.faces = false,
+            "--published-dir" => cli.published_dir = PathBuf::from(value("--published-dir")?),
+            "--no-wallpapers" => cli.wallpapers = false,
             "--no-power" => cli.power = false,
+            "--plain-backdrop" => cli.plain_backdrop = true,
+            "--no-glass" => cli.no_glass = true,
             "--linger" => {
                 let v = value("--linger")?;
                 let ms: u64 = v
@@ -304,7 +333,18 @@ fn main() -> ExitCode {
     if found.is_empty() {
         eprintln!("victi-greeter: no session to start was found (looked in wayland-sessions and xsessions)");
     }
-    let memory = memory::Memory::load(&cli.state_dir);
+    let mut memory = memory::Memory::load(&cli.state_dir);
+    if memory.last_user.is_none()
+        && let Some(wtmp) = &cli.wtmp
+    {
+        // Nothing remembered yet (the first start after another display
+        // manager): the person who logged in last at this screen.
+        let listed: Vec<&str> = users.iter().map(|u| u.login.as_str()).collect();
+        memory.last_user = lastlogin::from_file(wtmp, &listed);
+        if memory.last_user.is_some() {
+            println!("last login from {}", wtmp.display());
+        }
+    }
     let (mut greeter, first) = state::Greeter::new(users, found, wrappers, memory);
     let logind = if cli.power {
         match power::Logind::start() {
@@ -324,12 +364,21 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let scene = cli.scene.clone().unwrap_or_else(default_scene);
+    let walls = wallpaper::Sources {
+        root: cli.wallpapers.then(|| cli.published_dir.clone()),
+        builtin_dirs: published::builtin_dirs(&scene),
+        copies: faces.0.clone(),
+    };
     let settings = app::Settings {
-        scene: cli.scene.clone().unwrap_or_else(default_scene),
+        walls,
+        scene,
         base: theme::load(&cli.config_dir),
         host: host_name(),
         state_dir: cli.state_dir.clone(),
         linger: cli.linger,
+        plain_backdrop: cli.plain_backdrop,
+        no_glass: cli.no_glass,
     };
     let result = client.run(&settings, &mut greeter, first, &link, logind.as_ref());
     faces.remove();
@@ -363,8 +412,10 @@ mod tests {
         };
         assert_eq!(cli.config_dir, PathBuf::from("/etc/victi"));
         assert_eq!(cli.state_dir, PathBuf::from("/var/lib/victi-greeter"));
+        assert_eq!(cli.wtmp, Some(PathBuf::from("/var/log/wtmp")));
         assert_eq!(cli.x11_wrapper, ["startx", "/usr/bin/env"]);
-        assert!(cli.faces && cli.power);
+        assert!(cli.faces && cli.power && cli.wallpapers);
+        assert_eq!(cli.published_dir, PathBuf::from("/var/lib/victi-greeter-public"));
         let Ok(Parsed::Run(cli)) = parse_args(args(&[
             "--sessions-dir",
             "/a",
@@ -377,8 +428,15 @@ mod tests {
             "--login-shell",
             "--no-faces",
             "--no-power",
+            "--no-wallpapers",
+            "--plain-backdrop",
+            "--no-glass",
+            "--published-dir",
+            "/p",
             "--linger",
             "100",
+            "--wtmp",
+            "",
         ])) else {
             panic!()
         };
@@ -386,8 +444,11 @@ mod tests {
         assert!(cli.x11_wrapper.is_empty());
         assert_eq!(cli.session_wrapper, ["/usr/bin/env", "FOO=1"]);
         assert!(cli.login_shell);
-        assert!(!cli.faces && !cli.power);
+        assert!(!cli.faces && !cli.power && !cli.wallpapers);
+        assert!(cli.plain_backdrop && cli.no_glass);
+        assert_eq!(cli.published_dir, PathBuf::from("/p"));
         assert_eq!(cli.linger, Duration::from_millis(100));
+        assert_eq!(cli.wtmp, None);
         assert!(parse_args(args(&["--linger", "soon"])).is_err());
         assert!(parse_args(args(&["--nope"])).is_err());
         assert!(parse_args(args(&["--scene"])).is_err());

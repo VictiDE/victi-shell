@@ -124,6 +124,11 @@ background = ""
 # Lay one picture across every output (those without a choice of their own),
 # each showing its part.
 span = false
+# Show this wallpaper on the login screen (victi-greeter) and the lock too:
+# the session publishes a smaller copy (or the name of VictiDE's own, or the
+# colour) where the login screen can read it, so whoever is at the machine
+# sees it before anyone logs in. false keeps it to the desktop.
+login_screen = true
 
 # One output's own choice, by its connector name: the same keys, except
 # `enabled` and `span`. Keys it leaves out take the defaults above, not the

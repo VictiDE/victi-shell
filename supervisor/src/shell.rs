@@ -361,11 +361,25 @@ impl Shell {
             .map(|d| d.join("victi-shell/wallpaper"))
             .unwrap_or_else(|| paths.own.join("wallpaper"));
         let wall_state = user_dir("XDG_STATE_HOME", ".local/state").map(|d| d.join("victi-shell/wallpaper.json"));
+        // The wallpaper published for the lock (the session's own state) and
+        // for the login screen (the system's directory, where one is installed).
+        let mut login_roots: Vec<(PathBuf, bool)> = user_dir("XDG_STATE_HOME", ".local/state")
+            .map(|d| (d.join("victi-shell/login-screen"), true))
+            .into_iter()
+            .collect();
+        login_roots.push((
+            std::env::var_os("VICTI_GREETER_PUBLIC")
+                .filter(|v| !v.is_empty())
+                .map_or_else(|| PathBuf::from(crate::published::ROOT), PathBuf::from),
+            false,
+        ));
         let exe = std::env::current_exe().ok();
         let wall_picture = crate::wallpaper::default_picture(&paths.scenes, exe.as_deref());
         let config = ShellConfig::default();
         let appearance = Appearance::default();
         let copies = Copies::new(paths.own.clone());
+        let walls = Wallpapers::new(wall_cache, wall_state, wall_picture);
+        walls.set_login_roots(login_roots);
         Arc::new_cyclic(|me| Shell {
             paths,
             stop,
@@ -395,7 +409,7 @@ impl Shell {
             inboxes: Mutex::new(HashMap::new()),
             wake: (Mutex::new(0), Condvar::new()),
             me: me.clone(),
-            walls: Wallpapers::new(wall_cache, wall_state, wall_picture),
+            walls,
             session_info: Arc::new(Feed::default()),
             osd_settings: Arc::new(Feed::new(facts::osd_lines(&victi_config::OsdConfig::default()))),
             tuned: Mutex::new(None),
