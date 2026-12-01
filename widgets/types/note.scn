@@ -20,8 +20,10 @@ part NoteWidget {
             text "Write a note" { at: 16, 18; anchor: left top; size: size_body; color: fg_3; family: font
                                   show: note_empty.$k and not (typing and note_at == k) }
             box { from: 10, 10; size: notes.$k.w - 20, 34; corner: radius_md; color: fg; opacity: if(typing and note_at == k, 8%, 0%) }
+            // Always there (a field that is not shown cannot be focused), seen
+            // only while it is written in.
             input note.$k.text { at: 16, 18; width: nw; size: 15; color: fg; family: font; placeholder: "Write a note"
-                                 show: typing and note_at == k; label: "Note" }
+                                 opacity: if(typing and note_at == k, 1, 0); label: "Note" }
             zone box nhit { from: 0, 0; size: notes.$k.w, notes.$k.h; corner: radius_widget; cursor: text
                             active: not (typing and note_at == k); role: button; label: "Write in the note" }
             on press nhit { typing = true; note_at = k; focus note.$k.text }
