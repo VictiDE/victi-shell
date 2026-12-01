@@ -2252,8 +2252,9 @@ def bar_copies(s):
         time.sleep(0.15)
     height, step, countdown = steps[-1]
     for scene in (BAR, bar2):
+        # The surface is the whole output; the room it keeps is the height.
         s.until(lambda: s.get(scene, "bar_h") == str(height)
-                and (s.layer(scene) or {}).get("rect", [0, 0, 0, 0])[3] == height + 16,
+                and (s.layer(scene) or {}).get("exclusive_zone") == height + 16,
                 f"{scene} at the last height", timeout=60)
     tuned = f"scenes-tuned-{step}-{countdown}"
     s.until(lambda: s.msg("status").count(f"/scenes-{height}/bar/bar.scn") >= 2
