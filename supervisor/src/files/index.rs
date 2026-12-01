@@ -14,7 +14,7 @@
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use super::rank;
 
@@ -262,6 +262,7 @@ impl Index {
     }
 
     /// Entries kept, the gone ones too (what `compact` would take away).
+    #[cfg(test)]
     pub fn slots(&self) -> usize {
         self.entries.len()
     }
@@ -299,7 +300,8 @@ impl Index {
 
     /// The entry of a whole path, if it is in the index: the root it is
     /// under, then each name down.
-    pub fn find(&self, path: &Path, children: &HashMap<u32, Vec<u32>>) -> Option<u32> {
+    #[cfg(test)]
+    pub fn find(&self, path: &std::path::Path, children: &HashMap<u32, Vec<u32>>) -> Option<u32> {
         let (k, root) = self.roots.iter().enumerate().find(|(_, r)| path.starts_with(r))?;
         let mut at = self
             .entries
@@ -563,6 +565,7 @@ impl Index {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     /// A small tree: /r/{Documents/{report.pdf, notes/{todo.txt}}, Music/song.flac}
     fn tree() -> (Index, HashMap<&'static str, u32>) {

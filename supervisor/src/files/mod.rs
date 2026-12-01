@@ -19,8 +19,9 @@
 //! battery is below 20 % and discharging, or while a window is full
 //! screen. Turned off, there is no thread, no index and no file.
 //!
-//! The launcher asks through `text files.req` ("SEQ q WORDS…", "SEQ open
-//! GEN N", "SEQ reveal GEN N", "SEQ copy GEN N", "SEQ shown") and is told
+//! The launcher asks through `text files.q` ("SEQ WORDS…") and `text
+//! files.req` ("SEQ open GEN N", "SEQ reveal GEN N", "SEQ copy GEN N",
+//! "SEQ shown") and is told
 //! `text files.hits` (JSON: the words it answers, a generation, the rows)
 //! and `fact files.on`. A row's path never goes to the scene: it names a
 //! row of a generation, and the supervisor opens what it said.
@@ -312,16 +313,24 @@ impl Files {
         }
     }
 
+    /// The launcher's words (`text files.q`, "SEQ WORDS…").
+    pub fn query(&self, line: &str) {
+        if line.is_empty() {
+            return;
+        }
+        let (seq, words) = line.split_once(' ').unwrap_or((line, ""));
+        query(&self.inner, seq.parse().unwrap_or(0), words);
+    }
+
     /// The launcher's request (`text files.req`).
     pub fn request(&self, line: &str) {
         let mut it = line.splitn(3, ' ');
-        let (Some(seq), Some(what)) = (it.next(), it.next()) else {
+        // The first word only makes two equal requests two changes.
+        let (Some(_), Some(what)) = (it.next(), it.next()) else {
             return;
         };
-        let seq: u64 = seq.parse().unwrap_or(0);
         let rest = it.next().unwrap_or("");
         match what {
-            "q" => query(&self.inner, seq, rest),
             "shown" => {
                 if let Some(r) = self.runner.lock().unwrap().as_ref() {
                     r.send(Cmd::Shown);
@@ -376,6 +385,7 @@ fn start(inner: Arc<Inner>, config: FilesConfig) -> Option<Runner> {
 
 struct Keeper {
     inner: Arc<Inner>,
+    config: FilesConfig,
     roots: Vec<Root>,
     rules: Rules,
     fingerprint: u64,
@@ -394,18 +404,10 @@ struct Keeper {
 
 impl Keeper {
     fn new(inner: Arc<Inner>, config: FilesConfig, wake: Arc<OwnedFd>, stop: Arc<AtomicBool>) -> Keeper {
-        let home = inner.places.home.clone().unwrap_or_else(|| PathBuf::from("/"));
-        let roots = walk::roots(&config, &home, &inner.places.config_home);
-        let mounts = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
-        // A network or removable disk only when listed by name.
-        let roots: Vec<Root> = roots
-            .into_iter()
-            .filter(|r| r.explicit || !walk::far(&r.path, &mounts))
-            .collect();
-        let rules = Rules::new(&config, &home, &roots);
-        let fingerprint = walk::fingerprint(&roots, &rules);
+        let (roots, rules, fingerprint) = Keeper::plan(&inner, &config);
         Keeper {
             inner,
+            config,
             roots,
             rules,
             fingerprint,
@@ -420,6 +422,22 @@ impl Keeper {
             save_at: None,
             unwatched_seen: None,
         }
+    }
+
+    /// The searched folders as they are now (a user folder made since is
+    /// one), what is left out, and what they come to.
+    fn plan(inner: &Inner, config: &FilesConfig) -> (Vec<Root>, Rules, u64) {
+        let home = inner.places.home.clone().unwrap_or_else(|| PathBuf::from("/"));
+        let roots = walk::roots(config, &home, &inner.places.config_home);
+        let mounts = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+        // A network or removable disk only when listed by name.
+        let roots: Vec<Root> = roots
+            .into_iter()
+            .filter(|r| r.explicit || !walk::far(&r.path, &mounts))
+            .collect();
+        let rules = Rules::new(config, &home, &roots);
+        let fingerprint = walk::fingerprint(&roots, &rules);
+        (roots, rules, fingerprint)
     }
 
     fn status(&self, f: impl FnOnce(&mut Status)) {
@@ -597,7 +615,9 @@ impl Keeper {
             while let Ok(cmd) = rx.try_recv() {
                 match cmd {
                     Cmd::Rebuild => {
-                        // The old one answers until the new one is made.
+                        // The folders looked for again; the old index
+                        // answers until the new one is made.
+                        (self.roots, self.rules, self.fingerprint) = Keeper::plan(&self.inner, &self.config);
                         if !self.walk_all(false) {
                             return;
                         }

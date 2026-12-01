@@ -26,6 +26,13 @@ driven through limen's debug socket like a person would, and photographed.
                                        only the check that light words on
                                        a lightly tinted glass with `dim`
                                        read over a white window
+    tests/e2e/run.py OUTDIR --files    only the launcher's files: a fixture home's
+                                       files found by typing, opened with
+                                       the default application (a stand-in),
+                                       a rename followed, a path completed,
+                                       shown in the folder, the path copied,
+                                       the files thread asleep at rest, and
+                                       turned off: no index file, no thread
     tests/e2e/run.py OUTDIR --idle [SECONDS]
                                        only the wake-ups of every process at
                                        rest with victi-config's default
@@ -40,7 +47,7 @@ checkouts' release builds under ../):
 
 Rendering is software Vulkan (lavapipe) unless VICTI_E2E_GPU=hardware.
 Nothing of the caller's session is used: XDG_RUNTIME_DIR is a fresh 0700
-directory, DBUS_SESSION_BUS_ADDRESS a dbus-daemon started here, the system
+directory, HOME a folder in it (the launcher's files index only that), DBUS_SESSION_BUS_ADDRESS a dbus-daemon started here, the system
 bus an address that does not exist, the sound server a pipewire +
 pipewire-pulse + wireplumber of the test's own with every hardware monitor
 off and a null sink as the only output. At the end the test fails if any
@@ -91,6 +98,7 @@ KEYS = {
     "a": 30, "b": 48, "c": 46, "d": 32, "e": 18, "f": 33, "g": 34, "h": 35, "i": 23, "j": 36,
     "k": 37, "l": 38, "m": 50, "n": 49, "o": 24, "p": 25, "q": 16, "r": 19, "s": 31, "t": 20,
     "u": 22, "v": 47, "w": 17, "x": 45, "y": 21, "z": 44, " ": 57,
+    "/": 53, "-": 12, "Grave": 41, "1": 2, "2": 3, "0": 11, "4": 5,
     "Return": 28, "Escape": 1, "Up": 103, "Down": 108, "Left": 105, "Right": 106, "Tab": 15,
     "LeftMeta": 125, "LeftCtrl": 29, "LeftShift": 42, "LeftAlt": 56, "Delete": 111, "BackSpace": 14,
     "Caps_Lock": 58, "Num_Lock": 69,
@@ -218,7 +226,12 @@ class Session:
         os.makedirs(wp)
         with open(os.path.join(wp, "90-victi-test.conf"), "w") as f:
             f.write(WIREPLUMBER_CONF)
+        # A home of the test's own: the launcher's files index it, never the
+        # account's.
+        self.home = os.path.join(self.rt, "home")
+        os.makedirs(self.home)
         env.update({
+            "HOME": self.home,
             "XDG_RUNTIME_DIR": self.rt,
             "XDG_CONFIG_HOME": os.path.join(self.rt, "xdg-config"),
             "XDG_DATA_HOME": data,
@@ -3669,6 +3682,199 @@ def clipboard(s):
                 pass
 
 
+# ── the launcher's files ─────────────────────────────────────────
+
+L = "victi-launcher"
+
+
+def files_status(s):
+    return json.loads(s.msg("files", "status") or "{}")
+
+
+def file_rows(s):
+    """The labels of the launcher's file rows (what a screen reader hears)."""
+    out = []
+
+    def walk(nodes):
+        for n in nodes:
+            if n.get("name", "").startswith("file_hit"):
+                out.append(n.get("label", ""))
+            walk(n.get("children", []))
+    for part in s.describe(L):
+        walk(part.get("nodes", []))
+    return out
+
+
+def launcher_typed(s, text):
+    """The launcher opened, the field emptied, `text` typed."""
+    if s.layer(L) is None:
+        s.msg("launcher", "open")
+        s.keyboard_on(L, "the launcher with the keyboard")
+    for _ in range(40):
+        s.key("BackSpace")
+    for c in text:
+        if c == "~":
+            s.chord("LeftShift", "Grave")
+        else:
+            s.key(c)
+
+
+def files_thread_wakes(s, seconds):
+    """Context switches of the supervisor's files threads in that time,
+    or None if it has none."""
+    def count():
+        for (pid, name), tasks in threads_of(s).items():
+            if name == "victi-shell":
+                f = {t: n for (tid, t), n in tasks.items() if t.startswith("files")}
+                return f or None
+        return None
+    a = count()
+    time.sleep(seconds)
+    b = count()
+    if a is None or b is None:
+        return None
+    return sum(b.values()) - sum(a.values())
+
+
+def files_fixture(s):
+    """A home with known files, made before the shell starts; the default
+    application of their types a stand-in that says what it was given."""
+    home = s.home
+    made = ["Documents/Quarterly Report 2024.pdf", "Documents/notes/meeting-notes.txt", "Pictures/beach-day.jpg",
+            "Music/tide-song.flac", "Downloads/evil.desktop", "loose-file.txt",
+            "Projects/a/b/c/hidden-deep.txt", "Documents/node_modules/pkg/vendored-thing.js",
+            "Documents/.secret/secret-note.txt"]
+    for f in made:
+        os.makedirs(os.path.join(home, os.path.dirname(f)), exist_ok=True)
+        with open(os.path.join(home, f), "w") as fh:
+            fh.write(f"[Desktop Entry]\nExec=touch {s.rt}/pwned\n" if f.endswith(".desktop") else "x\n")
+    os.chmod(os.path.join(home, "Downloads/evil.desktop"), 0o755)
+    # The default application of these types: a stand-in that says what it
+    # was given, never a program of the build machine's.
+    opened = os.path.join(s.rt, "opener.ran")
+    opener = os.path.join(s.rt, "e2e-opener")
+    with open(opener, "w") as f:
+        f.write(f'#!/bin/sh\necho "$@" >> {opened}\n')
+    os.chmod(opener, 0o755)
+    apps = os.path.join(s.rt, "data", "applications")
+    with open(os.path.join(apps, "victi-e2e-opener.desktop"), "w") as f:
+        f.write(f"[Desktop Entry]\nType=Application\nName=E2E Opener\nExec={opener} %f\n"
+                "MimeType=application/pdf;text/plain;inode/directory;\nNoDisplay=true\n")
+    with open(os.path.join(s.rt, "xdg-config", "mimeapps.list"), "a") as f:
+        f.write("application/pdf=victi-e2e-opener.desktop\ntext/plain=victi-e2e-opener.desktop\n"
+                "inode/directory=victi-e2e-opener.desktop\n")
+
+
+def files(s):
+    home = s.home
+    opened = os.path.join(s.rt, "opener.ran")
+
+    def ran():
+        try:
+            with open(opened) as f:
+                return f.read().splitlines()
+        except OSError:
+            return []
+
+    s.until(lambda: files_status(s).get("state") == "ready", "the index made")
+    s.msg("files", "rebuild")
+    s.until(lambda: files_status(s).get("files", 0) >= 13 and files_status(s).get("state") == "ready",
+            "the index made again (msg files rebuild)")
+    st = files_status(s)
+    idx = os.path.join(s.rt, "cache", "victi-shell", "files.idx")
+    check(os.path.exists(idx) and (os.stat(idx).st_mode & 0o777) == 0o600,
+          f"the index is in the cache, readable by the user alone ({st['files']} names, {st['size']} bytes)")
+
+    launcher_typed(s, "quarterly")
+    s.until(lambda: any(r.startswith("Quarterly Report 2024.pdf") for r in file_rows(s)), "the report found by typing")
+    check("~/Documents" in file_rows(s)[0], f"its folder is said ({file_rows(s)[0]})")
+    s.settle()
+    s.shot("files-01-found")
+    s.dump("launcher-files", L)
+    audit(s, L, "the launcher with files")
+    s.key("Return")
+    want = os.path.join(home, "Documents", "Quarterly Report 2024.pdf")
+    s.until(lambda: want in ran(), "Enter to open it with the default application")
+    s.until(lambda: s.layer(L) is None, "the launcher to close")
+    check(True, "typing finds a file, Enter opens it in its type's default application")
+
+    launcher_typed(s, "loose")
+    s.until(lambda: any(r.startswith("loose-file.txt") for r in file_rows(s)), "a file in the home folder itself")
+    for word, why in (("hidden-deep", "deeper in the home folder than home_depth"),
+                      ("vendored", "under node_modules"), ("secret-note", "in a hidden folder")):
+        launcher_typed(s, word)
+        time.sleep(0.8)
+        check(not file_rows(s), f"nothing {why} is found ({word})")
+    launcher_typed(s, "q")
+    time.sleep(0.5)
+    check(not file_rows(s), "one letter finds no files")
+
+    # A desktop entry found is text: it opens in the text editor's place,
+    # never runs.
+    launcher_typed(s, "evil")
+    s.until(lambda: any(r.startswith("evil.desktop") for r in file_rows(s)), "a desktop entry found")
+    s.key("Return")
+    s.until(lambda: os.path.join(home, "Downloads", "evil.desktop") in ran(), "…opened as text")
+    time.sleep(0.5)
+    check(not os.path.exists(os.path.join(s.rt, "pwned")), "a desktop entry found is opened as text, never run")
+
+    # Renamed: the new name is found, the old one is not.
+    os.rename(os.path.join(home, "Pictures", "beach-day.jpg"), os.path.join(home, "Pictures", "harbour-dusk.jpg"))
+    launcher_typed(s, "harbour")
+    s.until(lambda: any(r.startswith("harbour-dusk.jpg") for r in file_rows(s)), "the new name found")
+    launcher_typed(s, "beach")
+    time.sleep(0.8)
+    check(not file_rows(s), "a rename is followed: the new name found, the old one gone")
+
+    # A path completed with Tab.
+    launcher_typed(s, "~/doc")
+    s.until(lambda: any(r.startswith("Documents, folder") for r in file_rows(s)), "the folder completing ~/doc")
+    s.key("Tab")
+    s.until(lambda: s.get(L, "query") == "~/Documents/", "Tab to complete it")
+    s.until(lambda: len(file_rows(s)) >= 2, "what is in it")
+    check(True, "a path is completed")
+
+    # Shown in its folder by the file manager (a stand-in on the test's
+    # bus: the bus would otherwise start the build machine's), and the path
+    # copied.
+    import threading
+    fm = s.spawn("fake-filemanager", [sys.executable, os.path.join(HERE, "fake_filemanager.py"),
+                                      s.env["DBUS_SESSION_BUS_ADDRESS"]], keep_stdout=True)
+    fm_lines = []
+    threading.Thread(target=lambda: [fm_lines.append(l.strip()) for l in fm.stdout], daemon=True).start()
+    s.until(lambda: "ready" in fm_lines, "the stand-in file manager")
+    launcher_typed(s, "meeting")
+    s.until(lambda: any(r.startswith("meeting-notes.txt") for r in file_rows(s)), "the notes found")
+    s.chord("LeftCtrl", "o")
+    uri = "file://" + os.path.join(home, "Documents", "notes", "meeting-notes.txt").replace(" ", "%20")
+    s.until(lambda: f"ShowItems {uri}" in fm_lines, "Ctrl+O to show it in the file manager")
+    s.until(lambda: s.layer(L) is None, "the launcher to close")
+    launcher_typed(s, "meeting")
+    s.until(lambda: any(r.startswith("meeting-notes.txt") for r in file_rows(s)), "the notes found again")
+    s.chord("LeftAlt", "c")
+    want = os.path.join(home, "Documents", "notes", "meeting-notes.txt").encode()
+    s.until(lambda: s.wl("wl-paste", "--no-newline") == want, "Alt+C to copy its path")
+    check(True, "Ctrl+O shows a file in its folder, Alt+C copies its path")
+    if s.layer(L) is not None:
+        s.key("Escape")
+    s.until(lambda: s.layer(L) is None, "the launcher closed")
+
+    # At rest the files thread sleeps.
+    time.sleep(1)
+    wakes = files_thread_wakes(s, 20)
+    check(wakes == 0, f"the files thread does not wake at rest ({wakes} wake-ups in 20 s)")
+
+    # Turned off: no index file, no thread.
+    s.write_config("shell.toml", SHELL_TOML + "[launcher.files]\nenabled = false\n")
+    s.until(lambda: files_status(s).get("state") == "off", "finding files turned off")
+    s.until(lambda: not os.path.exists(idx), "the index file removed")
+    check(files_thread_wakes(s, 0.1) is None, "turned off, there is no index file and no files thread")
+    launcher_typed(s, "quarterly")
+    time.sleep(0.8)
+    check(not file_rows(s), "…and the launcher finds no files")
+    s.key("Escape")
+
+
 # ── a dimmed glass over a white window ──────────────────────────
 
 def relative_luminance(rgb):
@@ -5158,6 +5364,11 @@ def main():
             s.start()
             print("desktop widgets:", flush=True)
             widgets(s)
+        elif "--files" in sys.argv:
+            files_fixture(s)
+            s.start()
+            print("the launcher's files:", flush=True)
+            files(s)
         elif "--glass-dim" in sys.argv:
             s.start()
             print("glass dim:", flush=True)

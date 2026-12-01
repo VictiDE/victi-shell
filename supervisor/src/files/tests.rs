@@ -832,7 +832,7 @@ fn bench_one_million() {
     *files.inner.index.write().unwrap() = ix.clone();
     for (k, q) in ["rep", "photo 2024", "thesis chapter"].iter().enumerate() {
         let t = Instant::now();
-        files.request(&format!("{} q {q}", k + 1));
+        files.query(&format!("{} {q}", k + 1));
         println!(
             "BENCH request {q:14}: {:.1} ms, {} rows",
             t.elapsed().as_secs_f64() * 1000.0,

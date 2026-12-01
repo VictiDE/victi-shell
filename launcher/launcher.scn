@@ -69,9 +69,10 @@ scene Launcher {
     model hits max 8 { name: text; detail: text; icon: image 64, 64; has_icon: bool; terminal: bool }
     // The files found, as the supervisor ranks them (the name in three
     // parts round what matched).
-    model files max 8 { pre: text; mid: text; post: text; place: text; when: text; glyph: text; say: text }
+    model found max 8 { pre: text; mid: text; post: text; place: text; when: text; glyph: text; say: text }
     fact files.on = false           // the supervisor's: finding files is on
-    text files.req = ""             // to the supervisor: "SEQ q WORDS…", "SEQ open ROUND N"…
+    text files.q = ""               // to the supervisor: "SEQ WORDS…", what is typed
+    text files.req = ""             // to the supervisor: "SEQ open ROUND N", "SEQ reveal…", "SEQ copy…", "SEQ shown"
     text files.hits = ""            // from the supervisor: the rows, JSON
     fact pathmode = false           // a path is typed: Tab completes it
     fact sel = 0
@@ -111,14 +112,14 @@ scene Launcher {
     let cap_h = round(26 * ui)
     let pad = space_2
     // A caption over each section while both are there ("Files" alone too).
-    let has_files = files.count > 0
+    let has_files = found.count > 0
     let both = hits.count > 0 and has_files
     let caps = if(has_files, 1, 0) + if(both, 1, 0)
     // As many rows as fit the surface at this font size; with files, the
     // applications keep all but four of them (or what the files leave).
     let rows_fit = floor((surf_h - 2 * m - field_h - foot_h - 2 * pad - caps * (cap_h + space_half)) / (row_h + space_half))
-    let ashow = min(hits.count, if(has_files, max(rows_fit - min(files.count, 4), 1), rows_fit))
-    let fshow = min(files.count, max(rows_fit - ashow, 0))
+    let ashow = min(hits.count, if(has_files, max(rows_fit - min(found.count, 4), 1), rows_fit))
+    let fshow = min(found.count, max(rows_fit - ashow, 0))
     let rows = ashow + fshow
     let empty = rows == 0
     let list_h = if(empty, round(64 * ui), rows * (row_h + space_half) - space_half + caps * (cap_h + space_half))
@@ -229,7 +230,7 @@ scene Launcher {
                 }
             }
             Caption("Files") { show: has_files }
-            for f in files {
+            for f in found {
                 group {
                     size: pw - 2 * pad, row_h
                     show: f.index < fshow
@@ -238,6 +239,8 @@ scene Launcher {
                     follow lit = if(on, 1, 0)
                     let l = if(still, if(on, 1, 0), lit)
                     let tw = pw - 2 * pad - icon_lg * ui - 2 * space_4 - space_3 - 110 * ui
+                    measure pre_w
+                    measure mid_w
                     Plate(pw - 2 * pad, row_h, file_hit.hover * (1 - l), file_hit.pressed, l, radius_inner)
                     // Its kind: a Phosphor glyph on a faint plate, where an
                     // application has its icon.
@@ -262,8 +265,6 @@ scene Launcher {
                         }
                         text f.place { size: size_small; color: fg_3; family: font; width: tw; lines: 1 }
                     }
-                    measure pre_w
-                    measure mid_w
                     // When it was modified; Enter's sign on the chosen one.
                     row {
                         at: pw - 2 * pad - space_4, row_h / 2
@@ -302,7 +303,7 @@ scene Launcher {
     // A section's caption: "Applications", "Files".
     component Caption(words: text) {
         size: pw - 2 * pad, cap_h
-        text words { at: space_4, cap_h / 2; anchor: left center; size: size_caption; weight: weight_medium; color: fg_3; family: font; tracking: 0.4 }
+        text words { at: space_4, cap_h / 2; anchor: left center; size: size_caption; weight: weight_medium; color: fg_3; family: font }
     }
 
     // A key and what it does.

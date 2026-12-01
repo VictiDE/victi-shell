@@ -2257,7 +2257,22 @@ impl Shell {
             Kind::SessionMenu => Some(self.follow_text("session.req", Shell::session_request)),
             Kind::Screenshot => Some(self.follow_text("shot.req", Shell::shot_request)),
             Kind::Clipboard => Some(self.follow_text("clip.req", Shell::clip_request)),
-            Kind::Launcher => Some(self.follow_text("files.req", Shell::files_request)),
+            // Its files: the words typed (`files.q`) and what is done with a
+            // row (`files.req`), two texts so a row opened as the field
+            // empties on closing is not lost to the words' change.
+            Kind::Launcher => Some(Follow {
+                prefixes: vec!["files.q".into(), "files.req".into()],
+                heard: Arc::new(move |line| {
+                    let Some(shell) = me.upgrade() else { return };
+                    if let Some(v) = say::text_value(line, "files.q") {
+                        shell.files.query(&v);
+                    } else if let Some(v) = say::text_value(line, "files.req")
+                        && !v.is_empty()
+                    {
+                        shell.files.request(&v);
+                    }
+                }),
+            }),
             // Whether it is the agent, and a request held by the lock: never
             // the field (crate::polkit::FOLLOWED).
             Kind::Polkit => Some(Follow {
@@ -2270,11 +2285,6 @@ impl Shell {
             }),
             Kind::Wallpaper(_) | Kind::Osd | Kind::Component(_) | Kind::Host(_) => None,
         }
-    }
-
-    /// The launcher's request of its files, "SEQ WORDS…" (launcher/launcher.luau).
-    fn files_request(&self, request: &str) {
-        self.files.request(request);
     }
 
     /// Follows one text of a scene and hands each new value to `then`.

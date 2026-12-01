@@ -1,6 +1,6 @@
 -- The launcher's logic: which applications match what is typed, in which
 -- order, and opening the chosen one; and the files the supervisor finds
--- for the same words (`text files.req` out, `text files.hits` back: rows to
+-- for the same words (`text files.q` and `files.req` out, `text files.hits` back: rows to
 -- show, never paths), below them.
 --
 -- Matching is fuzzy: every word typed must be found in an entry, as a whole
@@ -111,8 +111,13 @@ end
 
 local current = {}
 
--- The supervisor's files: requests "SEQ WORDS…", and what it last said.
+-- The supervisor's files: the words ("SEQ WORDS…" in `files.q`), requests
+-- ("SEQ WORDS…" in `files.req`), and what it last said.
 local fseq = 0
+local function words_for_files(q)
+    fseq += 1
+    text["files.q"] = tostring(fseq) .. " " .. q
+end
 local function ask(...)
     fseq += 1
     local words = { tostring(fseq) }
@@ -161,7 +166,7 @@ local function show_files(list)
         }
         fcomplete[i] = h.complete or ""
     end
-    model.files = rows
+    model.found = rows
 end
 
 on("text:files.hits", function(raw)
@@ -221,13 +226,10 @@ local function filter()
     fact.sel = 0
     fact.matched = #ranked
     fact.searching = #words > 0
-    -- The files for these words come a moment later; what was found for
-    -- the words before goes at once.
-    if fround ~= 0 then
-        model.files = {}
-        fround = 0
-    end
-    ask("q", text.query or "")
+    -- The files for these words come a moment later (in milliseconds),
+    -- replacing those of the words before, which stay until then rather
+    -- than the section closing and opening again at every key.
+    words_for_files(text.query or "")
 end
 
 if not sys.watch("apps", function(list)
