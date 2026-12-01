@@ -11,6 +11,11 @@
 //
 //   scheme          dark | light
 //   accent_r/g/b    the accent colour, each channel from 0 to 1
+//   accent2_r/g/b   the second hue: the accent's turned −100°, for data
+//                   pairs and the dock's focused mark (worked out by the
+//                   supervisor: the language has no colour maths yet)
+//   glow_r/g/b      the colour of the light under lit glass: the accent,
+//                   its lightness capped and its saturation kept up
 //   font_size       the base font size in points
 //   reduced_motion  with it set, nothing animates
 //   high_contrast   opaque materials and stronger text
@@ -23,6 +28,18 @@ part Theme {
     fact accent_r = 0.357
     fact accent_g = 0.553
     fact accent_b = 0.937
+    // TODO(scaena, colour maths): `accent_2` and `glow` are facts the
+    // supervisor works out (supervisor/src/facts.rs, `accent2` and `glow`)
+    // and sends with the accent. Once expressions can turn a hue, these six
+    // facts give way to two lets made from `accent` here, and nothing that
+    // uses `accent_2` or `glow` changes. The defaults are those of the
+    // default accent (#5b8def) in the dark scheme.
+    fact accent2_r = 0.5545
+    fact accent2_g = 0.9272
+    fact accent2_b = 0.5528
+    fact glow_r = 0.3076
+    fact glow_g = 0.5187
+    fact glow_b = 0.9324
     fact font_size = 11
     fact reduced_motion = false
     fact high_contrast = false
@@ -34,6 +51,8 @@ part Theme {
     let still = reduced_motion or motion.reduced
 
     let accent = rgb(accent_r, accent_g, accent_b)
+    let accent_2 = rgb(accent2_r, accent2_g, accent2_b)
+    let glow = rgb(glow_r, glow_g, glow_b)
     // Text colour. High contrast goes to pure black or white.
     let ink = mix(if(scheme == light, #1b1e22, #eef0f3), if(scheme == light, #000000, #ffffff), high_contrast)
     // Sizes of text in pixels, from the user's size.
@@ -66,6 +85,9 @@ part Theme {
     // takes no opacity): close to the glass in each scheme, solid in high contrast.
     let edge_line = if(contrast_on, fg, if(scheme == light, #c9ced6, #3b4048))
     // Text on the accent colour: dark on a light accent, white on a dark one.
+    // Retired from the shell's own pieces, where what is on is lit glass and
+    // its text keeps `fg`; kept for high contrast's solid selection and for
+    // scenes outside this repository.
     let accent_luma = 0.2126 * accent_r + 0.7152 * accent_g + 0.0722 * accent_b
     let on_accent = if(accent_luma > 0.6, #101215, #ffffff)
     // State colours, tuned for each scheme.
@@ -77,4 +99,19 @@ part Theme {
     let ui = font_size / 11
     let size_caption = font_size * pt * type_caption
     let size_heading = font_size * pt * type_heading
+    let size_large = font_size * pt * type_large
+    let size_headline = font_size * pt * type_headline
+
+    // ── the earlier design's colour roles ──────────────
+    // The text colours above keep VictiDE's values, a little stronger than
+    // the earlier design's (#e6e8eb / #1b1d21), so text on glass reads at least as well
+    // as it did. These are the roles it adds: the backdrop, and the three
+    // levels of surface a fill is made of.
+    let is_light = scheme == light
+    let bg        = if(is_light, #f4f5f7, #0e0f11)
+    let surface_0 = if(is_light, #ffffff, #1b1d21)
+    let surface_1 = if(is_light, #eef0f3, #24272c)
+    let surface_2 = if(is_light, #e3e6ea, #2e3238)
+    // The hairline round a piece of glass: the text colour at 8 %.
+    let edge_alpha_glass = if(contrast_on, 100%, 8%)
 }

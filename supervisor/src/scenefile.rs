@@ -1,6 +1,7 @@
 //! The bar's surface takes its height as a plain number (the scene language
 //! has no names in `surface { size: …; reserve: … }`). So the supervisor
-//! runs a copy of the bar with the configured height written into the two
+//! runs a copy of the bar with the room it keeps (the configured island
+//! height and a gap either side, `facts::bar_reserve`) written into the two
 //! lines bar/bar.scn marks `// @bar-height`.
 //!
 //! The copy is `bar/` and `lib/` side by side in a directory of the

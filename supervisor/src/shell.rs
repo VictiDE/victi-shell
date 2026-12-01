@@ -522,7 +522,9 @@ impl Shell {
         let session = plan::builtin_scene(&config, "session", &self.paths.scenes).is_some();
         bar.push(format!("fact session.button {session}"));
         self.bar_settings.set(bar);
-        self.osd_settings.set(facts::osd_lines(&config.osd));
+        let mut osd = facts::osd_lines(&config.osd);
+        osd.extend(facts::osd_bar_lines(&config.bar, height));
+        self.osd_settings.set(osd);
         self.dock_settings.set(facts::dock_lines(&config.dock));
         self.notification_settings
             .set(facts::notification_lines(&config.notifications));
@@ -571,7 +573,8 @@ impl Shell {
         }
     }
 
-    /// The bar scene for the current height, prepared once per height.
+    /// The bar scene for the current island height, prepared once per
+    /// height: its surface is the room the islands keep (`bar_reserve`).
     fn bar_scene(&self) -> Option<PathBuf> {
         let (config, appearance) = self.settings.lock().unwrap().clone();
         let height = facts::bar_height(config.bar.height, appearance.font_size);
@@ -583,7 +586,7 @@ impl Shell {
         }
         // The old copy goes once no bar reads it (`copies`), not here.
         match self.copies.make(&format!("scenes-{height}"), |dir| {
-            scenefile::prepare_bar(&self.paths.scenes, dir, height)
+            scenefile::prepare_bar(&self.paths.scenes, dir, facts::bar_reserve(height))
         }) {
             Ok(path) => {
                 *prepared = Some((height, path.clone()));

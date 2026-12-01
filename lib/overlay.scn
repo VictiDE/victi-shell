@@ -15,18 +15,22 @@ language 0.9
 import "materials.scn"
 
 library Overlay {
-    // The on-screen display's pill: read at a glance over any window, so as
-    // tinted as a popup, with a short shadow (it reaches 16 px below).
-    component OsdGlass(w: number, h: number, radius: number = 16) {
+    // The on-screen display's pill: the earlier design's, an island's glass hanging
+    // under the bar's centre island, read at a glance over any window, so
+    // tinted as a sheet, with a short shadow (it reaches 16 px below).
+    // TODO(limen, joined glass): the earlier design's display drops out of the centre
+    // island as one piece of glass; until limen can join regions it is this
+    // pill, a gap under the islands.
+    component OsdGlass(w: number, h: number, radius: number = radius_island) {
         size: w, h
         body {
             color: mix(glass_tint, solid_plate, contrast_on)
             glass: 100% - 100% * contrast_on
             frost: 100%
             tint: 92%
-            refraction: 30%
+            refraction: 60%
             dispersion: 0%
-            highlight: 30%
+            highlight: 50%
             shadow: 0, 6, 16, 26% - 26% * contrast_on
             border: border_w, edge_line
             box { from: 0, 0; size: w, h; corner: radius }
@@ -55,7 +59,7 @@ library Overlay {
 
     // A bar of the screenshot tool, or a small card over the frozen screen:
     // tinted like the launcher's panel, as it is read and pressed closely.
-    component ToolGlass(w: number, h: number, radius: number = 12) {
+    component ToolGlass(w: number, h: number, radius: number = radius_lg) {
         size: w, h
         body {
             color: mix(glass_tint, solid_plate, contrast_on)
@@ -105,13 +109,10 @@ library Overlay {
         measure kh_key
     }
 
-    // A level, as a track and its fill (`level` 0 to 1). `quiet` (muted)
-    // takes the fill down to the secondary text colour. Rounded like
-    // everything else, never into a capsule: a third of its height.
+    // A level, as a track and its fill (`level` 0 to 1): the earlier design's meter
+    // (lib/controls.scn, Meter), under its old name.
     component LevelBar(w: number, h: number, level: number, quiet: bool = false) {
         size: w, h
-        box { from: 0, 0; size: w, h; corner: h / 3; color: fg; opacity: if(contrast_on, 30%, 16%) }
-        box { from: 0, 0; size: max(w * clamp(level, 0, 1), h), h; corner: h / 3
-              color: if(quiet, fg_3, if(contrast_on, fg, accent)); opacity: if(level > 0.001, 1, 0) }
+        Meter(w, h, level, quiet)
     }
 }
