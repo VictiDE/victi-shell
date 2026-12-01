@@ -91,9 +91,10 @@ import "../lib/glyphs.scn"
 scene Bar {
     // The surface slots take plain numbers, not names. The supervisor writes
     // the room the bar keeps (the islands' height and a gap either side) into
-    // the two lines marked @bar-height (in a copy of this file it runs); 46 is
+    // the line marked @bar-height (in a copy of this file it runs); 46 is
     // the default, and `bar_height` in lib/tokens.scn. The surface itself is
-    // the whole monitor; its `reserve:` is the room.
+    // the whole monitor; its `reserve:` is the room, and the scene works out
+    // its layout from that room itself (`res`, below).
     surface {
         size: full, full
         anchor: bar_edge
@@ -105,17 +106,9 @@ scene Bar {
         // is that monitor's own, even when its mode changes (scaena's
         // runtime.md, `screen.width`).
     }
-    // The supervisor writes the room into a `size:` line marked @bar-height
-    // as well (supervisor/src/scenefile.rs: `size: full, N`), as it did when
-    // the surface was that tall. Here it sizes nothing that is drawn; the
-    // scene works the room out itself (`res`, below). It goes when the
-    // supervisor no longer asks for the line.
     let full = screen.width
-    group {
-        size: full, 46              // @bar-height
-    }
 
-    permissions { services: "clock", "audio", "audio.*", "battery", "network", "tray", "tray.*" }
+    permissions { services: "clock", "audio", "audio.*", "battery", "network", "tray", "tray.*", "media", "media.toggle" }
 
     include "../lib/theme.scn"
 

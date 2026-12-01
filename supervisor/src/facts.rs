@@ -17,89 +17,18 @@ pub fn theme_lines(a: &Appearance) -> Vec<String> {
     };
     // A scene's colour channels run from 0 to 1.
     let channel = |v: u8| format!("{:.4}", f64::from(v) / 255.0);
-    let dark = matches!(a.scheme, Scheme::Dark);
-    let accent = [a.accent.r, a.accent.g, a.accent.b].map(|v| f64::from(v) / 255.0);
-    let [s2r, s2g, s2b] = accent2(accent, dark);
-    let [gr, gg, gb] = glow(accent, dark);
+    // The second hue and the light under lit glass are the scenes' own
+    // (lib/theme.scn works them out from the accent with colour maths).
     vec![
         format!("fact scheme {scheme}"),
         format!("fact accent_r {}", channel(a.accent.r)),
         format!("fact accent_g {}", channel(a.accent.g)),
         format!("fact accent_b {}", channel(a.accent.b)),
-        format!("fact accent2_r {s2r:.4}"),
-        format!("fact accent2_g {s2g:.4}"),
-        format!("fact accent2_b {s2b:.4}"),
-        format!("fact glow_r {gr:.4}"),
-        format!("fact glow_g {gg:.4}"),
-        format!("fact glow_b {gb:.4}"),
         format!("fact font_size {}", a.font_size),
         format!("fact reduced_motion {}", a.reduced_motion),
         format!("fact high_contrast {}", a.high_contrast),
         format!("text font {}", one_line(&a.font)),
     ]
-}
-
-// ── colour maths for the theme ───────────────────────────────────────
-//
-// The scene language has no colour maths yet (scaena's S5 in
-// the notes), so the two colours the look derives
-// from the accent are worked out here and sent as facts (lib/theme.scn). When
-// it has, `accent2` and `glow` become expressions in lib/theme.scn and these
-// two functions go.
-
-/// RGB (0 to 1) to hue (0 to 1), saturation and lightness, as HSL.
-fn hsl(c: [f64; 3]) -> (f64, f64, f64) {
-    let [r, g, b] = c;
-    let max = r.max(g).max(b);
-    let min = r.min(g).min(b);
-    let l = (max + min) / 2.0;
-    let d = max - min;
-    if d < 1e-9 {
-        return (0.0, 0.0, l);
-    }
-    let s = d / (1.0 - (2.0 * l - 1.0).abs());
-    let h = if max == r {
-        ((g - b) / d).rem_euclid(6.0)
-    } else if max == g {
-        (b - r) / d + 2.0
-    } else {
-        (r - g) / d + 4.0
-    };
-    (h / 6.0, s, l)
-}
-
-/// HSL (hue 0 to 1) to RGB (0 to 1).
-fn rgb(h: f64, s: f64, l: f64) -> [f64; 3] {
-    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
-    let hp = h.rem_euclid(1.0) * 6.0;
-    let x = c * (1.0 - (hp.rem_euclid(2.0) - 1.0).abs());
-    let (r, g, b) = match hp as u32 {
-        0 => (c, x, 0.0),
-        1 => (x, c, 0.0),
-        2 => (0.0, c, x),
-        3 => (0.0, x, c),
-        4 => (x, 0.0, c),
-        _ => (c, 0.0, x),
-    };
-    let m = l - c / 2.0;
-    [r + m, g + m, b + m].map(|v| v.clamp(0.0, 1.0))
-}
-
-/// The second hue (the earlier design's `accent2`): the accent's hue turned −100°, at
-/// saturation 0.72 and lightness 0.74 in the dark scheme, 0.42 in the light.
-pub fn accent2(accent: [f64; 3], dark: bool) -> [f64; 3] {
-    let (h, _, _) = hsl(accent);
-    rgb(h - 100.0 / 360.0, 0.72, if dark { 0.74 } else { 0.42 })
-}
-
-/// The light under lit glass (the earlier design's `Tint._deep`): the accent with its
-/// lightness capped (0.62 dark, 0.55 light) and its saturation kept at
-/// least 0.6, so a pastel accent still reads as colour; a grey stays grey.
-pub fn glow(accent: [f64; 3], dark: bool) -> [f64; 3] {
-    let (h, s, l) = hsl(accent);
-    let l = l.min(if dark { 0.62 } else { 0.55 });
-    let s = if s < 0.08 { s } else { s.max(0.6) };
-    rgb(h, s, l)
 }
 
 /// The bar's island height: the configured one (`[bar] height`), or more
@@ -246,12 +175,6 @@ mod tests {
                 "fact accent_r 0.3569",
                 "fact accent_g 0.5529",
                 "fact accent_b 0.9373",
-                "fact accent2_r 0.5545",
-                "fact accent2_g 0.9272",
-                "fact accent2_b 0.5528",
-                "fact glow_r 0.3076",
-                "fact glow_g 0.5187",
-                "fact glow_b 0.9324",
                 "fact font_size 11",
                 "fact reduced_motion false",
                 "fact high_contrast false",
@@ -273,26 +196,6 @@ mod tests {
             osd_bar_lines(&bar, 44),
             ["fact osd.edge bottom", "fact osd.bar_h 44", "fact osd.bar false"]
         );
-    }
-
-    #[test]
-    fn accent2_is_the_accent_turned_and_glow_keeps_its_hue() {
-        // The default accent, #5b8def (hue 220°): accent2 is green (hue 120°).
-        let accent = [0x5b, 0x8d, 0xef].map(|v| f64::from(v) / 255.0);
-        let close = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.001);
-        assert!(close(accent2(accent, true), [0.5545, 0.9272, 0.5528]));
-        assert!(close(accent2(accent, false), [0.1203, 0.7224, 0.1176]));
-        let (h, s, l) = hsl(glow(accent, true));
-        assert!((h * 360.0 - 219.73).abs() < 0.1 && (s - 0.8222).abs() < 0.001 && (l - 0.62).abs() < 0.001);
-        assert!((hsl(glow(accent, false)).2 - 0.55).abs() < 0.001);
-        // A pastel accent keeps a saturation of at least 0.6; a grey stays grey.
-        assert!((hsl(glow([0.8, 0.7, 0.9], true)).1 - 0.6).abs() < 0.001);
-        assert!(close(glow([0.5, 0.5, 0.5], true), [0.5, 0.5, 0.5]));
-        // Round trips.
-        for c in [[1.0, 0.0, 0.5], [0.2, 0.9, 0.4], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]] {
-            let (h, s, l) = hsl(c);
-            assert!(close(rgb(h, s, l), c), "{c:?}");
-        }
     }
 
     #[test]
