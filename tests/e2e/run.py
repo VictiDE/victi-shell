@@ -3771,6 +3771,16 @@ def launcher_typed(s, text):
             s.key(c)
 
 
+def finds(s, prefix, what):
+    """Waits until a file row starts with `prefix`; a failure says what the
+    field and the rows held."""
+    try:
+        s.until(lambda: any(r.startswith(prefix) for r in file_rows(s)), what)
+    except Failure as e:
+        raise Failure(f"{e} (the field: {s.get(L, 'query')!r}, the rows: {file_rows(s)}, "
+                      f"open: {s.layer(L) is not None})")
+
+
 def files_thread_wakes(s, seconds):
     """Context switches of the supervisor's files threads in that time,
     or None if it has none."""
@@ -3838,7 +3848,7 @@ def files(s):
           f"the index is in the cache, readable by the user alone ({st['files']} names, {st['size']} bytes)")
 
     launcher_typed(s, "quarterly")
-    s.until(lambda: any(r.startswith("Quarterly Report 2024.pdf") for r in file_rows(s)), "the report found by typing")
+    finds(s, "Quarterly Report 2024.pdf", "the report found by typing")
     check("~/Documents" in file_rows(s)[0], f"its folder is said ({file_rows(s)[0]})")
     s.settle()
     s.shot("files-01-found")
@@ -3854,7 +3864,7 @@ def files(s):
     check(tok != "", f"…with an activation token from the compositor, so its window may take the focus ({tok[:12]}…)")
 
     launcher_typed(s, "loose")
-    s.until(lambda: any(r.startswith("loose-file.txt") for r in file_rows(s)), "a file in the home folder itself")
+    finds(s, "loose-file.txt", "a file in the home folder itself")
     for word, why in (("hidden-deep", "deeper in the home folder than home_depth"),
                       ("vendored", "under node_modules"), ("secret-note", "in a hidden folder")):
         launcher_typed(s, word)
@@ -3867,7 +3877,7 @@ def files(s):
     # A desktop entry found is text: it opens in the text editor's place,
     # never runs.
     launcher_typed(s, "evil")
-    s.until(lambda: any(r.startswith("evil.desktop") for r in file_rows(s)), "a desktop entry found")
+    finds(s, "evil.desktop", "a desktop entry found")
     s.key("Return")
     s.until(lambda: os.path.join(home, "Downloads", "evil.desktop") in ran(), "…opened as text")
     time.sleep(0.5)
@@ -3876,14 +3886,14 @@ def files(s):
     # Renamed: the new name is found, the old one is not.
     os.rename(os.path.join(home, "Pictures", "beach-day.jpg"), os.path.join(home, "Pictures", "harbour-dusk.jpg"))
     launcher_typed(s, "harbour")
-    s.until(lambda: any(r.startswith("harbour-dusk.jpg") for r in file_rows(s)), "the new name found")
+    finds(s, "harbour-dusk.jpg", "the new name found")
     launcher_typed(s, "beach")
     time.sleep(0.8)
     check(not file_rows(s), "a rename is followed: the new name found, the old one gone")
 
     # A path completed with Tab.
     launcher_typed(s, "~/doc")
-    s.until(lambda: any(r.startswith("Documents, folder") for r in file_rows(s)), "the folder completing ~/doc")
+    finds(s, "Documents, folder", "the folder completing ~/doc")
     s.key("Tab")
     s.until(lambda: s.get(L, "query") == "~/Documents/", "Tab to complete it")
     s.until(lambda: len(file_rows(s)) >= 2, "what is in it")
@@ -3899,13 +3909,13 @@ def files(s):
     threading.Thread(target=lambda: [fm_lines.append(l.strip()) for l in fm.stdout], daemon=True).start()
     s.until(lambda: "ready" in fm_lines, "the stand-in file manager")
     launcher_typed(s, "meeting")
-    s.until(lambda: any(r.startswith("meeting-notes.txt") for r in file_rows(s)), "the notes found")
+    finds(s, "meeting-notes.txt", "the notes found")
     s.chord("LeftCtrl", "Return")
     uri = "file://" + os.path.join(home, "Documents", "notes", "meeting-notes.txt").replace(" ", "%20")
     s.until(lambda: f"ShowItems {uri}" in fm_lines, "Ctrl+Enter to show it in the file manager")
     s.until(lambda: s.layer(L) is None, "the launcher to close")
     launcher_typed(s, "meeting")
-    s.until(lambda: any(r.startswith("meeting-notes.txt") for r in file_rows(s)), "the notes found again")
+    finds(s, "meeting-notes.txt", "the notes found again")
     shown = len([l for l in fm_lines if l.startswith("ShowItems")])
     s.chord("LeftCtrl", "o")
     s.until(lambda: len([l for l in fm_lines if l.startswith("ShowItems")]) == shown + 1, "Ctrl+O too")
@@ -3915,7 +3925,7 @@ def files(s):
         s.wl("wl-copy", "something else")
         s.until(lambda: s.wl("wl-paste", "--no-newline") == b"something else", "the clipboard set aside")
         launcher_typed(s, "meeting")
-        s.until(lambda: any(r.startswith("meeting-notes.txt") for r in file_rows(s)), "the notes found again")
+        finds(s, "meeting-notes.txt", "the notes found again")
         s.chord(*keys)
         s.until(lambda: s.wl("wl-paste", "--no-newline") == want, f"{what} to copy its path")
     check(True, "Ctrl+Enter (and Ctrl+O) shows a file in its folder, Ctrl+C (and Alt+C) copies its path")
