@@ -146,12 +146,15 @@ library Glass {
             highlight: mix(highlight_island, highlight_sheet, open)
             shadow: 0, 6 * open, 12 * open, (28% - 28% * contrast_on) * open
             border: border_w, fade(edge, edge_alpha_glass)
+            // A piece that is not there is hidden, and never of no size: a
+            // body with a hidden shape of size 0 lost limen's dim (scaena
+            // 0.7.31 on limen; a hidden shape with a size keeps it).
             box { from: ix, iy; size: iw, ih; corner: radius_island }
-            box { from: nx, ny; size: nw, nh; blend: radius_island; show: nh > 0.05 and nw > 0.5 }
-            box { from: sx, sy; size: sw, sh; corner: if(top, snr, sfr), if(top, snr, sfr), if(top, sfr, snr), if(top, sfr, snr)
+            box { from: nx, ny; size: max(nw, 1), max(nh, 1); blend: radius_island; show: nh > 0.05 and nw > 0.5 }
+            box { from: sx, sy; size: max(sw, 1), max(sh, 1); corner: if(top, snr, sfr), if(top, snr, sfr), if(top, sfr, snr), if(top, sfr, snr)
                   blend: radius_island; show: sh > 0.5 and sw > 0.5 }
-            box { from: ox, oy; size: ow, oh; blend: radius_island; show: oh > 0.05 and ow > 0.5 }
-            box { from: px, py; size: pw, ph; corner: pr; blend: radius_island; show: ph > 0.5 and pw > 0.5 }
+            box { from: ox, oy; size: max(ow, 1), max(oh, 1); blend: radius_island; show: oh > 0.05 and ow > 0.5 }
+            box { from: px, py; size: max(pw, 1), max(ph, 1); corner: pr; blend: radius_island; show: ph > 0.5 and pw > 0.5 }
         }
     }
 
