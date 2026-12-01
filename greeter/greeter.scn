@@ -5,8 +5,10 @@
 // is one plane, shown on three surfaces per monitor, bottom to top:
 //
 //   - the monitor's layer surface shows the backdrop of monitor k at
-//     (k * 32768, 0), as big as the monitor: a quiet gradient with soft
-//     lights (backdrop.wgsl), black or white in high contrast;
+//     (k * 32768, 0), as big as the monitor: the wallpaper of the person
+//     last picked, under a veil that keeps the clock readable, else a quiet
+//     gradient with soft lights (backdrop.wgsl); black or white in high
+//     contrast;
 //   - a subsurface over its middle shows the card of monitor k at
 //     (k * 32768 + 16384, 0), as big as the card: glass (CardGlass, drawn by
 //     limen over the backdrop below it) holding the list of users, or the
@@ -47,6 +49,12 @@
 //   sessions session, s.S.name (texts) s.S.x11, S = 0..7; text session_name
 //   can_suspend can_reboot can_poweroff large_text
 //   text clock_text, date_text, host_name
+//   wall.kind        none | picture | color: the wallpaper of the person last
+//                    picked, as their session published it (none: the
+//                    backdrop below); text wall.file (a copy only the greeter
+//                    can write, or one of VictiDE's own), wall.r/g/b (the
+//                    colour, or what is round a contained picture),
+//                    wall.contain
 //
 // What it says back, for a pointer (each does what the key would):
 // pick(R), field_press, back, bar(B) (0 session, 1 layout, 2 access,
@@ -144,6 +152,18 @@ scene Greeter {
     text clock_text = "--:--"
     text date_text = ""
     text host_name = ""
+    // For a trial on a machine whose graphics driver complains: the
+    // backdrop's shader, or the card's glass, left out (victi-greeter
+    // --plain-backdrop, --no-glass; README "A GPU fault").
+    fact plain_backdrop = false
+    fact no_glass = false
+    fact wall.kind: none | picture | color = none
+    text wall.file = ""
+    fact wall.r = 0
+    fact wall.g = 0
+    fact wall.b = 0
+    fact wall.contain = false
+    image wall.pic = from wall.file, 0, 0
 
     event pick
     event field_press
@@ -217,13 +237,24 @@ scene Greeter {
         group {
             move: k * 32768, 0
             show: ow.$k > 0
+            // The gradient: with no wallpaper, and under a picture while it loads.
             shader backdrop {
                 at: 0, 0
                 size: ow.$k, oh.$k
                 values: if(scheme == light, 1, 0), 1
                 colors: light_a, light_b
-                show: not contrast_on
+                show: not contrast_on and wall.kind != color and not plain_backdrop
             }
+            box { from: 0, 0; size: ow.$k, oh.$k; color: if(scheme == light, #c9ced8, #0b0d12)
+                  show: not contrast_on and wall.kind != color and plain_backdrop }
+            // The person's wallpaper: a colour, a picture (round a contained
+            // one, its background), and a veil of the scheme's own over it.
+            box { from: 0, 0; size: ow.$k, oh.$k; color: rgb(wall.r, wall.g, wall.b)
+                  show: not contrast_on and (wall.kind == color or (wall.kind == picture and wall.contain)) }
+            image wall.pic { at: 0, 0; size: ow.$k, oh.$k; fit: cover; show: not contrast_on and wall.kind == picture and not wall.contain }
+            image wall.pic { at: 0, 0; size: ow.$k, oh.$k; fit: contain; show: not contrast_on and wall.kind == picture and wall.contain }
+            box { from: 0, 0; size: ow.$k, oh.$k; color: if(scheme == light, #ffffff, #000000)
+                  opacity: if(scheme == light, 30%, 34%); show: not contrast_on and wall.kind != none }
             box { from: 0, 0; size: ow.$k, oh.$k; color: hc_back; show: contrast_on }
         }
     }
@@ -466,7 +497,8 @@ scene Greeter {
     group {
         move: form * 32768 + 16384, 0
         show: cw > 0
-        CardGlass(cw, ch, radius_lg)
+        group { show: not no_glass; CardGlass(cw, ch, radius_lg) }
+        box { from: 0, 0; size: cw, ch; corner: radius_lg; color: plate; show: no_glass }
         box { from: 0, 0; size: cw, ch; corner: radius_lg; stroke: border_w; color: fg
               opacity: if(contrast_on, 100%, 16%) }
 
@@ -524,13 +556,20 @@ scene Greeter {
         // ── one login: the picture, the name, what PAM says, the field ──
         group {
             show: in_login
-            // Back to the list.
+            // Back to the list (Escape does the same): a chevron and its
+            // words, so the way to another person or session is in sight.
+            measure back_m
+            let back_w = 26 * u + back_m.width + space_2 * u
             group {
                 move: space_3 * u, space_3 * u
                 show: phase != starting and phase != started
-                Plate(28 * u, 28 * u, back_btn.hover, back_btn.pressed)
+                Plate(back_w, 28 * u, back_btn.hover, back_btn.pressed)
                 group { move: 6 * u, 6 * u; IconChevron(16 * u, fg_2, -1) }
-                zone box back_btn { from: 0, 0; size: 28 * u, 28 * u; corner: radius_md; cursor: pointer; role: button; label: "Back" }
+                text if(view == other, "Back", "Other users") {
+                    at: 24 * u, 14 * u; anchor: left center; size: size_small; weight: weight_medium
+                    color: fg_2; family: font; measure: back_m }
+                zone box back_btn { from: 0, 0; size: back_w, 28 * u; corner: radius_md; cursor: pointer; role: button
+                                    label: if(view == other, "Back", "Other users") }
                 on press back_btn { emit back }
             }
             // The picture, the initials, or a person (someone typed in).

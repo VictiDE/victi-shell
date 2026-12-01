@@ -120,6 +120,8 @@ impl Drop for Proc {
 unsafe extern "C" {
     #[link_name = "kill"]
     fn libc_kill(pid: i32, sig: i32) -> i32;
+    #[link_name = "getuid"]
+    fn libc_getuid() -> u32;
 }
 
 fn limen_bin() -> Option<PathBuf> {
@@ -247,6 +249,11 @@ impl World {
             format!("{} /usr/bin/env", d("bin/startx")),
             "--linger".into(),
             "300".into(),
+            // No machine's login records, and the world's own published wallpapers.
+            "--wtmp".into(),
+            d("wtmp"),
+            "--published-dir".into(),
+            d("public"),
         ]
     }
 
@@ -580,6 +587,7 @@ const KEY_UP: u32 = 103;
 const KEY_DOWN: u32 = 108;
 const KEY_LEFT: u32 = 105;
 const KEY_END: u32 = 107;
+const KEY_HOME: u32 = 102;
 const KEY_LEFTSHIFT: u32 = 42;
 const KEY_CAPSLOCK: u32 = 58;
 /// The key right of L on a US keyboard: `'`, a dead acute in US international.
@@ -714,6 +722,251 @@ fn wrong_then_right_password_starts_victide() {
     d.key(KEY_ENTER);
     wait_line(&again, "started");
     assert!(again.wait_exit().success());
+}
+
+/// The usual way, after the first login: the next start is at once in the
+/// prompt of who logged in last, with the session they chose last (Plasma
+/// here, chosen once); Escape, or the card's "Other users" button pressed
+/// with the pointer, goes back to the list with them selected, and Enter
+/// there picks them again.
+#[test]
+fn the_next_start_is_the_last_login_with_its_session() {
+    let world = World::new("again");
+    let Some(limen) = Limen::start(&world, "again", "1280x720") else {
+        return;
+    };
+    let d = Debug::of(&limen);
+    let plasma = "start /usr/lib/plasma-dbus-run-session-if-needed /usr/bin/startplasma-wayland | XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=KDE XDG_SESSION_DESKTOP=plasma DESKTOP_SESSION=plasma";
+    let starts = || -> Vec<String> {
+        world
+            .greetd
+            .log
+            .lines()
+            .into_iter()
+            .filter(|l| l.starts_with("start "))
+            .collect()
+    };
+    let wait_starts = |n: usize| {
+        let deadline = Instant::now() + TIMEOUT;
+        while starts().len() < n {
+            assert!(Instant::now() < deadline, "{:?}", world.greetd.log.lines());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    // The first time: carol from the list, Plasma from the bar.
+    let mut first = limen.greeter(&world, &[]);
+    wait_line(&first, "shown");
+    d.up();
+    d.key(KEY_DOWN);
+    d.key(KEY_DOWN);
+    d.key(KEY_ENTER);
+    world.wait_greetd("create carol");
+    wait_line(&first, "phase prompt");
+    d.key(KEY_TAB);
+    d.key(KEY_ENTER);
+    wait_line(&first, "menu sessions");
+    d.key(KEY_DOWN);
+    d.key(KEY_ENTER);
+    d.key(KEY_ESC);
+    wait_line(&first, "focus main");
+    d.type_text(PASSWORD);
+    d.key(KEY_ENTER);
+    wait_starts(1);
+    assert_eq!(starts()[0], plasma);
+    assert!(first.wait_exit().success());
+
+    // Started again: carol's question at once, Plasma chosen; not a key pressed.
+    let mut second = limen.greeter(&world, &[]);
+    world.wait_greetd_count("create carol", 2);
+    wait_line(&second, "phase prompt");
+    d.up();
+    let prompt = d.picture("1-straight-to-the-prompt");
+    assert!(prompt.edges(CARD.0, CARD.1, CARD.2, CARD.3) > 1500);
+    assert_eq!(second.count("create_session"), 1, "{:?}", second.lines());
+    assert!(
+        !second.lines().iter().any(|l| l == "phase list"),
+        "{:?}",
+        second.lines()
+    );
+    d.type_text(PASSWORD);
+    d.key(KEY_ENTER);
+    wait_starts(2);
+    assert_eq!(starts()[1], plasma, "the last session was not chosen");
+    assert!(second.wait_exit().success());
+
+    // Again, and out to the list: Escape there, then in with Enter (carol
+    // is selected); out once more with the pointer on the back button.
+    let mut third = limen.greeter(&world, &[]);
+    world.wait_greetd_count("create carol", 3);
+    wait_line(&third, "phase prompt");
+    d.up();
+    let cancels = world.greetd.log.count("cancel");
+    d.key(KEY_ESC);
+    world.wait_greetd_count("cancel", cancels + 1);
+    wait_line(&third, "phase list");
+    d.picture("2-escape-to-the-list");
+    d.key(KEY_ENTER);
+    world.wait_greetd_count("create carol", 4);
+    wait_count(&third, "phase prompt", 2);
+    d.up();
+    d.picture("3-the-back-button");
+    d.request("pointer 462 247");
+    d.request("pointer 463 248");
+    d.request("button 272 press");
+    d.request("button 272 release");
+    world.wait_greetd_count("cancel", cancels + 2);
+    wait_count(&third, "phase list", 2);
+    d.picture("4-pressed-back-to-the-list");
+    d.key(KEY_ENTER);
+    world.wait_greetd_count("create carol", 5);
+    wait_count(&third, "phase prompt", 3);
+    d.type_text(PASSWORD);
+    d.key(KEY_ENTER);
+    wait_starts(3);
+    assert_eq!(starts()[2], plasma);
+    assert!(third.wait_exit().success());
+}
+
+/// The first start with nothing remembered (after another display manager):
+/// the last login at this machine's screen in the login records (SDDM's
+/// on tty7) is picked; remote and later logins of others are not.
+#[test]
+fn with_nothing_remembered_the_last_login_at_the_screen_is_picked() {
+    let world = World::new("wtmp");
+    let Some(limen) = Limen::start(&world, "wtmp", "1280x720") else {
+        return;
+    };
+    let record = |kind: i16, line: &str, user: &str, host: &str| {
+        let mut r = vec![0u8; 384];
+        r[0..2].copy_from_slice(&kind.to_ne_bytes());
+        r[8..8 + line.len()].copy_from_slice(line.as_bytes());
+        r[44..44 + user.len()].copy_from_slice(user.as_bytes());
+        r[76..76 + host.len()].copy_from_slice(host.as_bytes());
+        r
+    };
+    let mut wtmp = Vec::new();
+    wtmp.extend(record(7, "tty2", "alice", ""));
+    wtmp.extend(record(7, "tty7", "bob", ""));
+    wtmp.extend(record(7, "pts/1", "carol", "10.0.0.2"));
+    wtmp.extend(record(8, "tty7", "", ""));
+    std::fs::write(world.dir.join("wtmp"), wtmp).unwrap();
+    let greeter = limen.greeter(&world, &[]);
+    world.wait_greetd("create bob");
+    wait_line(&greeter, "shown");
+    assert!(
+        greeter.lines().iter().any(|l| l.starts_with("last login from ")),
+        "{:?}",
+        greeter.lines()
+    );
+    assert!(
+        !world
+            .greetd
+            .log
+            .lines()
+            .iter()
+            .any(|l| l == "create carol" || l == "create alice")
+    );
+    let d = Debug::of(&limen);
+    d.up();
+    d.picture("1-bob-from-wtmp");
+}
+
+/// A warm orange, darkened by the veil over a wallpaper.
+fn is_orange_wall(p: [u8; 3]) -> bool {
+    p[0] > 120 && (40..120).contains(&p[1]) && p[2] < 40
+}
+
+/// The backdrop is the wallpaper the person's session published: erin's
+/// picture at the start (she logged in last), the login screen's own
+/// backdrop for alice, whose directory is not hers (made by someone else:
+/// refused, said, never shown), and erin's again when she is picked.
+#[test]
+fn the_backdrop_is_the_wallpaper_the_person_published() {
+    let world = World::new("wall");
+    let Some(limen) = Limen::start(&world, "wall", "1280x720") else {
+        return;
+    };
+    // SAFETY: getuid cannot fail.
+    let me = unsafe { libc_getuid() };
+    let other = if me == 4242 { 4243 } else { 4242 };
+    std::fs::write(
+        world.dir.join("passwd"),
+        format!("erin:x:{me}:{me}:Erin:/nonexistent/erin:/bin/bash\nalice:x:{other}:{other}:Alice:/nonexistent/alice:/bin/bash\n"),
+    )
+    .unwrap();
+    std::fs::write(world.dir.join("login.defs"), "UID_MIN 0\nUID_MAX 4294967294\n").unwrap();
+    std::fs::write(world.dir.join("state/state.toml"), "last_user = \"erin\"\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let public = world.dir.join("public");
+    std::fs::create_dir(&public).unwrap();
+    std::fs::set_permissions(&public, std::fs::Permissions::from_mode(0o1733)).unwrap();
+    for (uid, rgb) in [(me, [255u8, 128, 0]), (other, [0, 255, 0])] {
+        let dir = public.join(uid.to_string());
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut png = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut png, 64, 36);
+            enc.set_color(png::ColorType::Rgb);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.write_header()
+                .unwrap()
+                .write_image_data(&rgb.repeat(64 * 36))
+                .unwrap();
+        }
+        std::fs::write(dir.join("wallpaper.png"), png).unwrap();
+        std::fs::write(
+            dir.join("wallpaper"),
+            "version=1\nkind=picture\nfit=cover\nbackground=#000000\n",
+        )
+        .unwrap();
+    }
+    let d = Debug::of(&limen);
+    let greeter = limen.greeter(&world, &[]);
+    world.wait_greetd("create erin");
+    wait_line(&greeter, "wallpaper picture");
+    wait_line(&greeter, "shown");
+    d.up();
+    let erin = d.picture("1-erins-wallpaper");
+    assert!(is_orange_wall(erin.pixel(60, 360)), "{:?}", erin.pixel(60, 360));
+    assert!(erin.count(is_orange_wall) > 200_000, "{}", erin.count(is_orange_wall));
+    // To the list, and alice: her directory is not hers.
+    d.key(KEY_ESC);
+    wait_line(&greeter, "phase list");
+    d.key(KEY_HOME);
+    d.key(KEY_ENTER);
+    world.wait_greetd("create alice");
+    wait_line(&greeter, "wallpaper none");
+    let alice = d.picture("2-alice-none-of-hers");
+    assert!(!is_orange_wall(alice.pixel(60, 360)), "{:?}", alice.pixel(60, 360));
+    assert!(
+        alice.count(|p| p[1] > 150 && p[0] < 100) < 100,
+        "another's picture was shown"
+    );
+    let errors = greeter.errors();
+    assert!(
+        errors
+            .iter()
+            .any(|l| l.contains(&format!("uid {other} is not taken")) && l.contains("not theirs")),
+        "{errors:?}"
+    );
+    assert!(
+        !errors
+            .iter()
+            .chain(&greeter.lines())
+            .any(|l| l.contains("alice") || l.contains("erin")),
+        "a name in the output"
+    );
+    // erin again.
+    d.key(KEY_ESC);
+    wait_count(&greeter, "phase list", 2);
+    d.key(KEY_END);
+    d.key(KEY_UP);
+    d.key(KEY_ENTER);
+    world.wait_greetd_count("create erin", 2);
+    d.up();
+    let again = d.picture("3-erin-again");
+    assert!(is_orange_wall(again.pixel(60, 360)), "{:?}", again.pixel(60, 360));
 }
 
 /// bob's PAM says two things before it asks, then asks twice: both

@@ -48,6 +48,9 @@ pub struct User {
     pub face: Option<PathBuf>,
     /// A colour for the initials' plate, 0 to 7, the same for a login every time.
     pub hue: u8,
+    /// The account's uid, when it is listed (not for a name typed in): what
+    /// it published for the login screen is under it (`published.rs`).
+    pub uid: Option<u32>,
 }
 
 /// Where the accounts come from.
@@ -271,6 +274,7 @@ pub fn from_entries(entries: Vec<Passwd>, range: (u32, u32), sources: &Sources) 
         users.push(User {
             initials: initials(&name),
             hue: hue(&p.name),
+            uid: Some(p.uid),
             login: p.name,
             name,
             face,
@@ -296,6 +300,7 @@ pub fn named(login: &str) -> User {
         initials: initials(login),
         face: None,
         hue: hue(login),
+        uid: None,
     }
 }
 
@@ -361,6 +366,8 @@ alice:x:1000:1000:Alice again:/home/alice:/bin/sh
         assert!(face.starts_with(&faces) && face.extension().unwrap() == "png");
         assert_eq!(std::fs::read(face).unwrap(), png());
         assert_eq!(users[0].hue, hue("alice"));
+        assert_eq!(users[0].uid, Some(1000));
+        assert_eq!(named("eve").uid, None);
     }
 
     #[test]
