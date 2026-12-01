@@ -11,11 +11,6 @@
 //
 //   scheme          dark | light
 //   accent_r/g/b    the accent colour, each channel from 0 to 1
-//   accent2_r/g/b   the second hue: the accent's turned −100°, for data
-//                   pairs and the dock's focused mark (worked out by the
-//                   supervisor: the language has no colour maths yet)
-//   glow_r/g/b      the colour of the light under lit glass: the accent,
-//                   its lightness capped and its saturation kept up
 //   font_size       the base font size in points
 //   reduced_motion  with it set, nothing animates
 //   high_contrast   opaque materials and stronger text
@@ -28,12 +23,11 @@ part Theme {
     fact accent_r = 0.357
     fact accent_g = 0.553
     fact accent_b = 0.937
-    // TODO(scaena, colour maths): `accent_2` and `glow` are facts the
-    // supervisor works out (supervisor/src/facts.rs, `accent2` and `glow`)
-    // and sends with the accent. Once expressions can turn a hue, these six
-    // facts give way to two lets made from `accent` here, and nothing that
-    // uses `accent_2` or `glow` changes. The defaults are those of the
-    // default accent (#5b8def) in the dark scheme.
+    // Still sent by the supervisor with the accent (supervisor/src/facts.rs,
+    // `accent2` and `glow`, worked out there while the language had no
+    // colour maths) and no longer read: `accent_2` and `glow` are worked
+    // out below. They stay declared so the supervisor's lines are taken;
+    // they go when facts.rs stops sending them.
     fact accent2_r = 0.5545
     fact accent2_g = 0.9272
     fact accent2_b = 0.5528
@@ -51,8 +45,16 @@ part Theme {
     let still = reduced_motion or motion.reduced
 
     let accent = rgb(accent_r, accent_g, accent_b)
-    let accent_2 = rgb(accent2_r, accent2_g, accent2_b)
-    let glow = rgb(glow_r, glow_g, glow_b)
+    // The earlier design's second hue: the accent's hue turned
+    // −100°, at saturation 0.72 and lightness 0.74 (dark) or 0.42 (light),
+    // for data pairs (a meter's fill runs from one to the other) and the
+    // dock's focused mark.
+    let accent_2 = hsl(mod(hue(accent) - 100, 360), 0.72, if(scheme == light, 0.42, 0.74))
+    // The light under lit glass (the earlier design's `Tint._deep`): the accent with its
+    // lightness capped (0.62 dark, 0.55 light) and its saturation kept at
+    // least 0.6, so a pastel accent still reads as colour; a grey stays grey.
+    let accent_s = saturation(accent)
+    let glow = hsl(hue(accent), if(accent_s < 0.08, accent_s, max(accent_s, 0.6)), min(lightness(accent), if(scheme == light, 0.55, 0.62)))
     // Text colour. High contrast goes to pure black or white.
     let ink = mix(if(scheme == light, #1b1e22, #eef0f3), if(scheme == light, #000000, #ffffff), high_contrast)
     // Sizes of text in pixels, from the user's size.
