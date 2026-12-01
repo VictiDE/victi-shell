@@ -4321,7 +4321,8 @@ def player(s):
     check(True, "N and P go to the next and the previous track")
 
     # Shuffle, loop and the player's volume.
-    s.click(*centre(s.zone(PLAYER, label="Shuffle")["box"]))
+    shuffle_box = s.zone(PLAYER, label="Shuffle")["box"]
+    s.click(*centre(shuffle_box))
     s.until(lambda: a.heard("set Shuffle true"), "shuffle on")
     s.until(lambda: s.zone(PLAYER, label="Shuffle").get("checked") is True, "the shuffle button lit")
     s.key("r")
@@ -4349,7 +4350,10 @@ def player(s):
     pos = s.zone(PLAYER, label="Position")
     check(pos is None or pos.get("active") is False, "a player that cannot seek has no line to press")
     shuffle = s.zone(PLAYER, label="Shuffle")
-    check(shuffle.get("active") is False, "a player that cannot be controlled has its switches dimmed")
+    s.click(*centre(shuffle_box))
+    time.sleep(0.8)
+    check((shuffle is None or shuffle.get("active") is False) and not b.heard("set "),
+          "a player that cannot be controlled has its switches dimmed, and a press on one does nothing")
     s.key("Right")
     time.sleep(0.8)
     check(not b.heard("call SetPosition") and not b.heard("call Seek"), "→ does not seek one that cannot")
