@@ -289,6 +289,9 @@ class Session:
             with open(os.path.join(bin_dir, name), "w") as f:
                 f.write(f"#!/bin/sh\necho \"$@\" >> {self.rt}/{name}.ran\n")
             os.chmod(os.path.join(bin_dir, name), 0o755)
+        # metator's own `msg` is on the PATH, as installed: the on-screen
+        # display asks it whether a full-screen window hides the bar.
+        os.symlink(self.metator, os.path.join(bin_dir, "metator"))
         self.env["PATH"] = bin_dir + ":" + self.system_path(("victi-settings",))
         self.launcher = self.spawn("fake-launcher", ["sleep", "3600"])
         self.env["VICTI_SESSION_PID"] = str(self.launcher.pid)
@@ -883,6 +886,13 @@ def bar_sheets(s):
     s.wm_action("toggle-fullscreen")
     s.until(lambda: (s.bar_layer() or {}).get("hidden") is True, "a full-screen window to hide the bar")
     check(True, "a full-screen window still hides the bar (the whole surface)")
+    # The display cannot drop out of a hidden bar: it is the pill there.
+    s.msg("osd", "caps", "on")
+    s.until(lambda: s.layer("victi-osd") is not None, "the on-screen display's pill over the full-screen window")
+    check(s.get("victi-osd", "in_bar") == "false" and s.get(BAR, "osd.on") != "true",
+          "over a full-screen window the on-screen display is the pill, not the bar's drop")
+    s.say("victi-osd", "emit hide_now")
+    s.until(lambda: s.layer("victi-osd") is None, "the pill gone")
     s.wm_action("toggle-fullscreen")
     s.until(lambda: (s.bar_layer() or {}).get("hidden") is False, "the bar back")
 
