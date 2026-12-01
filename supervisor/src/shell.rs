@@ -31,6 +31,7 @@ use crate::scenefile;
 use crate::screenshot::{self, Shots};
 use crate::wallpaper::Wallpapers;
 use crate::wl::OutputInfo;
+use crate::wl::gamma::{self, NightLight};
 use crate::wl::selection::Keeper;
 use crate::wl::watch::{Content, Keeps, Listener, Watch};
 
@@ -155,6 +156,38 @@ pub struct Shell {
     fault_notes: Mutex<Vec<(String, std::time::Instant)>>,
     /// The keyboard as metator last said it, to tell the OSD what changed.
     keyboard: Mutex<Option<Keyboard>>,
+    /// The night light's thread (`wl::gamma`), once there is a display.
+    night: Mutex<Option<Arc<NightLight>>>,
+    /// What the bars show of it: `fact nl.ok`, `fact nl.on`, `text nl.tip`.
+    night_feed: Arc<Feed>,
+}
+
+/// What the bars show of the night light: whether its switch is shown
+/// (some output takes gamma ramps), whether it is on, and what its tooltip
+/// says. Nothing that changes during a fade, so a fade does not wake the bars.
+pub fn night_lines(s: Option<&gamma::Status>) -> Vec<String> {
+    let Some(s) = s else {
+        return vec![
+            "fact nl.ok false".into(),
+            "fact nl.on false".into(),
+            "text nl.tip Night light".into(),
+        ];
+    };
+    let on = s.now.as_ref().is_some_and(|n| n.on);
+    let mut tip = String::from(if on { "Night light on" } else { "Night light off" });
+    if let Some(n) = &s.now
+        && on
+    {
+        tip.push_str(&format!(", {} K", n.target));
+    }
+    if let Some(t) = &s.change_at {
+        tip.push_str(&format!(", until {t}"));
+    }
+    vec![
+        format!("fact nl.ok {}", s.usable()),
+        format!("fact nl.on {on}"),
+        format!("text nl.tip {}", say::one_line(&tip)),
+    ]
 }
 
 /// The user's directory of a kind (`XDG_CACHE_HOME`, …), else `~/DEFAULT`;
@@ -376,13 +409,31 @@ impl Shell {
             faults: crate::faults::Faults::default(),
             fault_notes: Mutex::new(Vec::new()),
             keyboard: Mutex::new(None),
+            night: Mutex::new(None),
+            night_feed: Arc::new(Feed::new(night_lines(None))),
         })
     }
 
-    /// Connects to the compositor for the outputs and the clipboard.
+    /// Connects to the compositor for the outputs and the clipboard, and
+    /// for the night light (a connection of its own).
     pub fn start_wayland(&self) {
         if let Some(w) = crate::wl::watch::start(Arc::new(Heard(self.me.clone()))) {
             *self.watch.lock().unwrap() = Some(Arc::new(w));
+        }
+        let config = self.settings.lock().unwrap().0.night_light.clone();
+        let feed = self.night_feed.clone();
+        let changed = Box::new(move |s: &gamma::Status| feed.set(night_lines(Some(s))));
+        if let Some(n) = gamma::start(config, changed) {
+            *self.night.lock().unwrap() = Some(Arc::new(n));
+        }
+    }
+
+    /// `msg night-light …` and the bar's switch.
+    fn night_order(&self, order: gamma::Order) -> Result<String, String> {
+        let night = self.night.lock().unwrap().clone();
+        match night {
+            Some(n) => n.order(order),
+            None => Err("the night light is not running (no Wayland display)".into()),
         }
     }
 
@@ -423,6 +474,11 @@ impl Shell {
         self.clipboard_settings(&before.clipboard, &config.clipboard);
         if before.notifications.do_not_disturb != config.notifications.do_not_disturb {
             self.set_dnd(config.notifications.do_not_disturb);
+        }
+        if before.night_light != config.night_light
+            && let Some(n) = self.night.lock().unwrap().as_ref()
+        {
+            n.set_config(config.night_light.clone());
         }
         self.refresh_settings();
     }
@@ -725,6 +781,11 @@ impl Shell {
                 let n = self.deliver(&Target::SessionMenu, &crate::control::here_lines(output, "toggle"));
                 crate::debug!("the session menu's toggle queued for {n} scene(s)");
             }
+            ("night", ["toggle"]) => {
+                if let Err(e) = self.night_order(gamma::Order::Toggle) {
+                    eprintln!("victi-shell: the bar's night light switch: {e}");
+                }
+            }
             _ => eprintln!("victi-shell: a bar asked for something unknown: {request}"),
         }
     }
@@ -955,6 +1016,7 @@ impl Shell {
             }
             crate::control::Order::Settings(page) => self.open_settings(page.as_deref()).map(|()| String::new()),
             crate::control::Order::Dock(order) => self.dock_order(order),
+            crate::control::Order::NightLight(order) => self.night_order(order),
         }
     }
 
@@ -1910,6 +1972,7 @@ impl Shell {
                 self.relay.clone(),
                 self.wm_feed(output),
                 self.keyboard_feed.clone(),
+                self.night_feed.clone(),
             ],
             Kind::Bar(None) => vec![
                 self.theme.clone(),
@@ -1917,6 +1980,7 @@ impl Shell {
                 self.relay.clone(),
                 self.no_wm.clone(),
                 self.keyboard_feed.clone(),
+                self.night_feed.clone(),
             ],
             Kind::Notifications => vec![
                 self.theme.clone(),
@@ -2387,6 +2451,57 @@ mod tests {
                 .last()
                 .unwrap(),
             "fact kbd.caps true"
+        );
+    }
+
+    #[test]
+    fn the_bars_show_the_night_light_only_where_an_output_takes_ramps() {
+        use crate::nightlight::Now;
+        use crate::wl::gamma::{OutputState, Status};
+        assert_eq!(
+            night_lines(None),
+            ["fact nl.ok false", "fact nl.on false", "text nl.tip Night light"]
+        );
+        let now = Now {
+            kelvin: 5200,
+            on: true,
+            target: 4000,
+            fading: true,
+            next: Some(1.0),
+            change_at: Some(2),
+            by_hand: false,
+        };
+        let mut s = Status {
+            manager: true,
+            now: Some(now.clone()),
+            outputs: vec![OutputState {
+                name: "DP-1".into(),
+                size: Some(256),
+                takes: Some(true),
+                kelvin: Some(5200),
+            }],
+            schedule: "from 21:00 to 07:00".into(),
+            change_at: Some("07:00".into()),
+        };
+        assert_eq!(
+            night_lines(Some(&s)),
+            [
+                "fact nl.ok true",
+                "fact nl.on true",
+                "text nl.tip Night light on, 4000 K, until 07:00"
+            ]
+        );
+        // A step of the fade does not change what the bars are told.
+        let mut later = s.clone();
+        later.now.as_mut().unwrap().kelvin = 5100;
+        later.outputs[0].kelvin = Some(5100);
+        assert_eq!(night_lines(Some(&later)), night_lines(Some(&s)));
+        s.outputs[0].takes = Some(false);
+        s.now = Some(Now { on: false, ..now });
+        s.change_at = None;
+        assert_eq!(
+            night_lines(Some(&s)),
+            ["fact nl.ok false", "fact nl.on false", "text nl.tip Night light off"]
         );
     }
 

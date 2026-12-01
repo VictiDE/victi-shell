@@ -19,15 +19,18 @@ height = 40
 # centre) opens on the output the pointer is on.
 outputs = "all"
 # What each side shows, in order. Known modules: workspaces, title, clock,
-# tray, battery, network, volume. A module may appear once. A module whose
-# data source is missing (no battery, no sound server, no tray items, no
-# window manager) takes no room, so this list is safe on any machine. The
+# tray, battery, network, volume, night_light (the night light's switch: a
+# moon, filled while it is on; a click turns it on or off until the next
+# scheduled change). A module may appear once. A module whose data source is
+# missing (no battery, no sound server, no tray items, no window manager, no
+# output that takes gamma ramps) takes no room, so this list is safe on any
+# machine. The
 # keyboard layout (while there is more than one), the notification bell, the
 # capture indicator and the power button are always at the far end of the
 # right side.
 modules_left = ["workspaces", "title"]
 modules_center = ["clock"]
-modules_right = ["tray", "network", "volume", "battery"]
+modules_right = ["tray", "night_light", "network", "volume", "battery"]
 
 [bar.clock]
 # A strftime string.
@@ -180,6 +183,32 @@ max_bytes = 67108864
 clear_on_lock = true
 # Keep pictures too; false keeps text only.
 keep_pictures = true
+
+[night_light]
+# A warmer screen at night. The shell sets each monitor's gamma ramps
+# (wlr-gamma-control) and the display applies them after the picture is
+# made, so screenshots and screen sharing are not tinted. Monitors plugged in
+# later get the same; the ramps go when the shell exits or crashes. Another
+# night light program (wlsunset, gammastep) and this one cannot both hold a
+# monitor: leave this off while one runs.
+enabled = false
+# The colour temperature at night, in kelvin (2500 to 6500; 6500 is no tint).
+temperature = 4000
+# "times": from `from` to `to` every day, on the local clock (daylight-saving
+# changes included); "manual": always on while enabled. There is no sunset
+# or location schedule.
+schedule = "times"
+# "HH:MM", 24 hours: when the evening fade and the morning fade begin. They
+# must differ.
+from = "21:00"
+to = "07:00"
+# How long each fade lasts, in minutes (0 to 120; 0 changes at once). A fade
+# never lasts longer than the part of the day it begins.
+transition = 20
+# `victi-shell msg night-light on|off|toggle|status` and the bar's switch set
+# it for the moment: on lasts until the next `to`, off until the next `from`
+# (with schedule = "manual", or enabled = false, until this table is edited).
+# An edit of this table applies at once and ends what was set by hand.
 
 [shell]
 # Run the scenes in two shared `scaena host` processes. false: a process for

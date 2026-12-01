@@ -26,6 +26,7 @@
 //! | `screenshot [region\|window\|output]` | a screenshot: pick a region or a window (shown first on the output the pointer is on), or the whole output with the focus now |
 //! | `clipboard [toggle\|open\|close]` · `clipboard clear` | the clipboard history (where the launcher opens) |
 //! | `settings [PAGE]` | starts `victi-settings` (on that page) |
+//! | `night-light [on\|off\|toggle\|status]` | the night light, for the moment: on until the next `to` of `[night_light]`, off until the next `from` (with `schedule = "manual"` or the light off in shell.toml, until it is edited); says the state after it (see nightlight.rs) |
 //! | `dock focus` | the keyboard to the dock of the focused output |
 //! | `dock pin ID [PLACE]` · `unpin ID` · `move ID PLACE` | `[dock] pinned` of shell.toml, edited |
 //! | `dock autostart ID [on\|off]` | the program started with the session (`~/.config/autostart`), or not; without on or off, which |
@@ -163,6 +164,8 @@ pub enum Order {
     /// `victi-settings`, on a page if one is named.
     Settings(Option<String>),
     Dock(DockOrder),
+    /// `night-light on|off|toggle|status`.
+    NightLight(crate::wl::gamma::Order),
 }
 
 /// What `victi-shell msg dock …` asks besides events.
@@ -314,6 +317,16 @@ pub fn parse(words: &[&str]) -> Result<Order, String> {
             (*app).to_owned(),
             Some((*desktop).to_owned()),
         ))),
+        ["night-light" | "nightlight" | "night_light", rest @ ..] => {
+            use crate::wl::gamma::Order as N;
+            Ok(Order::NightLight(match rest {
+                [] | ["status"] => N::Status,
+                ["on"] => N::On,
+                ["off"] => N::Off,
+                ["toggle"] => N::Toggle,
+                _ => return Err("night-light takes on, off, toggle or status".to_owned()),
+            }))
+        }
         ["settings"] => Ok(Order::Settings(None)),
         ["settings", page] if !page.is_empty() => Ok(Order::Settings(Some((*page).to_owned()))),
         [name, event, rest @ ..] if rest.len() <= 1 => {
@@ -657,6 +670,16 @@ mod tests {
             Ok(Order::Settings(Some("keyboard".into())))
         );
         assert!(parse(&["settings", "a", "b"]).is_err());
+        {
+            use crate::wl::gamma::Order as N;
+            assert_eq!(parse(&["night-light"]), Ok(Order::NightLight(N::Status)));
+            assert_eq!(parse(&["night-light", "status"]), Ok(Order::NightLight(N::Status)));
+            assert_eq!(parse(&["night-light", "on"]), Ok(Order::NightLight(N::On)));
+            assert_eq!(parse(&["night-light", "off"]), Ok(Order::NightLight(N::Off)));
+            assert_eq!(parse(&["night-light", "toggle"]), Ok(Order::NightLight(N::Toggle)));
+            assert!(parse(&["night-light", "dim"]).is_err());
+            assert!(parse(&["night-light", "on", "now"]).is_err());
+        }
         assert_eq!(
             parse(&["launcher", "open", "HDMI-A-1"]),
             Ok(Order::Say(

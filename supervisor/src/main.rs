@@ -23,6 +23,7 @@ mod flatpak;
 mod group;
 mod log;
 mod metator;
+mod nightlight;
 mod notify;
 mod picture;
 mod plan;
@@ -102,6 +103,9 @@ victi-shell msg COMPONENT EVENT [VALUE]
   clipboard [toggle|open|close]     the clipboard history
   clipboard clear                   forget it
   settings [PAGE]                   victi-settings, on that page (keyboard, bar, …)
+  night-light [on|off|toggle|status]
+                                    the night light now: on until the next morning
+                                    of [night_light], off until the next evening
   dock focus                        the keyboard to the dock (arrows, Enter, Escape)
   dock pin|unpin ID · move ID PLACE [dock] pinned of shell.toml (ID: a desktop file id)
   dock autostart ID [on|off]        start it with the session (~/.config/autostart)
@@ -546,6 +550,7 @@ mod tests {
         assert_eq!(config.session, own.session);
         assert_eq!(config.screenshot, own.screenshot);
         assert_eq!(config.clipboard, own.clipboard);
+        assert_eq!(config.night_light, own.night_light);
         assert_eq!(config.shell, own.shell);
         for table in [
             "[wallpaper]",
@@ -553,6 +558,7 @@ mod tests {
             "[session]",
             "[screenshot]",
             "[clipboard]",
+            "[night_light]",
             "[shell]",
         ] {
             assert!(source.contains(&format!("\n{table}\n")), "{table}");

@@ -12,10 +12,15 @@
 //!   `wlr-data-control-unstable-v1` where only that is offered): every new
 //!   selection read, and a chosen entry offered again ([`watch`]).
 //!
+//! - the night light: `wlr-gamma-control` ramps on every output
+//!   ([`gamma`]), on a connection of its own that lives as long as the
+//!   shell, so the ramps go when the supervisor does.
+//!
 //! Captures use a connection of their own, made for the occasion; the
 //! outputs and the clipboard share one that lives as long as the shell.
 
 pub mod capture;
+pub mod gamma;
 pub mod selection;
 mod shm;
 pub mod upright;
