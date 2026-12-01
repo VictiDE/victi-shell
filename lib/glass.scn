@@ -35,8 +35,8 @@ library Glass {
     let tint_island_dark  = 46%
     let tint_island_light = 74%
     let tint_island = if(scheme == light, tint_island_light, tint_island_dark)
-    let tint_sheet = 94%       // a sheet that hangs from the bar: calendar, menus, tooltip
-    let tint_note  = 93%       // a notification card
+    let tint_sheet = 95%       // a sheet that hangs from the bar: calendar, menus, tooltip
+    let tint_note  = 94%       // a notification card
     let tint_panel = 96%       // the launcher's panel and the notification centre
     let tint_dock  = tint_island
     // TODO(scaena, blur above σ 8): the earlier design's bar glass blurs about as much

@@ -27,7 +27,7 @@ library Overlay {
             color: mix(glass_tint, solid_plate, contrast_on)
             glass: 100% - 100% * contrast_on
             frost: 100%
-            tint: 92%
+            tint: 95%
             refraction: 30%
             dispersion: 0%
             highlight: 30%
