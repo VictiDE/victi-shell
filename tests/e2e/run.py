@@ -182,6 +182,11 @@ class Session:
                 f.write(f"[Desktop Entry]\nType=Application\nName={name}\nExec={self.stub} --window {app}={colour}\n"
                         f"Icon={icon}\nActions=new-window;\n\n[Desktop Action new-window]\nName=New Window\n"
                         f"Exec={self.stub} --window {app}={colour}\n")
+        # One program whose windows say two app ids: its desktop id, and its
+        # StartupWMClass in another case (`dock_two_app_ids`).
+        with open(os.path.join(data, "applications", "victi-dock-tool.desktop"), "w") as f:
+            f.write(f"[Desktop Entry]\nType=Application\nName=Dock Tool\nExec={self.stub} --window victi-dock-tool=6f4f8f\n"
+                    f"Icon=accessories-calculator\nStartupWMClass=victi-tool-main\n")
         with open(os.path.join(data, "applications", "victi-dock-app.desktop"), "w") as f:
             f.write(f"[Desktop Entry]\nType=Application\nName=Dock Tray App\n"
                     f"Exec={sys.executable} {os.path.join(HERE, 'dock_app.py')} victi-dock-app --tray\nIcon=applications-games\n")
@@ -1372,6 +1377,41 @@ def atspi_menu(s, name):
     return [json.loads(l) for l in r.stdout.splitlines() if l.startswith("{")]
 
 
+def dock_two_app_ids(s):
+    """A program whose windows say two app ids (one its desktop id, the
+    other its entry's StartupWMClass in another case) is one item of the
+    dock, running or kept, with the windows of both, and its presses go
+    round the windows of both."""
+    for w in s.metator_state()["windows"]:
+        s.wm_action("close-window", w["id"])
+    s.until(lambda: not s.metator_state()["windows"], "no windows")
+    s.write_config("shell.toml", SHELL_TOML + '[dock]\npinned = []\nhide = "never"\n')
+    s.until(lambda: dock_labels(s) == ["Applications"], "nothing kept, nothing running")
+    s.spawn("stub-tool-launcher", [s.stub, "--window", "victi-dock-tool=6f4f8f"])
+    s.until(lambda: len(windows_of(s, "victi-dock-tool")) == 1, "the window with the desktop id")
+    s.spawn("stub-tool-main", [s.stub, "--window", "Victi-Tool-Main=4f6f8f"])
+    s.until(lambda: len(windows_of(s, "Victi-Tool-Main")) == 1, "the window with the class")
+    s.until(lambda: dock_labels(s) == ["Applications", "Dock Tool"] and "running, 2 windows" in dock_item(s, "Dock Tool")[0],
+            "one item with the windows of both app ids")
+    check(True, f"two app ids of one desktop entry are one running item ({dock_items(s)})")
+    # A press goes round the windows of both.
+    ids = {windows_of(s, a)[0]["id"] for a in ("victi-dock-tool", "Victi-Tool-Main")}
+    first = s.metator_state()["focus"]["window"]
+    dock_click(s, "Dock Tool")
+    s.until(lambda: (s.metator_state()["focus"] or {}).get("window") in ids - {first}, "a press to the other app id's window")
+    dock_click(s, "Dock Tool")
+    s.until(lambda: (s.metator_state()["focus"] or {}).get("window") == first, "a second press back to the first")
+    check(True, "presses on the item go round the windows of both app ids")
+    # Kept by its desktop id: still one item, after the hairline nothing.
+    s.write_config("shell.toml", SHELL_TOML + '[dock]\npinned = ["victi-dock-tool"]\nhide = "never"\n')
+    s.until(lambda: dock_labels(s) == ["Applications", "Dock Tool"] and "running, 2 windows" in dock_item(s, "Dock Tool")[0]
+            and "pinned" in dock_item(s, "Dock Tool")[0], "the kept item with the windows of both")
+    check(True, "kept, the program is still one item with both app ids' windows")
+    for w in s.metator_state()["windows"]:
+        s.wm_action("close-window", w["id"])
+    s.until(lambda: not s.metator_state()["windows"], "no windows")
+
+
 def dock_menus(s):
     """The menu and its Options submenu (a popup of its own inside the
     menu's): to the right beside Options, to the left near the monitor's
@@ -1929,6 +1969,7 @@ def dock(s):
     dock_menus(s)
     dock_copies(s)
     dock_overlay_back(s)
+    dock_two_app_ids(s)
 
     for w in s.metator_state()["windows"]:
         s.wm_action("close-window", w["id"])
