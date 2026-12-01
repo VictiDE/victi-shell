@@ -199,6 +199,14 @@ class Session:
         with open(os.path.join(data, "applications", "victi-dock-app.desktop"), "w") as f:
             f.write(f"[Desktop Entry]\nType=Application\nName=Dock Tray App\n"
                     f"Exec={sys.executable} {os.path.join(HERE, 'dock_app.py')} victi-dock-app --tray\nIcon=applications-games\n")
+        # A screenshot's Open runs the default image viewer (3ae64d4): this
+        # session's own, so the build machine's (a desktop entry for PNG in
+        # /usr/share) is never started; it runs the xdg-open stand-in.
+        with open(os.path.join(data, "applications", "victi-e2e-viewer.desktop"), "w") as f:
+            f.write("[Desktop Entry]\nType=Application\nName=E2E Viewer\nExec=xdg-open %f\nMimeType=image/png;\nNoDisplay=true\n")
+        os.makedirs(os.path.join(self.rt, "xdg-config"), exist_ok=True)
+        with open(os.path.join(self.rt, "xdg-config", "mimeapps.list"), "w") as f:
+            f.write("[Default Applications]\nimage/png=victi-e2e-viewer.desktop\n")
         wp = os.path.join(self.rt, "xdg-config", "wireplumber", "wireplumber.conf.d")
         os.makedirs(wp)
         with open(os.path.join(wp, "90-victi-test.conf"), "w") as f:
