@@ -53,7 +53,7 @@ part NowPlaying {
         space bar_item_pad - space_2
         group {
             size: np_s, np_s
-            PhGlyph("", np_s, if(np.playing, if(contrast_on, fg, accent), fg_3))
+            PhGlyph("", np_s, if(np.playing, if(contrast_on, fg, accent), fg))
         }
         group {
             size: np_w, item_h

@@ -182,6 +182,32 @@ pub struct Shell {
     refused_agents: Mutex<Vec<String>>,
     /// The launcher's files (`[launcher.files]`, crate::files).
     files: crate::files::Files,
+    /// The programs that hold a role of the network dialog's now (crate::netagent).
+    others: Mutex<crate::netagent::Others>,
+    /// What the network dialog says of itself.
+    netagent: Mutex<crate::netagent::Agent>,
+    /// The copy of the network dialog with only some of its roles, and which.
+    netagent_scene: Mutex<Option<(crate::netagent::Roles, PathBuf)>>,
+    /// The pending updates (crate::updates): what the bars are told, and
+    /// what the thread that counts them knows.
+    updates_feed: Arc<Feed>,
+    updates: Mutex<UpdatesNow>,
+    /// Rung to make the updates' thread look again (a setting changed,
+    /// `msg updates check`, the action ended).
+    updates_bell: (Mutex<u64>, Condvar),
+}
+
+/// What the updates' thread knows.
+#[derive(Default)]
+struct UpdatesNow {
+    view: crate::updates::View,
+    saved: crate::updates::Saved,
+    /// Look now, whatever the interval says.
+    now: bool,
+    /// The last look that worked.
+    checked: Option<std::time::SystemTime>,
+    /// Why the last look was not made, or failed.
+    trouble: Option<String>,
 }
 
 /// What the bars show of the night light: whether its switch is shown
@@ -319,9 +345,12 @@ fn span(d: Duration) -> String {
     }
 }
 
-/// What of a bar is traced at debug: its calendar, its tray menu and its
-/// tooltip opening and closing (`fact cal_open true` …).
-const BAR_TRACED: [&str; 3] = ["cal_open", "menu_open", "tip_open"];
+/// The Settings pages a bar's status sheet may open.
+const BAR_SETTINGS_PAGES: [&str; 3] = ["network", "bluetooth", "power"];
+
+/// What of a bar is traced at debug: its calendar, its tray menu, its
+/// tooltip and its status sheets opening and closing (`fact cal_open true` …).
+const BAR_TRACED: [&str; 4] = ["cal_open", "menu_open", "tip_open", "sheet"];
 
 /// The settings window's program, found on the session's `PATH`.
 const SETTINGS: &str = "victi-settings";
@@ -468,6 +497,12 @@ impl Shell {
             locked: Mutex::new(false),
             lock_feed: Arc::new(Feed::new(crate::polkit::lock_lines(false))),
             polkit: Mutex::new(crate::polkit::Agent::default()),
+            others: Mutex::new(crate::netagent::Others::default()),
+            netagent: Mutex::new(crate::netagent::Agent::default()),
+            netagent_scene: Mutex::new(None),
+            updates_feed: Arc::new(Feed::new(crate::updates::lines(&crate::updates::View::default()))),
+            updates: Mutex::new(UpdatesNow::default()),
+            updates_bell: (Mutex::new(0), Condvar::new()),
             refused_agents: Mutex::new(Vec::new()),
             desk: Mutex::new(desk::Desk::default()),
             weather_feed: weather_feed.clone(),
@@ -550,6 +585,9 @@ impl Shell {
             && let Some(n) = self.night.lock().unwrap().as_ref()
         {
             n.set_config(config.night_light.clone());
+        }
+        if before.updates != config.updates {
+            self.ring_updates(false);
         }
         self.refresh_widgets();
         self.refresh_settings();
@@ -646,6 +684,82 @@ impl Shell {
                 }
             }
         }
+    }
+
+    /// The network dialog with the roles it takes now (crate::netagent):
+    /// none (each turned off, or held by another program) and it does not
+    /// run; both, the scene itself; one, a copy that asks only for its
+    /// permissions. A copy that cannot be made leaves the dialog out, with a
+    /// word about it (the scene itself would take a role it must not).
+    fn use_netagent_scene(&self, config: &ShellConfig, planned: &mut Vec<Planned>) {
+        let roles = crate::netagent::roles(config, &self.others.lock().unwrap());
+        if !roles.any() {
+            planned.retain(|p| p.kind != Kind::NetAgent);
+            return;
+        }
+        let Some(name) = crate::netagent::copy_name(roles) else {
+            return;
+        };
+        let mut prepared = self.netagent_scene.lock().unwrap();
+        if prepared.as_ref().is_none_or(|(r, _)| *r != roles) {
+            match self
+                .copies
+                .make(name, |dir| crate::netagent::prepare(&self.paths.scenes, dir, roles))
+            {
+                Ok(path) => *prepared = Some((roles, path)),
+                Err(e) => {
+                    eprintln!("victi-shell: the network dialog: {e}");
+                    *prepared = None;
+                    planned.retain(|p| p.kind != Kind::NetAgent);
+                    return;
+                }
+            }
+        }
+        if let Some((_, path)) = &*prepared {
+            for p in planned.iter_mut().filter(|p| p.kind == Kind::NetAgent) {
+                p.scene = path.clone();
+            }
+        }
+    }
+
+    /// The programs that hold a role of the network dialog's changed (the
+    /// session bus's names, crate::netagent::watch_others).
+    pub fn set_others(&self, others: crate::netagent::Others) {
+        let before = std::mem::replace(&mut *self.others.lock().unwrap(), others.clone());
+        if before == others {
+            return;
+        }
+        for bluetooth in [false, true] {
+            let what = if bluetooth {
+                "pairing questions"
+            } else {
+                "network passwords"
+            };
+            match (before.holder(bluetooth), others.holder(bluetooth)) {
+                (None, Some(who)) => eprintln!("victi-shell: {who} runs: the shell leaves it the {what}"),
+                (Some(who), None) => eprintln!("victi-shell: {who} has gone: the shell asks the {what} again"),
+                _ => {}
+            }
+        }
+        self.wake();
+    }
+
+    /// At start: who else holds the network dialog's roles, and from then on
+    /// whenever that changes, on threads of their own.
+    pub fn watch_agents(&self) {
+        let Some(me) = self.me.upgrade() else { return };
+        std::thread::spawn(move || {
+            let weak = Arc::downgrade(&me);
+            drop(me);
+            let watched = crate::netagent::watch_others(move |o| {
+                if let Some(shell) = weak.upgrade() {
+                    shell.set_others(o);
+                }
+            });
+            if let Err(e) = watched {
+                eprintln!("victi-shell: the network dialog cannot tell whether nm-applet or blueman-applet runs: {e}");
+            }
+        });
     }
 
     /// The bar scene for the current island height, prepared once per
@@ -879,6 +993,22 @@ impl Shell {
                     eprintln!("victi-shell: the bar's night light switch: {e}");
                 }
             }
+            // A status sheet's link: Settings on its page.
+            ("settings", [page]) if BAR_SETTINGS_PAGES.contains(page) => {
+                if let Err(e) = self.open_settings(Some(page)) {
+                    eprintln!("victi-shell: the bar's settings link: {e}");
+                }
+            }
+            ("updates", [what @ ("run" | "later")]) => {
+                let order = if *what == "run" {
+                    crate::control::UpdatesOrder::Run
+                } else {
+                    crate::control::UpdatesOrder::Later
+                };
+                if let Err(e) = self.updates_order(order) {
+                    eprintln!("victi-shell: the bar's updates sheet: {e}");
+                }
+            }
             _ => eprintln!("victi-shell: a bar asked for something unknown: {request}"),
         }
     }
@@ -1044,12 +1174,18 @@ impl Shell {
                 }
                 // Each lock taken and let go here: the settings' guard
                 // must not live through the whole expression below.
-                let (lock_line, agent_on) = {
+                let (lock_line, agent_on, config) = {
                     let settings = self.settings.lock().unwrap();
-                    (lock_status(&settings.0.lock), settings.0.polkit.agent)
+                    (
+                        lock_status(&settings.0.lock),
+                        settings.0.polkit.agent,
+                        settings.0.clone(),
+                    )
                 };
                 let locked = *self.locked.lock().unwrap();
                 let polkit_line = self.polkit.lock().unwrap().status(agent_on, locked);
+                let others = self.others.lock().unwrap().clone();
+                let netagent_line = self.netagent.lock().unwrap().status(&config, &others, locked);
                 Ok(seen
                     .into_iter()
                     .map(|(k, gave_up, pid, host, say_name, is_host)| {
@@ -1080,7 +1216,7 @@ impl Shell {
                         let faults = self.faults.status_words(&k, &say_name, is_host);
                         format!("{k}: {state}{}{faults}", pid.note())
                     })
-                    .chain([lock_line, polkit_line])
+                    .chain([lock_line, polkit_line, netagent_line])
                     .collect::<Vec<_>>()
                     .join("\n"))
             }
@@ -1128,8 +1264,261 @@ impl Shell {
             crate::control::Order::Settings(page) => self.open_settings(page.as_deref()).map(|()| String::new()),
             crate::control::Order::Dock(order) => self.dock_order(order),
             crate::control::Order::NightLight(order) => self.night_order(order),
+            crate::control::Order::Updates(order) => self.updates_order(order),
             crate::control::Order::Widgets(order) => self.widgets_order(order),
         }
+    }
+
+    // ── pending updates ─────────────────────────────────────────
+
+    /// Rings the updates' thread: `now` looks at once (even with `check`
+    /// off), else it reads the settings again.
+    fn ring_updates(&self, now: bool) {
+        if now {
+            self.updates.lock().unwrap().now = true;
+        }
+        *self.updates_bell.0.lock().unwrap() += 1;
+        self.updates_bell.1.notify_all();
+    }
+
+    /// Tells the bars what is known now.
+    fn tell_updates(&self) {
+        let lines = crate::updates::lines(&self.updates.lock().unwrap().view);
+        self.updates_feed.set(lines);
+        self.wake();
+    }
+
+    fn save_updates(&self) {
+        let saved = self.updates.lock().unwrap().saved.clone();
+        if let Some(path) = crate::updates::Saved::path()
+            && let Err(e) = saved.store(&path)
+        {
+            eprintln!("victi-shell: updates: cannot keep {}: {e}", path.display());
+        }
+    }
+
+    /// `msg updates …`, and the bar's "Update…" and "Later".
+    fn updates_order(&self, order: crate::control::UpdatesOrder) -> Result<String, String> {
+        use crate::control::UpdatesOrder as O;
+        match order {
+            O::Status => {
+                let (enabled, interval) = {
+                    let s = self.settings.lock().unwrap();
+                    (s.0.updates.check, s.0.updates.interval)
+                };
+                let u = self.updates.lock().unwrap();
+                let mut words = vec![if enabled {
+                    format!("on, every {interval} h")
+                } else {
+                    "off ([updates] check = false)".to_owned()
+                }];
+                if let Some(n) = u.saved.count {
+                    words.push(format!("{n} pending"));
+                }
+                if u.view.hidden && !u.view.packages.is_empty() {
+                    words.push("put off until the list changes".into());
+                }
+                if !u.view.note.is_empty() {
+                    words.push(u.view.note.clone());
+                }
+                if let Some(t) = &u.trouble {
+                    words.push(t.clone());
+                }
+                Ok(format!("updates: {}", words.join(" · ")))
+            }
+            O::Check => {
+                self.ring_updates(true);
+                Ok("counting the updates".into())
+            }
+            O::Later => {
+                {
+                    let mut u = self.updates.lock().unwrap();
+                    u.saved.later = Some(crate::updates::signature(&u.view.packages));
+                    u.view.hidden = true;
+                }
+                self.save_updates();
+                self.tell_updates();
+                Ok(String::new())
+            }
+            O::Run => {
+                let action = self.settings.lock().unwrap().0.updates.action.clone();
+                if crate::updates::as_root(&action) {
+                    return Err(format!(
+                        "[updates] action starts {} as root, which the shell never does: name a terminal (victi-shell terminal -- sudo pacman -Syu)",
+                        action[0]
+                    ));
+                }
+                let me = self.me.clone();
+                // Once it ends (the terminal closed), the count is taken again.
+                exec::spawn_watched(&action, move |_, _| {
+                    if let Some(shell) = me.upgrade() {
+                        shell.ring_updates(true);
+                    }
+                })
+                .map_err(|e| format!("{}: {e}", action[0]))?;
+                Ok(String::new())
+            }
+        }
+    }
+
+    /// The thread that counts the updates: once at start when the last
+    /// look is older than `interval` (a minute after the start, not in the
+    /// middle of a login), then every `interval` hours; at once when asked.
+    /// Asleep in between: a wait on its bell until the next one is due.
+    pub fn start_updates(&self) {
+        // What was known when the session ended, shown at once.
+        if let Some(path) = crate::updates::Saved::path() {
+            let saved = crate::updates::Saved::load(&path);
+            let mut u = self.updates.lock().unwrap();
+            u.view.packages = saved.packages.clone();
+            u.view.hidden = saved.later.as_deref() == Some(&crate::updates::signature(&saved.packages));
+            u.saved = saved;
+        }
+        if !self.settings.lock().unwrap().0.updates.check {
+            self.updates.lock().unwrap().view.hidden = true;
+        }
+        self.tell_updates();
+        let Some(me) = self.me.upgrade() else { return };
+        let started = std::time::Instant::now();
+        let _ = std::thread::Builder::new().name("updates".into()).spawn(move || {
+            let settle = Duration::from_secs(
+                std::env::var("VICTI_UPDATES_SETTLE")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(60),
+            );
+            let mut retry_at: Option<std::time::Instant> = None;
+            loop {
+                if me.stop.is_set() {
+                    return;
+                }
+                let config = me.settings.lock().unwrap().0.updates.clone();
+                let asked = std::mem::take(&mut me.updates.lock().unwrap().now);
+                let seen = *me.updates_bell.0.lock().unwrap();
+                let wait = if asked {
+                    Duration::ZERO
+                } else if !config.check {
+                    // Off: the count is not shown, and nothing runs.
+                    let changed = {
+                        let mut u = me.updates.lock().unwrap();
+                        !std::mem::replace(&mut u.view.hidden, true)
+                    };
+                    if changed {
+                        me.tell_updates();
+                    }
+                    Duration::MAX
+                } else {
+                    // On: what was counted shows, unless it was put off.
+                    let changed = {
+                        let mut u = me.updates.lock().unwrap();
+                        let hidden = u.saved.later.as_deref() == Some(&crate::updates::signature(&u.view.packages));
+                        std::mem::replace(&mut u.view.hidden, hidden) != hidden
+                    };
+                    if changed {
+                        me.tell_updates();
+                    }
+                    let due = me
+                        .updates
+                        .lock()
+                        .unwrap()
+                        .saved
+                        .due_in(config.interval, std::time::SystemTime::now());
+                    let mut wait = due.max(settle.saturating_sub(started.elapsed()));
+                    if let Some(at) = retry_at {
+                        wait = wait.max(at.saturating_duration_since(std::time::Instant::now()));
+                    }
+                    wait
+                };
+                if !wait.is_zero() {
+                    let bell = me.updates_bell.0.lock().unwrap();
+                    let timeout = wait.min(Duration::from_secs(24 * 3600));
+                    let _ = me.updates_bell.1.wait_timeout_while(bell, timeout, |n| *n == seen);
+                    continue;
+                }
+                retry_at = None;
+                // Never on a metered connection or a low battery.
+                let battery = crate::updates::battery_now(Path::new("/sys/class/power_supply"));
+                if let Some(why) = crate::updates::held_back(crate::updates::metered_now(), battery) {
+                    crate::debug!("updates: not counted now: {why}");
+                    let mut u = me.updates.lock().unwrap();
+                    u.trouble = Some(format!("not counted: {why}"));
+                    if u.view.note.is_empty() {
+                        u.view.note = format!("Not counted: {why}");
+                    }
+                    drop(u);
+                    me.tell_updates();
+                    retry_at = Some(std::time::Instant::now() + crate::updates::RETRY);
+                    continue;
+                }
+                let found = crate::updates::look(&config);
+                let now = std::time::SystemTime::now();
+                match found {
+                    Ok(packages) => {
+                        let tell = {
+                            let mut u = me.updates.lock().unwrap();
+                            let tell = crate::updates::tells(u.saved.count, packages.len());
+                            let sig = crate::updates::signature(&packages);
+                            u.view.hidden = !config.check || u.saved.later.as_deref() == Some(&sig);
+                            if packages.is_empty() {
+                                u.saved.later = None;
+                            }
+                            u.view.note = crate::updates::checked_note(now);
+                            u.view.packages = packages.clone();
+                            u.saved.count = Some(packages.len());
+                            u.saved.checked = now.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs());
+                            u.saved.packages = packages.clone();
+                            u.checked = Some(now);
+                            u.trouble = None;
+                            tell
+                        };
+                        me.save_updates();
+                        me.tell_updates();
+                        if tell {
+                            me.notify_updates(packages.len());
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("victi-shell: updates: not counted: {e}");
+                        let mut u = me.updates.lock().unwrap();
+                        u.trouble = Some(format!("not counted: {e}"));
+                        u.view.note = "Not counted: see the session's log".into();
+                        drop(u);
+                        me.tell_updates();
+                        retry_at = Some(std::time::Instant::now() + crate::updates::RETRY);
+                    }
+                }
+            }
+        });
+    }
+
+    /// Updates came after the system was up to date: said once.
+    fn notify_updates(&self, n: usize) {
+        let Some(notifier) = self.notifier() else { return };
+        let me = self.me.clone();
+        let words = if n == 1 {
+            "1 update is ready".to_owned()
+        } else {
+            format!("{n} updates are ready")
+        };
+        let _ = notifier.send(
+            "Updates",
+            &words,
+            "The bar's arrow lists them. Update… opens a terminal that installs them.",
+            "system-software-update",
+            None,
+            &[("update", "Update…"), ("later", "Later")],
+            Box::new(move |key| {
+                let Some(shell) = me.upgrade() else { return };
+                let order = match key {
+                    "update" => crate::control::UpdatesOrder::Run,
+                    "later" => crate::control::UpdatesOrder::Later,
+                    _ => return,
+                };
+                if let Err(e) = shell.updates_order(order) {
+                    eprintln!("victi-shell: updates: {e}");
+                }
+            }),
+        );
     }
 
     // ── Settings ────────────────────────────────────────────────
@@ -2148,6 +2537,7 @@ impl Shell {
                 self.wm_feed(output),
                 self.keyboard_feed.clone(),
                 self.night_feed.clone(),
+                self.updates_feed.clone(),
             ],
             Kind::Bar(None) => vec![
                 self.theme.clone(),
@@ -2156,6 +2546,7 @@ impl Shell {
                 self.no_wm.clone(),
                 self.keyboard_feed.clone(),
                 self.night_feed.clone(),
+                self.updates_feed.clone(),
             ],
             Kind::Notifications => vec![
                 self.theme.clone(),
@@ -2188,6 +2579,7 @@ impl Shell {
                 self.keyboard_feed.clone(),
                 self.lock_feed.clone(),
             ],
+            Kind::NetAgent => vec![self.theme.clone(), self.current_output.clone(), self.lock_feed.clone()],
             Kind::Component(_) => vec![self.theme.clone()],
             Kind::Host(_) => Vec::new(),
         }
@@ -2280,6 +2672,18 @@ impl Shell {
                 heard: Arc::new(move |line| {
                     if let Some(shell) = me.upgrade() {
                         shell.polkit_said(line);
+                    }
+                }),
+            }),
+            // Whether it is each service's agent: never a field
+            // (crate::netagent::FOLLOWED).
+            Kind::NetAgent => Some(Follow {
+                prefixes: crate::netagent::FOLLOWED.iter().map(|p| (*p).to_owned()).collect(),
+                heard: Arc::new(move |line| {
+                    if let Some(shell) = me.upgrade()
+                        && let Some(what) = shell.netagent.lock().unwrap().heard(line)
+                    {
+                        eprintln!("victi-shell: {what}");
                     }
                 }),
             }),
@@ -2428,6 +2832,7 @@ impl Shell {
             false
         });
         self.use_tuned_scenes(&config, &mut planned);
+        self.use_netagent_scene(&config, &mut planned);
         self.copies.planned(planned.iter().map(|p| p.scene.as_path()));
         let hosting = plan::hosting(&config, std::env::var("VICTI_SHELL_HOST").ok().as_deref());
         let planned = plan::with_hosts(planned, hosting);
@@ -2455,7 +2860,7 @@ impl Shell {
             })
             .map(|(k, _)| k.clone())
             .collect();
-        // The host the polkit dialog leaves goes too (crate::polkit), after it.
+        // The host an agent's dialog leaves goes too (crate::polkit), after it.
         let mut stale = stale;
         let hosts = crate::polkit::hosts_to_restart(
             stale
@@ -2466,12 +2871,16 @@ impl Shell {
         for h in hosts {
             if groups.contains_key(&h) && !stale.contains(&h) {
                 eprintln!(
-                    "victi-shell: {h}: started again: the polkit dialog left it, and scaena's agent lives as long as its process"
+                    "victi-shell: {h}: started again: an agent's dialog left it (or changed its roles), and scaena's agents live as long as their process"
                 );
                 stale.push(h);
             }
         }
         for key in stale {
+            if key == "netagent" {
+                // The dialog that starts says anew what it is.
+                self.netagent.lock().unwrap().forget();
+            }
             if let Some(mut r) = groups.remove(&key) {
                 r.stop.trigger();
                 if let Some(h) = r.handle.take() {

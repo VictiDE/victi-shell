@@ -1,0 +1,45 @@
+// Bluetooth, beside the network in its island, while the machine has an
+// adapter (`bt_ok`, from bar.luau): Bluetooth's rune, with its arcs while
+// a device is connected, struck through while the adapter is off. A press
+// (or Enter on its stop) drops Bluetooth's sheet (btsheet.scn): the
+// adapter's switch, the paired devices with their batteries, connecting
+// and disconnecting one, Bluetooth settings….
+//
+// Data: scaena's `bluetooth` service (BlueZ). Never an agent: the bar does
+// not declare `pairing` (the network dialog is BlueZ's agent).
+
+part Bluetooth {
+    service bluetooth as bt { present: bool; running: bool; powered: bool; blocked: bool }
+    fact bt_ok = false              // an adapter, with bluetoothd running
+    fact bt.any = false             // a device is connected
+    text bt.tip = "Bluetooth"
+    // The paired devices, the connected first (bar.luau, logic/sheets.luau).
+    model bt_rows max 6 { name: text; address: text; connected: bool; battery: number = -1; kind: number }
+
+    group {
+        move: mx[13], item_y
+        show: vis[13]
+        Plate(m_bt.width, item_h, bt_hit.hover, bt_hit.pressed, if(sheet == bt, 1, 0))
+        FocusRing(m_bt.width, item_h, radius_button, if(ring_at == 27, 1, 0))
+        zone box bt_hit { from: 0, 0; size: m_bt.width, item_h; corner: radius_button; cursor: pointer; role: button
+                          checked: sheet == bt; label: "{bt.tip}" }
+    }
+    row m_bt {
+        at: mx[13], cy
+        anchor: left middle
+        show: vis[13]
+        group {
+            size: item_h + 2, item_h
+            group {
+                move: (item_h + 2 - icon_s) / 2, (item_h - icon_s) / 2
+                IconBluetooth(icon_s, if(bt.powered, fg, fg_2), bt.any, not bt.powered)
+            }
+        }
+    }
+    on press bt_hit while sheet == bt { sheet = none }
+    on press bt_hit while sheet != bt { sheet = bt }
+    on hover bt_hit for 500ms while sheet != bt { tip_text = bt.tip; tip_x = mx[13] + m_bt.width / 2; tip_open = true }
+    on leave bt_hit { tip_open = false }
+    on activate(v) while v == 27 and sheet == bt { sheet = none }
+    on activate(v) while v == 27 and sheet != bt { sheet = bt }
+}

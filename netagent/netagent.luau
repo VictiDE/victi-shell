@@ -15,14 +15,32 @@ local function clear()
     text.code = ""
 end
 
--- This scene is BlueZ's default agent for as long as it runs: a device that
--- pairs by itself, or wants a service, asks here.
-pcall(sys.call, "bluetooth.agent", true)
+local function place()
+    -- Where the person is, as it opens; while shown it stays there.
+    text["netagent.where"] = text["out.current"]
+end
 
-sys.watch("netagent", function(v)
+-- This scene is BlueZ's default agent for as long as it runs (and has the
+-- Bluetooth role: the supervisor leaves `bluetooth` out of its permissions
+-- while blueman-applet holds it, and the call fails): a device that pairs
+-- by itself, or wants a service, asks here. scaena registers it again
+-- whenever bluetoothd comes back; asked again when bluetoothd first runs.
+local function be_default_agent()
+    local ok = pcall(sys.call, "bluetooth.agent", true)
+    fact["agent.bluetooth"] = ok
+end
+be_default_agent()
+
+-- Without the network role (no `netagent` permission) the watch fails and
+-- nothing is ever asked.
+pcall(sys.watch, "netagent", function(v)
+    fact["agent.network"] = v.ready == true
     local id = if v.asking then v.id else 0
     if id ~= asked then
         clear()
+        if id ~= 0 and paired == 0 then
+            place()
+        end
         asked = id
         again = v.again == true
         if id ~= 0 then
@@ -36,13 +54,21 @@ sys.watch("netagent", function(v)
     end
 end)
 
-sys.watch("bluetooth", function(v)
+local running = false
+pcall(sys.watch, "bluetooth", function(v)
+    if v.running == true and not running and fact["agent.bluetooth"] ~= true then
+        be_default_agent()
+    end
+    running = v.running == true
     local id = v.pairing_id or 0
     if v.pairing == nil or v.pairing == "none" then
         id = 0
     end
     if id ~= paired then
         text.code = ""
+        if id ~= 0 and asked == 0 then
+            place()
+        end
         paired = id
         kind = v.pairing or "none"
         if id ~= 0 then

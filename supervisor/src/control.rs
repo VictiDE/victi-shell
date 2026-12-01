@@ -27,6 +27,7 @@
 //! | `screenshot [region\|window\|output]` | a screenshot: pick a region or a window (shown first on the output the pointer is on), or the whole output the pointer is on now (where the launcher opens) |
 //! | `clipboard [toggle\|open\|close]` · `clipboard clear` | the clipboard history (where the launcher opens) |
 //! | `settings [PAGE]` | starts `victi-settings` (on that page) |
+//! | `updates [status\|check\|later\|run]` | the pending updates (`[updates]`, see updates.rs): how many and when they were counted; count them now (even with `check` off); put off the ones there are ("Later"); start `action` ("Update…") |
 //! | `night-light [on\|off\|toggle\|status]` | the night light, for the moment: on until the next `to` of `[night_light]`, off until the next `from` (with `schedule = "manual"` or the light off in shell.toml, until it is edited); says the state after it (see nightlight.rs) |
 //! | `dock focus` | the keyboard to the dock of the focused output |
 //! | `dock pin ID [PLACE]` · `unpin ID` · `move ID PLACE` | `[dock] pinned` of shell.toml, edited |
@@ -44,7 +45,6 @@
 //! so a path to a picture can have spaces.
 
 use std::io::{self, BufRead, BufReader, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -181,7 +181,18 @@ pub enum Order {
     Dock(DockOrder),
     /// `night-light on|off|toggle|status`.
     NightLight(crate::wl::gamma::Order),
+    /// `updates status|check|later|run`.
+    Updates(UpdatesOrder),
     Widgets(WidgetsOrder),
+}
+
+/// What `victi-shell msg updates …` asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdatesOrder {
+    Status,
+    Check,
+    Later,
+    Run,
 }
 
 /// What `victi-shell msg widgets …` asks.
@@ -364,6 +375,13 @@ pub fn parse(words: &[&str]) -> Result<Order, String> {
                 _ => return Err("night-light takes on, off, toggle or status".to_owned()),
             }))
         }
+        ["updates", rest @ ..] => Ok(Order::Updates(match rest {
+            [] | ["status"] => UpdatesOrder::Status,
+            ["check"] => UpdatesOrder::Check,
+            ["later"] => UpdatesOrder::Later,
+            ["run"] => UpdatesOrder::Run,
+            _ => return Err("updates takes status, check, later or run".to_owned()),
+        })),
         ["widgets"] | ["widgets", "toggle"] => Ok(Order::Widgets(WidgetsOrder::Edit(None))),
         ["widgets", "edit"] => Ok(Order::Widgets(WidgetsOrder::Edit(Some(true)))),
         ["widgets", "done"] => Ok(Order::Widgets(WidgetsOrder::Edit(Some(false)))),
@@ -489,14 +507,15 @@ pub fn socket_path() -> Result<PathBuf, String> {
 /// by a supervisor that is gone is replaced; one that answers is not.
 pub fn listen(answer: impl Fn(&[&str]) -> Result<String, String> + Send + Sync + 'static) -> io::Result<PathBuf> {
     let path = socket_path().map_err(io::Error::other)?;
-    if UnixStream::connect(&path).is_ok() {
+    if crate::sockpath::connect(&path).is_ok() {
         return Err(io::Error::other(format!(
             "another victi-shell answers on {}",
             path.display()
         )));
     }
     let _ = std::fs::remove_file(&path);
-    let listener = UnixListener::bind(&path)?;
+    // However long the runtime directory (`sockpath`).
+    let listener = crate::sockpath::bind(&path)?;
     let answer = std::sync::Arc::new(answer);
     std::thread::Builder::new().name("control".into()).spawn(move || {
         for stream in listener.incoming().map_while(Result::ok) {
@@ -531,7 +550,7 @@ pub fn listen(answer: impl Fn(&[&str]) -> Result<String, String> + Send + Sync +
 pub fn send(words: &[String]) -> Result<String, String> {
     let path = socket_path()?;
     let mut stream =
-        UnixStream::connect(&path).map_err(|e| format!("no victi-shell answers on {}: {e}", path.display()))?;
+        crate::sockpath::connect(&path).map_err(|e| format!("no victi-shell answers on {}: {e}", path.display()))?;
     stream
         // A screenshot of the output answers once it is saved.
         .set_read_timeout(Some(Duration::from_secs(20)))
@@ -772,6 +791,11 @@ mod tests {
         assert!(parse(&["settings", "a", "b"]).is_err());
         {
             use crate::wl::gamma::Order as N;
+            assert_eq!(parse(&["updates"]), Ok(Order::Updates(UpdatesOrder::Status)));
+            assert_eq!(parse(&["updates", "check"]), Ok(Order::Updates(UpdatesOrder::Check)));
+            assert_eq!(parse(&["updates", "later"]), Ok(Order::Updates(UpdatesOrder::Later)));
+            assert_eq!(parse(&["updates", "run"]), Ok(Order::Updates(UpdatesOrder::Run)));
+            assert!(parse(&["updates", "install"]).is_err());
             assert_eq!(parse(&["night-light"]), Ok(Order::NightLight(N::Status)));
             assert_eq!(parse(&["night-light", "status"]), Ok(Order::NightLight(N::Status)));
             assert_eq!(parse(&["night-light", "on"]), Ok(Order::NightLight(N::On)));

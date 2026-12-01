@@ -55,6 +55,7 @@ pub fn part_name(kind: &Kind) -> String {
         Kind::Screenshot => "screenshot".into(),
         Kind::Clipboard => "clipboard history".into(),
         Kind::Polkit => "password dialog".into(),
+        Kind::NetAgent => "network password dialog".into(),
         Kind::Component(name) => name.clone(),
         Kind::Host(name) => name.clone(),
     }

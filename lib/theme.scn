@@ -65,9 +65,17 @@ part Theme {
     let solid_plate = if(contrast.high > 0.5, rgb(contrast.fill.r, contrast.fill.g, contrast.fill.b), if(scheme == light, #ffffff, #000000))
 
     // Text: strong, secondary, tertiary. In high contrast all three are full strength.
+    // Each reads at 4.5:1 or better on every glass it is written on, in both
+    // schemes, over a black and over a white window (tests/e2e/run.py
+    // `--contrast`, its table in OUT/contrast.txt): the clear glass of
+    // limen's dim and lift leaves less room than the opaque tints did, so
+    // the tertiary is only a step under the secondary now (it read 2.35:1
+    // on the light launcher over a black window as #7c848e), and the
+    // secondary a step stronger than it was, to stay above it. The tertiary
+    // is not written on the bar's islands (their glass is the clearest).
     let fg   = if(contrast_on, if(on_dark, #ffffff, #000000), if(scheme == light, #16191d, #f1f3f6))
-    let fg_2 = if(contrast_on, if(on_dark, #ffffff, #000000), if(scheme == light, #4e5661, #b2b9c3))
-    let fg_3 = if(contrast_on, if(on_dark, #ffffff, #000000), if(scheme == light, #7c848e, #7d8590))
+    let fg_2 = if(contrast_on, if(on_dark, #ffffff, #000000), if(scheme == light, #3e4651, #c2c9d3))
+    let fg_3 = if(contrast_on, if(on_dark, #ffffff, #000000), if(scheme == light, #4a525c, #b4bcc7))
     // Hairlines and borders: faint over glass, solid in high contrast.
     let edge = if(contrast_on, fg, if(scheme == light, #000000, #ffffff))
     let edge_alpha = if(contrast_on, 100%, line_alpha)

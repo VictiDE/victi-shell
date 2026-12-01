@@ -1,0 +1,166 @@
+// The contrast check of tests/e2e/run.py (`--contrast`): every glass of
+// lib/glass.scn, lib/overlay.scn, lib/materials.scn and the widgets' plate
+// (widgets/lib/frame.scn) as a plate, each with a word in the tertiary
+// text colour (`fg_3`, left) and one in the secondary (`fg_2`), laid over a
+// black window and over a white one (`b.*` and `w.*`: where each window's
+// plates start, said by the test). The test photographs it in both schemes
+// and reads each word against the glass beside it, as WCAG says (the
+// strongest pixel of the word against the glass's median). Not part of the
+// shell; the order of the plates is the test's (CONTRAST_GLASSES).
+
+language 0.9
+import "../../lib/tokens.scn"
+import "../../lib/materials.scn"
+import "../../lib/glass.scn"
+import "../../lib/controls.scn"
+import "../../lib/icons.scn"
+import "../../lib/overlay.scn"
+import "../../widgets/lib/frame.scn"
+
+scene GlassContrast {
+    surface {
+        size: full, full
+        anchor: top_left
+        level: overlay
+        keyboard: none
+    }
+
+    include "../../lib/theme.scn"
+
+    fact b.x = 40
+    fact b.y = 80
+    fact w.x = 680
+    fact w.y = 80
+    group {
+        move: b.x + 0, b.y + 0
+        IslandGlass(160, 85, 14)
+        text "Ag" { at: 10, 22; size: 34; weight: 700; color: fg_3; family: font }
+        text "Ag" { at: 62, 22; size: 34; weight: 700; color: fg_2; family: font }
+    }
+    group {
+        move: b.x + 170, b.y + 0
+        DockGlass(160, 85, 14)
+        text "Ag" { at: 10, 22; size: 34; weight: 700; color: fg_3; family: font }
+        text "Ag" { at: 62, 22; size: 34; weight: 700; color: fg_2; family: font }
+    }
+    group {
+        move: b.x + 340, b.y + 0
+        PopupGlass(160, 85, 14)
+        text "Ag" { at: 10, 22; size: 34; weight: 700; color: fg_3; family: font }
+        text "Ag" { at: 62, 22; size: 34; weight: 700; color: fg_2; family: font }
+    }
+    group {
+        move: b.x + 0, b.y + 100
+        NoteGlass(160, 85, 14)
+        text "Ag" { at: 10, 22; size: 34; weight: 700; color: fg_3; family: font }
+        text "Ag" { at: 62, 22; size: 34; weight: 700; color: fg_2; family: font }
+    }
+    group {
+        move: b.x + 170, b.y + 100
+        PanelGlass(160, 85, 14)
+        text "Ag" { at: 10, 22; size: 34; weight: 700; color: fg_3; family: font }
+        text "Ag" { at: 62, 22; size: 34; weight: 700; color: fg_2; family: font }
+    }
+    group {
+        move: b.x + 340, b.y + 100
+        LauncherGlass(160, 85, 14)
+        text "Ag" { at: 10, 22; size: 34; weight: 700; color: fg_3; family: font }
+        text "Ag" { at: 62, 22; size: 34; weight: 700; color: fg_2; family: font }
+    }
+    group {
+        move: b.x + 0, b.y + 200
+        OsdGlass(160, 85, 14)
+        text "Ag" { at: 10, 22; size: 34; weight: 700; color: fg_3; family: font }
+        text "Ag" { at: 62, 22; size: 34; weight: 700; color: fg_2; family: font }
+    }
+    group {
+        move: b.x + 170, b.y + 200
+        ScrimGlass(160, 85)
+        text "Ag" { at: 10, 22; size: 34; weight: 700; color: fg_3; family: font }
+        text "Ag" { at: 62, 22; size: 34; weight: 700; color: fg_2; family: font }
+    }
+    group {
+        move: b.x + 340, b.y + 200
+        ToolGlass(160, 85, 14)
+        text "Ag" { at: 10, 22; size: 34; weight: 700; color: fg_3; family: font }
+        text "Ag" { at: 62, 22; size: 34; weight: 700; color: fg_2; family: font }
+    }
+    group {
+        move: b.x + 0, b.y + 300
+        WidgetGlass(160, 85)
+        text "Ag" { at: 10, 22; size: 34; weight: 700; color: fg_3; family: font }
+        text "Ag" { at: 62, 22; size: 34; weight: 700; color: fg_2; family: font }
+    }
+    group {
+        move: b.x + 170, b.y + 300
+        CardGlass(160, 85, 14)
+        text "Ag" { at: 10, 22; size: 34; weight: 700; color: fg_3; family: font }
+        text "Ag" { at: 62, 22; size: 34; weight: 700; color: fg_2; family: font }
+    }
+    group {
+        move: w.x + 0, w.y + 0
+        IslandGlass(160, 85, 14)
+        text "Ag" { at: 10, 22; size: 34; weight: 700; color: fg_3; family: font }
+        text "Ag" { at: 62, 22; size: 34; weight: 700; color: fg_2; family: font }
+    }
+    group {
+        move: w.x + 170, w.y + 0
+        DockGlass(160, 85, 14)
+        text "Ag" { at: 10, 22; size: 34; weight: 700; color: fg_3; family: font }
+        text "Ag" { at: 62, 22; size: 34; weight: 700; color: fg_2; family: font }
+    }
+    group {
+        move: w.x + 340, w.y + 0
+        PopupGlass(160, 85, 14)
+        text "Ag" { at: 10, 22; size: 34; weight: 700; color: fg_3; family: font }
+        text "Ag" { at: 62, 22; size: 34; weight: 700; color: fg_2; family: font }
+    }
+    group {
+        move: w.x + 0, w.y + 100
+        NoteGlass(160, 85, 14)
+        text "Ag" { at: 10, 22; size: 34; weight: 700; color: fg_3; family: font }
+        text "Ag" { at: 62, 22; size: 34; weight: 700; color: fg_2; family: font }
+    }
+    group {
+        move: w.x + 170, w.y + 100
+        PanelGlass(160, 85, 14)
+        text "Ag" { at: 10, 22; size: 34; weight: 700; color: fg_3; family: font }
+        text "Ag" { at: 62, 22; size: 34; weight: 700; color: fg_2; family: font }
+    }
+    group {
+        move: w.x + 340, w.y + 100
+        LauncherGlass(160, 85, 14)
+        text "Ag" { at: 10, 22; size: 34; weight: 700; color: fg_3; family: font }
+        text "Ag" { at: 62, 22; size: 34; weight: 700; color: fg_2; family: font }
+    }
+    group {
+        move: w.x + 0, w.y + 200
+        OsdGlass(160, 85, 14)
+        text "Ag" { at: 10, 22; size: 34; weight: 700; color: fg_3; family: font }
+        text "Ag" { at: 62, 22; size: 34; weight: 700; color: fg_2; family: font }
+    }
+    group {
+        move: w.x + 170, w.y + 200
+        ScrimGlass(160, 85)
+        text "Ag" { at: 10, 22; size: 34; weight: 700; color: fg_3; family: font }
+        text "Ag" { at: 62, 22; size: 34; weight: 700; color: fg_2; family: font }
+    }
+    group {
+        move: w.x + 340, w.y + 200
+        ToolGlass(160, 85, 14)
+        text "Ag" { at: 10, 22; size: 34; weight: 700; color: fg_3; family: font }
+        text "Ag" { at: 62, 22; size: 34; weight: 700; color: fg_2; family: font }
+    }
+    group {
+        move: w.x + 0, w.y + 300
+        WidgetGlass(160, 85)
+        text "Ag" { at: 10, 22; size: 34; weight: 700; color: fg_3; family: font }
+        text "Ag" { at: 62, 22; size: 34; weight: 700; color: fg_2; family: font }
+    }
+    group {
+        move: w.x + 170, w.y + 300
+        CardGlass(160, 85, 14)
+        text "Ag" { at: 10, 22; size: 34; weight: 700; color: fg_3; family: font }
+        text "Ag" { at: 62, 22; size: 34; weight: 700; color: fg_2; family: font }
+    }
+}
