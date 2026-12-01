@@ -76,8 +76,8 @@ library Controls {
         on press hit { emit press(value) }
     }
 
-    // A row of a menu: a label, a check mark or a radio dot, a chevron for a
-    // submenu, or a separator. Records with `label`, `separator`, `enabled`,
+    // A row of a menu: a label, a check mark or a radio dot, an arrow (▸) for
+    // a submenu, or a separator. Records with `label`, `separator`, `enabled`,
     // `checked` (-1: not a check · 0: off · 1: on) and `children` (how many).
     component MenuRow(r: record, chosen: event, width: number = 240, focus: number = 0) {
         let rh = if(r.separator, 9, 28 * ui + 2)
@@ -89,7 +89,7 @@ library Controls {
         // A check: a short tick when on.
         path { at: space_3, rh / 2; stroke: 1.6 * ui; color: accent; opacity: if(r.checked > 0.5, 1, 0) * (1 - r.separator)
                move 1 * ui, 0; line 4 * ui, 3 * ui; line 10 * ui, -4 * ui }
-        IconChevronSmall(width - space_3 - 10 * ui, rh / 2, if(r.children > 0, 0.7, 0)) { }
+        IconSubmenu(width - space_3 - 8 * ui, rh / 2, if(r.children > 0, 1, 0) * if(r.enabled, 100%, opacity_disabled)) { }
         FocusRing(width, rh, radius_md, focus * (1 - r.separator)) { }
         // In a `role: menu` zone: a menu item, a check item while `checked`
         // is not negative, a separator (inactive, saying nothing); `selected`
@@ -100,11 +100,12 @@ library Controls {
         on press hit { emit chosen(r.index) }
     }
 
-    // A small chevron at (x, y), for menu rows.
-    component IconChevronSmall(x: number, y: number, on: number = 1) {
+    // A submenu's arrow centred at (x, y), for menu rows: a small solid
+    // triangle, ▸ (`dir` -1: ◂, for a submenu that opens to the left).
+    component IconSubmenu(x: number, y: number, on: number = 1, dir: number = 1) {
         size: 0, 0
-        path { at: x, y; stroke: 1.4 * ui; color: fg; opacity: on
-               move -2 * ui, -4 * ui; line 2 * ui, 0; line -2 * ui, 4 * ui }
+        path { at: x, y; color: fg; opacity: on
+               move -2.5 * ui * dir, -4.5 * ui; line 3 * ui * dir, 0; line -2.5 * ui * dir, 4.5 * ui; close }
     }
 
     // A count in a small plate (unread notifications).

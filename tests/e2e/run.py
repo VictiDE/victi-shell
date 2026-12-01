@@ -1493,6 +1493,17 @@ def dock_menus(s):
     check(so2[0] + rm2["box"][0] + rm2["box"][2] < mo2[0] + main2["box"][0],
           f"near the right edge the submenu opens to the left of the menu ({so2}, {mo2})")
     s.debug(f"screenshot {os.path.join(s.out, 'dock-17-submenu-left.png')} {second}")
+    # There the keys go the way it opens: Left into it, Right out.
+    s.key("Escape")
+    s.until(lambda: s.get(dock2, "sub_shown") == "false" and s.get(dock2, "menu_open") == "true",
+            "Escape to close the submenu there")
+    s.key("Left")
+    s.until(lambda: s.get(dock2, "sub_shown") == "true" and s.get(dock2, "sub_kb") == "true",
+            "Left into the submenu that opens to the left")
+    s.key("Right")
+    s.until(lambda: s.get(dock2, "sub_shown") == "false" and s.get(dock2, "menu_open") == "true",
+            "Right out of it")
+    check(True, "a submenu that opens to the left is entered with Left and left with Right")
     s.click(1280 + 320, 100)
     s.until(lambda: s.get(dock2, "menu_open") == "false", "the menu there closed")
     s.debug(f"output-remove {second}")
