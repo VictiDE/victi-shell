@@ -136,7 +136,9 @@ pub fn declares_polkit(scene: &Path) -> bool {
 pub fn declares_polkit_text(text: &str) -> bool {
     text.lines().map(|l| l.split("//").next().unwrap_or("")).any(|l| {
         let words: Vec<&str> = l.split_whitespace().collect();
-        words.windows(2).any(|w| w[0] == "service" && w[1].trim_end_matches('{') == "polkit")
+        words
+            .windows(2)
+            .any(|w| w[0] == "service" && w[1].trim_end_matches('{') == "polkit")
             || l.contains("\"polkit\"")
             || l.contains("\"polkit.")
     })
@@ -238,18 +240,28 @@ mod tests {
         assert_eq!(a.status(false, false), "polkit agent: off ([polkit] agent = false)");
         assert_eq!(a.status(true, false), "polkit agent: not heard from yet");
         a.heard("fact agent.ready true");
-        assert_eq!(a.status(true, false), "polkit agent: the session's authentication agent");
+        assert_eq!(
+            a.status(true, false),
+            "polkit agent: the session's authentication agent"
+        );
         assert!(a.status(true, true).ends_with("nothing is shown until it is unlocked"));
         a.heard("fact agent.held true");
-        assert!(a.status(true, true).ends_with("a request waits for the session to be unlocked"));
+        assert!(
+            a.status(true, true)
+                .ends_with("a request waits for the session to be unlocked")
+        );
         a.heard("fact agent.ready false");
         assert!(a.status(true, false).contains("another agent holds the session"));
     }
 
     #[test]
     fn a_scene_that_declares_polkit_is_found() {
-        assert!(declares_polkit_text("permissions { services: \"polkit\", \"polkit.*\" }"));
-        assert!(declares_polkit_text("  permissions { services: \"clock\", \"polkit.answer\" }"));
+        assert!(declares_polkit_text(
+            "permissions { services: \"polkit\", \"polkit.*\" }"
+        ));
+        assert!(declares_polkit_text(
+            "  permissions { services: \"clock\", \"polkit.answer\" }"
+        ));
         assert!(declares_polkit_text("    service polkit as auth {"));
         assert!(declares_polkit_text("service polkit{ ready: bool }"));
         assert!(!declares_polkit_text("permissions { services: \"clock\" }"));

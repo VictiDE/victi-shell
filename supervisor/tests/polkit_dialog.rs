@@ -66,7 +66,11 @@ fn a_request_is_shown_asked_and_ended() {
     assert_eq!(eval(&lua, &format!("heard{{{A}, prompt = \"Password: \"}}")), "");
     assert_eq!(eval(&lua, "heard{}"), "clear close");
     assert_eq!(eval(&lua, "state()"), "shown=false held=false nth=0 asking=false");
-    assert_eq!(eval(&lua, "send()"), "false: clear", "nothing is sent with nothing shown");
+    assert_eq!(
+        eval(&lua, "send()"),
+        "false: clear",
+        "nothing is sent with nothing shown"
+    );
 }
 
 #[test]
@@ -76,7 +80,10 @@ fn a_wrong_answer_shakes_empties_and_asks_again() {
     eval(&lua, &format!("heard{{{A}, prompt = \"Password: \", asking = true}}"));
     eval(&lua, "send()");
     assert_eq!(
-        eval(&lua, &format!("heard{{{A}, prompt = \"Password: \", error = \"wrong\"}}")),
+        eval(
+            &lua,
+            &format!("heard{{{A}, prompt = \"Password: \", error = \"wrong\"}}")
+        ),
         "clear shake"
     );
     // polkit's helper asks again: the same request (its prompt never empties).
@@ -92,7 +99,10 @@ fn a_wrong_answer_shakes_empties_and_asks_again() {
     eval(&lua, "send()");
     assert_eq!(eval(&lua, &format!("heard{{{A}, prompt = \"Password: \"}}")), "");
     assert_eq!(
-        eval(&lua, &format!("heard{{{A}, prompt = \"Password: \", error = \"wrong\"}}")),
+        eval(
+            &lua,
+            &format!("heard{{{A}, prompt = \"Password: \", error = \"wrong\"}}")
+        ),
         "clear shake"
     );
     // Three wrong: polkit fails the request, the dialog goes.

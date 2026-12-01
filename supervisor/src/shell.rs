@@ -2411,7 +2411,9 @@ impl Shell {
         );
         for h in hosts {
             if groups.contains_key(&h) && !stale.contains(&h) {
-                eprintln!("victi-shell: {h}: started again: the polkit dialog left it, and scaena's agent lives as long as its process");
+                eprintln!(
+                    "victi-shell: {h}: started again: the polkit dialog left it, and scaena's agent lives as long as its process"
+                );
                 stale.push(h);
             }
         }
