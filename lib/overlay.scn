@@ -110,9 +110,9 @@ library Overlay {
     }
 
     // A level, as a track and its fill (`level` 0 to 1): the earlier design's meter
-    // (lib/controls.scn, Meter), under its old name.
+    // (lib/controls.scn, GlassMeter), under its old name.
     component LevelBar(w: number, h: number, level: number, quiet: bool = false) {
         size: w, h
-        Meter(w, h, level, quiet)
+        GlassMeter(w, h, level, quiet)
     }
 }

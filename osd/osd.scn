@@ -131,7 +131,7 @@ scene Osd {
                 show: level_kind
                 group {
                     move: tx, (ph - meter_h) / 2
-                    Meter(pw - tx - pad - num_w - space_2, meter_h, level_now, osd.quiet)
+                    GlassMeter(pw - tx - pad - num_w - space_2, meter_h, level_now, osd.quiet)
                 }
                 text osd.value { at: pw - pad, ph / 2; anchor: right center; size: size_small
                                  weight: weight_medium; color: if(osd.quiet, fg_3, fg); family: font }

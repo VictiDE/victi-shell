@@ -250,7 +250,7 @@ library Controls {
     // fill that runs from the accent to the second hue (`level` 0 to 1);
     // `quiet` (muted) takes the fill down to the tertiary text colour.
     // High contrast: a solid fill in the text colour over an outlined track.
-    component Meter(w: number, h: number, level: number, quiet: bool = false) {
+    component GlassMeter(w: number, h: number, level: number, quiet: bool = false) {
         size: w, h
         let fw = max(w * clamp(level, 0, 1), h)
         box { from: 0, 0; size: w, h; corner: min(radius_meter, h / 2); color: fg; opacity: if(contrast_on, 0%, 9%) }
