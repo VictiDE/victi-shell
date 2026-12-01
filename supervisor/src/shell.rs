@@ -1343,7 +1343,8 @@ impl Shell {
                     let Some(shell) = me.upgrade() else { return };
                     match key {
                         "default" | "open" => {
-                            if let Err(e) = exec::spawn_detached(&["xdg-open".to_owned(), p.clone()]) {
+                            // The image viewer chosen (mimeapps.list).
+                            if let Err(e) = exec::spawn_detached(&exec::open_words(&p)) {
                                 eprintln!("victi-shell: cannot open {p}: {e}");
                             }
                         }
