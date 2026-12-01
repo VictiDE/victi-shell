@@ -124,15 +124,18 @@ function M.lyrics_question(track)
     if type(track) ~= "table" then
         return nil
     end
-    local title = tostring(track.title or "")
-    if string.match(title, "^%s*$") then
+    local function trim(s)
+        return (string.gsub(tostring(s or ""), "^%s*(.-)%s*$", "%1"))
+    end
+    local title = trim(track.title)
+    if title == "" then
         return nil
     end
     local length = tonumber(track.length) or 0
     return {
-        artist = tostring(track.artist or ""),
+        artist = trim(track.artist),
         title = title,
-        album = tostring(track.album or ""),
+        album = trim(track.album),
         length = length > 0 and math.floor(length + 0.5) or 0,
     }
 end

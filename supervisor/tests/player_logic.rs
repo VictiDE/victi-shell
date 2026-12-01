@@ -138,7 +138,7 @@ fn only_the_artist_title_album_and_length_are_asked_for_lyrics() {
     assert_eq!(
         eval(
             &lua,
-            r#"core.lyrics_question({ artist = "A", title = "T", album = "L", length = 199.6, art = "/home/me/c.png",
+            r#"core.lyrics_question({ artist = " A ", title = "T", album = "L", length = 199.6, art = "/home/me/c.png",
                                       player = "org.mpris.MediaPlayer2.x", position = 12, players = {} })"#
         ),
         "{album=L artist=A length=200 title=T}"
