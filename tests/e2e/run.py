@@ -629,7 +629,9 @@ def checks(s):
     """The shell's functions, through limen's input and the private services."""
     BAR = "victi-bar-HEADLESS-1"
     bar = s.bar_layer()
-    check(bar["exclusive_zone"] == 40 and round(bar["rect"][3]) == 40, "the bar is a 40 px top layer that reserves its height")
+    # [bar] height is the islands' height (30 by default); the bar keeps it
+    # and a gap of 8 px either side.
+    check(bar["exclusive_zone"] == 46 and round(bar["rect"][3]) == 46, "the bar is a 46 px top layer (30 px islands and their gaps) that reserves its height")
     s.until(lambda: s.layer(WALL) is not None, "the wallpaper")
     names = s.mapped_layers()
     check(sorted(names) == AT_REST, f"nothing but the bar, the dock and the wallpaper is mapped while closed ({names})")
@@ -790,6 +792,9 @@ def checks(s):
 
 # ── the dock ──────────────────────────────────────────────────────────────
 DOCK = "victi-dock-HEADLESS-1"
+# victi-config's default `[dock] magnification` (the earlier design's): what the dock
+# grows an icon to when nothing says otherwise.
+DOCK_MAG = 1.4
 
 
 def dock_items(s, scene=DOCK):
@@ -932,11 +937,14 @@ def open_menu(s, start, scene=DOCK):
     time.sleep(0.4)
 
 
-def dots(s, path, label, scene=DOCK):
-    """How many dots are drawn under an item: bright runs along its dots' row
-    (the wallpaper a plain dark colour, the dots the text colour or the
-    accent). The row is the middle of what lies below the icon, inside its
-    zone: the padding and the dot, 6 px over the strip's bottom at 48 px."""
+def marks(s, path, label, scene=DOCK):
+    """The marks drawn under an item, as the widths of the bright runs along
+    their row (the wallpaper a plain dark colour, a mark the text colour or
+    the accent's gradient): the earlier design's one mark for a running program, a fifth
+    of an icon wide, 0.4 of one for the focused program; none for one not
+    running. The row is the middle of what lies below the icon, inside its
+    zone: the padding and the mark's row, 6 px over the strip's bottom at
+    44 px."""
     _, box = dock_item(s, label, scene)
     ox, oy = dock_origin(s, scene)
     x0, y0, w, h = box
@@ -944,18 +952,21 @@ def dots(s, path, label, scene=DOCK):
     from PIL import Image
     with Image.open(path) as im:
         im = im.convert("RGB")
-        best = 0
+        best = []
         for dy in (-1, 0, 1):
-            runs, inside = 0, 0
+            runs, inside = [], 0
             for x in range(int(ox + x0), int(ox + x0 + w)):
                 r, g, b = im.getpixel((x, int(y + dy)))
                 if max(r, g, b) > 110:
                     inside += 1
                     if inside == 2:
-                        runs += 1
+                        runs.append(2)
+                    elif inside > 2:
+                        runs[-1] = inside
                 else:
                     inside = 0
-            best = max(best, runs)
+            if sum(runs) > sum(best):
+                best = runs
         return best
 
 
@@ -1630,7 +1641,7 @@ def dock_menus(s):
         ups.append(dock_up(s) and s.get(DOCK, "over") == "true")
         time.sleep(0.2)
     check(all(ups), f"it stays up with the pointer held still on it ({ups})")
-    check(all(abs(w - size * 1.6) <= 3 for w in widths), f"…Dock A magnified under it without a motion ({[round(w, 1) for w in widths]} of {size * 1.6:.1f})")
+    check(all(abs(w - size * DOCK_MAG) <= 3 for w in widths), f"…Dock A magnified under it without a motion ({[round(w, 1) for w in widths]} of {size * DOCK_MAG:.1f})")
     s.shot("dock-18-magnified-still")
     s.pointer(W // 2, 300)
     s.until(lambda: not dock_up(s), "away again once the pointer left")
@@ -1697,14 +1708,19 @@ def dock(s):
     s.pointer(W // 2, 300)
     s.settle()
     path = s.shot("dock-02-running")
-    check(dots(s, path, "Dock A") == 3, f"three windows, three dots ({dots(s, path, 'Dock A')})")
-    check(dots(s, path, "Dock B") == 1, f"one window, one dot ({dots(s, path, 'Dock B')})")
-    check(dots(s, path, "Dock C") == 0, "not running, no dot")
+    # The earlier design's marks: one under a running program (how many windows it has
+    # is in what it tells, "running, 3 windows"), a wider one under the
+    # focused program, none under one that is not running.
+    a, b, c = marks(s, path, "Dock A"), marks(s, path, "Dock B"), marks(s, path, "Dock C")
+    check(len(a) == 1 and 5 <= a[0] <= 12, f"three windows, one mark a fifth of an icon wide ({a})")
+    check(len(b) == 1 and 14 <= b[0] <= 22, f"the focused program, one mark 0.4 of an icon wide ({b})")
+    check(c == [], f"not running, no mark ({c})")
     s.wm_action("close-window", windows_of(s, "victi-dock-a")[0]["id"])
     s.until(lambda: "running, 2 windows" in dock_item(s, "Dock A")[0], "two windows of Dock A")
     s.settle()
     path = s.shot("dock-03-two")
-    check(dots(s, path, "Dock A") == 2, f"two windows, two dots ({dots(s, path, 'Dock A')})")
+    a = marks(s, path, "Dock A")
+    check(len(a) == 1 and 5 <= a[0] <= 12, f"two windows, still one mark ({a})")
 
     # A press on a running program focuses its window used last; again, the next.
     dock_click(s, "Dock A")
@@ -1891,7 +1907,7 @@ def dock(s):
         widths = [b[2] for _, b in items]
         k2 = max(range(len(widths)), key=lambda i: widths[i])
         check(k2 == k, f"pointer on item {k}: it is the largest ({[round(x, 1) for x in widths]})")
-        check(abs(widths[k] - size * 1.6) <= 3, f"…grown to the magnification ({widths[k]:.1f} of {size * 1.6:.1f})")
+        check(abs(widths[k] - size * DOCK_MAG) <= 3, f"…grown to the magnification ({widths[k]:.1f} of {size * DOCK_MAG:.1f})")
         check(all(widths[i] >= widths[i - 1] - 0.5 for i in range(1, k + 1)) and
               all(widths[i] <= widths[i - 1] + 0.5 for i in range(k + 1, len(widths))),
               "…falling off smoothly either side")
@@ -1932,7 +1948,7 @@ def dock(s):
     s.until(lambda: s.get(DOCK, "dock.mag") == "1", "magnification 1 told")
     unmagnified("magnification = 1.0")
     s.write_config("shell.toml", never)
-    s.until(lambda: s.get(DOCK, "dock.mag") == "1.6", "magnification back")
+    s.until(lambda: s.get(DOCK, "dock.mag") == str(DOCK_MAG), "magnification back")
     # The light look.
     s.write_config("victi.toml", "version = 1\n[appearance]\nscheme = \"light\"\n")
     s.msg("wallpaper", "default")
@@ -2112,7 +2128,8 @@ def bar_copies(s):
     """The copies of the bar's scene with its height written in
     (`scenes-HEIGHT`) and of the tuned overlays (`scenes-tuned-STEP-COUNTDOWN`:
     the on-screen display and the session menu), on two outputs, as
-    `[bar] height`, `[osd] step` and `[session] countdown` change five times a
+    `[bar] height` (the islands' height: the bar is 16 px taller),
+    `[osd] step` and `[session] countdown` change five times a
     moment apart: no scene reads a copy that is gone. Before the supervisor's
     `copies`, each new height removed the copy the running bars read, and a
     soak walk's log had `reload · the scene stays as it was: … cannot read
@@ -2136,7 +2153,7 @@ def bar_copies(s):
     height, step, countdown = steps[-1]
     for scene in (BAR, bar2):
         s.until(lambda: s.get(scene, "bar_h") == str(height)
-                and (s.layer(scene) or {}).get("rect", [0, 0, 0, 0])[3] == height,
+                and (s.layer(scene) or {}).get("rect", [0, 0, 0, 0])[3] == height + 16,
                 f"{scene} at the last height", timeout=60)
     tuned = f"scenes-tuned-{step}-{countdown}"
     s.until(lambda: s.msg("status").count(f"/scenes-{height}/bar/bar.scn") >= 2
@@ -2159,7 +2176,7 @@ def bar_copies(s):
     s.until(lambda: s.layer(bar2) is None, "the second bar gone with its output")
     s.write_config("shell.toml", SHELL_TOML)
     # The bar started again from a copy at its height, and laid out.
-    s.until(lambda: f"/scenes-{height}/bar/" not in s.msg("status") and "/scenes-40" in s.msg("status")
+    s.until(lambda: f"/scenes-{height}/bar/" not in s.msg("status") and "/scenes-30" in s.msg("status")
             and s.zone(BAR, name="session_hit") is not None, "the bar back at its height", timeout=60)
 
 
