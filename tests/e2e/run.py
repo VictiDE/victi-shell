@@ -3192,19 +3192,19 @@ def glass_dim(s):
     app = "victi-e2e-white"
     s.window(app, "ffffff")
     rect = windows_of(s, app)[0]["rect"]
-    # The scene's surface is at (60, 140); its two glasses at (80, 160) and
-    # (360, 160), 240 x 180 each.
-    check(rect[0] <= 70 and rect[1] <= 150 and rect[0] + rect[2] >= 610 and rect[1] + rect[3] >= 350,
-          f"the white window lies under both glasses ({rect})")
-    s.spawn("glass-dim", [s.scaena, "--scene", os.path.join(HERE, "glass-dim.scn"), "--no-hud"],
-            keep_stdout=False)
+    s.spawn("glass-dim", [s.scaena, "--scene", os.path.join(HERE, "glass-dim.scn"), "--no-hud"])
     s.until(lambda: s.layer("glass-dim") is not None, "the glass check's scene")
     s.settle()
+    # The scene's two glasses are at (20, 20) and (300, 20) in its surface,
+    # 240 x 180 each, its words 30 px in and 50 px down.
+    x, y = (round(v) for v in s.layer("glass-dim")["rect"][:2])
+    check(rect[0] <= x + 10 and rect[1] <= y + 10 and rect[0] + rect[2] >= x + 550 and rect[1] + rect[3] >= y + 210,
+          f"the white window ({rect}) lies under both glasses (the surface at {x}, {y})")
     path = s.shot("glass-dim")
-    dimmed = brightest(path, (285, 175, 312, 325))
-    plain = brightest(path, (565, 175, 592, 325))
-    words = brightest(path, (100, 220, 280, 280))
-    words_plain = brightest(path, (380, 220, 560, 280))
+    dimmed = brightest(path, (x + 225, y + 35, x + 252, y + 185))
+    plain = brightest(path, (x + 505, y + 35, x + 532, y + 185))
+    words = brightest(path, (x + 40, y + 80, x + 220, y + 140))
+    words_plain = brightest(path, (x + 320, y + 80, x + 500, y + 140))
     contrast = (words + 0.05) / (dimmed + 0.05)
     contrast_plain = (words_plain + 0.05) / (plain + 0.05)
     print(f"  glass with dim: {dimmed:.3f}, without: {plain:.3f}; words {words:.3f}; "
