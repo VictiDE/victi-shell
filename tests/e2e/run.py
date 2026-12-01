@@ -4345,8 +4345,7 @@ def widgets(s):
     for i in widget_items(s):
         if i["on"] == "HEADLESS-1" and i["id"] != "clock-1":
             s.msg("widgets", "remove", i["id"])
-    for kind in ("monitor", "disks", "processes", "netspeed", "workspaces", "keyboard", "nightlight", "battery",
-                 "devices", "visualizer", "shortcuts", "note"):
+    for kind in ("monitor", "disks", "processes", "workspaces", "keyboard", "nightlight", "note"):
         s.msg("widgets", "add", kind, "HEADLESS-1")
     s.until(lambda: s.zone(WIDGETS1, label="Write in the note") is not None
             and s.zone(WIDGETS1, label="Top processes") is not None, "the rest of the widgets", timeout=60)
@@ -4362,6 +4361,16 @@ def widgets(s):
     time.sleep(8)
     s.settle()
     s.shot("widgets-desktop-more")
+    # And the last of them.
+    for i in widget_items(s):
+        if i["on"] == "HEADLESS-1" and i["type"] in ("monitor", "disks", "processes", "workspaces", "note"):
+            s.msg("widgets", "remove", i["id"])
+    for kind in ("visualizer", "shortcuts", "devices", "battery", "netspeed"):
+        s.msg("widgets", "add", kind, "HEADLESS-1")
+    s.until(lambda: s.zone(WIDGETS1, label="Network speed") is not None, "the last of the widgets", timeout=60)
+    time.sleep(4)
+    s.settle()
+    s.shot("widgets-desktop-rest")
     check(True, "the desktop widgets")
 
 
