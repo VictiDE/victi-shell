@@ -617,14 +617,14 @@ mod tests {
         let t = track();
         let rec = |name: &str, dur: f64, synced: &str, plain: &str| json!({ "trackName": name, "duration": dur, "syncedLyrics": synced, "plainLyrics": plain });
         // Timed lines of another cut (30 s longer) are plain text; the right cut wins.
-        let records = vec![
+        let recs = vec![
             rec("Night Bus (Extended)", 230.0, "[00:01.00]long", "long"),
             rec("Night Bus", 201.0, "[00:02.00]right", "right"),
             rec("Day Train", 200.0, "[00:01.00]other song", ""),
         ];
-        assert_eq!(best(&records, &t), Answer::Synced(vec![(2.0, "right".into())]));
-        assert_eq!(best(&records[..1], &t), Answer::Plain(vec!["long".into()]));
-        assert_eq!(best(&records[2..], &t), Answer::Missing);
+        assert_eq!(best(&recs, &t), Answer::Synced(vec![(2.0, "right".into())]));
+        assert_eq!(best(&recs[..1], &t), Answer::Plain(vec!["long".into()]));
+        assert_eq!(best(&recs[2..], &t), Answer::Missing);
         assert_eq!(best(&[], &t), Answer::Missing);
         // Plain only.
         assert_eq!(
