@@ -29,6 +29,12 @@ mod picture;
 mod plan;
 mod policy;
 mod power;
+// What the session publishes for the login screen and the lock: the
+// greeter's file, so the writer and the readers share one format and one
+// set of checks.
+#[path = "../../greeter/src/published.rs"]
+#[allow(dead_code)]
+mod published;
 mod quit;
 mod rundir;
 mod say;
