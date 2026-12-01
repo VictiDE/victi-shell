@@ -755,6 +755,9 @@ def checks(s):
         s.until(lambda: s.get(BAR, "wm.mode") == now, f"the indicator says {now}")
         mode = s.still_zone(BAR, name="mode_hit")
         check(now.capitalize() in mode.get("label", ""), f"its name says {now} ({mode.get('label')})")
+        # Off the button and back: the tooltip comes after a rest on it.
+        s.pointer(640, 400)
+        time.sleep(0.3)
         s.pointer(*centre(mode["box"]))
         s.until(lambda: text_of(s, BAR, "tip_text").lower().startswith(now), f"the tooltip names {now}")
         s.click(*centre(mode["box"]))
