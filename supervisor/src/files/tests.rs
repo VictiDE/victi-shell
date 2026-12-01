@@ -6,6 +6,7 @@ use std::os::unix::fs::symlink;
 
 fn config(folders: &[&Path]) -> FilesConfig {
     FilesConfig {
+        user_folders: false,
         folders: folders.iter().map(|p| p.display().to_string()).collect(),
         ..FilesConfig::default()
     }
@@ -739,6 +740,7 @@ fn bench_one_million() {
         t0.elapsed().as_secs_f64()
     );
     let c = FilesConfig {
+        user_folders: false,
         folders: vec![tree.display().to_string()],
         max_files: 10_000_000,
         ..FilesConfig::default()

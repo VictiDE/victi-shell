@@ -93,10 +93,10 @@ pub fn expand(p: &str, home: &Path) -> PathBuf {
 }
 
 /// The searched folders of `[launcher.files]`: those listed (all the way
-/// down), or the user folders and the home folder to `home_depth`. A
-/// folder inside another read all the way down is not one of its own;
-/// the paths are made whole (a symbolic link to a folder elsewhere is the
-/// person's choice of where it is).
+/// down), and with `user_folders` the user folders (all the way down) and
+/// the home folder to `home_depth`. A folder inside another read all the
+/// way down is not one of its own; the paths are made whole (a symbolic
+/// link to a folder elsewhere is the person's choice of where it is).
 pub fn roots(config: &FilesConfig, home: &Path, config_home: &Path) -> Vec<Root> {
     let mut out: Vec<Root> = Vec::new();
     let mut add = |path: PathBuf, depth: Option<u8>, explicit: bool| {
@@ -106,16 +106,15 @@ pub fn roots(config: &FilesConfig, home: &Path, config_home: &Path) -> Vec<Root>
         }
         out.push(Root { path, depth, explicit });
     };
-    if config.folders.is_empty() {
+    for f in &config.folders {
+        add(expand(f, home), None, true);
+    }
+    if config.user_folders {
         for d in user_dirs(home, config_home) {
             add(d, None, false);
         }
         if config.home_depth > 0 {
             add(home.to_path_buf(), Some(config.home_depth as u8), false);
-        }
-    } else {
-        for f in &config.folders {
-            add(expand(f, home), None, true);
         }
     }
     // Inside another read all the way down: already covered.
@@ -827,6 +826,21 @@ mod tests {
             ..FilesConfig::default()
         };
         assert!(roots(&c, &home, &cfg).iter().all(|r| r.path != home), "home_depth 0");
+        // More folders, before the user's own.
+        let data = t.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let c = FilesConfig {
+            folders: vec![data.display().to_string()],
+            ..FilesConfig::default()
+        };
+        let r = roots(&c, &home, &cfg);
+        assert_eq!(r.len(), 6);
+        assert!(r[0].explicit && r[0].path.ends_with("data"));
+        let c = FilesConfig {
+            user_folders: false,
+            ..FilesConfig::default()
+        };
+        assert!(roots(&c, &home, &cfg).is_empty(), "nothing to search");
     }
 
     #[test]
