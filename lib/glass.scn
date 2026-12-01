@@ -13,6 +13,14 @@
 // compositor) turns every one into an opaque plate with a full-strength
 // border and no shadow, so nothing relies on what shows through.
 //
+// `dim` (0 to 1; 0, the default, is today's look) asks limen to keep what
+// shows through under a grey of 1 − dim, the darker the less
+// (limen_materials_v1 version 3, scaena's `dim:`): light words then read over
+// a white window through a much lighter tint. The popup, the card and the
+// panel also take their `tint` as a parameter, defaulting to the one they
+// have, so a lighter one can be tried with a dim. Nothing in the shell sets
+// either yet: tests/e2e/glass-dim.plm shows the pair.
+//
 // A scene that uses these imports lib/tokens.scn and lib/materials.scn and
 // includes lib/theme.scn.
 
@@ -23,13 +31,14 @@ library Glass {
     // The bar's strip: lib/materials.scn's bar glass, with the tint each
     // scheme needs (a light glass over a dark desktop needs more of its own
     // colour to stay light) and the same lit rim.
-    component StripGlass(w: number, h: number) {
+    component StripGlass(w: number, h: number, dim: number = 0) {
         size: w, h
         body {
             color: mix(glass_tint, solid_plate, contrast_on)
             glass: 100% - 100% * contrast_on
             frost: 100%
             tint: if(scheme == light, 74%, 46%)
+            dim: dim
             refraction: 40%
             dispersion: 0%
             highlight: 60%
@@ -42,13 +51,14 @@ library Glass {
     // shadow set it off the windows it comes up over. The shadow reaches
     // 16 px below and 10 around: the dock's surface ends at the screen's
     // edge, where it is cut on purpose.
-    component DockGlass(w: number, h: number, radius: number = 16) {
+    component DockGlass(w: number, h: number, radius: number = 16, dim: number = 0) {
         size: w, h
         body {
             color: mix(glass_tint, solid_plate, contrast_on)
             glass: 100% - 100% * contrast_on
             frost: 100%
             tint: if(scheme == light, 74%, 46%)
+            dim: dim
             refraction: 40%
             dispersion: 0%
             highlight: 60%
@@ -61,13 +71,14 @@ library Glass {
     // A popup out of the bar: a calendar, a tray menu, a tooltip. Tinted
     // enough that small text reads over any window, with a short shadow.
     // The shadow reaches 18 px below and 12 px around: leave that room.
-    component PopupGlass(w: number, h: number, radius: number = 12) {
+    component PopupGlass(w: number, h: number, radius: number = 12, tint: number = 94%, dim: number = 0) {
         size: w, h
         body {
             color: mix(glass_tint, solid_plate, contrast_on)
             glass: 100% - 100% * contrast_on
             frost: 100%
-            tint: 94%
+            tint: tint
+            dim: dim
             refraction: 18%
             dispersion: 0%
             highlight: 0%
@@ -80,13 +91,14 @@ library Glass {
     // A notification card: a little clearer than a popup, as it sits over
     // windows for seconds, not while it is being read on purpose. `lift` (0
     // to 1) is how far it stands off them: a card being dragged lifts.
-    component NoteGlass(w: number, h: number, radius: number = 12, lift: number = 0) {
+    component NoteGlass(w: number, h: number, radius: number = 12, lift: number = 0, tint: number = 93%, dim: number = 0) {
         size: w, h
         body {
             color: mix(glass_tint, solid_plate, contrast_on)
             glass: 100% - 100% * contrast_on
             frost: 100%
-            tint: 93%
+            tint: tint
+            dim: dim
             refraction: 22%
             dispersion: 0%
             highlight: 0%
@@ -98,13 +110,14 @@ library Glass {
 
     // The launcher's panel: the most tint of all, since it is read closely
     // and typed into; the widest shadow (24 px below, 16 around).
-    component PanelGlass(w: number, h: number, radius: number = 16) {
+    component PanelGlass(w: number, h: number, radius: number = 16, tint: number = 96%, dim: number = 0) {
         size: w, h
         body {
             color: mix(glass_tint, solid_plate, contrast_on)
             glass: 100% - 100% * contrast_on
             frost: 100%
-            tint: 96%
+            tint: tint
+            dim: dim
             refraction: 25%
             dispersion: 0%
             highlight: 0%
