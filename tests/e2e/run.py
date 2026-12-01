@@ -748,6 +748,7 @@ def checks(s):
     audit(s, "victi-notifications", "the notification centre")
     s.msg("notifications", "centre")
     s.until(lambda: s.get("victi-notifications", "centre_open") == "false", "the centre to close")
+    centre_scroll(s)
 
     # The launcher: toggled from outside, typed into, Enter starts the entry.
     s.msg("launcher", "toggle")
@@ -3071,31 +3072,148 @@ def _zones(s, scene):
 
 
 def launcher_wheel(s):
-    """The wheel over the launcher's rows: a row a notch, whatever sends it.
-    A wheel's click is one notch; a touchpad's fingers come as many small
-    parts (limen's `scroll`: 15 px a notch, as scaena counts them) and a
-    high-resolution wheel's click as parts of one (`v120`), which add up to
-    as many rows as the notches they make, not a row each."""
+    """The wheel and a touchpad over the launcher's rows. A wheel's click
+    moves the choice a row, and a high-resolution wheel's quarters (`v120`)
+    add up to a row; a touchpad's fingers (limen's `scroll`, scaena's
+    `scroll.dy`) move it a row for every row, and its gap, they travel, in
+    however many small parts they come, and less than a row moves nothing."""
     L = "victi-launcher"
     s.until(lambda: s.zone(L, label="The applications found") is not None, "the launcher's rows")
     s.until(lambda: int(s.get(L, "matched") or 0) >= 5, "five applications or more", timeout=10)
     area = s.zone(L, label="The applications found")
     rect = s.layer(L)["rect"]
+    rows = sorted((z for z in _zones(s, L) if z.get("name", "").startswith("row_hit")),
+                  key=lambda z: z["box"][1])
+    pitch = rows[1]["box"][1] - rows[0]["box"][1]
     s.pointer(rect[0] + area["box"][0] + area["box"][2] / 2, rect[1] + area["box"][1] + 8)
     time.sleep(0.3)
     s.until(lambda: s.get(L, "sel") == "0", "the first row chosen")
     s.debug("axis vertical 15")
     s.until(lambda: s.get(L, "sel") == "1", "a wheel's notch down: the next row")
-    for _ in range(10):
-        s.debug("scroll 0 3")
+    parts = int(2 * pitch // 4) + 1
+    for _ in range(parts):
+        s.debug("scroll 0 4")
     time.sleep(0.4)
-    s.until(lambda: s.get(L, "sel") == "3", "ten touchpad parts of 3 px (two notches): two rows")
+    s.until(lambda: s.get(L, "sel") == "3", f"{parts * 4} px of fingers in parts of 4 (two rows of {pitch:g} px): two rows")
+    s.debug("scroll stop")
+    for _ in range(int(0.8 * pitch // 4)):
+        s.debug("scroll 0 -4")
+    time.sleep(0.4)
+    check(s.get(L, "sel") == "3", "less than a row of finger travel moves nothing")
+    s.debug("scroll stop")
     for _ in range(4):
         s.debug("axis vertical -3.75 v120 -30")
     time.sleep(0.4)
     s.until(lambda: s.get(L, "sel") == "2", "four high-resolution quarters up (one notch): one row")
     check(s.get(L, "sel") == "2",
-          "the launcher's wheel moves a row a notch, the same for a wheel, a high-resolution wheel and a touchpad")
+          "the launcher's choice moves a row a wheel's notch (four high-resolution quarters a row) "
+          f"and a row for every {pitch:g} px of a touchpad's fingers")
+
+
+def centre_scroll(s):
+    """The notification centre's list (scaena's own `view:` list) scrolled
+    as a touchpad and a wheel scroll it, through limen's debug socket: N px
+    of finger travel move it N px (±1); a wheel's notch moves it a step
+    (`step: round(60 * ui)`, about a row), and a high-resolution wheel's four
+    quarters a step too, however soon they follow each other; fingers lifted
+    while still going let it glide on past where they left it and then stop
+    by themselves; fingers landing again (a hold gesture) stop a glide at
+    once."""
+    N = "victi-notifications"
+    BAR = "victi-bar-HEADLESS-1"
+    s.msg("notifications", "clear")
+    s.msg("notifications", "dnd", "on")
+    s.until(lambda: s.get(BAR, "notif.dnd") == "true", "the bars to know do not disturb")
+    for k in range(30):
+        subprocess.run(["notify-send", "-a", "Scroll", f"Message {k + 1}", "A row of the centre's list"],
+                       env=s.env, timeout=10)
+    s.until(lambda: s.get(BAR, "notif.count") == "30", "thirty waiting in the centre")
+    s.msg("notifications", "dnd", "off")
+    s.until(lambda: s.get(BAR, "notif.dnd") == "false", "do not disturb off")
+    s.msg("notifications", "centre")
+    s.until(lambda: s.get(N, "centre_open") == "true", "the centre to open")
+    s.until(lambda: s.zone(N, name="centre_list") is not None, "the centre's list")
+    s.settle()
+    lst = s.zone(N, name="centre_list")
+    layer = s.layer(N + ".centre")
+    origin = (layer["rect"][0], layer["rect"][1])
+    base, _, mark = lst["name"].partition("#")
+    names = [f"{base}.scroll" + (f"#{mark}" if mark else ""), f"{lst['name']}.scroll", f"{base}.scroll"]
+
+    def at():
+        for n in names:
+            try:
+                return float(s.get(N, n))
+            except ValueError:
+                continue
+        raise Failure(f"the list's scroll is none of {names}")
+
+    def rest():
+        """Where it comes to rest: the same twice, 250 ms apart."""
+        end = time.time() + 6
+        last = at()
+        while True:
+            time.sleep(0.25)
+            now = at()
+            if abs(now - last) < 0.01:
+                return now
+            if time.time() > end:
+                raise Failure("the centre's list never came to rest")
+            last = now
+
+    s.pointer(*centre(lst["box"], origin))
+    time.sleep(0.3)
+    top = rest()
+    # Fingers: 90 px in parts of 9, slowly, lifted after resting.
+    for _ in range(10):
+        s.debug("scroll 0 9")
+        time.sleep(0.04)
+    time.sleep(0.15)
+    s.debug("scroll stop")
+    moved = rest() - top
+    check(abs(moved - 90) <= 1, f"a finger scroll of 90 px moves the notification list 90 px ({moved:.2f})")
+    # A wheel's notch: a step.
+    step = round(60 * float(s.get(N, "font_size") or 11) / 11)
+    before = at()
+    s.debug("axis vertical 15")
+    after = rest()
+    check(abs(after - before - step) <= 0.5,
+          f"a wheel's notch moves the notification list a step of {step} px ({after - before:.2f})")
+    # A high-resolution wheel's four quarters, at once: a step, not less.
+    before = after
+    for _ in range(4):
+        s.debug("axis vertical 3.75 v120 30")
+    after = rest()
+    check(abs(after - before - step) <= 0.5,
+          f"four quarters of a high-resolution wheel's notch add up to a step ({after - before:.2f})")
+    # A flick: eight movements of 12 px 10 ms apart (some 1200 px/s), lifted at once.
+    for _ in range(8):
+        s.debug("scroll 0 12")
+        time.sleep(0.01)
+    s.debug("scroll stop")
+    lifted = after + 96
+    time.sleep(0.12)
+    gliding = at()
+    stopped = rest()
+    check(gliding > lifted + 10 and stopped > gliding + 10,
+          f"fingers lifted while still going glide on, then stop (lifted at {lifted:.0f}, "
+          f"{gliding:.0f} 120 ms later, stopped at {stopped:.0f})")
+    # Flicked back up, then fingers landing: it stops at once, where it is.
+    for _ in range(8):
+        s.debug("scroll 0 -12")
+        time.sleep(0.01)
+    s.debug("scroll stop")
+    time.sleep(0.06)
+    s.debug("gesture hold begin 2")
+    time.sleep(0.06)
+    held = at()
+    time.sleep(0.4)
+    check(abs(at() - held) < 0.5, f"fingers landing stop a glide at once ({held:.1f}, then {at():.1f})")
+    s.debug("gesture hold end")
+    s.msg("notifications", "centre")
+    s.until(lambda: s.get(N, "centre_open") == "false", "the centre to close")
+    s.msg("notifications", "clear")
+    s.until(lambda: s.get(BAR, "notif.count") == "0", "the centre emptied")
 
 
 def clipboard(s):
