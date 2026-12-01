@@ -1,7 +1,8 @@
 // The bar: a layer surface across one monitor, at its top or bottom edge,
 // with room reserved so windows stay out from under it. A strip of glass
-// (StripGlass, lib/glass.scn) and up to seven modules on three sides, as shell.toml
-// says: workspaces, title, clock, tray, battery, network, volume. After them,
+// (StripGlass, lib/glass.scn) and up to eight modules on three sides, as shell.toml
+// says: workspaces, title, clock, tray, battery, network, volume, the night
+// light's switch. After them,
 // at the far end, the keyboard layout (while there is more than one, or
 // Caps Lock is on), the
 // notification bell, the capture indicator and the power button (the
@@ -29,6 +30,8 @@
 //     kbd.caps            bool                     Caps Lock is on
 //   from the notifications scene
 //     notif.count, notif.dnd
+//   the night light, from the supervisor (see modules/nightlight.scn)
+//     nl.ok, nl.on, text nl.tip
 //   and, for whoever records the screen, `capture.active` (a hook: nothing
 //   sets it yet).
 //
@@ -96,6 +99,7 @@ scene Bar {
     fact place.battery: off | left | center | right = right
     fact place.network: off | left | center | right = right
     fact place.volume: off | left | center | right = right
+    fact place.night_light: off | left | center | right = right
     fact order.workspaces = 0
     fact order.title = 1
     fact order.clock = 0
@@ -103,6 +107,7 @@ scene Bar {
     fact order.battery = 3
     fact order.network = 1
     fact order.volume = 2
+    fact order.night_light = 1
     fact notif.enabled = true
     fact notif.count = 0
     fact notif.dnd = false
@@ -132,10 +137,10 @@ scene Bar {
 
     // ── the layout: where each module goes ───────────────────────
     // Modules, by number: 0 workspaces, 1 title, 2 clock, 3 tray, 4 battery,
-    // 5 network, 6 volume, and four that always go last on the right: 10 the
-    // keyboard layout, 7 the notification bell, 8 the capture indicator, 9
-    // the power button.
-    let side[11]
+    // 5 network, 6 volume, 11 the night light, and four that always go last
+    // on the right: 10 the keyboard layout, 7 the notification bell, 8 the
+    // capture indicator, 9 the power button.
+    let side[12]
     side[0] = pick(place.workspaces, 0, 1, 2, 3)
     side[1] = pick(place.title, 0, 1, 2, 3)
     side[2] = pick(place.clock, 0, 1, 2, 3)
@@ -147,7 +152,8 @@ scene Bar {
     side[8] = 3
     side[9] = 3
     side[10] = 3
-    let rank[11]
+    side[11] = pick(place.night_light, 0, 1, 2, 3)
+    let rank[12]
     rank[0] = order.workspaces
     rank[1] = order.title
     rank[2] = order.clock
@@ -159,8 +165,9 @@ scene Bar {
     rank[8] = 101
     rank[9] = 102
     rank[10] = 99
+    rank[11] = order.night_light
     // Whether each has something to show (its data source is there).
-    let has[11]
+    let has[12]
     has[0] = wm.present
     has[1] = wm.present and wm.has_focus
     has[2] = 1
@@ -172,13 +179,14 @@ scene Bar {
     has[8] = capture.active
     has[9] = session.button
     has[10] = kbd.many or kbd.caps
-    let vis[11]
-    repeat m in 0..11 {
+    has[11] = nl.ok
+    let vis[12]
+    repeat m in 0..12 {
         vis[m] = side[m] > 0 and has[m]
     }
     // Their widths, as measured by their own layouts (declared in modules/,
     // read here before they are written, which layouts allow).
-    let wid[11]
+    let wid[12]
     wid[0] = m_workspaces.width
     wid[1] = m_title.width
     wid[2] = m_clock.width
@@ -190,6 +198,7 @@ scene Bar {
     wid[8] = m_capture.width
     wid[9] = m_session.width
     wid[10] = m_keyboard.width
+    wid[11] = m_night.width
 
     // How much each side takes, and where each module starts inside its side.
     // The title (1) is left out of the centre's sum used for its own room, so
@@ -199,10 +208,10 @@ scene Bar {
     let take_r = 0
     let take_c_bare = 0
     let beside_title = 0
-    let lead[11]
-    repeat i in 0..11 {
+    let lead[12]
+    repeat i in 0..12 {
         let o = 0
-        repeat j in 0..11 {
+        repeat j in 0..12 {
             o += (side[j] == side[i]) * vis[j] * ((rank[j] < rank[i]) or (rank[j] == rank[i] and j < i)) * (wid[j] + bar_gap)
         }
         lead[i] = o
@@ -214,8 +223,8 @@ scene Bar {
     }
     let start_c = (W - max(take_c - bar_gap, 0)) / 2
     let start_r = W - bar_edge_pad - max(take_r - bar_gap, 0)
-    let mx[11]
-    repeat m in 0..11 {
+    let mx[12]
+    repeat m in 0..12 {
         mx[m] = pick(side[m], -10000, bar_edge_pad, start_c, start_r) + lead[m]
     }
     // The room the title may take: up to the centre's modules on its side
@@ -233,11 +242,12 @@ scene Bar {
     // ── keyboard stops ───────────────────────────────────────────
     // Everything that can be pressed, numbered: workspaces 0 to 9, the mode
     // 10, the clock 11, tray icons 12 to 19, network 20, volume 21, the bell
-    // 22, the power button 23, the keyboard layout 24. They are ordered by
+    // 22, the power button 23, the keyboard layout 24, the night light 25.
+    // They are ordered by
     // where they are, so Left and Right go along the bar; one that is not
     // shown goes last and is never reached.
-    let stop_x[25]
-    let stop_on[25]
+    let stop_x[26]
+    let stop_on[26]
     repeat k in 0..10 {
         stop_x[k] = mx[0] + ws_pad + k * (ws_cw + ws_gap)
         stop_on[k] = vis[0] and k < ws.count
@@ -260,13 +270,15 @@ scene Bar {
     stop_on[23] = vis[9]
     stop_x[24] = mx[10]
     stop_on[24] = vis[10] and kbd.many
-    let stop_order[25] = sort(s in 0..25 by not stop_on[s], stop_x[s])
+    stop_x[25] = mx[11]
+    stop_on[25] = vis[11]
+    let stop_order[26] = sort(s in 0..26 by not stop_on[s], stop_x[s])
     let stops_shown = 0
-    repeat s in 0..25 {
+    repeat s in 0..26 {
         stops_shown += stop_on[s]
     }
     // The stop that has the ring (-1: none); each module draws its own ring.
-    let ring_at = if(kb, stop_order[clamp(kb_pos, 0, 24)], -1)
+    let ring_at = if(kb, stop_order[clamp(kb_pos, 0, 25)], -1)
 
     // ── the background ───────────────────────────────────────────
     StripGlass(W, bar_h)
@@ -286,6 +298,7 @@ scene Bar {
     include "modules/capture.scn"
     include "modules/session.scn"
     include "modules/keyboard.scn"
+    include "modules/nightlight.scn"
 
     // ── the tooltip ──────────────────────────────────────────────
     // One for the whole bar: a module that has something to say on hover sets

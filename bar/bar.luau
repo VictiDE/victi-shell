@@ -32,6 +32,11 @@ on("session_press", function()
     request("session", "menu")
 end)
 
+-- The night light: on or off for the moment (the supervisor's own).
+on("night_press", function()
+    request("night", "toggle")
+end)
+
 -- The keyboard layout: the next one, for every client (metator switches it).
 on("kbd_press", function()
     request("wm", "switch-layout", "next")
@@ -57,5 +62,7 @@ on("activate", function(stop)
         request("session", "menu")
     elseif stop == 24 then
         request("wm", "switch-layout", "next")
+    elseif stop == 25 then
+        request("night", "toggle")
     end
 end)

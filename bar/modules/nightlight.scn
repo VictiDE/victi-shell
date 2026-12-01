@@ -1,0 +1,41 @@
+// The night light's switch: a crescent moon, filled in the accent colour
+// while the screen is warmed, an outline while it is not. A press (or Enter
+// on its stop) turns it on or off for the moment (until the next scheduled
+// change of [night_light]); the tooltip says what it is doing and until when.
+//
+// Data: the supervisor's night light (supervisor/src/wl/gamma.rs): `nl.ok`
+// (some output takes gamma ramps), `nl.on`, `nl.tip`. The press goes back as
+// a request ("night toggle"). No room while no output takes gamma ramps
+// (a nested or plain headless limen, a compositor without
+// wlr-gamma-control, or another program holding every output's ramps).
+
+part NightLight {
+    fact nl.ok = false
+    fact nl.on = false
+    text nl.tip = "Night light"
+    event night_press ->
+
+    row m_night {
+        at: mx[11], cy
+        anchor: left middle
+        show: vis[11]
+        group {
+            size: item_h + 4, item_h
+            group {
+                move: (item_h + 4 - icon_s) / 2, (item_h - icon_s) / 2
+                IconNightLight(icon_s, if(nl.on, accent, fg_2), nl.on)
+            }
+        }
+    }
+    group {
+        move: mx[11], item_y
+        show: vis[11]
+        Plate(m_night.width, item_h, night_hit.hover, night_hit.pressed)
+        FocusRing(m_night.width, item_h, radius_md, if(ring_at == 25, 1, 0))
+        zone box night_hit { from: 0, 0; size: m_night.width, item_h; corner: radius_md; cursor: pointer; role: toggle
+                             checked: nl.on; label: "{nl.tip}" }
+    }
+    on press night_hit { tip_open = false; emit night_press }
+    on hover night_hit for 500ms { tip_text = nl.tip; tip_x = mx[11] + m_night.width / 2; tip_open = true }
+    on leave night_hit { tip_open = false }
+}
