@@ -3996,7 +3996,7 @@ def glass_dim(s):
 # ── the text colours on every glass, over black and over white ──
 
 CONTRAST_GLASSES = ["island", "dock", "sheet", "card", "panel", "launcher", "osd pill", "session scrim",
-                    "screenshot bar", "widget", "login card"]
+                    "screenshot bar", "widget", "login card", "launcher row"]
 # Where the shell writes fg_3 (see `fg_3_uses`): the bar's islands carry
 # none of it (the muted volume's figure and a paused player's glyph are fg).
 FG3_GLASSES = [g for g in CONTRAST_GLASSES if g not in ("island", "dock")]

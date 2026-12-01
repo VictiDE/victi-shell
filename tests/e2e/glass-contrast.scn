@@ -97,6 +97,15 @@ scene GlassContrast {
         text "Ag" { at: 10, 22; size: 34; weight: 700; color: fg_3; family: font }
         text "Ag" { at: 62, 22; size: 34; weight: 700; color: fg_2; family: font }
     }
+    // The launcher's chosen row (a found file's folder and time on it):
+    // lit glass on the launcher's.
+    group {
+        move: b.x + 340, b.y + 300
+        LauncherGlass(160, 85, 14)
+        Plate(160, 85, 0, 0, 1, radius_inner)
+        text "Ag" { at: 10, 22; size: 34; weight: 700; color: fg_3; family: font }
+        text "Ag" { at: 62, 22; size: 34; weight: 700; color: fg_2; family: font }
+    }
     group {
         move: w.x + 0, w.y + 0
         IslandGlass(160, 85, 14)
@@ -160,6 +169,15 @@ scene GlassContrast {
     group {
         move: w.x + 170, w.y + 300
         CardGlass(160, 85, 14)
+        text "Ag" { at: 10, 22; size: 34; weight: 700; color: fg_3; family: font }
+        text "Ag" { at: 62, 22; size: 34; weight: 700; color: fg_2; family: font }
+    }
+    // The launcher's chosen row (a found file's folder and time on it):
+    // lit glass on the launcher's.
+    group {
+        move: w.x + 340, w.y + 300
+        LauncherGlass(160, 85, 14)
+        Plate(160, 85, 0, 0, 1, radius_inner)
         text "Ag" { at: 10, 22; size: 34; weight: 700; color: fg_3; family: font }
         text "Ag" { at: 62, 22; size: 34; weight: 700; color: fg_2; family: font }
     }
