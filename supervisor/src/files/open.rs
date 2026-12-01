@@ -289,16 +289,17 @@ pub fn file_uri(path: &Path) -> String {
 }
 
 /// Shows a file in the file manager (`org.freedesktop.FileManager1`'s
-/// `ShowItems`, which Files, Dolphin, Nemo and Thunar answer); without one
-/// on the bus, its folder opened by the default file manager.
-pub fn reveal(path: &Path) -> Result<(), String> {
+/// `ShowItems`, which Files, Dolphin, Nemo and Thunar answer, given the
+/// activation token as its startup id); without one on the bus, its folder
+/// opened by the default file manager.
+pub fn reveal(path: &Path, token: Option<&str>) -> Result<(), String> {
     let asked = zbus::blocking::Connection::session().and_then(|c| {
         c.call_method(
             Some("org.freedesktop.FileManager1"),
             "/org/freedesktop/FileManager1",
             Some("org.freedesktop.FileManager1"),
             "ShowItems",
-            &(vec![file_uri(path)], ""),
+            &(vec![file_uri(path)], token.unwrap_or("")),
         )
     });
     if asked.is_ok() {
@@ -307,7 +308,7 @@ pub fn reveal(path: &Path) -> Result<(), String> {
     let dir = path.parent().unwrap_or(Path::new("/"));
     let words = opener(&["inode/directory"], &dir.to_string_lossy())
         .unwrap_or_else(|| vec!["xdg-open".into(), dir.to_string_lossy().into_owned()]);
-    crate::exec::spawn_detached(&words)
+    crate::exec::spawn_activated(&words, token)
         .map(|_| ())
         .map_err(|e| e.to_string())
 }
