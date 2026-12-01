@@ -620,6 +620,26 @@ class Session:
         return json.loads(r.stdout)["state"]
 
 
+def pointer_onto(s, output, at):
+    """The pointer onto OUTPUT at AT (global logical pixels), and metator
+    told: limen says where the pointer is only with an update it starts, and
+    a move alone starts none, so the launcher's key (victi-config's default
+    Super+D, which starts one) opens the launcher there and Escape closes it.
+    What `msg screenshot output` and every summoning order then take is that
+    output."""
+    link = os.path.join(s.rt, "bin", "victi-shell")
+    if not os.path.lexists(link):
+        os.symlink(s.shell, link)
+    s.pointer(*at)
+    time.sleep(0.2)
+    s.chord("LeftMeta", "d")
+    s.until(lambda: s.on_output("victi-launcher") == output, f"the launcher on {output} (the pointer's update)")
+    s.key("Escape")
+    s.until(lambda: s.layer("victi-launcher") is None, "the launcher closed")
+    s.until(lambda: next((o for o in s.metator_state()["outputs"] if o["name"] == output), {}).get("pointer") is True,
+            f"metator to say the pointer is on {output}")
+
+
 def centre(box, origin=(0, 0)):
     x, y, w, h = box
     return origin[0] + x + w / 2, origin[1] + y + h / 2
@@ -2423,10 +2443,11 @@ def wallpaper(s):
     got = [s.pixel(layout, ox + x, oy + y) for x, y in [(160, 256), (480, 256), (160, 768), (480, 768)]]
     check(all(near(g, c) for g, c in zip(got, (RED, GREEN, BLUE, YELLOW))),
           f"on the turned 1.25 output the picture is upright and covers it ({got})")
-    # A screenshot of that output comes upright too.
+    # A screenshot of that output comes upright too. `screenshot output`
+    # takes the output the pointer is on (as metator last heard it from
+    # limen), so the pointer goes there first.
     s.msg("notifications", "clear")
-    s.wm_action("focus-output", second)
-    s.until(lambda: s.metator_state()["outputs"][1]["focused"] is True, "the second output focused")
+    pointer_onto(s, second, (rect[0] + 220, rect[1] + 300))
     path = s.msg("screenshot", "output")
     check(png_size(path) == (800, 1280), f"a screenshot of the turned output is a portrait picture ({png_size(path)})")
     got = [s.pixel(path, x, y) for x, y in [(200, 320), (600, 320), (200, 960), (600, 960)]]
@@ -2467,7 +2488,7 @@ def wallpaper(s):
                 continue
             raise Failure(f"{e}: {seen.get('last')}; limen's own frame and grim's: {extra}; layers {layers}; outputs {outs}")
         check(True, f"turned {t}: the wallpaper made for it and the screenshot of it are upright")
-    s.wm_action("focus-output", "HEADLESS-1")
+    pointer_onto(s, "HEADLESS-1", (640, 360))
     s.debug(f"output-remove {second}")
     s.until(lambda: len(s.state()["outputs"]) == 1, "the second output gone")
     s.until(lambda: s.layer(f"victi-wallpaper-{second}") is None, "its wallpaper gone")
