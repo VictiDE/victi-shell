@@ -61,8 +61,6 @@ scene Player {
 
     include "../lib/theme.scn"
 
-    shader wave = file "wave.wgsl"
-
     text out.current = ""           // the supervisor's: the output the person is on
     text out.here = ""              // the output of the place it was opened from
     text player.where = ""
@@ -154,7 +152,7 @@ scene Player {
     prop seen_t = 0
     layer reveal {
         up while shown { seen_t: 1 ~760ms }
-        down { seen_t: 0 ~240ms }
+        down { seen_t: 0 ~dur_std }
     }
     let seen = if(still, if(shown, 1, 0), seen_t)
     let back_in = 1 - pow(1 - clamp(seen / 0.6, 0, 1), 3)
@@ -170,9 +168,9 @@ scene Player {
     // The cover's colour, eased (it comes a moment after the cover); the
     // accent while there is none, or the cover has none (`art_tinted`).
     let art_on_t = art_a_on or art_b_on
-    prop tr = 0.357 ~240ms
-    prop tg = 0.553 ~240ms
-    prop tb = 0.937 ~240ms
+    prop tr = 0.357 ~dur_std
+    prop tg = 0.553 ~dur_std
+    prop tb = 0.937 ~dur_std
     follow tr = if(song.art_tinted and art_on_t, song.art_r, accent_r)
     follow tg = if(song.art_tinted and art_on_t, song.art_g, accent_g)
     follow tb = if(song.art_tinted and art_on_t, song.art_b, accent_b)
@@ -194,13 +192,13 @@ scene Player {
     spin drift by if(shown and song.playing and not still and not contrast_on, 4.01, 0)
     prop wphase = 0
     spin wphase by if(shown and song.playing and not still, 3.9, 0)
-    prop amp_t = 0 ~380ms
+    prop amp_t = 0 ~dur_emph
     follow amp_t = if(song.playing, 1, 0)
     let amp = if(still, 0, amp_t)
-    prop cover_s_t = 1 ~380ms
+    prop cover_s_t = 1 ~dur_emph
     follow cover_s_t = if(song.playing, 1, 0.94)
     let cover_s = if(still, if(song.playing, 1, 0.94), cover_s_t)
-    prop knob_t = 0.7 ~150ms
+    prop knob_t = 0.7 ~dur_fast
     follow knob_t = if(dragging, 1, if(seekz.hover > 0.5, 0.9, 0.7))
     let knob = if(song.can_seek and song.length > 0, if(still, if(dragging, 1, 0.7), knob_t), 0)
 
@@ -216,10 +214,10 @@ scene Player {
     let box_x = (W - box_w) / 2
     let half_w = (box_w - col_gap) / 2
     // Type: the shared sizes, grown for a screen read from across the room.
-    let t_size = round(size_heading * 1.64)      // the title
+    let t_size = round(size_headline * 1.25)     // the title: the earlier design's title × 1.25
     let a_size = round(t_size * 0.7)             // the artist
-    let al_size = round(size_heading * 0.9)      // the album
-    let lyr_size = round(max(size_heading * 1.57, min(H, W * 1.2) * 0.032 * ui))
+    let al_size = round(size_large)              // the album
+    let lyr_size = round(max(size_headline * 1.2, min(H, W * 1.2) * 0.032 * ui))
     let ctl = round(u * 1.5)                     // a control's diameter
     let wave_h = round(u * 1.1)
     let vol_h = round(u * 0.8)
@@ -231,7 +229,7 @@ scene Player {
     // rows): the cover gives way to it on a low screen.
     let under = gap * 8.75 + t_size * 2.6 + a_size * 1.3 + al_size * 1.3 + wave_h + size_small * 1.5 + ctl * 1.15 + vol_h + chips_h
     let cs = round(max(u * 6, if(wide, min(min(H * 0.38, u * 18), min(half_w, H - 2 * p_edge - under)), min(min(H * 0.26, u * 14), W - 2 * p_edge))))
-    let rc = radius_xl
+    let rc = radius_panel
     // The block's rows, from its top.
     measure m_title
     let y_title = cs + gap * 3
@@ -305,11 +303,11 @@ scene Player {
     prop lscroll_t = 0 ~760ms
     follow lscroll_t = lscroll_to
     let lsc = if(still or lyr_show < 0.01, lscroll_to, lscroll_t)
-    prop lcf_t = 0 ~380ms
+    prop lcf_t = 0 ~dur_emph
     follow lcf_t = max(lcur, 0)
     let lcf = if(still, max(lcur, 0), lcf_t)
     // The next song's lines come in, not pop: the last ones fade while asked for.
-    prop lfresh_t = 1 ~380ms
+    prop lfresh_t = 1 ~dur_emph
     follow lfresh_t = if(lyr_loading, 0.3, 1)
     let lfresh = if(still, if(lyr_loading, 0.3, 1), lfresh_t)
 
@@ -621,9 +619,27 @@ scene Player {
                           opacity: if(contrast_on, 1, 0.5); family: font }
         // The wave: up to where the song is, a sine that travels while it
         // plays. A press or a drag along it seeks, on letting go.
-        shader wave { at: 0, y_wave; size: cs, wave_h
-                      values: frac, amp, mod(wphase, 6.283185), max(3, round(u * 0.12)), knob, u * 0.3, if(contrast_on, 0.5, 0.22), max(3, round(u * 0.12)) + 2
-                      colors: tint, fg }
+        // A path of 160 points (a path holds 512): the points past where
+        // the song is lie on its end.
+        let w_end = cs * frac
+        let w_mid = y_wave + wave_h / 2
+        let w_a = amp * wave_h * 0.2
+        let w_k = u * 0.3
+        let w_ph = mod(wphase, 6.283185)
+        let w_line = max(3, round(u * 0.12))
+        box { from: w_end, w_mid - w_line / 2; size: max(cs - w_end, 0), w_line; corner: w_line / 2; color: fg
+              opacity: if(contrast_on, 0.5, 0.22) }
+        path {
+            at: 0, w_mid
+            stroke: w_line
+            color: tint
+            show: w_end > 1
+            move 0, w_a * sin(-w_ph * 57.29578)
+            repeat k in 1..160 {
+                line min(k * cs / 159, w_end), w_a * sin((min(k * cs / 159, w_end) / w_k - w_ph) * 57.29578)
+            }
+        }
+        box { at: w_end, w_mid; size: w_line + 2, max(wave_h * knob, 0.01); corner: (w_line + 2) / 2; color: fg; opacity: if(knob > 0.01, 1, 0) }
         zone box seekz { from: 0, y_wave; size: cs, wave_h; cursor: pointer; role: slider; label: "Position"
                          value: "{el, time}"; active: song.can_seek and song.length > 0 }
         text "{el, time}" { at: 0, y_times + round(size_small * 0.75); anchor: left center; size: size_small; color: fg_2; family: font
@@ -680,12 +696,12 @@ scene Player {
                 group {
                     size: chip_w, chip_h
                     let on = src_cur == p.index
-                    box { from: 0, 0; size: chip_w, chip_h; corner: radius_md; color: fg
+                    box { from: 0, 0; size: chip_w, chip_h; corner: radius_button; color: fg
                           opacity: if(contrast_on, if(on, 1, 0), if(on, 0.18, 0.05 + 0.06 * chip.hover)) }
-                    box { from: 0, 0; size: chip_w, chip_h; corner: radius_md; stroke: border_w; color: fg; opacity: if(contrast_on, 1, 0) }
+                    box { from: 0, 0; size: chip_w, chip_h; corner: radius_button; stroke: border_w; color: fg; opacity: if(contrast_on, 1, 0) }
                     text p.name { at: chip_w / 2, chip_h / 2; anchor: center; width: chip_w - 2 * gap; lines: 1; align: center
                                   size: size_small; color: if(contrast_on and on, solid_plate, fg); opacity: if(on, 1, 0.7); family: font }
-                    zone box chip { from: 0, 0; size: chip_w, chip_h; corner: radius_md; cursor: pointer; role: tab; label: p.name
+                    zone box chip { from: 0, 0; size: chip_w, chip_h; corner: radius_button; cursor: pointer; role: tab; label: p.name
                                     selected: on }
                     on press chip { emit choose(p.index) }
                 }

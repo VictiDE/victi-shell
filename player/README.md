@@ -4,7 +4,7 @@ A full-screen media player: what plays now, over its own cover blurred, on
 the output the person is on. `player.scn` draws it, `player.luau` is its
 logic (opening and closing, the media commands, the cover's two slots, the
 lyrics), `logic/core.luau` the sums and decisions the supervisor's tests run
-on their own, `wave.wgsl` the progress line.
+on their own.
 
 ## Opening it
 
@@ -75,10 +75,11 @@ permission to run anything and could not either.
 
 ## Motion, contrast, sizes
 
-- Springs and durations of the design language: the entrance is one run of
-  760 ms (twice the emphasized 380), the backdrop, the block and the lyrics
-  each eased out of their part of it; out in 240 ms; the colour eases over
-  240 ms, the pause over 380, the knob over 150. With reduced motion every
+- Springs and durations of the design language, by the shared tokens' names
+  (`dur_fast`, `dur_std`, `dur_emph`): the entrance is one run of 760 ms
+  (twice the emphasized 380), the backdrop, the block and the lyrics each
+  eased out of their part of it; out in `dur_std`; the colour eases over
+  `dur_std`, the pause over `dur_emph`, the knob over `dur_fast`. With reduced motion every
   spring is a cut, the wave lies flat and nothing drifts.
 - High contrast: a plain backdrop, no washes and no spectrum, outlined
   buttons, the text colour for the wave.

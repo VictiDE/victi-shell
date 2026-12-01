@@ -31,7 +31,7 @@ victi-shell/
   screenshot/          the screenshot tool's overlay (region, window)
   clipboard/           the clipboard history's picker
   player/              the full-screen player: player.scn, player.luau, logic/core.luau (its sums, tested
-                       on their own), wave.wgsl (the progress line); see player/README.md
+                       on their own); see player/README.md
   polkit/              the polkit dialog: polkit.scn, polkit.luau, logic/dialog.luau (its state, pure), README.md
   lock/                the screen lock: the `victi-lock` binary (Rust) and its scene, lock.scn (see lock/README.md)
   greeter/             the login screen: `victi-greeter` and `victi-greeter-session` (Rust), greeter.scn
