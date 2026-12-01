@@ -204,7 +204,10 @@ pub fn with_player(source: &str, bands: u32, spectrum: bool) -> Result<String, S
         let indent: String = line.chars().take_while(|c| c.is_whitespace()).collect();
         let body = line.trim_start();
         let end = if line.ends_with('\n') { "\n" } else { "" };
-        if line.contains(PLAYER_BANDS) {
+        // A comment that names the marks (the scene's header) is no line of them.
+        if body.starts_with("//") {
+            out.push_str(line);
+        } else if line.contains(PLAYER_BANDS) {
             let rest = body
                 .strip_prefix("model bars max ")
                 .ok_or_else(|| format!("a line marked {PLAYER_BANDS} is not `model bars max N …`"))?;
@@ -459,7 +462,7 @@ mod tests {
         );
     }
 
-    const PLAYER: &str = "scene Player {\n    permissions { services: \"media\", \"audio.spectrum\" }   // @player-spectrum\n    model bars max 24 { level: number }   // @player-bands\n    service audio.spectrum as sp { bands: bars }   // @player-spectrum\n}\n";
+    const PLAYER: &str = "// The lines marked `// @player-bands` and `// @player-spectrum` …\nscene Player {\n    permissions { services: \"media\", \"audio.spectrum\" }   // @player-spectrum\n    model bars max 24 { level: number }   // @player-bands\n    service audio.spectrum as sp { bands: bars }   // @player-spectrum\n}\n";
 
     #[test]
     fn the_players_bands_and_spectrum_are_written_into_its_lines() {
