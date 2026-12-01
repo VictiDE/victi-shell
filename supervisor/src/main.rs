@@ -19,6 +19,7 @@ mod exec;
 mod facts;
 mod faults;
 mod feed;
+mod files;
 mod flatpak;
 mod group;
 mod log;
@@ -121,6 +122,8 @@ victi-shell msg COMPONENT EVENT [VALUE]
                                     saved as [screenshot] of shell.toml says
   clipboard [toggle|open|close]     the clipboard history
   clipboard clear                   forget it
+  files [status]                    the launcher's index of files, as JSON
+  files rebuild                     the index made again from the disk
   settings [PAGE]                   victi-settings, on that page (keyboard, bar, …)
   night-light [on|off|toggle|status]
                                     the night light now: on until the next morning

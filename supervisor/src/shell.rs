@@ -180,6 +180,8 @@ pub struct Shell {
     polkit: Mutex<crate::polkit::Agent>,
     /// Components refused because their scene declares polkit, said once each.
     refused_agents: Mutex<Vec<String>>,
+    /// The launcher's files (`[launcher.files]`, crate::files).
+    files: crate::files::Files,
 }
 
 /// What the bars show of the night light: whether its switch is shown
@@ -417,7 +419,7 @@ impl Shell {
         let weather_feed = Arc::new(Feed::default());
         let weather_cache = user_dir("XDG_CACHE_HOME", ".cache").map(|d| d.join("victi-shell/weather.json"));
         walls.set_login_roots(login_roots);
-        Arc::new_cyclic(|me| Shell {
+        let shell = Arc::new_cyclic(|me| Shell {
             paths,
             stop,
             say,
@@ -470,7 +472,16 @@ impl Shell {
             desk: Mutex::new(desk::Desk::default()),
             weather_feed: weather_feed.clone(),
             weather: crate::weather::Weather::start(weather_feed, weather_cache),
-        })
+            files: crate::files::Files::new(crate::files::Places::from_env()),
+        });
+        // A found file's path copied: the clipboard and its history.
+        let me = Arc::downgrade(&shell);
+        shell.files.set_copy(Box::new(move |path| {
+            if let Some(shell) = me.upgrade() {
+                shell.copy(ClipKind::Text, "text/plain;charset=utf-8", path);
+            }
+        }));
+        shell
     }
 
     /// Connects to the compositor for the outputs and the clipboard, and
@@ -531,6 +542,7 @@ impl Shell {
         let before = std::mem::replace(&mut self.settings.lock().unwrap().0, config.clone());
         self.walls.set_config(config.wallpaper.clone());
         self.clipboard_settings(&before.clipboard, &config.clipboard);
+        self.files.set_config(&config.launcher.files, config.launcher.enabled);
         if before.notifications.do_not_disturb != config.notifications.do_not_disturb {
             self.set_dnd(config.notifications.do_not_disturb);
         }
@@ -739,6 +751,12 @@ impl Shell {
                         .any(|w| w.output == o.name && crate::dock::covers_output(w, o))
                 });
                 self.osd_covered.set(osd_covered_lines(covered));
+                // A full-screen window anywhere: the files' walk waits.
+                self.files.set_fullscreen(s.outputs.iter().any(|o| {
+                    s.windows
+                        .iter()
+                        .any(|w| w.output == o.name && crate::dock::covers_output(w, o))
+                }));
                 if let Some(o) = s.current_output() {
                     self.current_output
                         .set(vec![format!("text out.current {}", say::one_line(&o.name))]);
@@ -1105,6 +1123,8 @@ impl Shell {
                 self.clip_clear();
                 Ok(String::new())
             }
+            crate::control::Order::FilesStatus => Ok(self.files.status()),
+            crate::control::Order::FilesRebuild => self.files.rebuild().map(|()| String::new()),
             crate::control::Order::Settings(page) => self.open_settings(page.as_deref()).map(|()| String::new()),
             crate::control::Order::Dock(order) => self.dock_order(order),
             crate::control::Order::NightLight(order) => self.night_order(order),
@@ -2144,7 +2164,7 @@ impl Shell {
                 self.primary_output.clone(),
                 self.current_output.clone(),
             ],
-            Kind::Launcher => vec![self.theme.clone(), self.current_output.clone()],
+            Kind::Launcher => vec![self.theme.clone(), self.current_output.clone(), self.files.feed()],
             Kind::Dock(Some(output)) => vec![self.theme.clone(), self.dock_settings.clone(), self.dock_feed(output)],
             Kind::Dock(None) => vec![self.theme.clone(), self.dock_settings.clone(), self.no_wm_dock.clone()],
             Kind::Wallpaper(output) => vec![self.theme.clone(), self.walls.feed(output.as_deref())],
@@ -2237,6 +2257,7 @@ impl Shell {
             Kind::SessionMenu => Some(self.follow_text("session.req", Shell::session_request)),
             Kind::Screenshot => Some(self.follow_text("shot.req", Shell::shot_request)),
             Kind::Clipboard => Some(self.follow_text("clip.req", Shell::clip_request)),
+            Kind::Launcher => Some(self.follow_text("files.req", Shell::files_request)),
             // Whether it is the agent, and a request held by the lock: never
             // the field (crate::polkit::FOLLOWED).
             Kind::Polkit => Some(Follow {
@@ -2247,8 +2268,13 @@ impl Shell {
                     }
                 }),
             }),
-            Kind::Launcher | Kind::Wallpaper(_) | Kind::Osd | Kind::Component(_) | Kind::Host(_) => None,
+            Kind::Wallpaper(_) | Kind::Osd | Kind::Component(_) | Kind::Host(_) => None,
         }
+    }
+
+    /// The launcher's request of its files, "SEQ WORDS…" (launcher/launcher.luau).
+    fn files_request(&self, request: &str) {
+        self.files.request(request);
     }
 
     /// Follows one text of a scene and hands each new value to `then`.
@@ -2487,6 +2513,8 @@ impl Shell {
     /// Stops every group and waits for them: the scenes (a hosted one is
     /// removed from its host), then the hosts.
     pub fn stop_all(&self) {
+        // The files' index written, if it changed.
+        self.files.stop();
         let mut groups = self.groups.lock().unwrap();
         for hosts in [false, true] {
             let keys: Vec<String> = groups

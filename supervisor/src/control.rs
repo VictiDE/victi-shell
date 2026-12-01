@@ -172,6 +172,10 @@ pub enum Order {
     /// The lock says the session was unlocked (`session unlocked`).
     SessionUnlocked,
     ClipboardClear,
+    /// `files status`: the launcher's index of files, as JSON.
+    FilesStatus,
+    /// `files rebuild`: the index made again from the disk.
+    FilesRebuild,
     /// `victi-settings`, on a page if one is named.
     Settings(Option<String>),
     Dock(DockOrder),
@@ -321,6 +325,8 @@ pub fn parse(words: &[&str]) -> Result<Order, String> {
         ["clipboard", "open"] => summon(Target::Clipboard, "emit open"),
         ["clipboard", "close"] => say(Target::Clipboard, "emit close"),
         ["clipboard", "clear"] => Ok(Order::ClipboardClear),
+        ["files"] | ["files", "status"] => Ok(Order::FilesStatus),
+        ["files", "rebuild"] => Ok(Order::FilesRebuild),
         ["dock", "focus"] => say(Target::FocusedDock, "emit kb_enter"),
         ["dock", "pin", id] => Ok(Order::Dock(DockOrder::Pin(crate::dock::Pin::Add(
             (*id).to_owned(),
@@ -754,6 +760,9 @@ mod tests {
         assert_eq!(parse(&["clipboard"]), summon(Target::Clipboard, "emit toggle"));
         assert_eq!(parse(&["clipboard", "open"]), summon(Target::Clipboard, "emit open"));
         assert_eq!(parse(&["clipboard", "clear"]), Ok(Order::ClipboardClear));
+        assert_eq!(parse(&["files"]), Ok(Order::FilesStatus));
+        assert_eq!(parse(&["files", "status"]), Ok(Order::FilesStatus));
+        assert_eq!(parse(&["files", "rebuild"]), Ok(Order::FilesRebuild));
         assert_eq!(parse(&["osd", "flash"]), say(Target::Osd, "emit flash"));
         assert_eq!(parse(&["settings"]), Ok(Order::Settings(None)));
         assert_eq!(
