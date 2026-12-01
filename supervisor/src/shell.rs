@@ -104,6 +104,10 @@ pub struct Shell {
     /// on one monitor only goes: the notification popups, the on-screen
     /// display.
     primary_output: Arc<Feed>,
+    /// Whether a full-screen window covers the primary output now
+    /// (`fact osd.covered`): metator hides the bar there, so the on-screen
+    /// display shows as its own pill, not out of the bar.
+    osd_covered: Arc<Feed>,
     /// The output the person is on (`text out.current`: the pointer's, else
     /// the focused one, else the primary one), where what they summon opens:
     /// the launcher, the session menu, the clipboard history, the
@@ -412,6 +416,7 @@ impl Shell {
             relay_values: Mutex::new(("0".into(), "false".into())),
             no_wm: Arc::new(Feed::new(vec!["fact wm.present false".into()])),
             primary_output: Arc::new(Feed::default()),
+            osd_covered: Arc::new(Feed::new(osd_covered_lines(false))),
             current_output: Arc::new(Feed::default()),
             keyboard_feed: Arc::new(Feed::new(keyboard_lines(None))),
             wm: Mutex::new(Wm::default()),
@@ -711,6 +716,12 @@ impl Shell {
                     self.primary_output
                         .set(vec![format!("text out.primary {}", say::one_line(&o.name))]);
                 }
+                let covered = s.primary_output().is_some_and(|o| {
+                    s.windows
+                        .iter()
+                        .any(|w| w.output == o.name && crate::dock::covers_output(w, o))
+                });
+                self.osd_covered.set(osd_covered_lines(covered));
                 if let Some(o) = s.current_output() {
                     self.current_output
                         .set(vec![format!("text out.current {}", say::one_line(&o.name))]);
@@ -721,6 +732,7 @@ impl Shell {
                 for feed in wm.feeds.values() {
                     feed.set(vec!["fact wm.present false".into()]);
                 }
+                self.osd_covered.set(osd_covered_lines(false));
                 // Without metator a dock shows what is kept in it and the
                 // launcher's button only.
                 for feed in wm.dock_feeds.values() {
@@ -2123,6 +2135,7 @@ impl Shell {
                 self.theme.clone(),
                 self.primary_output.clone(),
                 self.osd_settings.clone(),
+                self.osd_covered.clone(),
             ],
             Kind::SessionMenu => vec![
                 self.theme.clone(),
