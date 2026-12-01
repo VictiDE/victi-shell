@@ -1,0 +1,7 @@
+// What plays, in bands (scaena's audio.spectrum: its own permission, and
+// read only while this scene shows something, so never under a full-screen
+// window, where the surface is closed).
+part SpectrumData {
+    model bands max 32 { level: number }
+    service audio.spectrum as sp { bands: bands }
+}

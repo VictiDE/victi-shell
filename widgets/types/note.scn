@@ -1,0 +1,40 @@
+// A note: a few words kept on the desktop. A press writes in it (the
+// surface asks for the keyboard only then); Enter, Escape or a press
+// elsewhere ends it. Its text is kept in the scene's own folder
+// (`note-ID.txt`, widgets.luau), not in shell.toml. Up to four on an
+// output. Sizes S, M, L.
+part NoteWidget {
+    model notes max 4 { id: text; title: text; slot: number; x: number; y: number; w: number; h: number; sz: number; size: text; sizes: number; o1: number; o2: number }
+    // Which note is being written in.
+    fact note_at = -1
+    event note_done ->       // (k): its text to keep
+    repeat k in 0..4 {
+        text note.$k.text = ""
+        fact note_empty.$k = true
+        Frame(notes.$k) {
+            show: notes.count > k
+            repeat one in 0..1 { group {
+            let nw = notes.$k.w - 32
+            text note.$k.text { at: 16, 18; anchor: left top; size: size_body; color: fg; family: font; width: nw
+                                lines: floor((notes.$k.h - 30) / (size_body * 1.4)); show: not (typing and note_at == k) }
+            text "Write a note" { at: 16, 18; anchor: left top; size: size_body; color: fg_3; family: font
+                                  show: note_empty.$k and not (typing and note_at == k) }
+            box { from: 10, 10; size: notes.$k.w - 20, 34; corner: radius_md; color: fg; opacity: if(typing and note_at == k, 8%, 0%) }
+            // Always there (a field that is not shown cannot be focused), seen
+            // only while it is written in.
+            input note.$k.text { at: 16, 18; width: nw; size: 15; color: fg; family: font; placeholder: "Write a note"
+                                 opacity: if(typing and note_at == k, 1, 0); label: "Note" }
+            zone box nhit { from: 0, 0; size: notes.$k.w, notes.$k.h; corner: radius_widget; cursor: text
+                            active: not (typing and note_at == k); role: button; label: "Write in the note" }
+            // The surface asks for the keyboard once `typing` holds, so the
+            // field is focused a frame after the press (focused in the same
+            // rule, the surface had not asked for it yet).
+            on press nhit { typing = true; note_at = k }
+            on change typing while typing and note_at == k { focus note.$k.text }
+            on submit note.$k.text { typing = false; blur; emit note_done(k) }
+            } }
+        }
+    }
+    on key Escape while typing { typing = false; blur; emit note_done(note_at) }
+    on blur while typing { typing = false; emit note_done(note_at) }
+}

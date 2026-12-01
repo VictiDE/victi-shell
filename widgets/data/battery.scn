@@ -1,0 +1,4 @@
+// The machine's battery; `present` is false on a machine without one.
+part BatteryData {
+    service battery as bat { present: bool; percent: number; charging: bool }
+}

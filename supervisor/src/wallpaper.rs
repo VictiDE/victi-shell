@@ -960,6 +960,8 @@ mod tests {
             mode,
             transform: t,
             logical: (x, 0, logical.0, logical.1),
+            make: String::new(),
+            model: String::new(),
         }
     }
 

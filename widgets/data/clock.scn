@@ -1,0 +1,14 @@
+// The time and the date, told when the minute changes: the clocks, the
+// calendar, the moon.
+part ClockData {
+    service clock as now {
+        hour: number
+        minute: number
+        day: number
+        month: number
+        year: number
+        weekday: number
+        time: text = "--:--"
+        date: text
+    }
+}

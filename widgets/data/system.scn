@@ -1,0 +1,23 @@
+// The machine's figures (scaena's `system`): read every 2 s, only while this
+// scene shows something.
+part SystemData {
+    service system as sys {
+        cpu: number
+        cores: number
+        memory: number
+        memory_used: number
+        memory_total: number
+        swap: number
+        temperature: number
+        load: number
+        uptime: number
+        rx: number
+        tx: number
+        gpu: number
+        gpu_memory: number
+        gpu_temperature: number
+    }
+    // The network's throughput, written out by the logic (KB/s, MB/s).
+    text net.down = "0 B/s"
+    text net.up = "0 B/s"
+}

@@ -401,6 +401,8 @@ mod tests {
             mode: (1920, 1080),
             transform: Transform::Normal,
             logical: (0, 0, 1280, 720),
+            make: String::new(),
+            model: String::new(),
         };
         let cut = cut(&frame, &output, 100.0, 50.0, 200.0, 100.0);
         assert_eq!((cut.width, cut.height), (300, 150));
@@ -503,6 +505,8 @@ mod tests {
             mode: (100, 100),
             transform: Transform::Normal,
             logical: (1000, 0, 100, 100),
+            make: String::new(),
+            model: String::new(),
         };
         let list = [w("a", "First"), w("b", "Second"), w("c", "")];
         let focus = Focused {
