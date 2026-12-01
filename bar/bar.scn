@@ -274,6 +274,13 @@ scene Bar {
         prop mxs.$m = 0 ~motion_smooth
         follow mxs.$m = mx_to[m]
         on change vis[m] while vis[m] { mxs.$m: mx_to[m] ~0ms }
+        // A spring chasing a place a thousand pixels out can stop a hair
+        // short of it (single precision) and never come to rest, which kept
+        // the bar painting sixty times a second while nothing moved: once
+        // the place has held still a while, and once the bar is laid out,
+        // the spring is put on it exactly, and rests.
+        on still mx_to[m] for 400ms { mxs.$m: mx_to[m] ~0ms }
+        on change laid while laid { mxs.$m: mx_to[m] ~0ms }
         mx[m] = if(still or not laid, mx_to[m], round(mxs.$m))
     }
     // The room the title may take: up to the centre's modules on its side
