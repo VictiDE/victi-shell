@@ -1,5 +1,5 @@
-// The notification bell, always last on the right while notifications are
-// on: the count of notifications waiting in the centre, struck through while
+// The notification bell, always last in the right island while
+// notifications are on: the count of notifications waiting in the centre, struck through while
 // do not disturb is on. A press opens and closes the notification centre.
 //
 // Data: the notifications scene, relayed by the supervisor (`notif.count`,
@@ -8,6 +8,16 @@
 part Bell {
     event bell_press ->
 
+    // The plate first: what is on (lit glass) and the hover veil go under
+    // the module's glyphs and words.
+    group {
+        move: mx[7], item_y
+        show: vis[7]
+        Plate(m_bell.width, item_h, bell_hit.hover, bell_hit.pressed)
+        FocusRing(m_bell.width, item_h, radius_button, if(ring_at == 22, 1, 0))
+        zone box bell_hit { from: 0, 0; size: m_bell.width, item_h; corner: radius_button; cursor: pointer; role: button
+                            label: if(notif.dnd, "Notifications, do not disturb: {notif.count}", "Notifications: {notif.count}") }
+    }
     row m_bell {
         at: mx[7], cy
         anchor: left middle
@@ -22,14 +32,6 @@ part Bell {
             row bell_badge { at: 0, 0; Badge(notif.count) }
         }
         space bar_item_pad - space_1
-    }
-    group {
-        move: mx[7], item_y
-        show: vis[7]
-        Plate(m_bell.width, item_h, bell_hit.hover, bell_hit.pressed)
-        FocusRing(m_bell.width, item_h, radius_md, if(ring_at == 22, 1, 0))
-        zone box bell_hit { from: 0, 0; size: m_bell.width, item_h; corner: radius_md; cursor: pointer; role: button
-                            label: if(notif.dnd, "Notifications, do not disturb: {notif.count}", "Notifications: {notif.count}") }
     }
     on press bell_hit { emit bell_press }
 }

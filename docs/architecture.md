@@ -9,7 +9,7 @@ This repository is the look of VictiDE. It holds scenes and their logic, one sma
 ```
 victi-shell/
   bar/                 the bar (one process per output)
-    bar.scn            the strip, the layout of the modules, keyboard stops, the tooltip
+    bar.scn            the islands, the layout of the modules, keyboard stops, the tooltip
     bar.luau           the logic: requests to the shell, Enter on a stop
     modules/           one part per module (see docs/bar-modules.md)
       workspaces.scn  title.scn  clock.scn  tray.scn  battery.scn
@@ -37,7 +37,7 @@ victi-shell/
     theme.scn          a part every scene includes: the theme facts and the palette made from them
     materials.scn      named materials: bar glass, card glass, frame glass,
                        float glass (menus, the switcher), veil glass (the overview)
-    glass.scn          the shell's floating materials: strip (the bar), dock, popup, note, panel
+    glass.scn          the shell's floating materials: island (the bar), dock, popup, note, panel
     controls.scn       plate, focus ring, button, icon button, switch, menu row, badge, separator
     icons.scn          status and control glyphs drawn with shapes
     system-icons.scn   the login screen's glyphs: power, restart, suspend, desktop, keyboard, accessibility, person
@@ -155,8 +155,8 @@ Each process answers on its control socket (`$XDG_RUNTIME_DIR/scaena/DISPLAY/NAM
 
 | Feed | Lines | Goes to |
 |---|---|---|
-| theme | `fact scheme`, `accent_r/g/b`, `font_size`, `reduced_motion`, `high_contrast`, `text font` (table below) | every scene |
-| bar settings | `fact bar_edge top\|bottom`, `fact bar_h N`, `fact place.MODULE off\|left\|center\|right`, `fact order.MODULE N`, `text clock.format …`, `fact clock.show_date`, `fact notif.enabled` | bars |
+| theme | `fact scheme`, `accent_r/g/b`, `accent2_r/g/b`, `glow_r/g/b`, `font_size`, `reduced_motion`, `high_contrast`, `text font` (table below) | every scene |
+| bar settings | `fact bar_edge top\|bottom`, `fact bar_h N` (the islands' height), `fact place.MODULE off\|left\|center\|right`, `fact order.MODULE N`, `text clock.format …`, `fact clock.show_date`, `fact notif.enabled` | bars |
 | one output's share of metator | `fact wm.present true`, `text wm.state {"workspaces":[{"n":1,"active":true,"occupied":true,"urgent":false},…],"focus":{"title":…,"app_id":…} or null,"mode":"tiling"}` | that output's bar |
 | the keyboard (metator's `keyboard`) | `fact kbd.many true\|false` (more than one layout), `text kbd.label EN`, `text kbd.name English (US)`, `fact kbd.caps true\|false` (Caps Lock on: a sign beside the layout's label, or alone with one layout) | bars |
 | the bell | `fact notif.count N`, `fact notif.dnd true\|false` (what the notifications scene says) | bars |
@@ -170,7 +170,7 @@ Each process answers on its control socket (`$XDG_RUNTIME_DIR/scaena/DISPLAY/NAM
 | `[dock]` | `fact dock.icon N`, `fact dock.mag X`, `fact dock.hide under_windows\|always\|never`, `fact dock.launcher`, `text dock.pinned ["foot",…]` | docks |
 | one output's share for its dock | `fact wm.present`, `text dock.wm {"programs":[{"app_id","n","focused","minimized"},…],"mode"}`, `fact dock.covered`, `fact dock.fullscreen`, `fact dock.overlay` (metator's switcher, overview or a window's menu open on that output: `state.overlays` and its `overlays` event) (`dock.rs`, pushed only when they change: a window moving under a dock that stays covered pushes nothing) | that output's dock |
 
-The bar's height: the `surface` slots take only literal numbers, so the supervisor copies `bar/` and `lib/` into `$XDG_RUNTIME_DIR/victi-shell-PID/scenes-H/` and writes the height into the two lines of bar.scn marked `// @bar-height`; the bar runs from there. The height is `[bar] height`, or more when the font is large (2.4 times the body text, so text always fits: 40 px at 11 pt, 64 px at 20 pt). A new height starts the bars again; everything else applies live.
+The bar's height: the `surface` slots take only literal numbers, so the supervisor copies `bar/` and `lib/` into `$XDG_RUNTIME_DIR/victi-shell-PID/scenes-H/` and writes the room the bar keeps into the two lines of bar.scn marked `// @bar-height`; the bar runs from there. `H` is the islands' height (`fact bar_h`): `[bar] height`, or more when the font is large (twice the body text, so text always fits: 30 px at 11 pt, 54 px at 20 pt). The room kept is that and a gap of 8 px either side (`facts::bar_reserve`: 46 px at 30), which is also the bar's exclusive zone. A new height starts the bars again; everything else applies live. The on-screen display is told the same height and the bar's edge (`fact osd.edge`, `osd.bar_h`, `osd.bar`), to hang its pill a gap under the islands.
 
 ### What the scenes ask
 
@@ -265,10 +265,10 @@ One per output (`[dock] outputs`, like the bar's), on the top layer, anchored to
 ## Shared pieces
 
 - `lib/tokens.scn` is the single place for sizes and motion. Scenes do not hard-code them.
-- `lib/materials.scn` and `lib/glass.scn` name the materials. A scene asks for a name; on limen the compositor draws the glass (`limen_materials_v1`), scaena the border and the shadow. Over bright windows a glass must be mostly its own colour for small text to read (limen mixes in linear light): the popup, note and panel glass tint 93 to 96 %; the bar's strip tints 46 % dark, 74 % light (a light glass over a dark desktop needs more of itself to stay light). High contrast makes every one an opaque plate with a full-strength border.
-- `lib/theme.scn` declares the theme facts and the palette: `fg`, `fg_2`, `fg_3` (text), `edge`/`edge_line` (hairlines), `on_accent`, `tone_danger`/`tone_warning`/`tone_success`, `contrast_on` (high contrast from the settings **or** limen's `contrast.high`, with the text colour chosen for limen's fill `contrast.fill.*`), `solid_plate`, `ui` (the font size's scale for non-text sizes), `size_caption`/`size_heading`. The names avoid the ones the window manager's scenes use, since they include the same part.
-- `lib/controls.scn`: the one way state is shown everywhere — a veil of the text colour for hover and press, of the accent for a selection (an outline in high contrast), a 2 px accent ring outside the item for keyboard focus (the text colour in high contrast).
-- `lib/icons.scn`: status and control glyphs (speaker, Wi-Fi, wired, offline, battery, bell, search, close, chevron, the two window manager modes, record) drawn with paths, arcs and boxes on a 16-unit grid, in any colour, at any size. Application icons come from the icon theme (`image … = icon`, or an `image` field of a model).
+- `lib/materials.scn` and `lib/glass.scn` name the materials. A scene asks for a name; on limen the compositor draws the glass (`limen_materials_v1`), scaena the border and the shadow. Over bright windows a glass must be mostly its own colour for small text to read (limen mixes in linear light): the popup, note and panel glass tint 93 to 96 %; the bar's islands tint 46 % dark, 74 % light (a light glass over a dark desktop needs more of itself to stay light). Each tint is a named `let` at the top of glass.scn: the earlier design's clearer glass (10 to 22 %) waits for limen to dim what is under a glass (the comparison), and is then a change there alone. High contrast makes every one an opaque plate with a full-strength border.
+- `lib/theme.scn` declares the theme facts and the palette: `fg`, `fg_2`, `fg_3` (text), `edge`/`edge_line` (hairlines), `on_accent`, `tone_danger`/`tone_warning`/`tone_success`, `contrast_on` (high contrast from the settings **or** limen's `contrast.high`, with the text colour chosen for limen's fill `contrast.fill.*`), `solid_plate`, `ui` (the font size's scale for non-text sizes), `size_caption`/`size_heading`, and the earlier design's roles: `accent_2` (the accent's hue turned −100°) and `glow` (the light under lit glass), both worked out by the supervisor until the language has colour maths, `bg`, `surface_0`/`_1`/`_2`. The names avoid the ones the window manager's scenes use, since they include the same part.
+- `lib/controls.scn`: the one way state is shown everywhere (the earlier design's) — a veil of the text colour for hover (6 %) and press (10 %); what is on or chosen is lit glass (`LitGlass`: a small white glass of its own that limen frosts, a glow of `glow` under it from the body's shadow, a rim and a top light, the rim's highlight leaning to the pointer and one sweep as it turns on, neither under reduced motion; an outline in high contrast); a 2 px accent ring outside the item for keyboard focus (the text colour in high contrast). Also the switch, the earlier design's meter (accent to `accent_2`) and the buttons, whose text is always `fg`.
+- `lib/icons.scn` and `lib/glyphs.scn`: the shell's glyphs by name, Phosphor Light (MIT, `lib/fonts/`, see THIRD-PARTY.md) drawn as text in the font the library brings (`font file`); the four that show a value as it changes (speaker level, Wi-Fi strength, battery fill, the sun's rays) drawn with paths and arcs in Phosphor's thin line. Application icons come from the icon theme (`image … = icon`, or an `image` field of a model).
 - Theme values come from `victi-config` and reach scenes as facts set by the supervisor, so a change applies without a restart.
 
 ### How the theme reaches a scene
@@ -277,6 +277,7 @@ One per output (`[dock] outputs`, like the bar's), on the top layer, anchored to
 |---|---|
 | `fact scheme dark` or `light` | `fact scheme: dark \| light` |
 | `fact accent_r 0.3569` (and `_g`, `_b`) | numbers 0 to 1, read with `rgb(accent_r, accent_g, accent_b)` |
+| `fact accent2_r 0.5545`, `fact glow_r 0.3076` (and `_g`, `_b`) | the second hue and the glow, worked out from the accent and the scheme (`facts::accent2`, `facts::glow`) |
 | `fact font_size 11` | a number, in points |
 | `fact reduced_motion true` | a bool |
 | `fact high_contrast false` | a bool |

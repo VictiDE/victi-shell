@@ -1,5 +1,6 @@
 // The capture indicator: while something records or shares the screen, a
-// red mark at the very end of the bar.
+// red mark in an island of its own before the right island (the earlier design's
+// activity islands).
 //
 // A hook: `capture.active` is a fact anyone may set
 // (`victi-shell msg bar capture on`); victi-portal will, once it tells the

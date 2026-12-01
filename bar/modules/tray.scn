@@ -27,10 +27,10 @@ part Tray {
         for t in tray_items {
             group {
                 size: tray_slot, item_h
-                Plate(tray_slot, item_h, tray_hit.hover, tray_hit.pressed, if(menu_open and menu_slot == t.index, 0.6, 0))
+                Plate(tray_slot, item_h, tray_hit.hover, tray_hit.pressed, if(menu_open and menu_slot == t.index, 1, 0))
                 image t.icon { at: (tray_slot - icon_s) / 2, (item_h - icon_s) / 2; size: icon_s, icon_s }
-                FocusRing(tray_slot, item_h, radius_md, if(ring_at == 12 + t.index, 1, 0))
-                zone box tray_hit { from: 0, 0; size: tray_slot, item_h; corner: radius_md; cursor: pointer; role: button; label: t.title }
+                FocusRing(tray_slot, item_h, radius_button, if(ring_at == 12 + t.index, 1, 0))
+                zone box tray_hit { from: 0, 0; size: tray_slot, item_h; corner: radius_button; cursor: pointer; role: button; label: t.title }
                 on press tray_hit { emit tray_activate(t.index) }
                 on press middle tray_hit { emit tray_secondary(t.index) }
                 on press right tray_hit { menu_slot = t.index; emit tray_menu(t.index) }
@@ -46,14 +46,14 @@ part Tray {
     // ── the menu ─────────────────────────────────────────────────
     let menu_w = round(240 * ui)
     let menu_h = menu_list.height + 2 * space_2
-    let menu_x = clamp(mx[3] + menu_slot * tray_slot + tray_slot / 2 - menu_w / 2, space_2, W - menu_w - space_2)
+    let menu_x = clamp(mx[3] + menu_slot * tray_slot + tray_slot / 2 - menu_w / 2, island_gap, W - menu_w - island_gap)
     popup tray_menu {
-        at: menu_x - pop_m, if(top_edge, pop_y, -menu_h - pop_m - popup_gap)
+        at: menu_x - pop_m, if(top_edge, pop_y, -menu_h - pop_m)
         size: menu_w + 2 * pop_m, menu_h + 2 * pop_m
         open: menu_open
         group {
             move: pop_m, pop_m
-            PopupGlass(menu_w, menu_h, radius_lg)
+            PopupGlass(menu_w, menu_h, radius_panel)
             // A menu to assistive technology: its rows menu items, check
             // items where the program says so, its separators.
             zone box tray_menu_box { from: 0, 0; size: menu_w, menu_h; role: menu; label: tray_items[menu_slot].title }

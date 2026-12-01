@@ -9,6 +9,15 @@ part Battery {
     service battery { present: bool = false; percent: number; charging: bool }
     text battery.tip = ""
 
+    // The plate first: what is on (lit glass) and the hover veil go under
+    // the module's glyphs and words.
+    group {
+        move: mx[4], item_y
+        show: vis[4]
+        Plate(m_battery.width, item_h, bat_hit.hover, 0)
+        zone box bat_hit { from: 0, 0; size: m_battery.width, item_h; corner: radius_button; role: region
+                           label: "Battery {battery.percent} percent{? {battery.tip}}" }
+    }
     row m_battery {
         at: mx[4], cy
         anchor: left middle
@@ -19,13 +28,6 @@ part Battery {
         IconBattery(icon_s, fg, battery.percent, battery.charging, tone_danger)
         text "{battery.percent}%" { size: size_small; weight: weight_medium; color: if(battery.percent < 15 and not battery.charging, tone_danger, fg); family: font }
         space bar_item_pad - space_1 - 2
-    }
-    group {
-        move: mx[4], item_y
-        show: vis[4]
-        Plate(m_battery.width, item_h, bat_hit.hover, 0)
-        zone box bat_hit { from: 0, 0; size: m_battery.width, item_h; corner: radius_md; role: region
-                           label: "Battery {battery.percent} percent{? {battery.tip}}" }
     }
     on hover bat_hit for 500ms { tip_text = battery.tip; tip_x = mx[4] + m_battery.width / 2; tip_open = true }
     on leave bat_hit { tip_open = false }

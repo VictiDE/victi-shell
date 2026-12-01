@@ -5,13 +5,14 @@
 // into the `ws` list and the facts below. Without metator (`wm.present`
 // false) the module takes no room.
 //
-// Each workspace is a cell with its number: strong when it has windows, faint
-// when empty, with a warm mark under it when a window there asks for
-// attention. The shown one sits on the accent indicator, which travels to
-// the next on a spring that overshoots a little and stretches while it
-// moves (a cut, with reduced motion). A press shows that workspace; the
-// wheel anywhere on the module goes to the one above or below. After the
-// cells, the mode (tiling or stacking): a press switches it.
+// The earlier design's marks: each workspace is a small mark (a third of an island,
+// radius 3), brighter when it has windows, faint when empty, in the warning
+// colour when a window there asks for attention. The shown one is 2.2 times
+// as wide and lit glass; the width travels to the next on motion_smooth,
+// without overshooting (a cut, with reduced motion). A press shows that
+// workspace; the wheel anywhere on the module goes to the one above or
+// below. After the marks, the mode (tiling or stacking): a press switches
+// it.
 
 part Workspaces {
     fact wm.present = false
@@ -26,14 +27,13 @@ part Workspaces {
     event ws_scroll ->          // (notches): positive is up
     event mode_toggle ->
 
-    // The indicator, measured in cells.
-    prop ws_ind = 0 ~motion_lively
+    // Where the wide mark is, measured in cells: no bounce.
+    prop ws_ind = 0 ~motion_smooth
     follow ws_ind = ws.at
     let ws_ind_now = if(still, ws.at, ws_ind)
-    // Stretched along the way: as wide as a cell at rest, up to 70 % wider at full speed.
-    let ws_stretch = if(still, 0, min(abs(vel(ws_ind)) * 0.06, 0.7))
-    let ws_cells_w = ws_pad * 2 + max(ws.count, 1) * (ws_cw + ws_gap) - ws_gap
-    let ws_ch = item_h - 2 * ws_pad
+    // What the wide mark adds to a mark's width.
+    let ws_extra = ws_wide - ws_mark
+    let ws_cells_w = 2 * ws_pad + max(ws.count, 1) * ws_cw + ws_extra
 
     // The module as one thing, for the wheel (anywhere on it) and for
     // assistive technology. Declared before the cells and the mode, so a press
@@ -44,50 +44,40 @@ part Workspaces {
         at: mx[0], cy
         anchor: left middle
         show: vis[0]
-        gap: space_1
+        gap: bar_gap
         align: center
 
         group {
             size: ws_cells_w, item_h
-            // The cells sit in one faint tray, so the group reads as one control.
-            box { from: 0, 0; size: ws_cells_w, item_h; corner: radius_md; color: fg
-                  opacity: if(contrast_on, 0%, 5%) }
-            box { from: 0, 0; size: ws_cells_w, item_h; corner: radius_md; stroke: border_w; color: edge
-                  opacity: if(contrast_on, 100%, 0%) }
-            // The indicator under the shown workspace.
-            box {
-                at: ws_pad + ws_ind_now * (ws_cw + ws_gap) + ws_cw / 2, item_h / 2
-                size: ws_cw * (1 + ws_stretch), ws_ch * (1 - ws_stretch * 0.18)
-                corner: radius_md - ws_pad
-                color: accent
-                opacity: if(ws.count > 0, 1, 0)
-            }
             for w in ws {
+                // How much of the wide mark is here, and how much of it is
+                // already to the left of this cell.
+                let here = clamp(1 - abs(ws_ind_now - w.index), 0, 1)
+                let past = clamp(w.index - ws_ind_now, 0, 1)
+                let cell_w = ws_cw + ws_extra * here
+                let mark_w = ws_mark + ws_extra * here
                 group {
-                    move: ws_pad + w.index * (ws_cw + ws_gap), ws_pad
-                    // How much of the indicator is under this cell, for the
-                    // colour of its number as the indicator goes by.
-                    let under = clamp(1 - abs(ws_ind_now - w.index), 0, 1)
-                    Plate(ws_cw, ws_ch, ws_hit.hover * (1 - under), ws_hit.pressed, 0, radius_md - ws_pad)
-                    text number(w.n) {
-                        at: ws_cw / 2, ws_ch / 2
-                        anchor: center
-                        size: size_small
-                        weight: if(w.occupied or w.active, weight_strong, weight_regular)
-                        color: mix(if(w.occupied, fg, fg_3), on_accent, under)
-                        family: font
+                    move: ws_pad + w.index * ws_cw + ws_extra * past, 0
+                    Plate(cell_w, item_h, ws_hit.hover * (1 - here), ws_hit.pressed, 0, radius_button)
+                    // The mark: clear glass with a rim when empty, brighter
+                    // with windows, the warning colour when one asks for
+                    // attention, lit where the wide mark is.
+                    group {
+                        move: (cell_w - mark_w) / 2, (item_h - ws_mark) / 2
+                        box { from: 0, 0; size: mark_w, ws_mark; corner: radius_mark
+                              color: if(w.urgent, tone_warning, fg)
+                              opacity: (1 - here) * if(w.urgent, 100%, if(contrast_on, if(w.occupied, 100%, 0%), if(w.occupied, 32%, 10%))) }
+                        box { from: 0.5, 0.5; size: mark_w - 1, ws_mark - 1; corner: radius_mark - 0.5; stroke: if(contrast_on, 1.5, 1); color: fg
+                              opacity: (1 - here) * if(contrast_on, 100%, if(w.occupied, 40%, 22%)) }
+                        LitGlass(mark_w, ws_mark, radius_mark, here)
+                        box { from: 0, 0; size: mark_w, ws_mark; corner: radius_mark; color: fg
+                              opacity: here * if(contrast_on, 100%, 0%) }
                     }
-                    // Windows there: a short mark under the number (not on the shown one).
-                    box { at: ws_cw / 2, ws_ch - 3; size: 6 * ui, 2; corner: 0.8; color: fg_2
-                          opacity: if(w.occupied and not w.urgent, 1 - under, 0) }
-                    // A window there asks for attention.
-                    box { at: ws_cw / 2, ws_ch - 3; size: 10 * ui, 2.5; corner: 1; color: tone_warning
-                          opacity: if(w.urgent, 1, 0) }
-                    FocusRing(ws_cw, ws_ch, radius_md - ws_pad, if(ring_at == w.index, 1, 0))
+                    FocusRing(cell_w, item_h, radius_button, if(ring_at == w.index, 1, 0))
                     zone box ws_hit {
                         from: 0, 0
-                        size: ws_cw, ws_ch
-                        corner: radius_md - ws_pad
+                        size: cell_w, item_h
+                        corner: radius_button
                         cursor: pointer
                         role: tab
                         label: "Workspace {w.n}"
@@ -112,11 +102,11 @@ part Workspaces {
                 show: wm.mode == stacking
                 IconStacked(icon_s, fg_2)
             }
-            FocusRing(item_h, item_h, radius_md, if(ring_at == 10, 1, 0))
+            FocusRing(item_h, item_h, radius_button, if(ring_at == 10, 1, 0))
             zone box mode_hit {
                 from: 0, 0
                 size: item_h, item_h
-                corner: radius_md
+                corner: radius_button
                 cursor: pointer
                 role: button
                 label: if(wm.mode == tiling, "Layout: tiling. Switch to stacking", "Layout: stacking. Switch to tiling")

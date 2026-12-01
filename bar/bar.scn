@@ -1,12 +1,17 @@
 // The bar: a layer surface across one monitor, at its top or bottom edge,
-// with room reserved so windows stay out from under it. A strip of glass
-// (StripGlass, lib/glass.scn) and up to eight modules on three sides, as shell.toml
-// says: workspaces, title, clock, tray, battery, network, volume, the night
-// light's switch. After them,
-// at the far end, the keyboard layout (while there is more than one, or
-// Caps Lock is on), the
-// notification bell, the capture indicator and the power button (the
-// session menu).
+// with room reserved so windows stay out from under it. The earlier design's floating
+// islands: rounded pieces of glass (IslandGlass, lib/glass.scn) `bar_h`
+// tall ([bar] height, 30 by default), a gap of 8 px from the edge and from
+// each other, so the bar keeps `bar_h + 16` px (46). Up to eight modules on
+// three sides, as shell.toml says: workspaces, title, clock, tray, battery,
+// network, volume, the night light's switch. The modules of one side share
+// an island; the title has one of its own. At the far end of the right
+// island, the keyboard layout (while there is more than one, or Caps Lock
+// is on) and the notification bell. Before the right island, each in an
+// island of its own as the earlier design's activities: the capture indicator (while
+// something records) and the power button (the session menu). An island
+// springs to the width of what it holds, and what is on in it (the shown
+// workspace, an open calendar, the night light) is lit glass.
 //
 // One process per monitor: the supervisor (`victi-shell`) starts this scene
 // with `--screen NAME --answer-as victi-bar-NAME` for each output the bar
@@ -67,13 +72,14 @@ import "../lib/glyphs.scn"
 
 scene Bar {
     // The surface slots take plain numbers, not names. The supervisor writes
-    // the configured height into the two lines marked @bar-height (in a copy of
-    // this file it runs); 40 is the default, and `bar_height` in lib/tokens.scn.
+    // the room the bar keeps (the islands' height and a gap either side) into
+    // the two lines marked @bar-height (in a copy of this file it runs); 46 is
+    // the default, and `bar_height` in lib/tokens.scn.
     surface {
-        size: full, 40              // @bar-height
+        size: full, 46              // @bar-height
         anchor: bar_edge
         level: top
-        reserve: 40                 // @bar-height
+        reserve: 46                 // @bar-height
         keyboard: exclusive while kb
         // No `screens: each`: the bar's popups (calendar, tray menu, tooltip)
         // are scene-level `popup`s, which the language does not allow inside
@@ -89,7 +95,7 @@ scene Bar {
 
     // ── what shell.toml says, set by the supervisor ──────────────
     fact bar_edge: top | bottom = top
-    fact bar_h = 40
+    fact bar_h = 30                 // the islands' height
     // Where each module goes. The defaults are a full bar, for running this
     // scene alone; the supervisor sends what shell.toml says.
     fact place.workspaces: off | left | center | right = left
@@ -125,21 +131,26 @@ scene Bar {
     // ── measures shared by every module ──────────────────────────
     let W = screen.width
     let top_edge = bar_edge == top
-    let cy = bar_h / 2
-    // An item's plate: as tall as the bar allows, never under 24 px.
-    let item_h = max(bar_h - 2 * space_1 - 2, 24)
-    let item_y = (bar_h - item_h) / 2
+    // The room the bar keeps, the islands in the middle of it.
+    let res = bar_h + 2 * island_gap
+    let cy = res / 2
+    let isl_y = island_gap
+    // An item's plate inside an island: a little inset from its edges.
+    let item_h = max(bar_h - 6, 20)
+    let item_y = (res - item_h) / 2
+    let isl_pad = (bar_h - item_h) / 2
     let icon_s = icon_sm * ui
-    // Where a popup goes: below a top bar, above a bottom one. Popups carry a
-    // margin of their own for their shadow (`pop_m`).
+    // Where a sheet hangs: a gap under a top bar's islands, a gap above a
+    // bottom one's. Sheets carry a margin of their own for their shadow
+    // (`pop_m`).
     let pop_m = 20
-    let pop_y = if(top_edge, bar_h + popup_gap - pop_m, 0)
+    let pop_y = if(top_edge, res - pop_m, 0)
 
     // ── the layout: where each module goes ───────────────────────
     // Modules, by number: 0 workspaces, 1 title, 2 clock, 3 tray, 4 battery,
-    // 5 network, 6 volume, 11 the night light, and four that always go last
-    // on the right: 10 the keyboard layout, 7 the notification bell, 8 the
-    // capture indicator, 9 the power button.
+    // 5 network, 6 volume, 11 the night light, and four that always go on
+    // the right: 10 the keyboard layout and 7 the notification bell at its
+    // end, 8 the capture indicator and 9 the power button before it.
     let side[12]
     side[0] = pick(place.workspaces, 0, 1, 2, 3)
     side[1] = pick(place.title, 0, 1, 2, 3)
@@ -162,8 +173,8 @@ scene Bar {
     rank[5] = order.network
     rank[6] = order.volume
     rank[7] = 100
-    rank[8] = 101
-    rank[9] = 102
+    rank[8] = -2
+    rank[9] = -1
     rank[10] = 99
     rank[11] = order.night_light
     // Whether each has something to show (its data source is there).
@@ -200,9 +211,30 @@ scene Bar {
     wid[10] = m_keyboard.width
     wid[11] = m_night.width
 
+    // ── islands ──────────────────────────────────────────────────
+    // Which island each module is in (`slot`, 0 to 14): five on each side,
+    // in the order they come: the side's modules before the title, the
+    // title, the side's modules after it, and on the right the capture
+    // indicator and the power button, each alone.
+    let slot[12]
+    repeat m in 0..12 {
+        let after_title = side[m] == side[1] and vis[1] and (rank[m] > rank[1] or (rank[m] == rank[1] and m > 1))
+        slot[m] = (side[m] - 1) * 5 + if(m == 1, 1, if(m == 8, 3, if(m == 9, 4, if(after_title, 2, 0))))
+    }
+    // How many shown modules share each module's island.
+    let mates[12]
+    repeat i in 0..12 {
+        let c = 0
+        repeat j in 0..12 {
+            c += vis[j] * (slot[j] == slot[i])
+        }
+        mates[i] = max(c, 1)
+    }
+    // Between two islands: their insides and a gap, where two modules of one
+    // island have `bar_gap`. Each shown module of an island before this one
+    // carries its share of that, so the sum is one per island.
+    let apart = 2 * isl_pad + island_gap - bar_gap
     // How much each side takes, and where each module starts inside its side.
-    // The title (1) is left out of the centre's sum used for its own room, so
-    // the sums do not go round in a circle.
     let take_l = 0
     let take_c = 0
     let take_r = 0
@@ -212,31 +244,68 @@ scene Bar {
     repeat i in 0..12 {
         let o = 0
         repeat j in 0..12 {
-            o += (side[j] == side[i]) * vis[j] * ((rank[j] < rank[i]) or (rank[j] == rank[i] and j < i)) * (wid[j] + bar_gap)
+            let before = (side[j] == side[i]) * vis[j] * ((rank[j] < rank[i]) or (rank[j] == rank[i] and j < i))
+            o += before * (wid[j] + bar_gap + (slot[j] != slot[i]) * apart / mates[j])
         }
         lead[i] = o
-        take_l += (side[i] == 1) * vis[i] * (wid[i] + bar_gap)
-        take_c += (side[i] == 2) * vis[i] * (wid[i] + bar_gap)
-        take_r += (side[i] == 3) * vis[i] * (wid[i] + bar_gap)
-        take_c_bare += (side[i] == 2) * vis[i] * (i != 1) * (wid[i] + bar_gap)
-        beside_title += (side[i] == side[1]) * vis[i] * (i != 1) * (wid[i] + bar_gap)
+        take_l += (side[i] == 1) * vis[i] * (wid[i] + bar_gap + apart / mates[i])
+        take_c += (side[i] == 2) * vis[i] * (wid[i] + bar_gap + apart / mates[i])
+        take_r += (side[i] == 3) * vis[i] * (wid[i] + bar_gap + apart / mates[i])
+        take_c_bare += (side[i] == 2) * vis[i] * (i != 1) * (wid[i] + bar_gap + apart / mates[i])
+        beside_title += (side[i] == side[1]) * vis[i] * (i != 1) * (wid[i] + bar_gap + apart / mates[i])
     }
-    let start_c = (W - max(take_c - bar_gap, 0)) / 2
-    let start_r = W - bar_edge_pad - max(take_r - bar_gap, 0)
+    // What a side's islands cover, from the first one's left edge.
+    let span_c = max(take_c - bar_gap - apart, 0) + 2 * isl_pad
+    let span_r = max(take_r - bar_gap - apart, 0) + 2 * isl_pad
+    let start_c = (W - span_c) / 2 + isl_pad
+    let start_r = W - island_gap - span_r + isl_pad
+    // Where each module goes, and where it is: it springs there on
+    // motion_smooth (whole pixels), as the earlier design's islands do, so an island and
+    // what it holds move together. One that appears starts where it goes.
+    let mx_to[12]
+    repeat m in 0..12 {
+        mx_to[m] = round(pick(side[m], -10000, island_gap + isl_pad, start_c, start_r) + lead[m])
+    }
+    // Before the bar has laid itself out once, everything is where it goes.
+    fact laid = false
+    every 700ms while not laid { laid = true }
     let mx[12]
     repeat m in 0..12 {
-        mx[m] = pick(side[m], -10000, bar_edge_pad, start_c, start_r) + lead[m]
+        prop mxs.$m = 0 ~motion_smooth
+        follow mxs.$m = mx_to[m]
+        on change vis[m] while vis[m] { mxs.$m: mx_to[m] ~0ms }
+        mx[m] = if(still or not laid, mx_to[m], round(mxs.$m))
     }
     // The room the title may take: up to the centre's modules on its side
     // of the bar, a third of the bar in the centre.
-    let title_room = max(pick(side[1], 0, (W - take_c_bare) / 2 - bar_edge_pad - beside_title - space_6,
-                                    W / 3, (W - take_c_bare) / 2 - bar_edge_pad - beside_title - space_6), 0)
+    let title_room = max(pick(side[1], 0, (W - take_c_bare) / 2 - island_gap - beside_title - space_6,
+                                    W / 3, (W - take_c_bare) / 2 - island_gap - beside_title - space_6), 0)
+    // Each island's extent, from what it holds.
+    let isl_x0[15]
+    let isl_x1[15]
+    let isl_on[15]
+    repeat q in 0..15 {
+        let lo = 100000
+        let hi = -100000
+        let n = 0
+        repeat m in 0..12 {
+            lo = min(lo, if(vis[m] and slot[m] == q, mx[m], 100000))
+            hi = max(hi, if(vis[m] and slot[m] == q, mx[m] + wid[m], -100000))
+            n += vis[m] * (slot[m] == q)
+        }
+        isl_x0[q] = lo - isl_pad
+        isl_x1[q] = hi + isl_pad
+        isl_on[q] = n > 0
+    }
 
     // ── the insides that the keyboard stops need ─────────────────
-    // A workspace's cell and a tray icon's slot, shared with their modules.
-    let ws_cw = round(26 * ui)
-    let ws_gap = 2
-    let ws_pad = 2
+    // A workspace's mark: a third of an island, the shown one 2.2 times as
+    // wide; its cell (what is pressed) is the mark and half a gap either side.
+    let ws_mark = round(bar_h / 3)
+    let ws_wide = round(ws_mark * 2.2)
+    let ws_gap = round(island_gap / 2)
+    let ws_cw = ws_mark + ws_gap
+    let ws_pad = space_2 - ws_gap / 2
     let tray_slot = round(icon_s + 2 * space_2)
 
     // ── keyboard stops ───────────────────────────────────────────
@@ -249,10 +318,10 @@ scene Bar {
     let stop_x[26]
     let stop_on[26]
     repeat k in 0..10 {
-        stop_x[k] = mx[0] + ws_pad + k * (ws_cw + ws_gap)
+        stop_x[k] = mx[0] + ws_pad + k * ws_cw
         stop_on[k] = vis[0] and k < ws.count
     }
-    stop_x[10] = mx[0] + ws_pad + ws.count * (ws_cw + ws_gap) + space_1
+    stop_x[10] = mx[0] + ws_pad + ws.count * ws_cw + ws_wide
     stop_on[10] = vis[0]
     stop_x[11] = mx[2]
     stop_on[11] = vis[2]
@@ -280,11 +349,14 @@ scene Bar {
     // The stop that has the ring (-1: none); each module draws its own ring.
     let ring_at = if(kb, stop_order[clamp(kb_pos, 0, 25)], -1)
 
-    // ── the background ───────────────────────────────────────────
-    StripGlass(W, bar_h)
-    // A hairline along the edge that faces the windows; the full border in
-    // high contrast, where the glass is an opaque plate.
-    box { from: 0, if(top_edge, bar_h - border_w, 0); size: W, border_w; color: edge; opacity: if(contrast_on, 100%, 7%) }
+    // ── the islands ──────────────────────────────────────────────
+    repeat q in 0..15 {
+        group {
+            show: isl_on[q]
+            move: isl_x0[q], isl_y
+            IslandGlass(max(isl_x1[q] - isl_x0[q], 2 * radius_island), bar_h)
+        }
+    }
 
     // ── the modules ──────────────────────────────────────────────
     include "modules/workspaces.scn"
@@ -307,15 +379,15 @@ scene Bar {
     fact tip_x = 0
     text tip_text = ""
     measure tip_m
-    let tip_w = tip_m.width + 2 * space_3
+    let tip_w = tip_m.width + 2 * space_pad
     let tip_h = round(28 * ui)
     popup tooltip {
-        at: clamp(tip_x - tip_w / 2, space_2, W - tip_w - space_2) - pop_m, if(top_edge, pop_y, -tip_h - pop_m - popup_gap)
+        at: clamp(tip_x - tip_w / 2, island_gap, W - tip_w - island_gap) - pop_m, if(top_edge, pop_y, -tip_h - pop_m)
         size: tip_w + 2 * pop_m, tip_h + 2 * pop_m
         open: tip_open
         group {
             move: pop_m, pop_m
-            PopupGlass(tip_w, tip_h, radius_md)
+            PopupGlass(tip_w, tip_h, radius_tile)
             text tip_text { at: tip_w / 2, tip_h / 2; anchor: center; size: size_small; color: fg; family: font; measure: tip_m }
         }
     }
