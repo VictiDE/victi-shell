@@ -1402,7 +1402,7 @@ mod tests {
             w: 1280,
             h: 674,
         };
-        let n = new_item(&items, clock, &screen_a, &[screen_a.clone()], usable, 8);
+        let n = new_item(&items, clock, &screen_a, std::slice::from_ref(&screen_a), usable, 8);
         assert_eq!((n.id.as_str(), n.output.as_str(), n.size), ("clock-2", "DP-1", M));
         assert!(n.y >= 46 + MARGIN);
     }
