@@ -291,7 +291,7 @@ impl Fixture {
     fn find(&self, q: &str) -> Vec<String> {
         static SEQ: AtomicU64 = AtomicU64::new(1);
         self.files
-            .request(&format!("{} q {q}", SEQ.fetch_add(1, Ordering::Relaxed)));
+            .query(&format!("{} {q}", SEQ.fetch_add(1, Ordering::Relaxed)));
         self.hits()
     }
 

@@ -62,16 +62,11 @@ fn find_from(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
     let last = hay.len().checked_sub(needle.len())?;
     let mut i = from;
     while i <= last {
-        match hay[i..=last].iter().position(|&b| b == first) {
-            None => return None,
-            Some(k) => {
-                let at = i + k;
-                if &hay[at..at + needle.len()] == needle {
-                    return Some(at);
-                }
-                i = at + 1;
-            }
+        let at = i + hay[i..=last].iter().position(|&b| b == first)?;
+        if &hay[at..at + needle.len()] == needle {
+            return Some(at);
         }
+        i = at + 1;
     }
     None
 }

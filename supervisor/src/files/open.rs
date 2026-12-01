@@ -230,9 +230,13 @@ fn starts_as(path: &Path) -> (bool, bool) {
     (n >= 4 && &b == b"\x7fELF", n >= 2 && &b[..2] == b"#!")
 }
 
+/// What opens a type: the default application's words for the first of
+/// the types that has one, for a target.
+pub type Opener = dyn Fn(&[&str], &str) -> Option<Vec<String>>;
+
 /// How to open `path`, given what opens a type (`opener`, the default
 /// application's words for the first of the types that has one).
-pub fn how(path: &Path, opener: &dyn Fn(&[&str], &str) -> Option<Vec<String>>) -> How {
+pub fn how(path: &Path, opener: &Opener) -> How {
     let target = path.to_string_lossy().into_owned();
     let Ok(meta) = std::fs::metadata(path) else {
         return How::Reveal;

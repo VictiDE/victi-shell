@@ -23,12 +23,12 @@ const HEAD: usize = 8 + 4 + 4 + 8 + 8 + 8 + 4 * 4 + 8;
 /// rotation), quick enough for tens of megabytes.
 fn checksum(b: &[u8]) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64 ^ b.len() as u64;
-    let mut chunks = b.chunks_exact(8);
-    for c in &mut chunks {
-        let w = u64::from_le_bytes(c.try_into().unwrap_or_default());
+    let (chunks, rest) = b.as_chunks::<8>();
+    for c in chunks {
+        let w = u64::from_le_bytes(*c);
         h = (h ^ w).wrapping_mul(0x100_0000_01b3).rotate_left(29);
     }
-    for &x in chunks.remainder() {
+    for &x in rest {
         h = (h ^ u64::from(x)).wrapping_mul(0x100_0000_01b3);
     }
     h
@@ -129,7 +129,7 @@ pub fn decode(b: &[u8], fingerprint: u64) -> Result<(Index, u64), Bad> {
         return Err(Bad::Broken("roots"));
     }
     let mut entries = Vec::with_capacity(n_entries);
-    for c in body[roots_len..roots_len + n_entries * ENTRY].chunks_exact(ENTRY) {
+    for c in body[roots_len..roots_len + n_entries * ENTRY].as_chunks::<ENTRY>().0 {
         let w = |i: usize| u32::from_le_bytes(c[i..i + 4].try_into().unwrap_or_default());
         entries.push(Entry {
             parent: w(0),

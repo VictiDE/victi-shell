@@ -119,7 +119,7 @@ impl Index {
     /// An entry at the end, its name's start kept if it starts a block (the
     /// name goes in after).
     fn add(&mut self, e: Entry) {
-        if self.entries.len() % BLOCK == 0 {
+        if self.entries.len().is_multiple_of(BLOCK) {
             self.starts.push(self.names.len() as u32);
         }
         self.entries.push(e);
@@ -144,7 +144,7 @@ impl Index {
             let start = at;
             at = at.checked_add(e.name_len as usize)?;
             let name = names.get(start..at)?;
-            if i % BLOCK == 0 {
+            if i.is_multiple_of(BLOCK) {
                 ix.starts.push(start as u32);
             }
             if e.parent == NONE {

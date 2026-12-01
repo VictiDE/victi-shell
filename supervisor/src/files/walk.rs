@@ -420,7 +420,7 @@ struct Child {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Read {
     /// Its contents are here.
-    Read,
+    Fresh,
     /// Taken from the last index unchanged.
     Reused,
     /// Not read: gone, unreadable, another disk.
@@ -603,7 +603,7 @@ impl Walker<'_> {
                 prev: prev_kids.get(name).copied(),
             });
         }
-        done.read = Read::Read;
+        done.read = Read::Fresh;
         done
     }
 
@@ -679,7 +679,7 @@ impl Walker<'_> {
                             ix.set_flag(id, UNREAD, true);
                             return;
                         }
-                        Read::Read => out.read += 1,
+                        Read::Fresh => out.read += 1,
                         Read::Reused => out.reused += 1,
                     }
                     ix.set_flag(id, UNREAD, false);
@@ -712,7 +712,7 @@ impl Walker<'_> {
                 });
                 match done.wd {
                     Some(wd) => out.watched.push((wd, done.job.id)),
-                    None if matches!(done.read, Read::Read | Read::Reused) => out.unwatched += 1,
+                    None if matches!(done.read, Read::Fresh | Read::Reused) => out.unwatched += 1,
                     None => {}
                 }
                 pending += more.len();
