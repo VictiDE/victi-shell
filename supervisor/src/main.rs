@@ -629,6 +629,10 @@ mod tests {
         assert_eq!(config.clipboard, own.clipboard);
         assert_eq!(config.night_light, own.night_light);
         assert_eq!(config.shell, own.shell);
+        assert_eq!(config.polkit, own.polkit);
+        assert_eq!(config.network, own.network);
+        assert_eq!(config.bluetooth, own.bluetooth);
+        assert_eq!(config.updates, own.updates);
         for table in [
             "[wallpaper]",
             "[osd]",
@@ -637,6 +641,10 @@ mod tests {
             "[clipboard]",
             "[night_light]",
             "[shell]",
+            "[polkit]",
+            "[network]",
+            "[bluetooth]",
+            "[updates]",
         ] {
             assert!(source.contains(&format!("\n{table}\n")), "{table}");
         }
