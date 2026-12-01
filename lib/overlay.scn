@@ -28,9 +28,9 @@ library Overlay {
             glass: 100% - 100% * contrast_on
             frost: 100%
             tint: 92%
-            refraction: 60%
+            refraction: 30%
             dispersion: 0%
-            highlight: 50%
+            highlight: 30%
             shadow: 0, 6, 16, 26% - 26% * contrast_on
             border: border_w, edge_line
             box { from: 0, 0; size: w, h; corner: radius }

@@ -21,17 +21,23 @@
 language 0.9
 
 library Controls {
-    // How lit glass is made (LitGlass): limen's white tint over what is
-    // behind it, and the light of the rim inside its edge.
-    let lit_frost = if(scheme == light, 40%, 14%)
-    let lit_rim = if(scheme == light, 0%, 22%)
+    // How lit glass is made (LitGlass). limen draws each glass from what is
+    // behind the surface, not from the glass under it, so a lit piece is its
+    // own frosted glass as tinted as a sheet (over a white window it would
+    // otherwise be white under white text): its colour is the glass's own,
+    // lifted toward white, which is what "lighter and frostier" is.
+    // TODO(limen): with adaptive dim this tint can come down to the earlier design's
+    // white frost (20 % to 10 %).
+    let lit_tint = 92%
+    let lit_lift = if(scheme == light, 60%, 16%)
+    let lit_rim = if(scheme == light, 0%, 14%)
 
     // Lit glass: a piece that is on (`on` 0 to 1). The earlier design's recipe
     // from what scaena and limen have:
-    //   - the frost: the piece is a small glass of its own, white, so limen
-    //     frosts and lightens what is behind it; light from the top fades
-    //     down it (the body's `light:`), and a thin rim of light runs inside
-    //     its edge (`rim:`);
+    //   - the frost: the piece is a small glass of its own, the glass's
+    //     colour lifted toward white (`lit_lift`), which limen frosts; light
+    //     from the top fades down it (the body's `light:`), and a thin rim of
+    //     light runs inside its edge (`rim:`);
     //   - the glow: the body's shadow in `glow` (the accent, lightness
     //     capped), outside the piece only, smaller on a small piece;
     //   - a 1 px light along its top;
@@ -47,7 +53,7 @@ library Controls {
         size: w, h
         let lit = on * (1 - contrast_on)
         let reach = clamp(h / 36, 0.35, 1)
-        let glow_a = if(scheme == light, 34%, 46%) * (1 + 0.25 * hover)
+        let glow_a = if(scheme == light, 30%, 40%) * (1 + 0.25 * hover)
         // The sweep's place across the piece, 0 to 1: once, when it turns on.
         prop lit_sweep = 1 ~1000ms
         let turned_on = on > 0.5
@@ -58,15 +64,15 @@ library Controls {
             // pointer while things may move, the top left while they may not.
             body {
                 show: not still
-                color: #ffffff
+                color: mix(if(scheme == light, #f1f3f6, #14171b), #ffffff, lit_lift)
                 glass: 100%
                 frost: 100%
-                tint: lit_frost
+                tint: lit_tint
                 refraction: 0%
                 dispersion: 0%
                 highlight: 90%
                 shine: pointer
-                light: 0.10, 0, 24
+                light: 0.06, 0, 24
                 rim: lit_rim
                 opacity: lit
                 shadow: 0, 4 * reach, 16 * reach, glow_a, glow
@@ -74,14 +80,14 @@ library Controls {
             }
             body {
                 show: still
-                color: #ffffff
+                color: mix(if(scheme == light, #f1f3f6, #14171b), #ffffff, lit_lift)
                 glass: 100%
                 frost: 100%
-                tint: lit_frost
+                tint: lit_tint
                 refraction: 0%
                 dispersion: 0%
                 highlight: 90%
-                light: 0.10, 0, 24
+                light: 0.06, 0, 24
                 rim: lit_rim
                 opacity: lit
                 shadow: 0, 4 * reach, 16 * reach, glow_a, glow

@@ -45,8 +45,8 @@ library Glass {
     let frost_glass = 100%
     // The light caught on a glass's rim (drawn by scaena; limen's rim light
     // is white and from one direction).
-    let highlight_island = 60%
-    let highlight_sheet  = 30%
+    let highlight_island = 40%
+    let highlight_sheet  = 10%     // kept low: it lightens the glass under the words
 
     // A bar island: the earlier design's floating piece, `radius_island` round, a hairline
     // of the text colour at 8 % round it.
@@ -118,7 +118,7 @@ library Glass {
             glass: 100% - 100% * contrast_on
             frost: frost_glass
             tint: tint_sheet
-            refraction: 30%
+            refraction: 18%
             dispersion: 0%
             highlight: highlight_sheet
             shadow: 0, 6, 12, 28% - 28% * contrast_on
@@ -137,7 +137,7 @@ library Glass {
             glass: 100% - 100% * contrast_on
             frost: frost_glass
             tint: tint_note
-            refraction: 30%
+            refraction: 22%
             dispersion: 0%
             highlight: highlight_sheet
             shadow: 0, 4 + 6 * lift, 12 + 8 * lift, (24% + 12% * lift) * (1 - contrast_on)
@@ -158,7 +158,7 @@ library Glass {
             glass: 100% - 100% * contrast_on
             frost: frost_glass
             tint: tint_panel
-            refraction: 30%
+            refraction: 25%
             dispersion: 0%
             highlight: highlight_sheet
             shadow: 0, 10, 16, 30% - 30% * contrast_on
