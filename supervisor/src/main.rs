@@ -39,6 +39,9 @@ mod power;
 mod published;
 mod quit;
 mod rundir;
+// The same file in every VictiDE part: never reformatted here (see its head).
+#[rustfmt::skip]
+mod sockpath;
 mod say;
 mod scenefile;
 mod screenshot;

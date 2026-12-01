@@ -23,6 +23,9 @@ mod pam;
 mod published;
 mod scene;
 mod secret;
+// The same file in every VictiDE part: never reformatted here (see its head).
+#[rustfmt::skip]
+mod sockpath;
 mod sleep;
 mod state;
 mod theme;

@@ -52,7 +52,7 @@ pub fn remove_dead_socket(name: &str) {
 }
 
 fn remove_dead_socket_at(path: &std::path::Path, old_name: bool) {
-    let answers = |p: &std::path::Path| UnixStream::connect(p).is_ok();
+    let answers = |p: &std::path::Path| crate::sockpath::connect(p).is_ok();
     if answers(path) {
         return;
     }
@@ -80,7 +80,7 @@ fn remove_dead_socket_at(path: &std::path::Path, old_name: bool) {
 
 /// Whether something answers on the socket of `name` now.
 pub fn answers(name: &str) -> bool {
-    socket_path(name).is_ok_and(|p| UnixStream::connect(p).is_ok())
+    socket_path(name).is_ok_and(|p| crate::sockpath::connect(&p).is_ok())
 }
 
 /// Straight down the socket: one connection per batch, the lines in order.
@@ -88,7 +88,7 @@ pub struct SocketSay;
 
 impl Say for SocketSay {
     fn say(&self, scene: &str, lines: &[String]) -> io::Result<()> {
-        let mut stream = UnixStream::connect(socket_path(scene)?)?;
+        let mut stream = crate::sockpath::connect(&socket_path(scene)?)?;
         stream.set_write_timeout(Some(Duration::from_secs(2)))?;
         stream.set_read_timeout(Some(Duration::from_secs(2)))?;
         let mut batch = String::new();
@@ -113,7 +113,7 @@ impl Say for SocketSay {
 
 /// Asks a running scene something (`get NAME`) and returns its answer.
 pub fn ask(scene: &str, question: &str) -> io::Result<String> {
-    let mut stream = UnixStream::connect(socket_path(scene)?)?;
+    let mut stream = crate::sockpath::connect(&socket_path(scene)?)?;
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     stream.write_all(format!("{question}\n").as_bytes())?;
     stream.shutdown(std::net::Shutdown::Write)?;
@@ -143,7 +143,7 @@ pub fn follow(
     connected: &dyn Fn(&UnixStream) -> bool,
     heard: &dyn Fn(&str),
 ) -> io::Result<()> {
-    let mut stream = UnixStream::connect(socket_path(scene)?)?;
+    let mut stream = crate::sockpath::connect(&socket_path(scene)?)?;
     if !connected(&stream) {
         return Ok(());
     }

@@ -644,7 +644,7 @@ pub fn send_action(path: &Path, words: &[String]) -> io::Result<()> {
 /// Sends `action WORDS…` and returns metator's reply (`{"ok":true,…}`; one
 /// that is not ok is the error).
 pub fn send_action_reply(path: &Path, words: &[String]) -> io::Result<Value> {
-    let mut stream = UnixStream::connect(path)?;
+    let mut stream = crate::sockpath::connect(path)?;
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     let quoted: Vec<String> = words.iter().map(|w| quote(w)).collect();
     stream.write_all(format!("action {}\n", quoted.join(" ")).as_bytes())?;
@@ -681,7 +681,7 @@ fn quote(w: &str) -> String {
 /// summoned overlay asks, so it does not depend on the subscription's line
 /// having been read first.
 pub fn ask_state(path: &Path, timeout: Duration) -> io::Result<State> {
-    let mut stream = UnixStream::connect(path)?;
+    let mut stream = crate::sockpath::connect(path)?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
     stream.write_all(b"state\n")?;
@@ -706,7 +706,7 @@ pub fn ask_state(path: &Path, timeout: Duration) -> io::Result<State> {
 pub fn run_client(keep_going: &dyn Fn() -> bool, wait: &dyn Fn(Duration) -> bool, changed: &dyn Fn(Option<&State>)) {
     let mut told_absent = false;
     while keep_going() {
-        let connected = socket_path().and_then(|p| UnixStream::connect(p).ok());
+        let connected = socket_path().and_then(|p| crate::sockpath::connect(&p).ok());
         let Some(mut stream) = connected else {
             if !told_absent {
                 changed(None);

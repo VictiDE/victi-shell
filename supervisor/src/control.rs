@@ -483,14 +483,15 @@ pub fn socket_path() -> Result<PathBuf, String> {
 /// by a supervisor that is gone is replaced; one that answers is not.
 pub fn listen(answer: impl Fn(&[&str]) -> Result<String, String> + Send + Sync + 'static) -> io::Result<PathBuf> {
     let path = socket_path().map_err(io::Error::other)?;
-    if UnixStream::connect(&path).is_ok() {
+    if crate::sockpath::connect(&path).is_ok() {
         return Err(io::Error::other(format!(
             "another victi-shell answers on {}",
             path.display()
         )));
     }
     let _ = std::fs::remove_file(&path);
-    let listener = UnixListener::bind(&path)?;
+    // However long the runtime directory (`sockpath`).
+    let listener = crate::sockpath::bind(&path)?;
     let answer = std::sync::Arc::new(answer);
     std::thread::Builder::new().name("control".into()).spawn(move || {
         for stream in listener.incoming().map_while(Result::ok) {
@@ -525,7 +526,7 @@ pub fn listen(answer: impl Fn(&[&str]) -> Result<String, String> + Send + Sync +
 pub fn send(words: &[String]) -> Result<String, String> {
     let path = socket_path()?;
     let mut stream =
-        UnixStream::connect(&path).map_err(|e| format!("no victi-shell answers on {}: {e}", path.display()))?;
+        crate::sockpath::connect(&path).map_err(|e| format!("no victi-shell answers on {}: {e}", path.display()))?;
     stream
         // A screenshot of the output answers once it is saved.
         .set_read_timeout(Some(Duration::from_secs(20)))
