@@ -126,6 +126,9 @@ pub struct WindowGeom {
     pub minimized: bool,
     #[serde(deserialize_with = "field::fullscreen")]
     pub fullscreen: bool,
+    /// Maximized: a tiled one is drawn above the other tiles of its layout.
+    #[serde(deserialize_with = "field::maximized")]
+    pub maximized: bool,
     /// The `id` of its workspace.
     #[serde(deserialize_with = "field::workspace_id")]
     pub workspace_id: Option<u64>,
@@ -137,8 +140,8 @@ pub struct WindowGeom {
     /// is more recent, 0 never (a metator from before it was said: 0 for all).
     #[serde(deserialize_with = "field::focused_at")]
     pub focused_at: u64,
-    /// Its place from the bottom: metator lists tiled windows, then free
-    /// ones; the ones kept on top above all. Worked out, not said.
+    /// Its place from the bottom of the stack, as metator stacks the
+    /// windows (`stack`). Worked out, not said.
     #[serde(skip)]
     pub stack: u32,
 }
@@ -157,6 +160,7 @@ impl Default for WindowGeom {
             always_on_top: false,
             minimized: false,
             fullscreen: false,
+            maximized: false,
             workspace_id: None,
             pid: None,
             focused_at: 0,
@@ -165,10 +169,66 @@ impl Default for WindowGeom {
     }
 }
 
-/// Numbers the windows from the bottom of the stack.
-fn stack(windows: &mut [WindowGeom]) {
-    for (i, w) in windows.iter_mut().enumerate() {
-        w.stack = i as u32 + if w.floating { 10_000 } else { 0 } + if w.always_on_top { 20_000 } else { 0 };
+/// Numbers the windows from the bottom of the stack (`WindowGeom::stack`,
+/// from 0), as metator stacks them (metator's `Model::stacking`, its
+/// docs/architecture.md, "Maximize and fullscreen") as far as its state
+/// says:
+///
+/// - tiling mode: the tiled windows in the layout's order, a maximized one
+///   above the other tiles (a list layout draws it above them), then the
+///   free ones (floating); stacking mode: every window is free;
+/// - the free ones in the order they last took focus (`focused_at`: metator
+///   raises a free window it focuses), those never focused below them;
+/// - the ones kept on top above those;
+/// - a fullscreen window its workspace's focus left: below every other one
+///   (shown in its own place, it hides nothing);
+/// - a fullscreen window that covers its output (its workspace's focus is
+///   on it: of its workspace's windows it took focus last, and it is drawn
+///   over its output): above every other one.
+///
+/// Not in the state, so not here: a dialog above its parent, and a free
+/// window focused without being raised (focus following the mouse).
+fn stack(windows: &mut [WindowGeom], outputs: &[Output], mode: &str) {
+    let stacking = mode == "stacking";
+    // Its workspace's focus: the window of it that took focus last. (A
+    // fullscreen window cut to an output that has no bar is its output's
+    // size in its own place too.)
+    let workspace_focus = |w: &WindowGeom| {
+        windows
+            .iter()
+            .filter(|x| x.workspace_id == w.workspace_id && x.output == w.output)
+            .all(|x| x.focused_at <= w.focused_at)
+    };
+    let key = |i: usize, w: &WindowGeom| {
+        let covers = w.fullscreen
+            && workspace_focus(w)
+            && outputs
+                .iter()
+                .find(|o| o.name == w.output)
+                .is_some_and(|o| crate::dock::covers_output(w, o));
+        let band = if covers {
+            3
+        } else if w.fullscreen {
+            0
+        } else if w.always_on_top {
+            2
+        } else {
+            1
+        };
+        let free = stacking || w.floating;
+        let layer = if free {
+            2
+        } else if w.maximized {
+            1
+        } else {
+            0
+        };
+        (band, layer, if free { w.focused_at } else { 0 }, i)
+    };
+    let mut order: Vec<(u8, u8, u64, usize)> = windows.iter().enumerate().map(|(i, w)| key(i, w)).collect();
+    order.sort_unstable();
+    for (place, k) in order.iter().enumerate() {
+        windows[k.3].stack = place as u32;
     }
 }
 
@@ -404,8 +464,8 @@ mod field {
     }
     lenient!(
         active always_on_top app_id caps_lock content floating focus focused focused_at fullscreen id index keyboard
-        layout layouts menu minimized mode name num_lock occupied open output outputs overlays overview pid pointer
-        primary rect switcher title urgent usable_area visible window windows workspace workspace_id workspaces
+        layout layouts maximized menu minimized mode name num_lock occupied open output outputs overlays overview pid
+        pointer primary rect switcher title urgent usable_area visible window windows workspace workspace_id workspaces
     );
 }
 
@@ -417,10 +477,7 @@ impl State {
         };
         match v.get("event").and_then(Value::as_str) {
             Some("state") => match serde_json::from_value::<State>(v["state"].clone()) {
-                Ok(s) => {
-                    *self = s;
-                    stack(&mut self.windows);
-                }
+                Ok(s) => *self = s,
                 Err(_) => return false,
             },
             Some("workspaces") => match serde_json::from_value::<Vec<Output>>(v["outputs"].clone()) {
@@ -429,10 +486,7 @@ impl State {
             },
             Some("focus") => self.focus = serde_json::from_value::<Option<Focus>>(v["focus"].clone()).unwrap_or(None),
             Some("windows") => match serde_json::from_value::<Vec<WindowGeom>>(v["windows"].clone()) {
-                Ok(w) => {
-                    self.windows = w;
-                    stack(&mut self.windows);
-                }
+                Ok(w) => self.windows = w,
                 Err(_) => return false,
             },
             Some("keyboard") => match serde_json::from_value::<Option<Keyboard>>(v["keyboard"].clone()) {
@@ -453,6 +507,9 @@ impl State {
             }
             _ => return false,
         }
+        // The outputs and the mode count too (a fullscreen window covers
+        // its output's rectangle; in stacking mode every window is free).
+        stack(&mut self.windows, &self.outputs, &self.mode);
         true
     }
 
@@ -637,7 +694,7 @@ pub fn ask_state(path: &Path, timeout: Duration) -> io::Result<State> {
         ));
     }
     let mut state: State = serde_json::from_value(v["state"].clone()).map_err(io::Error::other)?;
-    stack(&mut state.windows);
+    stack(&mut state.windows, &state.outputs, &state.mode);
     Ok(state)
 }
 
@@ -723,6 +780,105 @@ mod tests {
             socket_name(Path::new("/run/user/1000/limen-0")).unwrap(),
             "metator-limen-0.sock"
         );
+    }
+
+    /// The windows' ids from the bottom of the stack up.
+    fn bottom_up(s: &State) -> Vec<&str> {
+        let mut w: Vec<&WindowGeom> = s.windows.iter().collect();
+        w.sort_by_key(|w| w.stack);
+        w.iter().map(|w| w.window.as_str()).collect()
+    }
+
+    #[test]
+    fn the_windows_are_stacked_as_metator_stacks_them() {
+        let mut s = state();
+        let windows = |list: &str| format!(r#"{{"event":"windows","windows":[{list}]}}"#);
+        let win = |id: &str, extra: &str| {
+            format!(r#"{{"id":"{id}","output":"DP-1","workspace_id":0,"rect":[8,48,900,1024],"visible":true{extra}}}"#)
+        };
+        // A fullscreen tiled window its workspace's focus is on covers the
+        // output: above the floating one, which is above the tiles.
+        assert!(
+            s.apply(&windows(
+                &[
+                    win("a", r#","focused_at":1"#),
+                    win("f", r#","fullscreen":true,"focused_at":5,"rect":[0,0,1920,1080]"#),
+                    win("g", r#","floating":true,"focused_at":2"#),
+                ]
+                .join(",")
+            ))
+        );
+        assert_eq!(bottom_up(&s), ["a", "g", "f"]);
+        // Focus went to another window of its workspace: it stays fullscreen
+        // in its own place, below every other window (metator 0.2.4).
+        assert!(
+            s.apply(&windows(
+                &[
+                    win("a", r#","focused_at":6"#),
+                    win("f", r#","fullscreen":true,"focused_at":5,"rect":[0,40,1920,1040]"#),
+                    win("g", r#","floating":true,"focused_at":2"#),
+                ]
+                .join(",")
+            ))
+        );
+        assert_eq!(bottom_up(&s), ["f", "a", "g"]);
+        // Cut to an output that has no room kept for a bar, its own place is
+        // the output's size: still below, as focus left it.
+        assert!(
+            s.apply(&windows(
+                &[
+                    win("a", r#","focused_at":6"#),
+                    win("f", r#","fullscreen":true,"focused_at":5,"rect":[0,0,1920,1080]"#),
+                ]
+                .join(",")
+            ))
+        );
+        s.outputs[0].usable_area = Some([0.0, 0.0, 1920.0, 1080.0]);
+        assert!(s.apply(r#"{"event":"mode","mode":"tiling","layout":"columns"}"#));
+        assert_eq!(bottom_up(&s), ["f", "a"]);
+        s.outputs[0].usable_area = Some([0.0, 40.0, 1920.0, 1040.0]);
+        // Free windows in the order they took focus (metator raises the one
+        // it focuses), those never focused below; kept on top above them; a
+        // maximized tile above the other tiles.
+        assert!(
+            s.apply(&windows(
+                &[
+                    win("t1", r#","maximized":true"#),
+                    win("t2", ""),
+                    win("top", r#","floating":true,"always_on_top":true,"focused_at":1"#),
+                    win("g1", r#","floating":true,"focused_at":9"#),
+                    win("g2", r#","floating":true,"focused_at":4"#),
+                    win("g3", r#","floating":true"#),
+                ]
+                .join(",")
+            ))
+        );
+        assert_eq!(bottom_up(&s), ["t2", "t1", "g3", "g2", "g1", "top"]);
+        // Stacking mode: every window is free, the one focused last on top;
+        // a fullscreen one with the focus covers the output above them all.
+        assert!(s.apply(r#"{"event":"mode","mode":"stacking","layout":"columns"}"#));
+        assert!(
+            s.apply(&windows(
+                &[
+                    win("a", r#","focused_at":7"#),
+                    win("b", r#","focused_at":8"#),
+                    win("c", r#","focused_at":3"#),
+                ]
+                .join(",")
+            ))
+        );
+        assert_eq!(bottom_up(&s), ["c", "a", "b"]);
+        assert!(
+            s.apply(&windows(
+                &[
+                    win("a", r#","focused_at":7"#),
+                    win("b", r#","focused_at":8"#),
+                    win("c", r#","fullscreen":true,"focused_at":9,"rect":[0,0,1920,1080]"#),
+                ]
+                .join(",")
+            ))
+        );
+        assert_eq!(bottom_up(&s), ["a", "b", "c"]);
     }
 
     #[test]
