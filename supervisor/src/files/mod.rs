@@ -337,11 +337,19 @@ impl Files {
                 }
             }
             "open" | "reveal" | "copy" => {
-                let mut n = rest.split(' ').map(|w| w.parse::<u64>().ok());
-                let (Some(Some(round)), Some(Some(i))) = (n.next(), n.next()) else {
+                // ROUND N [TOKEN]: the token the launcher asked the
+                // compositor for (`apps.token`), so what opens takes the focus.
+                let mut w = rest.split(' ');
+                let (Some(Ok(round)), Some(Ok(i))) =
+                    (w.next().map(str::parse::<u64>), w.next().map(str::parse::<usize>))
+                else {
                     return;
                 };
-                act(&self.inner, what, round, i as usize);
+                let token = w
+                    .next()
+                    .filter(|t| !t.is_empty() && t.len() < 512 && t.bytes().all(|b| b.is_ascii_graphic()))
+                    .map(str::to_owned);
+                act(&self.inner, what, round, i, token);
             }
             _ => eprintln!("victi-shell: the launcher asked the files for something unknown: {what}"),
         }
@@ -1218,7 +1226,7 @@ pub fn highlight(name: &str, words: &[Vec<u8>]) -> (String, String, String) {
 }
 
 /// The launcher's order on row `i` of generation `round`.
-fn act(inner: &Arc<Inner>, what: &str, round: u64, i: usize) {
+fn act(inner: &Arc<Inner>, what: &str, round: u64, i: usize, token: Option<String>) {
     let path = {
         let s = inner.shown.lock().unwrap();
         s.lists
@@ -1238,7 +1246,7 @@ fn act(inner: &Arc<Inner>, what: &str, round: u64, i: usize) {
         }
         "reveal" => {
             std::thread::spawn(move || {
-                if let Err(e) = open::reveal(&path) {
+                if let Err(e) = open::reveal(&path, token.as_deref()) {
                     eprintln!("victi-shell: files: cannot show {}: {e}", path.display());
                 }
             });
@@ -1247,10 +1255,10 @@ fn act(inner: &Arc<Inner>, what: &str, round: u64, i: usize) {
             remember_opened(inner, &path);
             std::thread::spawn(move || {
                 let r = match open::how(&path, &open::opener) {
-                    open::How::Run(words) => crate::exec::spawn_detached(&words)
+                    open::How::Run(words) => crate::exec::spawn_activated(&words, token.as_deref())
                         .map(|_| ())
                         .map_err(|e| e.to_string()),
-                    open::How::Reveal => open::reveal(&path),
+                    open::How::Reveal => open::reveal(&path, token.as_deref()),
                 };
                 if let Err(e) = r {
                     eprintln!("victi-shell: files: cannot open {}: {e}", path.display());

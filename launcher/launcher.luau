@@ -263,18 +263,28 @@ on("launch", function(i)
     shown_changed(false)
 end)
 
+-- The compositor's token for what opens (xdg-activation, made with the
+-- press or key that asked), so its window takes the focus; "" without one.
+local function token()
+    local ok, t = pcall(sys.ask, "apps.token")
+    if ok and type(t) == "string" and not string.find(t, "%s") then
+        return t
+    end
+    return ""
+end
+
 local function close()
     fact.shown = false
     shown_changed(false)
 end
 
 on("open_file", function(i)
-    ask("open", fround, i)
+    ask("open", fround, i, token())
     close()
 end)
 
 on("reveal_file", function(i)
-    ask("reveal", fround, i)
+    ask("reveal", fround, i, token())
     close()
 end)
 

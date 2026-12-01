@@ -14,8 +14,9 @@
 // focus, else the primary one); `msg launcher toggle OUTPUT` (`toggle_here`, with `out.here`)
 // opens it on that output. Open, it takes the
 // keyboard (exclusive): typing filters, Up and Down (or Tab and Shift+Tab)
-// choose, Enter opens the chosen one, Escape closes; on a file, Ctrl+O shows
-// it in the file manager and Alt+C copies its path. The pointer works too:
+// choose, Enter opens the chosen one, Escape closes; on a file, Ctrl+Enter
+// (or Ctrl+O) shows it in the file manager and Ctrl+C (with nothing selected
+// in the field; or Alt+C) copies its path. The pointer works too:
 // a row under it is chosen, a press opens it, the wheel moves the choice a
 // row a notch, and a touchpad's fingers a row for every row they travel.
 //
@@ -293,8 +294,8 @@ scene Launcher {
             Hint("↑↓", "choose")
             Hint("↵", "open")
             Hint("esc", "close") { show: not on_file }
-            Hint("ctrl O", "show in folder") { show: on_file }
-            Hint("alt C", "copy path") { show: on_file }
+            Hint("ctrl ↵", "show in folder") { show: on_file }
+            Hint("ctrl C", "copy path") { show: on_file }
             Hint("tab", "complete") { show: on_file and pathmode }
         }
         text "{total} applications" { tabular: true; at: px + pw - space_5, m + ph_now - foot_h / 2; anchor: right center; size: size_caption; color: fg_3; family: font }
@@ -339,7 +340,11 @@ scene Launcher {
     on key Ctrl+p while shown { sel = max(sel - 1, 0) }
     on submit query while sel < ashow or fshow == 0 { emit launch(sel) }
     on submit query while sel >= ashow and fshow > 0 { emit open_file(sel - ashow) }
+    // The field hands these over when a rule holds for them (Ctrl+C only
+    // with nothing selected in it); Ctrl+O and Alt+C do the same.
+    on key Ctrl+Return while shown and on_file { emit reveal_file(sel - ashow) }
     on key Ctrl+o while shown and on_file { emit reveal_file(sel - ashow) }
+    on key Ctrl+c while shown and on_file { emit copy_file(sel - ashow) }
     on key Alt+c while shown and on_file { emit copy_file(sel - ashow) }
     on key Escape while shown { shown = false }
 

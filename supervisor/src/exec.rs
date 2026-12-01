@@ -12,7 +12,15 @@ use std::time::{Duration, Instant};
 /// Starts a program loose from the shell: in a session of its own, with no
 /// input or output, and reaped on a thread so it leaves no zombie.
 pub fn spawn_detached(words: &[String]) -> std::io::Result<u32> {
-    spawn(words, false, |_, _| {})
+    spawn(words, false, None, |_, _| {})
+}
+
+/// Starts a program loose from the shell like [`spawn_detached`], with an
+/// xdg-activation token (`XDG_ACTIVATION_TOKEN`, and the older
+/// `DESKTOP_STARTUP_ID`) so its window may take the focus; never one of the
+/// shell's own environment, which is stale.
+pub fn spawn_activated(words: &[String], token: Option<&str>) -> std::io::Result<u32> {
+    spawn(words, false, Some(token.unwrap_or("")), |_, _| {})
 }
 
 /// Starts a program loose from the shell like [`spawn_detached`], but with
@@ -22,12 +30,13 @@ pub fn spawn_watched(
     words: &[String],
     exited: impl FnOnce(ExitStatus, Duration) + Send + 'static,
 ) -> std::io::Result<u32> {
-    spawn(words, true, exited)
+    spawn(words, true, None, exited)
 }
 
 fn spawn(
     words: &[String],
     log: bool,
+    token: Option<&str>,
     exited: impl FnOnce(ExitStatus, Duration) + Send + 'static,
 ) -> std::io::Result<u32> {
     let (program, args) = words
@@ -39,6 +48,14 @@ fn spawn(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(if log { Stdio::inherit() } else { Stdio::null() });
+    if let Some(t) = token {
+        command
+            .env_remove("XDG_ACTIVATION_TOKEN")
+            .env_remove("DESKTOP_STARTUP_ID");
+        if !t.is_empty() {
+            command.env("XDG_ACTIVATION_TOKEN", t).env("DESKTOP_STARTUP_ID", t);
+        }
+    }
     // SAFETY: setsid is async-signal-safe and touches nothing of ours.
     unsafe {
         use std::os::unix::process::CommandExt;
@@ -97,6 +114,30 @@ mod tests {
         }
         let sid: u32 = std::fs::read_to_string(&out).unwrap().trim().parse().unwrap();
         assert_eq!(sid, pid, "it leads a session of its own");
+    }
+
+    #[test]
+    fn an_activated_program_gets_the_token_and_no_stale_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("env");
+        let script = format!("echo \"$XDG_ACTIVATION_TOKEN $DESKTOP_STARTUP_ID\" > {}", out.display());
+        let read = || {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                if let Ok(s) = std::fs::read_to_string(&out)
+                    && s.ends_with('\n')
+                {
+                    let _ = std::fs::remove_file(&out);
+                    return s;
+                }
+                assert!(std::time::Instant::now() < end, "the program did not run");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        spawn_activated(&["sh".into(), "-c".into(), script.clone()], Some("tok-123")).unwrap();
+        assert_eq!(read(), "tok-123 tok-123\n");
+        spawn_activated(&["sh".into(), "-c".into(), script], None).unwrap();
+        assert_eq!(read(), " \n", "none of the shell's own");
     }
 
     #[test]

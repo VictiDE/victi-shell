@@ -3806,7 +3806,7 @@ def files_fixture(s):
     opened = os.path.join(s.rt, "opener.ran")
     opener = os.path.join(s.rt, "e2e-opener")
     with open(opener, "w") as f:
-        f.write(f'#!/bin/sh\necho "$@" >> {opened}\n')
+        f.write(f'#!/bin/sh\necho "$@" >> {opened}\necho "$XDG_ACTIVATION_TOKEN" >> {opened}.token\n')
     os.chmod(opener, 0o755)
     apps = os.path.join(s.rt, "data", "applications")
     with open(os.path.join(apps, "victi-e2e-opener.desktop"), "w") as f:
@@ -3849,6 +3849,9 @@ def files(s):
     s.until(lambda: want in ran(), "Enter to open it with the default application")
     s.until(lambda: s.layer(L) is None, "the launcher to close")
     check(True, "typing finds a file, Enter opens it in its type's default application")
+    with open(opened + ".token") as f:
+        tok = f.read().splitlines()[0]
+    check(tok != "", f"…with an activation token from the compositor, so its window may take the focus ({tok[:12]}…)")
 
     launcher_typed(s, "loose")
     s.until(lambda: any(r.startswith("loose-file.txt") for r in file_rows(s)), "a file in the home folder itself")
@@ -3897,16 +3900,25 @@ def files(s):
     s.until(lambda: "ready" in fm_lines, "the stand-in file manager")
     launcher_typed(s, "meeting")
     s.until(lambda: any(r.startswith("meeting-notes.txt") for r in file_rows(s)), "the notes found")
-    s.chord("LeftCtrl", "o")
+    s.chord("LeftCtrl", "Return")
     uri = "file://" + os.path.join(home, "Documents", "notes", "meeting-notes.txt").replace(" ", "%20")
-    s.until(lambda: f"ShowItems {uri}" in fm_lines, "Ctrl+O to show it in the file manager")
+    s.until(lambda: f"ShowItems {uri}" in fm_lines, "Ctrl+Enter to show it in the file manager")
     s.until(lambda: s.layer(L) is None, "the launcher to close")
     launcher_typed(s, "meeting")
     s.until(lambda: any(r.startswith("meeting-notes.txt") for r in file_rows(s)), "the notes found again")
-    s.chord("LeftAlt", "c")
+    shown = len([l for l in fm_lines if l.startswith("ShowItems")])
+    s.chord("LeftCtrl", "o")
+    s.until(lambda: len([l for l in fm_lines if l.startswith("ShowItems")]) == shown + 1, "Ctrl+O too")
+    s.until(lambda: s.layer(L) is None, "the launcher to close")
     want = os.path.join(home, "Documents", "notes", "meeting-notes.txt").encode()
-    s.until(lambda: s.wl("wl-paste", "--no-newline") == want, "Alt+C to copy its path")
-    check(True, "Ctrl+O shows a file in its folder, Alt+C copies its path")
+    for keys, what in ((("LeftCtrl", "c"), "Ctrl+C"), (("LeftAlt", "c"), "Alt+C")):
+        s.wl("wl-copy", "something else")
+        s.until(lambda: s.wl("wl-paste", "--no-newline") == b"something else", "the clipboard set aside")
+        launcher_typed(s, "meeting")
+        s.until(lambda: any(r.startswith("meeting-notes.txt") for r in file_rows(s)), "the notes found again")
+        s.chord(*keys)
+        s.until(lambda: s.wl("wl-paste", "--no-newline") == want, f"{what} to copy its path")
+    check(True, "Ctrl+Enter (and Ctrl+O) shows a file in its folder, Ctrl+C (and Alt+C) copies its path")
     if s.layer(L) is not None:
         s.key("Escape")
     s.until(lambda: s.layer(L) is None, "the launcher closed")
