@@ -372,8 +372,8 @@ mod tests {
         assert_eq!(
             dock_lines(&d),
             [
-                "fact dock.icon 48",
-                "fact dock.mag 1.6",
+                "fact dock.icon 44",
+                "fact dock.mag 1.4",
                 "fact dock.hide under_windows",
                 "fact dock.launcher true",
                 "text dock.pinned []"

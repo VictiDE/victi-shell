@@ -273,6 +273,8 @@ mod tests {
     fn the_dock_sizes_go_into_its_lines() {
         assert_eq!(dock_sizes(48, 1.6), (8 + 48 + 16 + 4 + 29 + 12, 8 + 48 + 16 + 4, 77));
         assert_eq!(dock_sizes(48, 1.0).2, 48);
+        // The defaults (44 px at 1.4): the numbers dock.scn carries itself.
+        assert_eq!(dock_sizes(44, 1.4), (100, 70, 62));
         let out = with_dock_sizes(DOCK, 64, 2.0).unwrap();
         let (h, r, px) = dock_sizes(64, 2.0);
         assert!(out.contains(&format!("        size: full, {h} ")), "{out}");
