@@ -67,7 +67,7 @@ No widget has a timer of its own.
 ## The edit mode
 
 `victi-shell msg widgets edit|done|toggle`, Settings' **Edit the desktop**,
-or a right-click on a widget. The surface rises to the overlay level, the
+or a right-click on a widget. The surface rises to the top level, over the windows, the
 desktop dims and shows its cells, each widget can be carried (a ghost shows
 the grid's place as it goes; let go, the supervisor lines it up with its
 neighbours and keeps it on the output), sized (the letter, top left) and
