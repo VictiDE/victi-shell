@@ -92,7 +92,9 @@ fn tell_shell(line: &'static str) -> Option<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()
         .name("tell-shell".into())
         .spawn(move || {
-            let Ok(mut s) = UnixStream::connect(&path) else { return };
+            let Ok(mut s) = crate::sockpath::connect(&path) else {
+                return;
+            };
             let _ = s.set_write_timeout(Some(Duration::from_millis(500)));
             let _ = s.set_read_timeout(Some(Duration::from_millis(500)));
             if s.write_all(line.as_bytes()).is_ok() {
@@ -177,14 +179,15 @@ impl Control {
     pub fn bind(path: &Path) -> Result<Control, String> {
         let busy = || format!("another victi-lock is listening at {}", path.display());
         let owner = own(path)?.ok_or_else(busy)?;
-        let listener = match UnixListener::bind(path) {
+        // However long the runtime directory (`sockpath`).
+        let listener = match crate::sockpath::bind(path) {
             Ok(l) => l,
             Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-                if UnixStream::connect(path).is_ok() {
+                if crate::sockpath::connect(path).is_ok() {
                     return Err(busy());
                 }
                 let _ = std::fs::remove_file(path);
-                UnixListener::bind(path).map_err(|e| format!("{}: {e}", path.display()))?
+                crate::sockpath::bind(path).map_err(|e| format!("{}: {e}", path.display()))?
             }
             Err(e) => return Err(format!("{}: {e}", path.display())),
         };
@@ -277,7 +280,7 @@ pub enum Asked {
 
 /// Asks the daemon at `path` to lock, waiting at most `wait` for its answer.
 pub fn ask(path: &Path, wait: Duration) -> Asked {
-    let stream = match UnixStream::connect(path) {
+    let stream = match crate::sockpath::connect(path) {
         Ok(s) => s,
         Err(e)
             if matches!(
@@ -387,6 +390,36 @@ mod tests {
     #[test]
     fn a_lock_order_is_taken_and_answered() {
         let (_dir, path) = socket();
+        let mut control = Control::bind(&path).unwrap();
+        let client = std::thread::spawn({
+            let path = path.clone();
+            move || ask(&path, Duration::from_secs(5))
+        });
+        let mut got = Vec::new();
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while got.is_empty() && std::time::Instant::now() < end {
+            got = control.accept();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(got.len(), 1);
+        answer(&got[0], "locked");
+        assert_eq!(client.join().unwrap(), Asked::Answer("locked".into()));
+    }
+
+    /// The daemon's socket in a runtime directory of 200 characters, past
+    /// the 107 bytes a socket address holds: listened on, and a plain
+    /// `victi-lock` reaches it (`sockpath`). Before, the daemon could not
+    /// bind it and no key could lock the session through it.
+    #[test]
+    fn a_lock_order_reaches_a_daemon_in_a_long_runtime_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut long = dir.path().to_path_buf();
+        while long.as_os_str().len() < 200 {
+            long.push("a-rather-long-runtime-directory");
+        }
+        std::fs::create_dir_all(&long).unwrap();
+        let path = long.join("victi-lock-wayland-1.sock");
+        assert!(path.as_os_str().len() > crate::sockpath::MAX_PATH);
         let mut control = Control::bind(&path).unwrap();
         let client = std::thread::spawn({
             let path = path.clone();

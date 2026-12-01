@@ -703,7 +703,7 @@ pub fn host_order(host: &str, line: &str) -> std::io::Result<String> {
             .map(|h| h.path)
             .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "it does not answer yet"))?
     };
-    let mut s = std::os::unix::net::UnixStream::connect(path)?;
+    let mut s = crate::sockpath::connect(&path)?;
     s.set_read_timeout(Some(Duration::from_secs(10)))?;
     s.set_write_timeout(Some(Duration::from_secs(2)))?;
     writeln!(s, "{line}")?;
