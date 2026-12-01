@@ -8,7 +8,9 @@
 //! the key was pressed, and the region is cut from that very capture. A
 //! window is captured alone (as its client drew it, without the window
 //! manager's frame, `ext-foreign-toplevel-image-capture-source`) once it is
-//! picked. The whole output is captured at once, with no overlay.
+//! picked. The whole output is captured at once, with no overlay: the
+//! output the person is on, where the launcher and the tool open
+//! ([`shot_output`]: the pointer's, as metator says it).
 //!
 //! Which windows there are comes from the compositor's toplevel list (title,
 //! app id, identifier). Where they are is the window manager's to say: with
@@ -226,6 +228,15 @@ pub fn windows_json(
     serde_json::Value::Array(rows.into_iter().map(|(_, v)| v).collect()).to_string()
 }
 
+/// The output a screenshot is taken on (the whole output at once) or
+/// shown first on (a region or a window to pick): the one the person is on,
+/// where the launcher opens ([`crate::metator::State::current_output`]: the
+/// output the pointer is on; not known, the one with the focus, then the
+/// primary one, then the first). Without metator, none: the first output.
+pub fn shot_output(state: Option<&crate::metator::State>) -> Option<String> {
+    state?.current_output().map(|o| o.name.clone())
+}
+
 impl Shots {
     pub fn new(dir: PathBuf) -> Shots {
         Shots {
@@ -235,7 +246,7 @@ impl Shots {
         }
     }
 
-    /// The whole output with the focus (or the first), now.
+    /// The whole of `output` (or the first), now.
     pub fn output_now(output: Option<&str>) -> Result<Image, String> {
         let snap = capture::snapshot()?;
         let i = output
@@ -463,6 +474,21 @@ mod tests {
             folder_from("", None, Some(PathBuf::from("/p")), None),
             Ok(PathBuf::from("/p/Screenshots"))
         );
+    }
+
+    /// Shift+Print takes the output under the pointer, where the launcher
+    /// opens, not the one with the focus (as it did before).
+    #[test]
+    fn the_whole_output_taken_is_the_one_under_the_pointer() {
+        let mut s = crate::metator::State::default();
+        assert!(s.apply(
+            r#"{"event":"workspaces","outputs":[{"name":"DP-1","focused":true,"primary":true,"pointer":false,"rect":[0,0,1920,1080],"workspaces":[]},{"name":"HDMI-A-1","focused":false,"primary":false,"pointer":true,"rect":[1920,0,1280,1024],"workspaces":[]}]}"#
+        ));
+        assert_eq!(shot_output(Some(&s)).as_deref(), Some("HDMI-A-1"));
+        // Where the pointer is not known: the focused output.
+        s.outputs[1].pointer = false;
+        assert_eq!(shot_output(Some(&s)).as_deref(), Some("DP-1"));
+        assert_eq!(shot_output(None), None, "without metator: the first output");
     }
 
     #[test]
