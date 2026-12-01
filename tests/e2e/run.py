@@ -2416,10 +2416,13 @@ def wallpaper(s):
     got = [s.pixel(layout, ox + x, oy + y) for x, y in [(160, 256), (480, 256), (160, 768), (480, 768)]]
     check(all(near(g, c) for g, c in zip(got, (RED, GREEN, BLUE, YELLOW))),
           f"on the turned 1.25 output the picture is upright and covers it ({got})")
-    # A screenshot of that output comes upright too.
+    # A screenshot of that output comes upright too. `screenshot output`
+    # takes the output the pointer is on (b83135d), so the pointer goes there.
     s.msg("notifications", "clear")
     s.wm_action("focus-output", second)
     s.until(lambda: s.metator_state()["outputs"][1]["focused"] is True, "the second output focused")
+    s.pointer(round(rect[0] + rect[2] / 2), round(rect[1] + rect[3] / 2))
+    time.sleep(0.3)
     path = s.msg("screenshot", "output")
     check(png_size(path) == (800, 1280), f"a screenshot of the turned output is a portrait picture ({png_size(path)})")
     got = [s.pixel(path, x, y) for x, y in [(200, 320), (600, 320), (200, 960), (600, 960)]]
