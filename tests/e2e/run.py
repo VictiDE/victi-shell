@@ -3925,6 +3925,9 @@ def files(s):
     s.wl("wl-copy", "set just before it opens")
     launcher_typed(s, "meeting")
     kept("the selection set just before it opens")
+    # A clipboard manager (wl-paste --watch, through data-control) running
+    # through the rest.
+    manager = s.spawn("clipboard-manager", ["wl-paste", "--watch", "cat"], keep_stdout=True)
     notes = os.path.join(home, "Documents", "notes", "meeting-notes.txt").encode()
     launcher_typed(s, "meeting")
     finds(s, "meeting-notes.txt", "the notes found")
@@ -3935,6 +3938,9 @@ def files(s):
     s.until(lambda: s.wl("wl-paste", "--no-newline") == b"taken from the shell", "the selection taken")
     launcher_typed(s, "meeting")
     kept("the shell's copy taken by another program, then the launcher opened")
+    check(manager.poll() is None, "…with a clipboard manager watching the selection all along")
+    manager.terminate()
+    manager.wait(5)
 
     # Shown in its folder by the file manager (a stand-in on the test's
     # bus: the bus would otherwise start the build machine's), and the path
