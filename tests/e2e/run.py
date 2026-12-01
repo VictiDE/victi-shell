@@ -2424,8 +2424,12 @@ def wallpaper(s):
     s.msg("notifications", "clear")
     s.wm_action("focus-output", second)
     s.until(lambda: s.metator_state()["outputs"][1]["focused"] is True, "the second output focused")
+    # metator learns where the pointer is with a key's update (see
+    # pointer_outputs): a Shift pressed there says it.
     s.pointer(round(rect[0] + rect[2] / 2), round(rect[1] + rect[3] / 2))
-    time.sleep(0.3)
+    s.chord("LeftShift")
+    s.until(lambda: next((o for o in s.metator_state()["outputs"] if o["name"] == second), {}).get("pointer") is True,
+            "metator to say the pointer is on the turned output")
     path = s.msg("screenshot", "output")
     check(png_size(path) == (800, 1280), f"a screenshot of the turned output is a portrait picture ({png_size(path)})")
     got = [s.pixel(path, x, y) for x, y in [(200, 320), (600, 320), (200, 960), (600, 960)]]
