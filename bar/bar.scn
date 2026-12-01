@@ -400,6 +400,9 @@ scene Bar {
     prop drop_t = 0 ~475ms
     on change panel_on while panel_on { drop_t: 1 ~475ms }
     on change panel_on while not panel_on { drop_t: 0 ~240ms }
+    // Another sheet while one is out (the calendar opened over a tooltip):
+    // it drops again, out of its own island.
+    on change dk while panel_on and drop_t > 0.05 and not still { drop_t: 0 ~0ms; drop_t: 1 ~475ms after 16ms }
     let dt = if(still, if(panel_on, 1, 0), drop_t)
     // The sheet's content comes in once the drop is half out.
     prop d_fade = 0 ~150ms
