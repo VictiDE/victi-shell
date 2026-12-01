@@ -9,18 +9,37 @@ language 0.9
 
 library LockFace {
     // The clock: its time `label` with its bottom middle at (x, y), `s` px
-    // tall (the earlier design's: 17 % of the monitor's height). The earlier design cuts it out of
-    // glass, the picture bending through its digits; scaena has no glass in
-    // the shape of words yet (being built: `textglass`), so it is lit text
-    // for now: white, a little less toward its foot, with a soft bloom of
-    // its own light and a shadow under it. In the light scheme the text
-    // colour, in high contrast plain. When the glass comes, it comes here.
-    component LitClock(label: text, x: number, y: number, s: number) {
+    // tall (the earlier design's: 17 % of the monitor's height), cut out of glass: a
+    // body whose shape is the letters (scaena's glass of another shape),
+    // which bends and lightly tints the scene's own picture under it (the
+    // lock's and the login screen's backdrop, which their surface draws
+    // itself), its rims lit, a soft shadow under it. The earlier design's clock glass is
+    // clear: no frost, a white tint of 5 % (12 % in light), its colours a
+    // quarter more vivid. High contrast fills the letters, opaque, in the
+    // text colour. Where there is no glass (`glassy` false: no materials, or
+    // the login screen's --no-glass) it is lit text instead: white, a little
+    // less toward its foot, with a soft bloom of its own light.
+    component LitClock(label: text, x: number, y: number, s: number, glassy: bool = true) {
         size: 0, 0
         let lit = if(contrast_on, 0, if(scheme == light, 0, 1))
         let top = if(lit > 0.5, #ffffff, ink)
         let foot = if(lit > 0.5, #ffffffd0, ink)
         group {
+            show: glassy or contrast_on
+            body {
+                color: mix(#ffffff, ink, contrast_on)
+                glass: 100% - 100% * contrast_on
+                tint: if(scheme == light, 12%, 5%)
+                frost: 0%
+                refraction: 120%
+                vivid: 125%
+                highlight: 80%
+                shadow: 0, s * 0.03, s * 0.08, 28% - 28% * contrast_on
+                text label { at: x, y; anchor: center bottom; size: s; weight: 700; family: font; tabular: true }
+            }
+        }
+        group {
+            show: not glassy and not contrast_on
             glow: s * 0.08, 28% * lit
             text label {
                 at: x, y

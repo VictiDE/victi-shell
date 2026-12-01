@@ -10,7 +10,8 @@
 //
 //   - the monitor's layer surface shows the backdrop of monitor k at
 //     (k * 32768, 0), as big as the monitor: the wallpaper of the person
-//     last picked, under a veil that keeps the clock readable, else a quiet
+//     last picked, blurred, under a veil that keeps the clock readable, and
+//     on the form's monitor the clock, cut out of glass that bends it, else a quiet
 //     gradient with soft lights (backdrop.wgsl); black or white in high
 //     contrast;
 //   - a subsurface over its middle shows the middle column of monitor k at
@@ -20,7 +21,7 @@
 //     question and the glass field (FieldGlass), a message line and the
 //     hints;
 //   - a subsurface as big as the monitor, over the card, shows monitor k's
-//     chrome at (k * 32768 + 8192, 0): the clock, the date, the bar at the
+//     chrome at (k * 32768 + 8192, 0): the date, the bar at the
 //     bottom (session, keyboard layout, accessibility; suspend, restart,
 //     power off) and its menus, which so open over the card when they meet
 //     it (a large font on a small monitor). Its input region is its zones.
@@ -303,12 +304,11 @@ scene Greeter {
         let date_bottom = fo_cy - space_6 * u
         let date_h = size_body * type_lead * 1.25
         let clock_room = date_bottom - date_h - space_2 * u - space_3 * u
-        // The earlier design's: 17 % of the monitor's height, lit (lib/lockface.scn).
+        // The earlier design's: 17 % of the monitor's height, cut out of glass
+        // (lib/lockface.scn).
         let clock_px = min(round(fo_h * 0.17), clock_room / 1.05)
-        group {
-            show: clock_px > size_body * 1.6
-            LitClock(clock_text, fo_w / 2, date_bottom - date_h - space_2 * u, max(clock_px, 1))
-        }
+        // (The clock itself is drawn on the backdrop's surface, below: its
+        // glass bends the picture that surface draws.)
         text date_text { tabular: true
             at: fo_w / 2, date_bottom
             anchor: center bottom
@@ -500,6 +500,14 @@ scene Greeter {
                 }
             }
         }
+    }
+
+    // The clock, on the form's monitor's backdrop: glass cut in the shape
+    // of its digits bends the picture drawn under it on the same surface.
+    group {
+        move: form * 32768, 0
+        show: fo_w > 0 and clock_px > size_body * 1.6
+        LitClock(clock_text, fo_w / 2, date_bottom - date_h - space_2 * u, max(clock_px, 1), materials_on and not no_glass)
     }
 
     // ── the card, on the form's monitor ──────────────────────────

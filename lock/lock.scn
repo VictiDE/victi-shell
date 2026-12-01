@@ -10,7 +10,8 @@
 //   - the monitor's lock surface shows the backdrop of monitor k (the
 //     desktop's wallpaper where the session published it, wall.*, blurred
 //     and under a veil; else a dim solid colour with a soft light of the
-//     accent), at (k * 16384, 0), as big as the monitor, with the clock and
+//     accent), at (k * 16384, 0), as big as the monitor, with the clock (cut
+//     out of glass that bends that backdrop: LitClock, lib/lockface.scn) and
 //     the date;
 //   - a subsurface over its middle shows the rest of monitor k, at
 //     (k * 16384 + 12288, 0), `cw` × `ch`: the avatar in its rim of lit
@@ -173,7 +174,7 @@ scene Lock {
             move: k * 16384, 0
             show: ow.$k > 0
             let clock_s = max(round(oh.$k * 0.17), size_body * 3)
-            LitClock(clock_text, ow.$k / 2, cy.$k - space_4 - size_large * 1.15 - space_1, clock_s)
+            LitClock(clock_text, ow.$k / 2, cy.$k - space_4 - size_large * 1.15 - space_1, clock_s, materials_on)
             text date_text { tabular: true
                 at: ow.$k / 2, cy.$k - space_4
                 anchor: center bottom
