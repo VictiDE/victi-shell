@@ -43,24 +43,6 @@ part Tray {
     on key Up while menu_open { menu_sel = max(menu_sel - 1, 0) }
     on key Return while menu_open { emit menu_choose(menu_sel) }
 
-    // ── the menu ─────────────────────────────────────────────────
-    let menu_w = round(240 * ui)
-    let menu_h = menu_list.height + 2 * space_2
-    let menu_x = clamp(mx[3] + menu_slot * tray_slot + tray_slot / 2 - menu_w / 2, island_gap, W - menu_w - island_gap)
-    popup tray_menu {
-        at: menu_x - pop_m, if(top_edge, pop_y, -menu_h - pop_m)
-        size: menu_w + 2 * pop_m, menu_h + 2 * pop_m
-        open: menu_open
-        group {
-            move: pop_m, pop_m
-            PopupGlass(menu_w, menu_h, radius_panel)
-            // A menu to assistive technology: its rows menu items, check
-            // items where the program says so, its separators.
-            zone box tray_menu_box { from: 0, 0; size: menu_w, menu_h; role: menu; label: tray_items[menu_slot].title }
-            column menu_list {
-                at: space_2, space_2
-                for r in menu_rows { MenuRow(r, menu_choose, menu_w - 2 * space_2, if(kb and menu_sel == r.index, 1, 0)) }
-            }
-        }
-    }
+    // The menu's sheet is drawn in traymenu.scn, above the rest of the bar;
+    // its size and where it hangs are worked out in bar.scn.
 }

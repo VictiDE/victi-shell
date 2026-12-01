@@ -6,9 +6,11 @@
 // the number; a keyboard change, its glyph and what it is now.
 //
 // Where it hangs comes from the supervisor with the bar's settings
-// (`osd.edge`, `osd.bar_h`, `osd.bar`). TODO(limen, joined glass):
-// The earlier design's display drops out of the centre island as one piece of glass;
-// that needs limen to join regions and the bar to host the display.
+// (`osd.edge`, `osd.bar_h`, `osd.bar`). Where the bar can be seen on the
+// primary output and the compositor draws materials, a showing is not this
+// pill: it drops out of the bar's centre island as one piece of glass with
+// it (osd.luau tells that bar; bar/bar.scn draws it). This pill is the
+// fallback: no bar there, a full-screen window over it, no materials.
 //
 // What changes it:
 //   - the services' own reports (scaena's `audio` and `brightness`): a change
@@ -43,7 +45,15 @@ scene Osd {
         open: shown or seen_t > 0.01
     }
 
-    permissions { services: "audio", "audio.*", "brightness", "brightness.*" }
+    // `say:*`: the bar it drops out of is `victi-bar-OUTPUT`, whichever
+    // output is the primary one, and a scene's permission names one scene
+    // or all (osd.luau only ever tells that bar `text osd.line`). `run`:
+    // metator's state, read once a showing, says whether a full-screen
+    // window hides that bar.
+    permissions {
+        services: "audio", "audio.*", "brightness", "brightness.*", "say:*"
+        run: "metator msg state"
+    }
 
     include "../lib/theme.scn"
 
@@ -51,7 +61,8 @@ scene Osd {
     text osd.where = ""
 
     // ── what it shows (set by osd.luau) ──────────────────────────
-    fact shown = false
+    fact shown = false              // the pill is shown
+    fact in_bar = false             // it is shown out of the bar's centre island
     fact hold_ms = 1600             // how long it stays after the last change
     fact osd.kind: volume | mic | brightness | layout | caps | num = volume
     fact osd.level = 0              // 0 to 1, for the level kinds
@@ -77,6 +88,7 @@ scene Osd {
     event show_layout ->
     event show_caps ->
     event show_num ->
+    event hide_now ->               // gone at once, wherever it shows (the checks)
 
     // ── measures ─────────────────────────────────────────────────
     let surf_w = 520

@@ -1,5 +1,6 @@
-// The bar: a layer surface across one monitor, at its top or bottom edge,
-// with room reserved so windows stay out from under it. The earlier design's floating
+// The bar: a layer surface over one whole monitor, glued to its top or bottom
+// edge, with room reserved at that edge so windows stay out from under it
+// (46 px: the surface is taller than its reserve). The earlier design's floating
 // islands: rounded pieces of glass (IslandGlass, lib/glass.scn) `bar_h`
 // tall ([bar] height, 30 by default), a gap of 8 px from the edge and from
 // each other, so the bar keeps `bar_h + 16` px (46). Up to eight modules on
@@ -12,6 +13,23 @@
 // something records) and the power button (the session menu). An island
 // springs to the width of what it holds, and what is on in it (the shown
 // workspace, an open calendar, the night light) is lit glass.
+//
+// The sheets that hang from the bar are on this same surface, not popups:
+// the calendar, a tray item's menu, the tooltip, and the on-screen display
+// when it drops out of the centre island (osd/osd.luau decides; it tells
+// this bar `text osd.line`). The earlier design's drop: out of its island grows a neck,
+// then the sheet widens from the island's width to its own and swells,
+// and island, neck and sheet are one piece of glass (lib/glass.scn,
+// DropGlass: limen's region groups, materials version 4). Where the
+// compositor draws no materials (another compositor, PLEAMAR_NO_MATERIALS)
+// a sheet is its own rounded piece a gap off its island, as before, and the
+// display is the separate pill. Only one sheet is open at a time. The rest
+// of the surface is transparent and outside its input region (the zones),
+// so the pointer goes to the windows under it; while the calendar or a menu
+// is open a zone over everything else (`sheet_away`) takes the next press
+// and closes it, as a popup's grab did, and the bar has the keyboard
+// (Escape closes it). Nothing reaches below the output: a sheet taller than
+// the room under the bar is cut (a menu scrolls).
 //
 // One process per monitor: the supervisor (`victi-shell`) starts this scene
 // with `--screen NAME --answer-as victi-bar-NAME` for each output the bar
@@ -74,19 +92,27 @@ scene Bar {
     // The surface slots take plain numbers, not names. The supervisor writes
     // the room the bar keeps (the islands' height and a gap either side) into
     // the two lines marked @bar-height (in a copy of this file it runs); 46 is
-    // the default, and `bar_height` in lib/tokens.scn.
+    // the default, and `bar_height` in lib/tokens.scn. The surface itself is
+    // the whole monitor; its `reserve:` is the room.
     surface {
-        size: full, 46              // @bar-height
+        size: full, full
         anchor: bar_edge
         level: top
         reserve: 46                 // @bar-height
-        keyboard: exclusive while kb
-        // No `screens: each`: the bar's popups (calendar, tray menu, tooltip)
-        // are scene-level `popup`s, which the language does not allow inside
-        // the per-monitor copy that `each` makes. The supervisor runs one bar
-        // process per output instead (`--screen OUTPUT`), so the one surface
-        // is on one monitor and `screen.width` is that monitor's own, even
-        // when its mode changes (scaena's runtime.md, `screen.width`).
+        keyboard: exclusive while kb or cal_open or menu_open
+        // The supervisor runs one bar process per output (`--screen
+        // OUTPUT`), so the one surface is on one monitor and `screen.width`
+        // is that monitor's own, even when its mode changes (scaena's
+        // runtime.md, `screen.width`).
+    }
+    // The supervisor writes the room into a `size:` line marked @bar-height
+    // as well (supervisor/src/scenefile.rs: `size: full, N`), as it did when
+    // the surface was that tall. Here it sizes nothing that is drawn; the
+    // scene works the room out itself (`res`, below). It goes when the
+    // supervisor no longer asks for the line.
+    let full = screen.width
+    group {
+        size: full, 46              // @bar-height
     }
 
     permissions { services: "clock", "audio", "audio.*", "battery", "network", "tray", "tray.*" }
@@ -130,21 +156,22 @@ scene Bar {
 
     // ── measures shared by every module ──────────────────────────
     let W = screen.width
+    let H = screen.height
     let top_edge = bar_edge == top
-    // The room the bar keeps, the islands in the middle of it.
+    // The room the bar keeps, the islands in the middle of it: the band at
+    // the top of the surface, or at its bottom (`by` is where it starts).
     let res = bar_h + 2 * island_gap
-    let cy = res / 2
-    let isl_y = island_gap
+    let by = if(top_edge, 0, H - res)
+    let cy = by + res / 2
+    let isl_y = by + island_gap
     // An item's plate inside an island: a little inset from its edges.
     let item_h = max(bar_h - 6, 20)
-    let item_y = (res - item_h) / 2
+    let item_y = by + (res - item_h) / 2
     let isl_pad = (bar_h - item_h) / 2
     let icon_s = icon_sm * ui
-    // Where a sheet hangs: a gap under a top bar's islands, a gap above a
-    // bottom one's. Sheets carry a margin of their own for their shadow
-    // (`pop_m`).
-    let pop_m = 20
-    let pop_y = if(top_edge, res - pop_m, 0)
+    // The room a sheet may take away from the bar: the monitor less the
+    // bar's room, a gap and its shadow. A taller one is cut (a menu scrolls).
+    let sheet_room = max(H - res - island_gap - 24, 60)
 
     // ── the layout: where each module goes ───────────────────────
     // Modules, by number: 0 workspaces, 1 title, 2 clock, 3 tray, 4 battery,
@@ -356,13 +383,171 @@ scene Bar {
     // The stop that has the ring (-1: none); each module draws its own ring.
     let ring_at = if(kb, stop_order[clamp(kb_pos, 0, 25)], -1)
 
+    // ── the sheets: which, where, how far out ────────────────────
+    // On limen the sheets drop out of their islands as one glass with them
+    // (`drop_mode`); elsewhere each is its own piece a gap off its island.
+    let drop_mode = materials_on
+    // The panel's drop: the calendar, a tray item's menu or the tooltip,
+    // one at a time. `dk` is whose sheet it holds, kept while it closes.
+    fact dk: none | cal | menu | tip = none
+    let panel_on = cal_open or menu_open or tip_open
+    on change cal_open while cal_open { dk = cal; menu_open = false; tip_open = false }
+    on change menu_open while menu_open { dk = menu; cal_open = false; tip_open = false }
+    on change tip_open while tip_open and not cal_open and not menu_open { dk = tip }
+    on change tip_open while tip_open and (cal_open or menu_open) { tip_open = false }
+    // The earlier design's times: out over its emphasized time × 1.25 (475 ms), back
+    // over its standard (240 ms); at once with reduced motion.
+    prop drop_t = 0 ~475ms
+    on change panel_on while panel_on { drop_t: 1 ~475ms }
+    on change panel_on while not panel_on { drop_t: 0 ~240ms }
+    let dt = if(still, if(panel_on, 1, 0), drop_t)
+    // The sheet's content comes in once the drop is half out.
+    prop d_fade = 0 ~150ms
+    follow d_fade = if(panel_on and dt > 0.55, 1, 0)
+    let d_shown = if(still, if(panel_on, 1, 0), d_fade)
+
+    // The tooltip's island: the one under where it points.
+    let tip_q = 0
+    repeat q in 0..15 {
+        tip_q += q * (isl_on[q] and tip_x >= isl_x0[q] - 1 and tip_x <= isl_x1[q] + 1)
+    }
+    // Each sheet's size (its content is in modules/: calendar, tray menu;
+    // the tooltip below) and where it is centred.
+    let cal_cell = round(calendar_cell * ui)
+    let cal_pad = space_4 + 2
+    let cal_head = round(40 * ui)
+    let cal_wd_h = round(24 * ui)
+    let cal_foot = round(36 * ui)
+    let cal_w = 7 * cal_cell + 2 * cal_pad
+    let cal_h = cal_pad + cal_head + cal_wd_h + 6 * cal_cell + cal_foot + cal_pad - space_2
+    let menu_w = round(240 * ui)
+    // The menu's rows, as MenuRow lays them out (a separator 9 px, a row
+    // 28 at the default size): its full height, cut to the room (it scrolls).
+    let menu_full = 2 * space_2
+    repeat r in 0..24 {
+        menu_full += (r < menu_rows.count) * if(menu_rows[r].separator, 9, 28 * ui + 2)
+    }
+    let menu_h = min(menu_full, sheet_room)
+    let tip_w = tip_m.width + 2 * space_pad
+    let tip_h = round(28 * ui)
+    let host = pick(dk, -1, slot[2], slot[3], tip_q)
+    let hx0 = isl_x0[host]
+    let hx1 = isl_x1[host]
+    let tw = pick(dk, 0, cal_w, menu_w, tip_w)
+    let th = min(pick(dk, 0, cal_h, menu_h, tip_h), sheet_room)
+    let t_cx = pick(dk, 0, mx[2] + m_clock.width / 2, mx[3] + menu_slot * tray_slot + tray_slot / 2, tip_x)
+    let tx = clamp(t_cx - tw / 2, island_gap, W - tw - island_gap)
+
+    // The earlier design's drop (its lib/drop.js), in this bar's frame: the neck grows
+    // first, a gap long; then the sheet widens from the island's width to
+    // its own and swells away from the bar. Under a sheet narrower than the
+    // island the neck narrows onto its flat side, inside its corners.
+    let d_n = island_gap * smooth(0, 0.35, dt)
+    let d_spread = smooth(0.05, 0.75, min(1, dt))
+    let d_w = mix(hx1 - hx0, tw, d_spread)
+    let d_cx = mix((hx0 + hx1) / 2, tx + tw / 2, d_spread)
+    let d_h = th * dt
+    let d_sx = d_cx - d_w / 2
+    let d_sy = if(top_edge, isl_y + bar_h + d_n, isl_y - d_n - d_h)
+    let d_rn = min(radius_island, min(d_w / 2, d_h / 2))
+    let d_inset = radius_island * clamp(((hx1 - hx0) - d_w) / (2 * radius_island), 0, 1)
+    let d_nl = max(hx0, d_sx + d_inset)
+    let d_nr = max(min(hx1, d_sx + d_w - d_inset), d_nl + 1)
+    // The neck reaches into the island and into the sheet, so no seam is
+    // left where they meet.
+    let d_ny = if(top_edge, isl_y + bar_h / 2, d_sy + d_h - d_rn)
+    let d_nh = if(top_edge, d_sy + d_rn - d_ny, isl_y + bar_h / 2 - d_ny)
+    let d_on = dt > 0.002 and host >= 0
+
+    // Where its content is: pinned to the sheet's far edge, so it slides
+    // out of the island rather than being uncovered; a short slide and a
+    // fade off the island where the sheet is its own piece.
+    let sep_y = if(top_edge, isl_y + bar_h + popup_gap + (1 - dt) * -6, isl_y - popup_gap - th + (1 - dt) * 6)
+    let c_x = tx
+    let c_y = if(drop_mode, if(top_edge, d_sy + d_h - th, d_sy), sep_y)
+    let c_op = if(drop_mode, d_shown, dt)
+
+    // The on-screen display's drop, out of the centre island: the shown
+    // island of the centre that holds the middle of the bar, or the nearest.
+    fact osd.on = false
+    fact osd.kind: volume | mic | brightness | layout | caps | num = volume
+    fact osd.level = 0
+    fact osd.quiet = false
+    text osd.value = ""
+    text osd.label = ""
+    text osd.line = ""          // from the display's scene: osd/osd.luau
+    let osd_q = 5
+    let osd_d = 100000
+    repeat q in 5..10 {
+        let dq = abs((isl_x0[q] + isl_x1[q]) / 2 - W / 2) + if(isl_on[q], 0, 100000)
+        osd_q = if(dq < osd_d, q, osd_q)
+        osd_d = min(osd_d, dq)
+    }
+    let osd_has = osd_d < 50000
+    let ow = round(min(osd_width * max(ui, 1), W - 4 * island_gap))
+    let oh = bar_h
+    let ox0 = if(osd_has, isl_x0[osd_q], W / 2 - 60)
+    let ox1 = if(osd_has, isl_x1[osd_q], W / 2 + 60)
+    let o_tx = clamp((ox0 + ox1) / 2 - ow / 2, island_gap, W - ow - island_gap)
+    // A panel hanging from the same island, or in the way: no display there
+    // (the earlier design's rule: two drops never share an island).
+    let osd_blocked = panel_on and (host == osd_q or (tx < o_tx + ow + island_gap and tx + tw + island_gap > o_tx))
+    let osd_want = osd.on and drop_mode and not osd_blocked
+    // In over the earlier design's standard time, out over its fast one.
+    prop osd_t = 0 ~240ms
+    on change osd_want while osd_want { osd_t: 1 ~240ms }
+    on change osd_want while not osd_want { osd_t: 0 ~150ms }
+    let ot = if(osd_blocked or not drop_mode, 0, if(still, if(osd_want, 1, 0), osd_t))
+    prop o_fade = 0 ~150ms
+    follow o_fade = if(osd_want and ot > 0.55, 1, 0)
+    let o_shown = if(still, if(osd_want, 1, 0), o_fade)
+    let o_n = island_gap * smooth(0, 0.35, ot)
+    let o_spread = smooth(0.05, 0.75, min(1, ot))
+    let o_w = mix(ox1 - ox0, ow, o_spread)
+    let o_cx = mix((ox0 + ox1) / 2, o_tx + ow / 2, o_spread)
+    let o_h = oh * ot
+    let o_sx = o_cx - o_w / 2
+    let o_sy = if(top_edge, isl_y + bar_h + o_n, isl_y - o_n - o_h)
+    let o_rn = min(radius_island, min(o_w / 2, o_h / 2))
+    let o_inset = radius_island * clamp(((ox1 - ox0) - o_w) / (2 * radius_island), 0, 1)
+    let o_nl = max(ox0, o_sx + o_inset)
+    let o_nr = max(min(ox1, o_sx + o_w - o_inset), o_nl + 1)
+    let o_ny = if(top_edge, isl_y + bar_h / 2, o_sy + o_h - o_rn)
+    let o_nh = if(top_edge, o_sy + o_rn - o_ny, isl_y + bar_h / 2 - o_ny)
+    let o_on = ot > 0.002
+
     // ── the islands ──────────────────────────────────────────────
     repeat q in 0..15 {
         group {
-            show: isl_on[q]
+            show: isl_on[q] and drop_mode
+            let here = d_on and q == host
+            let o_here = o_on and osd_has and q == osd_q
+            DropGlass(isl_x0[q], isl_y, max(isl_x1[q] - isl_x0[q], 2 * radius_island), bar_h,
+                      if(here, d_nl, 0), if(here, d_ny, 0), if(here, d_nr - d_nl, 0), if(here, d_nh, 0),
+                      if(here, d_sx, 0), if(here, d_sy, 0), if(here, d_w, 0), if(here, d_h, 0),
+                      if(o_here, o_nl, 0), if(o_here, o_ny, 0), if(o_here, o_nr - o_nl, 0), if(o_here, o_nh, 0),
+                      if(o_here, o_sx, 0), if(o_here, o_sy, 0), if(o_here, o_w, 0), if(o_here, o_h, 0),
+                      radius_island, radius_panel, top_edge, if(here, dt, 0))
+        }
+        group {
+            show: isl_on[q] and not drop_mode
             move: isl_x0[q], isl_y
             IslandGlass(max(isl_x1[q] - isl_x0[q], 2 * radius_island), bar_h)
         }
+    }
+    // The display with no island of the centre to hang from: its sheet
+    // alone, under the bar's middle.
+    group {
+        show: o_on and not osd_has
+        DropGlass(o_sx, o_sy, o_w, o_h)
+    }
+    // A sheet where the compositor draws no materials: its own piece, a gap
+    // off its island, as before.
+    group {
+        show: d_on and not drop_mode
+        move: tx, sep_y
+        opacity: dt
+        PopupGlass(tw, th, radius_panel)
     }
 
     // ── the modules ──────────────────────────────────────────────
@@ -379,23 +564,82 @@ scene Bar {
     include "modules/keyboard.scn"
     include "modules/nightlight.scn"
 
+    // ── what is over the rest of the bar while a sheet is open ───
+    // While the calendar or a menu is open, a press anywhere else on the
+    // monitor (the rest of the bar too) closes it and goes no further, as a
+    // popup's grab did; the sheets below are over it.
+    zone box sheet_away { from: 0, 0; size: W, H; role: button; label: "Close the open sheet"; active: cal_open or menu_open }
+    on press sheet_away { cal_open = false; menu_open = false }
+    on press right sheet_away { cal_open = false; menu_open = false }
+    on press middle sheet_away { cal_open = false; menu_open = false }
+
+    include "modules/calendar.scn"
+    include "modules/traymenu.scn"
+
     // ── the tooltip ──────────────────────────────────────────────
     // One for the whole bar: a module that has something to say on hover sets
-    // the text and where it points, after half a second.
+    // the text and where it points, after half a second. It hangs from the
+    // island it points into, as a small sheet; it takes no press and no keys.
     fact tip_open = false
     fact tip_x = 0
     text tip_text = ""
     measure tip_m
-    let tip_w = tip_m.width + 2 * space_pad
-    let tip_h = round(28 * ui)
-    popup tooltip {
-        at: clamp(tip_x - tip_w / 2, island_gap, W - tip_w - island_gap) - pop_m, if(top_edge, pop_y, -tip_h - pop_m)
-        size: tip_w + 2 * pop_m, tip_h + 2 * pop_m
-        open: tip_open
+    group {
+        show: dk == tip and d_on
+        clip box { from: if(drop_mode, d_sx, tx), if(drop_mode, d_sy, sep_y); size: if(drop_mode, d_w, tw), if(drop_mode, d_h, th) }
         group {
-            move: pop_m, pop_m
-            PopupGlass(tip_w, tip_h, radius_tile)
+            move: c_x, c_y
+            opacity: c_op
             text tip_text { at: tip_w / 2, tip_h / 2; anchor: center; size: size_small; color: fg; family: font; measure: tip_m }
+        }
+    }
+
+    // ── the on-screen display, dropped out of the centre island ──
+    // What it shows is the display scene's (osd/osd.scn): a level is its
+    // glyph in the accent (dim when muted), the earlier design's meter and the number;
+    // a keyboard change, its glyph and what it is now.
+    let o_level_kind = osd.kind == volume or osd.kind == mic or osd.kind == brightness
+    prop o_lvl = 0 ~motion_snappy
+    follow o_lvl = osd.level
+    let o_level_now = if(still, osd.level, o_lvl)
+    measure o_digits
+    text "100%" { tabular: true; at: -1000, -1000; size: size_small; weight: weight_medium; family: font; measure: o_digits; opacity: 0 }
+    group {
+        show: o_on
+        clip box { from: o_sx, o_sy; size: o_w, o_h }
+        group {
+            move: o_tx, if(top_edge, o_sy + o_h - oh, o_sy)
+            opacity: o_shown
+            let o_pad = space_pad
+            let o_gs = round(icon_sm * ui)
+            let o_tx2 = o_pad + o_gs + space_2
+            group {
+                move: o_pad, (oh - o_gs) / 2
+                let o_glyph = if(osd.quiet, fg_3, if(contrast_on, fg, accent))
+                group { show: osd.kind == volume; IconSpeaker(o_gs, o_glyph, o_level_now, osd.quiet) }
+                group { show: osd.kind == mic; IconMic(o_gs, o_glyph, osd.quiet) }
+                group { show: osd.kind == brightness; IconSun(o_gs, o_glyph, o_level_now) }
+                group { show: osd.kind == layout; IconKeyboard(o_gs, o_glyph) }
+                group { show: osd.kind == caps; IconCapsLock(o_gs, o_glyph) }
+                group { show: osd.kind == num; IconNumLock(o_gs, o_glyph) }
+            }
+            group {
+                show: o_level_kind
+                group {
+                    move: o_tx2, (oh - meter_h) / 2
+                    GlassMeter(ow - o_tx2 - o_pad - o_digits.width - space_2, meter_h, o_level_now, osd.quiet)
+                }
+                text osd.value { tabular: true; at: ow - o_pad, oh / 2; anchor: right center; size: size_small
+                                 weight: weight_medium; color: if(osd.quiet, fg_3, fg); family: font }
+            }
+            group {
+                show: not o_level_kind
+                text osd.value { tabular: true; at: o_tx2, oh / 2; anchor: left center; size: size_small; weight: weight_medium
+                                 color: if(osd.quiet, fg_2, fg); family: font; width: ow - o_tx2 - o_pad; lines: 1 }
+            }
+            zone box osd_now { from: 0, 0; size: ow, oh; corner: radius_island; role: region; active: osd.on
+                               label: "{osd.label}: {osd.value}"
+                               value: "{osd.value}" }
         }
     }
 

@@ -1,0 +1,73 @@
+// The clock's calendar: the month view on the sheet that drops out of the
+// clock's island (clock.scn holds its state, bar.scn where it hangs and how
+// far out it is). The month's name, the chevrons that page the months (or Up
+// and Down), the weekdays, the days in a grid that starts on Monday, today
+// lit, and today written out. Drawn over the rest of the bar, so its zones
+// are above `sheet_away`.
+
+part Calendar {
+    group {
+        show: dk == cal and d_on
+        // Cut to the sheet as it swells (its own piece: to where it is).
+        clip box { from: if(drop_mode, d_sx, tx), if(drop_mode, d_sy, sep_y); size: if(drop_mode, d_w, tw), if(drop_mode, d_h, th) }
+        group {
+            move: c_x, c_y
+            opacity: c_op
+            // The month as a whole, for assistive technology: the days are
+            // only drawn (nothing in them is pressed), and are read as the
+            // texts drawn here. Declared first, so the buttons stay on top.
+            // It also keeps a press on the sheet from closing it.
+            zone box cal_region { from: 0, 0; size: cal_w, cal_h; role: region; label: "Calendar, {cal.title}"; active: cal_open }
+
+            // The month, and the way to the others.
+            text cal.title { tabular: true; at: cal_pad + space_1, cal_pad + cal_head / 2; anchor: left center; size: size_title; weight: weight_strong; color: fg; family: font }
+            zone box cal_title_hit { from: cal_pad, cal_pad + 4; size: cal_w - 2 * cal_pad - 2 * cal_head, cal_head - 8; corner: radius_button
+                                     cursor: pointer; role: button; label: "Back to this month"; active: cal_open }
+            group {
+                move: cal_w - cal_pad - 2 * cal_head + 8, cal_pad + 4
+                IconButton(cal_head - 20, cal_step, -1, name: "Previous month", pad: 6) {
+                    IconChevron(cal_head - 20, fg_2, -1)
+                }
+            }
+            group {
+                move: cal_w - cal_pad - cal_head + 4, cal_pad + 4
+                IconButton(cal_head - 20, cal_step, 1, name: "Next month", pad: 6) {
+                    IconChevron(cal_head - 20, fg_2, 1)
+                }
+            }
+
+            // Weekday initials.
+            repeat d in 0..7 {
+                text cal.wd.$d { at: cal_pad + d * cal_cell + cal_cell / 2, cal_pad + cal_head + cal_wd_h / 2; anchor: center
+                                 size: size_caption; weight: weight_medium; color: fg_3; family: font }
+            }
+
+            // The days.
+            for day in days {
+                group {
+                    move: cal_pad + mod(day.index, 7) * cal_cell, cal_pad + cal_head + cal_wd_h + floor(day.index / 7) * cal_cell
+                    // In high contrast every text is full strength, so the
+                    // days of the months around are left out instead of faint.
+                    show: not (day.out and contrast_on)
+                    // Today: lit glass, its number in the text colour.
+                    group {
+                        move: 2, 2
+                        LitGlass(cal_cell - 4, cal_cell - 4, radius_button, if(day.today, 1, 0))
+                    }
+                    text number(day.n) { tabular: true; at: cal_cell / 2, cal_cell / 2; anchor: center; size: size_small
+                                         weight: if(day.today, weight_strong, weight_regular)
+                                         color: if(day.out, fg_3, fg); family: font
+                                         opacity: if(day.out and not contrast_on, 70%, 100%) }
+                }
+            }
+
+            // Today, written out.
+            group {
+                move: cal_pad, cal_h - cal_pad - cal_foot + space_2
+                Separator(cal_w - 2 * cal_pad)
+            }
+            text cal.today { tabular: true; at: cal_pad + space_1, cal_h - cal_pad - cal_foot / 2 + space_1 + 2; anchor: left center; size: size_small; color: fg_2; family: font }
+        }
+    }
+    on press cal_title_hit { emit cal_reset }
+}

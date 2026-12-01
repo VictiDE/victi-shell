@@ -1,0 +1,33 @@
+// A tray item's menu, on the sheet that drops out of the tray's island
+// (tray.scn holds its state and reads it, bar.scn says where it hangs and
+// how far out it is). A submenu is entered in place, with a row to go back.
+// Up and Down move, Enter chooses, Escape closes. A menu taller than the
+// room under the bar scrolls. Drawn over the rest of the bar, so its zones
+// are above `sheet_away`.
+
+part TrayMenu {
+    // The keyboard's ring on a row: once a key has moved in the menu (a
+    // menu opened with the pointer has the keyboard too, but shows no ring
+    // until then), or from the start when the bar was in the keyboard.
+    fact menu_keyed = false
+    on change menu_open { menu_keyed = false }
+    on key Down while menu_open { menu_keyed = true }
+    on key Up while menu_open { menu_keyed = true }
+    group {
+        show: dk == menu and d_on
+        clip box { from: if(drop_mode, d_sx, tx), if(drop_mode, d_sy, sep_y); size: if(drop_mode, d_w, tw), if(drop_mode, d_h, th) }
+        group {
+            move: c_x, c_y
+            opacity: c_op
+            // A menu to assistive technology: its rows menu items, check
+            // items where the program says so, its separators. It also
+            // keeps a press on the sheet from closing it.
+            zone box tray_menu_box { from: 0, 0; size: menu_w, menu_h; role: menu; label: tray_items[menu_slot].title; active: menu_open }
+            column menu_list {
+                at: space_2, space_2
+                view: menu_w - 2 * space_2, menu_h - 2 * space_2
+                for r in menu_rows { MenuRow(r, menu_choose, menu_w - 2 * space_2, if((kb or menu_keyed) and menu_sel == r.index, 1, 0)) }
+            }
+        }
+    }
+}

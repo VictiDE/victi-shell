@@ -42,6 +42,53 @@ on("kbd_press", function()
     request("wm", "switch-layout", "next")
 end)
 
+-- The on-screen display, when it drops out of this bar's centre island: the
+-- display's scene (osd/osd.luau) says what to show, one line a change,
+-- "SEQ ON KIND LEVEL QUIET VALUE…" (ON 1 or 0, QUIET 1 or 0, VALUE the rest
+-- of the line). If it stops talking (it was restarted), what it showed goes
+-- after a while all the same.
+local LABELS = {
+    volume = "Volume",
+    mic = "Microphone",
+    brightness = "Brightness",
+    layout = "Keyboard layout",
+    caps = "Caps Lock",
+    num = "Num Lock",
+}
+local osd_timer = nil
+local function osd_line(line)
+    if line == nil or line == "" then
+        return
+    end
+    local on_, kind, level, quiet, value = string.match(line, "^%d+ ([01]) (%a+) ([%d%.]+) ([01]) ?(.*)$")
+    if on_ == nil then
+        on_ = string.match(line, "^%d+ ([01])$")
+        if on_ == nil then
+            log("osd.line not understood:", line)
+            return
+        end
+    end
+    if kind ~= nil and LABELS[kind] ~= nil then
+        fact["osd.kind"] = kind
+        fact["osd.level"] = tonumber(level) or 0
+        fact["osd.quiet"] = quiet == "1"
+        text["osd.value"] = value or ""
+        text["osd.label"] = LABELS[kind]
+    end
+    fact["osd.on"] = on_ == "1"
+    if osd_timer then
+        cancel(osd_timer)
+        osd_timer = nil
+    end
+    if on_ == "1" then
+        osd_timer = after(10000, function()
+            osd_timer = nil
+            fact["osd.on"] = false
+        end)
+    end
+end
+on("text:osd.line", osd_line)
+
 -- Enter (or Space) on a stop. The clock's (11) and the network's (20) are
 -- the scene's own rules.
 on("activate", function(stop)

@@ -100,6 +100,49 @@ library Glass {
         box { from: 0, 0; size: w, h; corner: radius; stroke: border_w; color: edge; opacity: edge_alpha_glass }
     }
 
+    // A bar island with what drops out of it (the earlier design's drop, lib/drop.js
+    // there): the island, and under it (above it, for a bottom bar) up to
+    // two drops, each a neck and a sheet that melt into the island and each
+    // other with fillets of `radius_island` (`blend:`). On limen (materials
+    // version 4) the body is one group of regions: one pane of glass, one
+    // edge, one rim. Everything is in the bar surface's coordinates: the
+    // island at (ix, iy) `iw` × `ih`; the panel's neck (nx, ny, nw, nh) and
+    // sheet (sx, sy, sw, sh, corners `sr_near` toward the island, `sr_far`
+    // away from it); the display's neck and sheet (`o…`). A piece with no
+    // height is not there. `top`: the bar is at the top (the sheets hang
+    // down). `open` (0 to 1) takes the glass from an island's to a sheet's
+    // (tint, dim, blur, highlight, shadow), as the panel's sheet swells.
+    component DropGlass(ix: number, iy: number, iw: number, ih: number,
+                        nx: number = 0, ny: number = 0, nw: number = 0, nh: number = 0,
+                        sx: number = 0, sy: number = 0, sw: number = 0, sh: number = 0,
+                        ox: number = 0, oy: number = 0, ow: number = 0, oh: number = 0,
+                        px: number = 0, py: number = 0, pw: number = 0, ph: number = 0,
+                        sr_near: number = radius_island, sr_far: number = radius_panel,
+                        top: bool = true, open: number = 0) {
+        size: 0, 0
+        let snr = min(sr_near, min(sw / 2, sh / 2))
+        let sfr = min(sr_far, min(sw / 2, sh / 2))
+        let pr = min(radius_island, min(pw / 2, ph / 2))
+        body {
+            color: mix(glass_tint, solid_plate, contrast_on)
+            glass: 100% - 100% * contrast_on
+            frost: mix(frost_island, frost_glass, open)
+            tint: mix(tint_island, tint_sheet, open)
+            dim: mix(dim_island, dim_sheet, open)
+            refraction: mix(100%, 18%, open)
+            dispersion: 0%
+            highlight: mix(highlight_island, highlight_sheet, open)
+            shadow: 0, 6 * open, 12 * open, (28% - 28% * contrast_on) * open
+            border: border_w, fade(edge, edge_alpha_glass)
+            box { from: ix, iy; size: iw, ih; corner: radius_island }
+            box { from: nx, ny; size: nw, nh; blend: radius_island; show: nh > 0.05 and nw > 0.5 }
+            box { from: sx, sy; size: sw, sh; corner: if(top, snr, sfr), if(top, snr, sfr), if(top, sfr, snr), if(top, sfr, snr)
+                  blend: radius_island; show: sh > 0.5 and sw > 0.5 }
+            box { from: ox, oy; size: ow, oh; blend: radius_island; show: oh > 0.05 and ow > 0.5 }
+            box { from: px, py; size: pw, ph; corner: pr; blend: radius_island; show: ph > 0.5 and pw > 0.5 }
+        }
+    }
+
     // The bar's strip as it was (one square strip across the screen): kept
     // for scenes outside this repository; the bar is islands now.
     component StripGlass(w: number, h: number, dim: number = 0) {

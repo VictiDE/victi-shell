@@ -2,6 +2,15 @@
 -- shows them, and shows the changes the services report. Each showing
 -- lasts `hold_ms` (the scene's fact, 1.6 s) from the last change; a new one
 -- replaces what is shown.
+--
+-- Where a showing goes is decided when it starts, for all of it: out of the
+-- centre island of the primary output's bar, as a drop (the earlier design's), when that
+-- bar is there to be seen; else this scene's own pill. The bar is there when
+-- the shell runs one (`osd.bar`), the compositor draws materials (the drop is
+-- one glass with the island; without them the bar's sheets are separate and
+-- the display is the pill, as before), no full-screen window covers the
+-- output (metator hides the bar then: its state says so) and the bar on that
+-- output takes the order. The bar is told with `text osd.line` (bar.luau).
 
 local STEP = 0.05
 local timer = nil
@@ -15,24 +24,130 @@ local function percent(v)
     return tostring(math.floor((v or 0) * 100 + 0.5)) .. "%"
 end
 
-local function show(kind, label, value, level, quiet)
-    fact["osd.kind"] = kind
-    text["osd.label"] = label
-    text["osd.value"] = value
-    fact["osd.level"] = level or 0
-    fact["osd.quiet"] = quiet and true or false
-    if not fact.shown then
-        -- The primary output now; while shown, it stays where it is.
-        text["osd.where"] = text["out.primary"]
+-- What is being shown, and where: nil (nothing), "probing" (finding out
+-- where), "bar" or "pill".
+local burst = nil
+local pending = nil
+local seq = 0
+
+local function materials_on()
+    return (fact["contrast.fill.r"] or 0) + (fact["contrast.fill.g"] or 0) + (fact["contrast.fill.b"] or 0) > 0.001
+end
+
+local function bar_scene()
+    return "victi-bar-" .. (text["osd.where"] or "")
+end
+
+-- One line for the bar: "SEQ 1 KIND LEVEL QUIET VALUE", or "SEQ 0" to go.
+local function tell_bar(on_)
+    seq += 1
+    local line
+    if on_ then
+        local value = string.gsub(pending.value or "", "%c", " ")
+        line = string.format("%d 1 %s %.3f %d %s", seq, pending.kind, pending.level or 0, pending.quiet and 1 or 0, value)
+    else
+        line = tostring(seq) .. " 0"
     end
-    fact.shown = true
+    local ok, e = pcall(sys.call, "say", bar_scene(), "text osd.line " .. line)
+    if not ok then
+        log("osd: the bar did not take it:", e)
+    end
+    return ok
+end
+
+-- Whether a full-screen window covers the output `name` in metator's state
+-- (`metator msg state`), as the shell finds it for the dock: full-screen,
+-- shown, the one its workspace's focus is on, and over the whole output.
+local function covered(raw, name)
+    local ok, reply = pcall(json.decode, raw or "")
+    if not ok or type(reply) ~= "table" then
+        return false
+    end
+    local st = reply.state or reply
+    local area = nil
+    for _, o in ipairs(st.outputs or {}) do
+        if o.name == name then
+            area = o.rect
+        end
+    end
+    if type(area) ~= "table" then
+        return false
+    end
+    local wins = st.windows or {}
+    for _, w in ipairs(wins) do
+        local r = w.rect
+        if w.fullscreen and w.visible and w.output == name and type(r) == "table" then
+            local latest = true
+            for _, x in ipairs(wins) do
+                if x.workspace_id == w.workspace_id and x.output == name and (x.focused_at or 0) > (w.focused_at or 0) then
+                    latest = false
+                end
+            end
+            if latest and r[1] <= area[1] and r[2] <= area[2]
+                and r[1] + r[3] >= area[1] + area[3] and r[2] + r[4] >= area[2] + area[4] then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function hide()
+    timer = nil
+    if burst == "bar" then
+        tell_bar(false)
+    end
+    burst = nil
+    fact.shown = false
+    fact.in_bar = false
+end
+
+local function display()
+    local p = pending
+    fact["osd.kind"] = p.kind
+    text["osd.label"] = p.label
+    text["osd.value"] = p.value
+    fact["osd.level"] = p.level or 0
+    fact["osd.quiet"] = p.quiet and true or false
+    if burst == "bar" and not tell_bar(true) then
+        burst = "pill"
+    end
+    if burst == "pill" then
+        fact.shown = true
+    end
+    fact.in_bar = burst == "bar"
     if timer then
         cancel(timer)
     end
-    timer = after(fact.hold_ms, function()
-        timer = nil
-        fact.shown = false
+    timer = after(fact.hold_ms, hide)
+end
+
+local function show(kind, label, value, level, quiet)
+    pending = { kind = kind, label = label, value = value, level = level, quiet = quiet }
+    if burst == nil then
+        -- The primary output now; while shown, it stays where it is.
+        text["osd.where"] = text["out.primary"]
+    end
+    if burst == "probing" then
+        return
+    elseif burst ~= nil then
+        display()
+        return
+    end
+    if not fact["osd.bar"] or not materials_on() or (text["out.primary"] or "") == "" then
+        burst = "pill"
+        display()
+        return
+    end
+    burst = "probing"
+    local ok = pcall(run, "metator", { "msg", "state" }, function(out, code)
+        burst = if code == 0 and covered(out, text["osd.where"]) then "pill" else "bar"
+        display()
     end)
+    if not ok then
+        burst = "bar"
+        display()
+    end
 end
 
 local function show_volume(volume, muted)
@@ -46,6 +161,16 @@ end
 local function show_light(level)
     show("brightness", "Brightness", percent(level), level, false)
 end
+
+-- Gone now, wherever it is (`emit hide_now`: the checks).
+on("hide_now", function()
+    if burst ~= nil and burst ~= "probing" then
+        if timer then
+            cancel(timer)
+        end
+        hide()
+    end
+end)
 
 -- ── what the services report ────────────────────────────────────
 

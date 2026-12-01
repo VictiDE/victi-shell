@@ -660,7 +660,10 @@ def checks(s):
     bar = s.bar_layer()
     # [bar] height is the islands' height (30 by default); the bar keeps it
     # and a gap of 8 px either side.
-    check(bar["exclusive_zone"] == 46 and round(bar["rect"][3]) == 46, "the bar is a 46 px top layer (30 px islands and their gaps) that reserves its height")
+    # The bar's sheets hang from it on its own surface, the whole output:
+    # it reserves 46 px all the same (30 px islands and a gap either side).
+    check(bar["exclusive_zone"] == 46 and round(bar["rect"][3]) == SIZE[1],
+          f"the bar is a top layer over the whole output that reserves 46 px (30 px islands and their gaps) ({bar['rect']}, {bar['exclusive_zone']})")
     s.until(lambda: s.layer(WALL) is not None, "the wallpaper")
     names = s.mapped_layers()
     check(sorted(names) == AT_REST, f"nothing but the bar, the dock and the wallpaper is mapped while closed ({names})")
@@ -706,7 +709,7 @@ def checks(s):
     clock = s.zone(BAR, name="clock_hit")
     s.click(*centre(clock["box"]))
     s.until(lambda: s.get(BAR, "cal_open") == "true", "the calendar to open")
-    s.until(lambda: any(p.get("name") == "calendar" for p in s.describe(BAR)), "the calendar popup on screen")
+    s.until(lambda: s.zone(BAR, name="cal_region") is not None, "the calendar's sheet on screen")
     s.settle()
     s.shot("e2e-03-calendar")
     s.dump("bar-calendar", BAR)
@@ -714,6 +717,7 @@ def checks(s):
     s.click(*centre(clock["box"]))
     s.until(lambda: s.get(BAR, "cal_open") == "false", "the calendar to close")
     check(True, "the clock opens and closes the calendar")
+    bar_sheets(s)
 
     # Volume: the private sound server's null sink.
     s.until(lambda: s.zone(BAR, name="vol_hit") is not None, "the volume module")
@@ -740,7 +744,7 @@ def checks(s):
     s.settle()
     s.shot("e2e-04-tray-menu")
     audit(s, BAR, "the bar and the tray menu")
-    row = s.zone(BAR, label="Open window", part="tray_menu")
+    row = s.zone(BAR, label="Open window")
     check(row is not None, "the menu shows the item's rows")
     s.say(BAR, f"press {row['name']}")
     s.until(lambda: any(l.startswith("menu 1") for l in lines), "the item to hear the menu click")
@@ -817,6 +821,70 @@ def checks(s):
     s.until(lambda: s.get(BAR, "kb") == "false", "Escape to give it back")
     check(True, "the bar takes the keyboard on `msg bar focus` and gives it back on Escape")
 
+
+
+def bar_sheets(s):
+    """The bar's sheets are on the bar's own surface, as tall as the output,
+    and not popups (the earlier design's drop: island, neck and sheet one glass). What
+    popups gave for free, checked: the pointer reaches the windows under the
+    transparent part; a press outside an open sheet closes it and goes no
+    further; the bar has the keyboard while one is open and gives it back;
+    Escape closes; one sheet at a time; no sheet below the output; and a
+    full-screen window still hides the bar."""
+    BAR = "victi-bar-HEADLESS-1"
+    wins = {w["app_id"]: w for w in s.windows() if w.get("visible")}
+    check({"editor", "paper"} <= set(wins), f"two windows side by side ({sorted(wins)})")
+    focus = lambda: (s.metator_state().get("focus") or {}).get("app_id")
+    other = "editor" if focus() == "paper" else "paper"
+    r = wins[other]["rect"]
+    spot = (r[0] + r[2] / 2, r[1] + r[3] * 0.6)
+    s.click(*spot)
+    s.until(lambda: focus() == other, f"a press on {other}, under the bar's surface, to focus it")
+    check(True, "a press under the bar's transparent part goes to the window there")
+    names = sorted(s.mapped_layers())
+
+    # The calendar: on the bar's surface, with the keyboard, not below the output.
+    other = "editor" if focus() == "paper" else "paper"
+    r = wins[other]["rect"]
+    spot = (r[0] + r[2] / 2, r[1] + r[3] * 0.6)
+    clock = s.still_zone(BAR, name="clock_hit")
+    s.click(*centre(clock["box"]))
+    s.until(lambda: s.get(BAR, "cal_open") == "true", "the calendar")
+    s.until(lambda: s.zone(BAR, name="cal_region") is not None, "the calendar's sheet")
+    check(sorted(s.mapped_layers()) == names, f"the calendar is no surface of its own ({s.mapped_layers()})")
+    s.until(lambda: (s.bar_layer() or {}).get("focused") is True, "the bar to have the keyboard while its calendar is open")
+    s.settle()
+    box = s.zone(BAR, name="cal_region")["box"]
+    check(46 <= box[1] and box[1] + box[3] <= SIZE[1], f"the calendar hangs under the bar, within the output ({box})")
+    s.click(*spot)
+    s.until(lambda: s.get(BAR, "cal_open") == "false", "a press outside to close the calendar")
+    time.sleep(0.5)
+    check(focus() != other, f"the press that closed it went no further ({other} not focused: {focus()})")
+    s.until(lambda: (s.bar_layer() or {}).get("focused") is not True, "the keyboard given back")
+    check(True, "a press outside the calendar closes it, and the bar gives the keyboard back")
+    s.click(*centre(clock["box"]))
+    s.until(lambda: s.get(BAR, "cal_open") == "true", "the calendar again")
+    s.until(lambda: (s.bar_layer() or {}).get("focused") is True, "the keyboard")
+    s.key("Escape")
+    s.until(lambda: s.get(BAR, "cal_open") == "false", "Escape to close the calendar")
+    check(True, "Escape closes it")
+    # One sheet at a time: the calendar open, a menu asked for.
+    s.click(*centre(clock["box"]))
+    s.until(lambda: s.get(BAR, "cal_open") == "true", "the calendar again")
+    s.say(BAR, "fact menu_open true")
+    s.until(lambda: s.get(BAR, "cal_open") == "false", "a menu opened to close the calendar")
+    check(s.get(BAR, "menu_open") == "true", "one sheet at a time: a menu opened closes the calendar")
+    s.say(BAR, "fact menu_open false")
+    s.until(lambda: float(s.get(BAR, "drop_t") or 1) < 0.01, "the drop to close")
+
+    # A full-screen window hides the whole bar, its sheets with it.
+    s.click(*spot)
+    s.until(lambda: focus() == other, f"{other} focused")
+    s.wm_action("toggle-fullscreen")
+    s.until(lambda: (s.bar_layer() or {}).get("hidden") is True, "a full-screen window to hide the bar")
+    check(True, "a full-screen window still hides the bar (the whole surface)")
+    s.wm_action("toggle-fullscreen")
+    s.until(lambda: (s.bar_layer() or {}).get("hidden") is False, "the bar back")
 
 
 # ── the dock ──────────────────────────────────────────────────────────────
@@ -2248,6 +2316,25 @@ def text_of(s, scene, name):
     return s.get(scene, name).strip().strip('"')
 
 
+def osd_where(s):
+    """Where the on-screen display shows: the output of its own pill, or of
+    the bar it dropped out of (osd/osd.luau tells the primary output's bar,
+    `in_bar`, where the compositor draws materials); None while it shows
+    nowhere."""
+    out = s.on_output(OSD)
+    if out:
+        return out
+    if s.get(OSD, "in_bar") == "true":
+        where = text_of(s, OSD, "osd.where")
+        if where and s.get(f"victi-bar-{where}", "osd.on") == "true":
+            return where
+    return None
+
+
+def osd_shown(s):
+    return osd_where(s) is not None
+
+
 def fades(s, scene, seconds=2.5):
     """The values the wallpaper's fade takes while a change plays."""
     seen = []
@@ -2516,23 +2603,25 @@ def wallpaper(s):
 
 def osd(s):
     s.pactl("set-sink-volume", "@DEFAULT_SINK@", "62%")
-    s.until(lambda: s.layer(OSD) is None, "no on-screen display at rest", timeout=8)
+    s.until(lambda: not osd_shown(s), "no on-screen display at rest", timeout=8)
     # Held while it is looked at and audited (on lavapipe that may take longer than it shows).
     s.say(OSD, "fact hold_ms 60000")
     s.msg("osd", "volume", "up")
     s.until(lambda: "65%" in s.pactl("get-sink-volume", "@DEFAULT_SINK@"), "the volume key to raise the sink to 65 %")
-    s.until(lambda: s.layer(OSD) is not None, "the on-screen display")
+    s.until(lambda: osd_shown(s), "the on-screen display")
     check(text_of(s, OSD, "osd.value") == "65%" and text_of(s, OSD, "osd.label") == "Volume", "it shows the volume, 65 %")
     s.settle()
     s.shot("osd-01-volume")
-    s.dump("osd", OSD)
-    audit(s, OSD, "the on-screen display")
+    # Out of the bar's centre island (limen draws materials), or its pill.
+    told = "victi-bar-HEADLESS-1" if s.get(OSD, "in_bar") == "true" else OSD
+    s.dump("osd", told)
+    audit(s, told, "the on-screen display")
     s.say(OSD, "fact hold_ms 1600")
     s.msg("osd", "caps", "off")
-    s.until(lambda: s.layer(OSD) is None, "it to go by itself", timeout=8)
+    s.until(lambda: not osd_shown(s), "it to go by itself", timeout=8)
     check(True, "it goes by itself")
     s.pactl("set-sink-volume", "@DEFAULT_SINK@", "40%")
-    s.until(lambda: s.layer(OSD) is not None and text_of(s, OSD, "osd.value") == "40%", "a change made elsewhere to show")
+    s.until(lambda: osd_shown(s) and text_of(s, OSD, "osd.value") == "40%", "a change made elsewhere to show")
     check(True, "a change made by another program shows too")
     s.msg("osd", "volume", "mute")
     s.until(lambda: "yes" in s.pactl("get-sink-mute", "@DEFAULT_SINK@") and text_of(s, OSD, "osd.value") == "Muted", "mute")
@@ -2540,7 +2629,7 @@ def osd(s):
     s.until(lambda: "no" in s.pactl("get-sink-mute", "@DEFAULT_SINK@"), "the volume key to unmute")
     check(True, "the mute key mutes, the volume key turns the sound on again")
     # Let the volume's own reports come in and the display go first.
-    s.until(lambda: s.layer(OSD) is None, "it to go", timeout=8)
+    s.until(lambda: not osd_shown(s), "it to go", timeout=8)
     source = s.pactl("get-default-source")
     if source and not source.endswith(".monitor"):
         muted = "yes" in s.pactl("get-source-mute", "@DEFAULT_SOURCE@")
@@ -2556,17 +2645,17 @@ def osd(s):
     s.msg("osd", "layout", "German")
     s.until(lambda: text_of(s, OSD, "osd.value") == "German", "the layout")
     check(True, "Caps Lock and the keyboard layout show")
-    s.until(lambda: s.layer(OSD) is None, "it to go", timeout=8)
+    s.until(lambda: not osd_shown(s), "it to go", timeout=8)
     s.msg("osd", "brightness", "up")
     time.sleep(1.2)
-    check(s.layer(OSD) is None, "with no backlight the brightness keys show nothing")
+    check(not osd_shown(s), "with no backlight the brightness keys show nothing")
     s.pactl("set-sink-volume", "@DEFAULT_SINK@", "62%")
-    s.until(lambda: s.layer(OSD) is None, "it to go", timeout=8)
+    s.until(lambda: not osd_shown(s), "it to go", timeout=8)
 
 
 def keyboard(s):
     BAR = "victi-bar-HEADLESS-1"
-    s.until(lambda: s.layer(OSD) is None, "no on-screen display", timeout=8)
+    s.until(lambda: not osd_shown(s), "no on-screen display", timeout=8)
     host = host_pid(s, "victi-host")
     s.until(lambda: (s.metator_state().get("keyboard") or {}).get("layouts") == ["English (US)"], "metator to say one layout")
     check(s.get(BAR, "kbd.many") == "false" and s.zone(BAR, name="kbd_hit") is None,
@@ -2583,7 +2672,7 @@ def keyboard(s):
     check(vol["box"][0] < kbd["box"][0] < bell["box"][0], "it sits on the right, before the bell")
     time.sleep(0.5)
     # (The display may still be going from the volume set back before.)
-    check(s.layer(OSD) is None or text_of(s, OSD, "osd.kind") != "layout",
+    check(not osd_shown(s) or text_of(s, OSD, "osd.kind") != "layout",
           "a layout added is not a layout switched: the display does not show it")
     audit(s, BAR, "the bar with the layout")
     s.say(OSD, "fact hold_ms 60000")
@@ -2595,18 +2684,18 @@ def keyboard(s):
     # the press (a tooltip never grabs), and the host lives through it
     # (checked at the end).
     time.sleep(1.2)
-    s.until(lambda: s.layer(OSD) is not None and text_of(s, OSD, "osd.value") == "Russian", "the display to show the layout")
+    s.until(lambda: osd_shown(s) and text_of(s, OSD, "osd.value") == "Russian", "the display to show the layout")
     check(text_of(s, OSD, "osd.label") == "Keyboard layout", "the on-screen display shows the new layout (Russian)")
     s.settle()
     s.shot("kbd-01-russian")
-    s.say(OSD, "fact hold_ms 1600", "fact shown false")
-    s.until(lambda: s.layer(OSD) is None, "the display to go", timeout=8)
+    s.say(OSD, "fact hold_ms 1600", "emit hide_now")
+    s.until(lambda: not osd_shown(s), "the display to go", timeout=8)
     # Switched in limen (as the keymap's own keys would): the bar and the display follow.
     s.debug("layout 0")
     s.until(lambda: text_of(s, BAR, "kbd.label") == "EN", "the bar to follow a switch made in limen")
-    s.until(lambda: s.layer(OSD) is not None and text_of(s, OSD, "osd.value") == "English (US)", "the display too")
+    s.until(lambda: osd_shown(s) and text_of(s, OSD, "osd.value") == "English (US)", "the display too")
     check(True, "a switch made elsewhere (the keymap's own keys) shows in the bar and on the display")
-    s.until(lambda: s.layer(OSD) is None, "the display to go", timeout=8)
+    s.until(lambda: not osd_shown(s), "the display to go", timeout=8)
     # Enter on its keyboard stop does what a click does.
     s.say(BAR, "emit activate 24")
     s.until(lambda: text_of(s, BAR, "kbd.label") == "RU", "Enter on the layout's stop to switch it")
@@ -2616,7 +2705,7 @@ def keyboard(s):
     s.until(lambda: s.get(BAR, "kbd.many") == "false", "one layout again")
     s.until(lambda: s.zone(BAR, name="kbd_hit") is None, "the layout gone from the bar")
     check(True, "with one layout again the bar shows none")
-    s.until(lambda: s.layer(OSD) is None, "the display to go", timeout=8)
+    s.until(lambda: not osd_shown(s), "the display to go", timeout=8)
     check(host is None or host_pid(s, "victi-host") == host, "the bar's host lived through it all")
 
 
@@ -2651,8 +2740,8 @@ def outputs(s):
     # the other has the focus; the launcher, the session menu and the
     # clipboard history: where the pointer is, not where the focus is.
     s.msg("osd", "caps", "on")
-    s.until(lambda: s.on_output(OSD) is not None, "the on-screen display")
-    check(s.on_output(OSD) == "HEADLESS-1", f"the on-screen display on the primary output ({s.on_output(OSD)})")
+    s.until(lambda: osd_where(s) is not None, "the on-screen display")
+    check(osd_where(s) == "HEADLESS-1", f"the on-screen display on the primary output ({osd_where(s)})")
     subprocess.run(["notify-send", "-a", "Mail", "Where does it go?", "On the primary output"], env=s.env, timeout=10)
     s.until(lambda: s.on_output(NOTES) is not None, "the popup")
     check(s.on_output(NOTES) == "HEADLESS-1", f"a notification popup on the primary output ({s.on_output(NOTES)})")
@@ -2704,17 +2793,17 @@ def outputs(s):
     s.until(lambda: s.layer(NOTES + ".centre") is None, "the centre closed")
 
     # limen.toml marks the second output primary: what shows next goes there.
-    s.say(OSD, "fact shown false")
-    s.until(lambda: s.layer(OSD) is None, "the display gone", timeout=8)
+    s.say(OSD, "emit hide_now")
+    s.until(lambda: not osd_shown(s), "the display gone", timeout=8)
     s.write_config("limen.toml", LIMEN_TOML + f'\n[[output]]\nname = "{second}"\nprimary = true\n')
     s.until(lambda: [o["name"] for o in s.metator_state()["outputs"] if o.get("primary")] == [second], "metator to say the second is primary")
     s.wm_action("focus-output", "HEADLESS-1")
     s.until(lambda: s.metator_state()["outputs"][0]["focused"] is True, "the first output focused")
     s.msg("osd", "caps", "off")
-    s.until(lambda: s.on_output(OSD) is not None, "the on-screen display")
-    check(s.on_output(OSD) == second, f"with limen.toml's primary output, the display goes there ({s.on_output(OSD)})")
-    s.say(OSD, "fact shown false")
-    s.until(lambda: s.layer(OSD) is None, "the display gone", timeout=8)
+    s.until(lambda: osd_where(s) is not None, "the on-screen display")
+    check(osd_where(s) == second, f"with limen.toml's primary output, the display goes there ({osd_where(s)})")
+    s.say(OSD, "emit hide_now")
+    s.until(lambda: not osd_shown(s), "the display gone", timeout=8)
 
     s.write_config("limen.toml", LIMEN_TOML)
     s.until(lambda: [o["name"] for o in s.metator_state()["outputs"] if o.get("primary")] == ["HEADLESS-1"], "the first primary again")
@@ -2829,15 +2918,15 @@ def pointer_outputs(s):
 
     # What appears by itself: the primary output, whatever the pointer does.
     s.msg("osd", "caps", "on")
-    s.until(lambda: s.on_output(OSD) is not None, "the on-screen display")
-    check(s.on_output(OSD) == "HEADLESS-1", f"the on-screen display stays on the primary output ({s.on_output(OSD)})")
+    s.until(lambda: osd_where(s) is not None, "the on-screen display")
+    check(osd_where(s) == "HEADLESS-1", f"the on-screen display stays on the primary output ({osd_where(s)})")
     subprocess.run(["notify-send", "-a", "Mail", "Where does it go?", "The primary output"], env=s.env, timeout=10)
     s.until(lambda: s.on_output(NOTES) is not None, "the popup")
     check(s.on_output(NOTES) == "HEADLESS-1", f"a notification popup stays on the primary output ({s.on_output(NOTES)})")
     s.msg("notifications", "clear")
     s.until(lambda: s.layer(NOTES) is None, "the popup gone")
-    s.say(OSD, "fact shown false")
-    s.until(lambda: s.layer(OSD) is None, "the display gone", timeout=8)
+    s.say(OSD, "emit hide_now")
+    s.until(lambda: not osd_shown(s), "the display gone", timeout=8)
 
     for name, p in s.procs:
         if name == "stub-ptrfocus" and p.poll() is None:
@@ -3689,7 +3778,7 @@ def features_gallery(s, name):
     # The on-screen display, held still for the picture.
     s.say(OSD, "fact hold_ms 60000")
     s.msg("osd", "volume", "up")
-    s.until(lambda: s.layer(OSD) is not None, "the on-screen display")
+    s.until(lambda: osd_shown(s), "the on-screen display")
     time.sleep(0.8)
     s.settle()
     s.shot(f"{name}-osd-volume")
@@ -3697,7 +3786,7 @@ def features_gallery(s, name):
     time.sleep(0.6)
     s.settle()
     s.shot(f"{name}-osd-layout")
-    s.say(OSD, "fact hold_ms 1600", "fact shown false")
+    s.say(OSD, "fact hold_ms 1600", "emit hide_now")
     s.msg("osd", "volume", "down")
     # The session menu, and a restart held back.
     s.msg("session")
@@ -3932,13 +4021,13 @@ def lock_keys(s):
     s.write_config("limen.toml", LIMEN_TOML)
     s.until(lambda: kbd().get("layouts") == ["English (US)"], "metator to say one layout")
     s.until(lambda: kbd().get("caps_lock") is False, "metator to say Caps Lock is off")
-    s.until(lambda: s.layer(OSD) is None, "no on-screen display", timeout=8)
+    s.until(lambda: not osd_shown(s), "no on-screen display", timeout=8)
     check(s.get(BAR, "kbd.caps") == "false" and s.zone(BAR, name="caps_hit") is None
           and s.zone(BAR, name="kbd_hit") is None, "one layout and Caps Lock off: nothing of the keyboard in the bar")
     s.say(OSD, "fact hold_ms 60000")
     s.key("Caps_Lock")
     s.until(lambda: kbd().get("caps_lock") is True, "metator to say Caps Lock is on")
-    s.until(lambda: s.layer(OSD) is not None and text_of(s, OSD, "osd.label") == "Caps Lock"
+    s.until(lambda: osd_shown(s) and text_of(s, OSD, "osd.label") == "Caps Lock"
             and text_of(s, OSD, "osd.value") == "On", "the display to say Caps Lock is on")
     s.until(lambda: s.get(BAR, "kbd.caps") == "true" and s.zone(BAR, name="caps_hit") is not None,
             "the bar's Caps Lock sign")
@@ -3950,8 +4039,8 @@ def lock_keys(s):
     s.settle()
     s.shot("caps-01-on")
     audit(s, BAR, "the bar with the Caps Lock sign")
-    s.say(OSD, "fact hold_ms 1600", "fact shown false")
-    s.until(lambda: s.layer(OSD) is None, "the display to go", timeout=8)
+    s.say(OSD, "fact hold_ms 1600", "emit hide_now")
+    s.until(lambda: not osd_shown(s), "the display to go", timeout=8)
     # Two layouts: the label and the sign together; the layout is pressed as
     # before. (A new keymap may start with Caps Lock off: the bar follows
     # what metator says, and it is pressed on again.)
@@ -3965,14 +4054,14 @@ def lock_keys(s):
     label = s.zone(BAR, name="kbd_hit").get("label")
     check(label == "Keyboard layout: English (US), Caps Lock on",
           f"two layouts and Caps Lock on: the layout's button, its name saying Caps Lock ({label!r})")
-    s.say(OSD, "fact hold_ms 1600", "fact shown false")
-    s.until(lambda: s.layer(OSD) is None, "the display to go", timeout=8)
+    s.say(OSD, "fact hold_ms 1600", "emit hide_now")
+    s.until(lambda: not osd_shown(s), "the display to go", timeout=8)
     s.settle()
     s.shot("caps-02-two-layouts")
     s.say(OSD, "fact hold_ms 60000")
     s.key("Caps_Lock")
     s.until(lambda: kbd().get("caps_lock") is False, "metator to say Caps Lock is off")
-    s.until(lambda: s.layer(OSD) is not None and text_of(s, OSD, "osd.label") == "Caps Lock"
+    s.until(lambda: osd_shown(s) and text_of(s, OSD, "osd.label") == "Caps Lock"
             and text_of(s, OSD, "osd.value") == "Off", "the display to say Caps Lock is off")
     s.until(lambda: s.get(BAR, "kbd.caps") == "false", "the sign to go")
     check(True, "Caps Lock off: the display says so, the sign goes")
@@ -3985,12 +4074,12 @@ def lock_keys(s):
     check(s.get(BAR, "kbd.caps") == "false", f"Num Lock {want.lower()}: the display says so, the bar shows no sign")
     s.key("Num_Lock")
     s.until(lambda: kbd().get("num_lock") is num, "Num Lock back")
-    s.say(OSD, "fact hold_ms 1600", "fact shown false")
-    s.until(lambda: s.layer(OSD) is None, "the display to go", timeout=8)
+    s.say(OSD, "fact hold_ms 1600", "emit hide_now")
+    s.until(lambda: not osd_shown(s), "the display to go", timeout=8)
     # metator started again with Caps Lock on: its first word is no change.
     s.key("Caps_Lock")
     s.until(lambda: kbd().get("caps_lock") is True and s.get(BAR, "kbd.caps") == "true", "Caps Lock on again")
-    s.until(lambda: s.layer(OSD) is None, "the display to go", timeout=8)
+    s.until(lambda: not osd_shown(s), "the display to go", timeout=8)
     old = [(n, p) for n, p in s.procs if n == "metator"]
     for n, p in old:
         p.terminate()
@@ -4004,7 +4093,7 @@ def lock_keys(s):
     s.until(lambda: kbd().get("caps_lock") is True, "the new metator to say Caps Lock is on")
     s.until(lambda: s.get(BAR, "kbd.caps") == "true", "the sign back")
     time.sleep(1.5)
-    check(s.layer(OSD) is None, "a metator started again says Caps Lock is on: the bar shows it, the display does not")
+    check(not osd_shown(s), "a metator started again says Caps Lock is on: the bar shows it, the display does not")
     s.key("Caps_Lock")
     s.until(lambda: s.get(BAR, "kbd.caps") == "false", "Caps Lock off at the end")
     s.write_config("limen.toml", LIMEN_TOML)
@@ -4062,9 +4151,9 @@ def hosted(s):
     check(r.strip().startswith("ok logic"), f"a deliberate failure of the on-screen display's logic ({r.strip()})")
     s.until(lambda: gen_of(s, "osd") not in (None, osd_gen), "the display started again")
     s.msg("osd", "volume", "down")
-    s.until(lambda: s.layer(OSD) is not None and text_of(s, OSD, "osd.value") == "55%", "the display working again")
+    s.until(lambda: osd_shown(s) and text_of(s, OSD, "osd.value") == "55%", "the display working again")
     check(True, "a scene whose logic fails is started again alone and works")
-    s.until(lambda: s.layer(OSD) is None, "it to go", timeout=8)
+    s.until(lambda: not osd_shown(s), "it to go", timeout=8)
 
     # The main host dies: the supervisor starts it again and adds every scene again.
     os.kill(main, signal.SIGKILL)
@@ -4138,7 +4227,7 @@ def measure(s):
     n, rss, vram = shell_memory(s)
     print(f"MEASURE at rest: {n} scaena processes, {rss} MB resident" + (f", {vram} MiB video" if vram is not None else ""), flush=True)
     s.msg("osd", "volume", "up")
-    s.until(lambda: s.layer(OSD) is not None, "the display")
+    s.until(lambda: osd_shown(s), "the display")
     s.msg("launcher", "open")
     s.keyboard_on("victi-launcher", "the launcher")
     s.key("Escape")
