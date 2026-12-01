@@ -3369,7 +3369,7 @@ def tray_menu_scroll(s):
     on a 720 px output): cut to the room, every row told to assistive
     technology (the menu's zone, the list that scrolls inside it and its
     rows: scaena's describe), the last ones off view; the wheel and a
-    touchpad's fingers scroll it, and the keys keep their row in view."""
+    touchpad's fingers scroll it."""
     BAR = "victi-bar-HEADLESS-1"
     item = s.spawn("tray-long", [sys.executable, os.path.join(HERE, "sni_item.py"), "applications-office",
                                  "Long menu", "24"])
@@ -3414,22 +3414,23 @@ def tray_menu_scroll(s):
     time.sleep(0.3)
     top = rest()
     check(top == 0, f"a menu opens at its top ({top})")
-    s.debug("axis vertical 15")
-    wheel = rest()
-    check(wheel > top, f"a wheel's notch scrolls the menu ({wheel:.1f} px)")
+    # Fingers: 90 px in parts of 9, slowly, lifted after resting (the
+    # menu has some 94 px more than its room).
     for _ in range(10):
         s.debug("scroll 0 9")
         time.sleep(0.04)
     time.sleep(0.15)
     s.debug("scroll stop")
     fingers = rest()
-    check(abs(fingers - wheel - 90) <= 1 or fingers > wheel + 40,
-          f"a touchpad's fingers scroll it with them ({wheel:.1f} → {fingers:.1f} px)")
+    check(abs(fingers - top - 90) <= 1, f"a touchpad's fingers scroll the menu with them ({top:.1f} → {fingers:.1f} px)")
+    s.debug("axis vertical -15")
+    wheel = rest()
+    check(wheel < fingers - 30, f"a wheel's notch scrolls it back up ({fingers:.1f} → {wheel:.1f} px)")
     for _ in range(12):
         s.debug("axis vertical 15")
     s.until(lambda: not (s.zone(BAR, label="Row 24") or {}).get("off_view", True), "the last row scrolled into view")
     check(True, "the wheel brings the last row into view")
-    # Escape closes it; opened again it starts at its top.
+    # Escape closes it.
     s.key("Escape")
     s.until(lambda: s.get(BAR, "menu_open") == "false", "the long menu closed")
     item.terminate()
