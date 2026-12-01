@@ -1,8 +1,10 @@
-//! The bar's surface takes its height as a plain number (the scene language
-//! has no names in `surface { size: …; reserve: … }`). So the supervisor
-//! runs a copy of the bar with the room it keeps (the configured island
-//! height and a gap either side, `facts::bar_reserve`) written into the two
-//! lines bar/bar.scn marks `// @bar-height`.
+//! The bar's surface takes the room it keeps as a plain number (the scene
+//! language has no names in `surface { reserve: … }`). So the supervisor
+//! runs a copy of the bar with that room (the configured island height and a
+//! gap either side, `facts::bar_reserve`) written into the `reserve:` line
+//! bar/bar.scn marks `// @bar-height`, and into a `size: full, N` line so
+//! marked, if the scene has one (a bar whose surface is only the strip; the
+//! shell's own is the whole monitor and has none).
 //!
 //! The copy is `bar/` and `lib/` side by side in a directory of the
 //! supervisor's own (under `$XDG_RUNTIME_DIR`), so the bar's imports
@@ -15,10 +17,11 @@ use std::path::{Path, PathBuf};
 /// The marker of the lines that carry the height.
 pub const MARK: &str = "// @bar-height";
 
-/// Writes the height into the marked lines of a scene's source.
+/// Writes the height into the marked lines of a scene's source: its
+/// `reserve:` line, which it must have, and its `size:` line, if it marks one.
 pub fn with_height(source: &str, height: u32) -> Result<String, String> {
     let mut out = String::with_capacity(source.len());
-    let (mut size, mut reserve) = (false, false);
+    let mut reserve = false;
     for line in source.split_inclusive('\n') {
         if !line.contains(MARK) {
             out.push_str(line);
@@ -27,7 +30,6 @@ pub fn with_height(source: &str, height: u32) -> Result<String, String> {
         let indent: String = line.chars().take_while(|c| c.is_whitespace()).collect();
         let body = line.trim_start();
         let rewritten = if body.starts_with("size:") {
-            size = true;
             format!("size: full, {height}")
         } else if body.starts_with("reserve:") {
             reserve = true;
@@ -40,11 +42,10 @@ pub fn with_height(source: &str, height: u32) -> Result<String, String> {
         };
         out.push_str(&format!("{indent}{rewritten:<28}{MARK}\n"));
     }
-    match (size, reserve) {
-        (true, true) => Ok(out),
-        _ => Err(format!(
-            "the bar scene must mark its `size:` and `reserve:` lines with {MARK}"
-        )),
+    if reserve {
+        Ok(out)
+    } else {
+        Err(format!("the bar scene must mark its `reserve:` line with {MARK}"))
     }
 }
 
@@ -245,6 +246,25 @@ mod tests {
     #[test]
     fn a_scene_without_the_marks_is_refused() {
         assert!(with_height("scene Bar { surface { size: full, 40 } }", 40).is_err());
+        // A `size:` line alone is not enough: the room is the `reserve:`.
+        let size_only = "scene Bar {\n    surface {\n        size: full, 40  // @bar-height\n    }\n}\n";
+        assert!(with_height(size_only, 40).is_err());
+    }
+
+    /// A bar whose surface is the whole monitor marks only its `reserve:`
+    /// (the shell's own): the room goes there, and nothing else is touched.
+    #[test]
+    fn a_whole_monitor_bar_marks_only_its_reserve() {
+        let bar = "scene Bar {\n    surface {\n        size: full, full\n        reserve: 46                 // @bar-height\n    }\n}\n";
+        let out = with_height(bar, 52).unwrap();
+        assert!(out.contains("        size: full, full\n"));
+        assert!(out.contains("        reserve: 52"));
+        assert_eq!(out.matches(MARK).count(), 1);
+        // The shell's own bar is one.
+        let real = include_str!("../../bar/bar.scn");
+        let out = with_height(real, 60).unwrap();
+        assert_eq!(out.matches(MARK).count(), 1, "the bar marks its reserve only");
+        assert!(out.contains("reserve: 60"));
     }
 
     #[test]

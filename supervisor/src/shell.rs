@@ -104,6 +104,10 @@ pub struct Shell {
     /// on one monitor only goes: the notification popups, the on-screen
     /// display.
     primary_output: Arc<Feed>,
+    /// Whether a full-screen window covers the primary output now
+    /// (`fact osd.covered`): metator hides the bar there, so the on-screen
+    /// display shows as its own pill, not out of the bar.
+    osd_covered: Arc<Feed>,
     /// The output the person is on (`text out.current`: the pointer's, else
     /// the focused one, else the primary one), where what they summon opens:
     /// the launcher, the session menu, the clipboard history, the
@@ -217,6 +221,20 @@ fn user_dir(var: &str, default: &str) -> Option<PathBuf> {
                 .filter(|h| !h.is_empty())
                 .map(|h| PathBuf::from(h).join(default))
         })
+}
+
+/// Whether the full-screen player is installed (`player/player.scn` beside
+/// the other scenes): what a bar's now-playing element opens with its right
+/// button, through the bar request "player toggle". Without it the element
+/// asks for nothing.
+fn player_installed(scenes: &Path) -> bool {
+    scenes.join("player/player.scn").is_file()
+}
+
+/// What the on-screen display is told of a full-screen window over the
+/// primary output.
+fn osd_covered_lines(covered: bool) -> Vec<String> {
+    vec![format!("fact osd.covered {covered}")]
 }
 
 /// What the bars are told of the keyboard: whether there is more than one
@@ -412,6 +430,7 @@ impl Shell {
             relay_values: Mutex::new(("0".into(), "false".into())),
             no_wm: Arc::new(Feed::new(vec!["fact wm.present false".into()])),
             primary_output: Arc::new(Feed::default()),
+            osd_covered: Arc::new(Feed::new(osd_covered_lines(false))),
             current_output: Arc::new(Feed::default()),
             keyboard_feed: Arc::new(Feed::new(keyboard_lines(None))),
             wm: Mutex::new(Wm::default()),
@@ -562,6 +581,9 @@ impl Shell {
         // The power button opens the session menu: shown while that runs.
         let session = plan::builtin_scene(&config, "session", &self.paths.scenes).is_some();
         bar.push(format!("fact session.button {session}"));
+        // The now-playing element's right button opens the full-screen
+        // player: only where it is installed (its scene beside the others).
+        bar.push(format!("fact player.ok {}", player_installed(&self.paths.scenes)));
         self.bar_settings.set(bar);
         let mut osd = facts::osd_lines(&config.osd);
         osd.extend(facts::osd_bar_lines(&config.bar, height));
@@ -711,6 +733,12 @@ impl Shell {
                     self.primary_output
                         .set(vec![format!("text out.primary {}", say::one_line(&o.name))]);
                 }
+                let covered = s.primary_output().is_some_and(|o| {
+                    s.windows
+                        .iter()
+                        .any(|w| w.output == o.name && crate::dock::covers_output(w, o))
+                });
+                self.osd_covered.set(osd_covered_lines(covered));
                 if let Some(o) = s.current_output() {
                     self.current_output
                         .set(vec![format!("text out.current {}", say::one_line(&o.name))]);
@@ -721,6 +749,7 @@ impl Shell {
                 for feed in wm.feeds.values() {
                     feed.set(vec!["fact wm.present false".into()]);
                 }
+                self.osd_covered.set(osd_covered_lines(false));
                 // Without metator a dock shows what is kept in it and the
                 // launcher's button only.
                 for feed in wm.dock_feeds.values() {
@@ -2124,6 +2153,7 @@ impl Shell {
                 self.theme.clone(),
                 self.primary_output.clone(),
                 self.osd_settings.clone(),
+                self.osd_covered.clone(),
             ],
             Kind::SessionMenu => vec![
                 self.theme.clone(),
@@ -2521,6 +2551,18 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The bars' now-playing element opens the player only where it is
+    /// installed: its scene beside the others.
+    #[test]
+    fn the_player_is_offered_only_where_it_is_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!player_installed(dir.path()));
+        std::fs::create_dir_all(dir.path().join("player")).unwrap();
+        assert!(!player_installed(dir.path()));
+        std::fs::write(dir.path().join("player/player.scn"), "scene Player {}").unwrap();
+        assert!(player_installed(dir.path()));
+    }
 
     /// The main loop sleeps for a minute between looks: a wake-up that
     /// comes while it looks (an output removed during a reconcile) must end

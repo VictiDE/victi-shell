@@ -76,7 +76,7 @@ library Tokens {
     // reserves is the island and a gap on either side.
     let island_h          = 30
     let island_gap        = 8
-    let bar_height        = 46   // island_h + 2 * island_gap: also written out in bar/bar.scn's surface, which takes no names
+    let bar_height        = 46   // island_h + 2 * island_gap: also written out in bar/bar.scn's surface reserve, which takes no names
     let frame_border      = 1.5   // width of the line round a window frame
     let frame_title_height = 24   // the thin strip with the title
     let focus_ring_width  = 2

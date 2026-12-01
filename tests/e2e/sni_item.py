@@ -6,9 +6,10 @@ Registers with org.kde.StatusNotifierWatcher on the session bus it is given
 theme, and writes what is done to it (activate, menu clicks) to stdout, one
 line each, so the test can check that the bar's clicks reached it.
 
-    sni_item.py ICON_NAME TITLE
+    sni_item.py ICON_NAME TITLE [ROWS]
 
-Needs dbus-python and PyGObject.
+With ROWS, the menu is that many plain rows, "Row 1" to "Row ROWS" (a menu
+taller than the room under the bar). Needs dbus-python and PyGObject.
 """
 
 import os
@@ -145,8 +146,11 @@ class Menu(dbus.service.Object):
 
 
 def main():
+    global MENU_TREE
     icon = sys.argv[1] if len(sys.argv) > 1 else "audio-card"
     title = sys.argv[2] if len(sys.argv) > 2 else "Test item"
+    if len(sys.argv) > 3:
+        MENU_TREE = [(100 + k, f"Row {k + 1}", True, "", False, []) for k in range(int(sys.argv[3]))]
     DBusGMainLoop(set_as_default=True)
     bus = dbus.SessionBus()
     name = f"org.kde.StatusNotifierItem-{os.getpid()}-1"

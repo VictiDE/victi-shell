@@ -23,17 +23,6 @@ part Theme {
     fact accent_r = 0.357
     fact accent_g = 0.553
     fact accent_b = 0.937
-    // Still sent by the supervisor with the accent (supervisor/src/facts.rs,
-    // `accent2` and `glow`, worked out there while the language had no
-    // colour maths) and no longer read: `accent_2` and `glow` are worked
-    // out below. They stay declared so the supervisor's lines are taken;
-    // they go when facts.rs stops sending them.
-    fact accent2_r = 0.5545
-    fact accent2_g = 0.9272
-    fact accent2_b = 0.5528
-    fact glow_r = 0.3076
-    fact glow_g = 0.5187
-    fact glow_b = 0.9324
     fact font_size = 11
     fact reduced_motion = false
     fact high_contrast = false

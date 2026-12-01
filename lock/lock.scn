@@ -113,9 +113,11 @@ scene Lock {
     let warn = mix(if(scheme == light, #8a5a00, #ffd27a), if(scheme == light, #5c3c00, #ffe08a), high_contrast)
 
     // Secondary words (the field's placeholder, the hints): over the open
-    // backdrop of the light scheme 60 % of the text colour read at 2.3:1,
-    // so more there.
-    let muted = if(scheme == light, 80%, opacity_muted)
+    // backdrop of the light scheme 60 % of the text colour read at 2.3:1 and
+    // 80 % at 3.7 to 4:1 (a dark colour faded over a light one is mixed in
+    // linear light, where it loses most of its darkness), so nearly all of
+    // it there: 92 %, at better than 6:1.
+    let muted = if(scheme == light, 92%, opacity_muted)
 
     // ── the error state, through a spring unless motion is reduced ──
     let wrong = phase == failed or phase == waiting

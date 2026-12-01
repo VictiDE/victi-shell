@@ -13,8 +13,10 @@
 // `dim` (0 to 1; 0 is the look without it) asks limen to keep what shows
 // through under a grey of 1 − dim, the darker the less (limen_materials_v1
 // version 3, scaena's `dim:`): light words then read over a white window
-// through a much lighter tint. On a compositor without it, scaena lays a
-// black veil instead. The popup, the card and the panel also take their
+// through a much lighter tint. `lift` is the other end, for the light
+// scheme: what shows through is kept over a grey of `lift`, the lighter
+// the less (scaena's `lift:`), so dark words read over a black window. On a
+// compositor without them, scaena lays a black or a white veil instead. The popup, the card and the panel also take their
 // `tint` as a parameter, defaulting to their named tint below, so a lighter
 // one can be tried with a dim (tests/e2e/glass-dim.plm shows the pair).
 //
@@ -51,40 +53,45 @@ library Glass {
     // compositor without version 3, scaena folds the dim into the tint as a
     // black veil: the glass is darker there, and the words read the same.
     //
-    // The light scheme keeps its tints: under dark words what is needed is
-    // the other end, a floor that lifts a black window to a light grey.
-    // limen's `set_luminance_range` takes one (its first value), but scaena
-    // sends 0 there and has no property for it (materials.rs, `params`,
-    // `luminance: (0.0, …)`).
+    // The light scheme's glass is as clear, over the other end of the same
+    // range: limen's `lift` (materials version 3, the floor of
+    // `set_luminance_range`) brings black seen through up to a grey of
+    // `lift`, lighter colours less, so dark words read over a black window
+    // through as light a tint: the islands and the dock 22 % at a lift of
+    // 65 %, the sheets, the cards, the centre and the pill 62 % at 60 %, the
+    // launcher 30 % at 72 % (the dark scheme's numbers, the range turned
+    // over). Over a white window nothing changes but the tint (a lift
+    // never darkens), so the words read there as they did. On a compositor
+    // without version 3 scaena folds the lift into the tint as a white veil.
     //
     // Where there are no materials at all (another compositor: scaena's own
     // glass, or the compositor's blur under a veil), the lower tints are
     // not legible over a white window (3.6:1 measured): there the old tints
-    // stay and nothing is dimmed. limen says it draws materials by telling
-    // its high-contrast fill (`contrast.fill.*`, 0 until a compositor has
-    // said it), which is what `materials_on` reads.
-    // TODO(scaena): a built-in fact saying the compositor draws materials
-    // (and the tone, and groups) would replace this reading of the contrast
-    // fill.
-    // (`materials_on` is in lib/materials.scn.)
+    // stay and nothing is dimmed or lifted. Whether the compositor draws
+    // materials is scaena's built-in `materials.version` (`materials_on`,
+    // in lib/materials.scn).
     let glass_dimmed = materials_on and scheme == dark
-    let tint_island_dark  = if(materials_on, 22%, 46%)
-    let tint_island_light = 74%
-    let tint_island = if(scheme == light, tint_island_light, tint_island_dark)
-    let tint_sheet = if(glass_dimmed, 62%, 95%)   // a sheet that hangs from the bar: calendar, menus, tooltip
-    let tint_note  = if(glass_dimmed, 62%, 94%)   // a notification card
-    let tint_panel = if(glass_dimmed, 62%, 96%)   // the notification centre, the clipboard's panel
-    let tint_dock  = if(scheme == light, 74%, if(glass_dimmed, 22%, 46%))
-    let tint_launcher = if(glass_dimmed, 30%, 96%)
-    // limen's adaptive dim under the glass: white seen through it is brought
-    // to a grey of 1 − dim (0: none).
+    let glass_lifted = materials_on and scheme == light
+    let tint_island = if(materials_on, 22%, if(scheme == light, 74%, 46%))
+    let tint_sheet = if(materials_on, 62%, 95%)   // a sheet that hangs from the bar: calendar, menus, tooltip
+    let tint_note  = if(materials_on, 62%, 94%)   // a notification card
+    let tint_panel = if(materials_on, 62%, 96%)   // the notification centre, the clipboard's panel
+    let tint_dock  = if(materials_on, 22%, if(scheme == light, 74%, 46%))
+    let tint_launcher = if(materials_on, 30%, 96%)
+    // limen's adaptive dim under the glass of the dark scheme: white seen
+    // through it is brought to a grey of 1 − dim (0: none).
     let dim_island = if(glass_dimmed, 65%, 0%)
     let dim_sheet  = if(glass_dimmed, 60%, 0%)
     let dim_launcher = if(glass_dimmed, 72%, 0%)
+    // And its lift under the glass of the light scheme: black seen through
+    // it is brought to a grey of `lift` (0: none).
+    let lift_island = if(glass_lifted, 65%, 0%)
+    let lift_sheet  = if(glass_lifted, 60%, 0%)
+    let lift_launcher = if(glass_lifted, 72%, 0%)
     // The launcher's glass lifts the colours behind it (the earlier design's vibrance
     // 0.45 and its compositor's saturation 1.25 there), only where it is
     // nearly clear.
-    let vivid_launcher = if(glass_dimmed, 145%, 100%)
+    let vivid_launcher = if(materials_on, 145%, 100%)
     // How much each glass blurs: `frost_glass`, `frost_island` and
     // `frost_clear`, in lib/materials.scn.
     // The light caught on a glass's rim (drawn by scaena; limen's rim light
@@ -96,7 +103,7 @@ library Glass {
     // of the text colour at 8 % round it.
     // TODO(limen, island light): the earlier design's islands have an inner rim and
     // catch one lamp by where they are; limen's rim light cannot yet.
-    component IslandGlass(w: number, h: number, radius: number = radius_island, tint: number = tint_island, dim: number = dim_island) {
+    component IslandGlass(w: number, h: number, radius: number = radius_island, tint: number = tint_island, dim: number = dim_island, lift: number = lift_island) {
         size: w, h
         body {
             color: mix(glass_tint, solid_plate, contrast_on)
@@ -104,6 +111,7 @@ library Glass {
             frost: frost_island
             tint: tint
             dim: dim
+            lift: lift
             refraction: 100%
             dispersion: 0%
             highlight: highlight_island
@@ -141,20 +149,21 @@ library Glass {
             frost: mix(frost_island, frost_glass, open)
             tint: mix(tint_island, tint_sheet, open)
             dim: mix(dim_island, dim_sheet, open)
+            lift: mix(lift_island, lift_sheet, open)
             refraction: mix(100%, 18%, open)
             dispersion: 0%
             highlight: mix(highlight_island, highlight_sheet, open)
             shadow: 0, 6 * open, 12 * open, (28% - 28% * contrast_on) * open
             border: border_w, fade(edge, edge_alpha_glass)
-            // A piece that is not there is hidden, and never of no size: a
-            // body with a hidden shape of size 0 lost limen's dim (scaena
-            // 0.7.31 on limen; a hidden shape with a size keeps it).
+            // A piece that is not there is hidden (`show:`), or has no size:
+            // either way it is none of the body's shapes, and the rest is
+            // still limen's glass, dimmed.
             box { from: ix, iy; size: iw, ih; corner: radius_island }
-            box { from: nx, ny; size: max(nw, 1), max(nh, 1); blend: radius_island; show: nh > 0.05 and nw > 0.5 }
-            box { from: sx, sy; size: max(sw, 1), max(sh, 1); corner: if(top, snr, sfr), if(top, snr, sfr), if(top, sfr, snr), if(top, sfr, snr)
+            box { from: nx, ny; size: nw, nh; blend: radius_island; show: nh > 0.05 and nw > 0.5 }
+            box { from: sx, sy; size: sw, sh; corner: if(top, snr, sfr), if(top, snr, sfr), if(top, sfr, snr), if(top, sfr, snr)
                   blend: radius_island; show: sh > 0.5 and sw > 0.5 }
-            box { from: ox, oy; size: max(ow, 1), max(oh, 1); blend: radius_island; show: oh > 0.05 and ow > 0.5 }
-            box { from: px, py; size: max(pw, 1), max(ph, 1); corner: pr; blend: radius_island; show: ph > 0.5 and pw > 0.5 }
+            box { from: ox, oy; size: ow, oh; blend: radius_island; show: oh > 0.05 and ow > 0.5 }
+            box { from: px, py; size: pw, ph; corner: pr; blend: radius_island; show: ph > 0.5 and pw > 0.5 }
         }
     }
 
@@ -180,7 +189,7 @@ library Glass {
     // off the windows it comes up over. The shadow reaches 16 px below and
     // 10 around: the dock's surface ends at the screen's edge, where it is
     // cut on purpose.
-    component DockGlass(w: number, h: number, radius: number = radius_panel, dim: number = dim_island) {
+    component DockGlass(w: number, h: number, radius: number = radius_panel, dim: number = dim_island, lift: number = lift_island) {
         size: w, h
         body {
             color: mix(glass_tint, solid_plate, contrast_on)
@@ -188,6 +197,7 @@ library Glass {
             frost: frost_glass
             tint: tint_dock
             dim: dim
+            lift: lift
             refraction: 60%
             dispersion: 0%
             highlight: highlight_island
@@ -204,7 +214,7 @@ library Glass {
     // TODO(limen, joined glass): the earlier design's sheets flow out of their island
     // as one drop of glass; until limen can join regions, a sheet is its own
     // rounded piece a gap under its island.
-    component PopupGlass(w: number, h: number, radius: number = radius_panel, tint: number = tint_sheet, dim: number = dim_sheet) {
+    component PopupGlass(w: number, h: number, radius: number = radius_panel, tint: number = tint_sheet, dim: number = dim_sheet, lift: number = lift_sheet) {
         size: w, h
         body {
             color: mix(glass_tint, solid_plate, contrast_on)
@@ -212,6 +222,7 @@ library Glass {
             frost: frost_glass
             tint: tint
             dim: dim
+            lift: lift
             refraction: 18%
             dispersion: 0%
             highlight: highlight_sheet
@@ -222,9 +233,9 @@ library Glass {
     }
 
     // A notification card: a little clearer than a sheet, as it sits over
-    // windows for seconds, not while it is being read on purpose. `lift` (0
-    // to 1) is how far it stands off them: a card being dragged lifts.
-    component NoteGlass(w: number, h: number, radius: number = radius_panel, lift: number = 0, tint: number = tint_note, dim: number = dim_sheet) {
+    // windows for seconds, not while it is being read on purpose. `raised`
+    // (0 to 1) is how far it stands off them: a card being dragged rises.
+    component NoteGlass(w: number, h: number, radius: number = radius_panel, raised: number = 0, tint: number = tint_note, dim: number = dim_sheet, lift: number = lift_sheet) {
         size: w, h
         body {
             color: mix(glass_tint, solid_plate, contrast_on)
@@ -232,10 +243,11 @@ library Glass {
             frost: frost_glass
             tint: tint
             dim: dim
+            lift: lift
             refraction: 22%
             dispersion: 0%
             highlight: highlight_sheet
-            shadow: 0, 4 + 6 * lift, 12 + 8 * lift, (24% + 12% * lift) * (1 - contrast_on)
+            shadow: 0, 4 + 6 * raised, 12 + 8 * raised, (24% + 12% * raised) * (1 - contrast_on)
             border: border_w, edge_line
             box { from: 0, 0; size: w, h; corner: radius }
         }
@@ -243,7 +255,7 @@ library Glass {
 
     // The notification centre and the clipboard's panel: read closely; the
     // widest shadow (24 px below, 16 around).
-    component PanelGlass(w: number, h: number, radius: number = radius_panel, tint: number = tint_panel, dim: number = dim_sheet) {
+    component PanelGlass(w: number, h: number, radius: number = radius_panel, tint: number = tint_panel, dim: number = dim_sheet, lift: number = lift_sheet) {
         size: w, h
         body {
             color: mix(glass_tint, solid_plate, contrast_on)
@@ -251,6 +263,7 @@ library Glass {
             frost: frost_glass
             tint: tint
             dim: dim
+            lift: lift
             refraction: 25%
             dispersion: 0%
             highlight: highlight_sheet
@@ -260,19 +273,21 @@ library Glass {
         }
     }
 
-    // The launcher's panel: the earlier design's nearly clear glass in the dark scheme
-    // where limen dims (little blur, the colours behind it lifted, a strong
-    // bend at the edge); elsewhere as tinted as the centre.
+    // The launcher's panel: the earlier design's nearly clear glass where limen dims
+    // (dark) or lifts (light) what is seen through it (little blur, the
+    // colours behind it livened, a strong bend at the edge); elsewhere as
+    // tinted as the centre.
     component LauncherGlass(w: number, h: number, radius: number = radius_panel) {
         size: w, h
         body {
             color: mix(glass_tint, solid_plate, contrast_on)
             glass: 100% - 100% * contrast_on
-            frost: if(glass_dimmed, frost_clear, frost_glass)
+            frost: if(materials_on, frost_clear, frost_glass)
             tint: tint_launcher
             dim: dim_launcher
+            lift: lift_launcher
             vivid: vivid_launcher
-            refraction: if(glass_dimmed, 150%, 25%)
+            refraction: if(materials_on, 150%, 25%)
             dispersion: 0%
             highlight: highlight_sheet
             shadow: 0, 10, 16, 30% - 30% * contrast_on

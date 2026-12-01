@@ -28,10 +28,15 @@ library Materials {
 
     let glass_tint = if(scheme == light, glass_light_tint, glass_dark_tint)
     let glass_solid = if(scheme == light, solid_light, solid_dark)
-    // Whether the compositor draws the glass (limen's materials): limen tells
-    // its high-contrast fill (`contrast.fill.*`), 0 until a compositor has
-    // said it (lib/glass.scn says what hangs on it).
-    let materials_on = contrast.fill.r + contrast.fill.g + contrast.fill.b > 0.001
+    // Whether the compositor draws the glass (limen's materials), and how
+    // much of it: scaena's built-in `materials.version`, the version of
+    // `limen_materials_v1` it bound (0 where none is: another compositor,
+    // PLEAMAR_NO_MATERIALS). From 3 limen draws `dim:` and `lift:` itself
+    // (older ones get them as a veil in the tint); from 4 it melts a body's
+    // shapes into one glass (its groups), which the bar's drops need
+    // (lib/glass.scn says what hangs on each).
+    let materials_on = materials.version > 0.5
+    let groups_on = materials.version > 3.5
 
     // How much each glass blurs what is behind it: the earlier design's strengths. Its
     // compositor's full blur (dual Kawase, three passes at offset 3) is

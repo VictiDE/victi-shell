@@ -44,23 +44,23 @@ for f in $files; do
     fi
 done
 
-# The bar's surface cannot name a token, so its height is written out twice.
-# Keep the two in step. The supervisor writes the configured height into the
-# two lines marked @bar-height (supervisor/src/scenefile.rs): both must be marked.
-marks=$(grep -c '// @bar-height' bar/bar.scn)
-if [ "$marks" = 2 ]; then
-    echo "ok    bar height: both surface lines carry @bar-height"
+# The bar's surface cannot name a token, so the room it keeps is written out
+# in its `reserve:`. Keep the two in step. The supervisor writes the
+# configured room into the line marked @bar-height (supervisor/src/scenefile.rs):
+# the `reserve:` line must be marked (the surface is the whole monitor).
+marks=$(grep -c 'reserve:.*// @bar-height' bar/bar.scn)
+if [ "$marks" = 1 ]; then
+    echo "ok    bar height: the surface's reserve carries @bar-height"
 else
-    echo "FAIL  bar height: $marks lines of bar/bar.scn carry @bar-height, the supervisor needs 2"
+    echo "FAIL  bar height: $marks reserve lines of bar/bar.scn carry @bar-height, the supervisor needs 1"
     status=1
 fi
 token=$(sed -n 's/^[[:space:]]*let bar_height[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p' lib/tokens.scn)
-surface=$(sed -n 's/^[[:space:]]*size:[[:space:]]*full,[[:space:]]*\([0-9][0-9]*\).*/\1/p' bar/bar.scn)
 reserve=$(sed -n 's/^[[:space:]]*reserve:[[:space:]]*\([0-9][0-9]*\).*/\1/p' bar/bar.scn)
-if [ "$token" = "$surface" ] && [ "$token" = "$reserve" ]; then
-    echo "ok    bar height: token $token = surface $surface = reserve $reserve"
+if [ "$token" = "$reserve" ]; then
+    echo "ok    bar height: token $token = reserve $reserve"
 else
-    echo "FAIL  bar height: token '$token', surface '$surface', reserve '$reserve' must be equal"
+    echo "FAIL  bar height: token '$token', reserve '$reserve' must be equal"
     status=1
 fi
 

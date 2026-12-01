@@ -10,7 +10,8 @@
 // primary output and the compositor draws materials, a showing is not this
 // pill: it drops out of the bar's centre island as one piece of glass with
 // it (osd.luau tells that bar; bar/bar.scn draws it). This pill is the
-// fallback: no bar there, a full-screen window over it, no materials.
+// fallback: no bar there, a full-screen window over it, no materials (or no
+// groups: scaena's `materials.version` under 4).
 //
 // What changes it:
 //   - the services' own reports (scaena's `audio` and `brightness`): a change
@@ -45,14 +46,11 @@ scene Osd {
         open: shown or seen_t > 0.01
     }
 
-    // `say:*`: the bar it drops out of is `victi-bar-OUTPUT`, whichever
-    // output is the primary one, and a scene's permission names one scene
-    // or all (osd.luau only ever tells that bar `text osd.line`). `run`:
-    // metator's state, read once a showing, says whether a full-screen
-    // window hides that bar.
+    // `say:victi-bar-*`: the bar it drops out of is `victi-bar-OUTPUT`,
+    // whichever output is the primary one: the bars, and no other scene
+    // (osd.luau only ever tells that bar `text osd.line`).
     permissions {
-        services: "audio", "audio.*", "brightness", "brightness.*", "say:*"
-        run: "metator msg state"
+        services: "audio", "audio.*", "brightness", "brightness.*", "say:victi-bar-*"
     }
 
     include "../lib/theme.scn"
@@ -77,6 +75,9 @@ scene Osd {
     fact osd.edge: top | bottom = top
     fact osd.bar_h = 30
     fact osd.bar = true
+    // From the supervisor, with metator's state: a full-screen window covers
+    // the primary output (metator hides the bar there, so a showing is the pill).
+    fact osd.covered = false
 
     // ── orders (victi-shell msg osd …) ───────────────────────────
     event vol_up ->
