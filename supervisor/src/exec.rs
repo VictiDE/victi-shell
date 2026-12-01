@@ -1,5 +1,7 @@
 //! Starting programs loose from the shell (a session of its own, no input,
-//! no output): what a screenshot's "Open" runs, the lock, Settings.
+//! no output): what a screenshot's "Open" runs, the lock, Settings. A file
+//! is opened in its type's default application, as `mimeapps.list` says
+//! (`open_words`).
 //!
 //! The launcher's entries, terminal ones too, are scaena's (`apps.launch`,
 //! with the terminal given as `--terminal`), with an activation token.
@@ -56,9 +58,31 @@ fn spawn(
     Ok(pid)
 }
 
+/// What opens a file: its type's default application, found as every
+/// program following the freedesktop standards finds it (`mimeapps.list`,
+/// read now, so a default chosen in Settings counts at once; victi-config's
+/// `xdg`); `xdg-open` for a type the shell does not know, or one without a
+/// default.
+pub fn open_words(path: &str) -> Vec<String> {
+    use victi_config::xdg::{self, Applications, Dirs, Locale};
+    if let Some(t) = xdg::exec::guess_type(std::path::Path::new(path)) {
+        let dirs = Dirs::from_env();
+        let apps = Applications::load(&dirs, &Locale::from_env());
+        if let Some(words) = xdg::open_command(&dirs, &apps, &[t], path) {
+            return words;
+        }
+    }
+    vec!["xdg-open".to_owned(), path.to_owned()]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_of_no_known_type_is_left_to_xdg_open() {
+        assert_eq!(open_words("/tmp/x.unknown-kind"), ["xdg-open", "/tmp/x.unknown-kind"]);
+    }
 
     #[test]
     fn a_detached_program_runs_in_a_session_of_its_own() {
