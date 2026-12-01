@@ -4186,6 +4186,9 @@ def widgets(s):
     check(widget_items(s) == [], "no widgets by default")
     check(not any(n.startswith("victi-widgets") for n in s.mapped_layers()), "no widget surface by default")
     check("widgets:" not in s.msg("status"), "nothing runs for the widgets on an empty desktop")
+    s.settle()
+    base = host_wakes(s, 10)
+    print(f"WAKES  no widgets: the scene host's threads {sum(base.values()) if base else None} in 10 s", flush=True)
 
     # A clock, on the output named.
     wid = s.msg("widgets", "add", "clock", "HEADLESS-1")
@@ -4196,6 +4199,11 @@ def widgets(s):
           f"on the bottom layer of HEADLESS-1, under the windows ({layer['layer']}, {layer['output']})")
     check(layer["keyboard_interactivity"] == "none", f"it does not take the keyboard ({layer['keyboard_interactivity']})")
     s.until(lambda: s.zone(WIDGETS1, label="Clock") is not None, "the clock's plate", timeout=30)
+    s.settle()
+    one = host_wakes(s, 10)
+    print(f"WAKES  a clock in minutes: the scene host's threads {sum(one.values()) if one else None} in 10 s, "
+          f"its clock thread {one.get('clock') if one else None}", flush=True)
+    check(one is not None and one.get("clock", 0) <= 1, f"a clock in minutes does not wake every second ({one and one.get('clock')})")
     item = widget_item(s, "clock-1")
     check(item["output"] == "VictiDE limen headless" and item["on"] == "HEADLESS-1",
           f"saved under the output's make and model, on HEADLESS-1 now ({item})")
