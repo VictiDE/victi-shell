@@ -113,7 +113,7 @@ pub fn parse(out: &str, aur: bool) -> Vec<Package> {
 /// printed is none.
 pub fn counted(code: Option<i32>, stdout: &str, stderr: &str, aur: bool) -> Result<Vec<Package>, String> {
     let why = || {
-        let last = stderr.lines().map(plain).filter(|l| !l.trim().is_empty()).last();
+        let last = stderr.lines().rev().map(plain).find(|l| !l.trim().is_empty());
         match (last, code) {
             (Some(l), _) => l.trim().to_owned(),
             (None, Some(c)) => format!("it exited with {c}"),
