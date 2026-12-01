@@ -493,6 +493,20 @@ class Session:
                     return n
         return None
 
+    def still_zone(self, scene, label=None, name=None, part=None):
+        """A zone of the bar once its island has come to rest: the bar's
+        islands spring to their new widths (as the earlier design's do) when a module
+        comes or goes, so a zone read mid-way would be pressed where it was.
+        Two reads 0.3 s apart that agree."""
+        last = None
+        for _ in range(40):
+            z = self.zone(scene, label=label, name=name, part=part)
+            if z is not None and last is not None and z["box"] == last["box"]:
+                return z
+            last = z
+            time.sleep(0.3)
+        return last
+
     def get(self, scene, name):
         return self.say(scene, f"get {name}").strip()
 
@@ -702,7 +716,7 @@ def checks(s):
     lines = []
     import threading
     threading.Thread(target=lambda: [lines.append(l.strip()) for l in item.stdout], daemon=True).start()
-    tray = s.zone(BAR, label="Test item")
+    tray = s.still_zone(BAR, label="Test item")
     s.click(*centre(tray["box"]))
     s.until(lambda: "activate" in lines, "the item to hear its click")
     check(True, "a click on a tray icon activates its item")
@@ -2641,12 +2655,12 @@ def outputs(s):
     # Pressed on the second output's bar: there.
     layer2 = s.layer(bar2)
     origin2 = (layer2["rect"][0], layer2["rect"][1])
-    s.click(*centre(s.zone(bar2, name="session_hit")["box"], origin2))
+    s.click(*centre(s.still_zone(bar2, name="session_hit")["box"], origin2))
     s.until(lambda: s.on_output(MENU) is not None, "the session menu from the second bar")
     check(s.on_output(MENU) == second, f"the second bar's power button opens the menu on that output ({s.on_output(MENU)})")
     s.msg("session", "close")
     s.until(lambda: s.layer(MENU) is None, "the menu closed")
-    s.click(*centre(s.zone(bar2, name="bell_hit")["box"], origin2))
+    s.click(*centre(s.still_zone(bar2, name="bell_hit")["box"], origin2))
     s.until(lambda: s.on_output(NOTES + ".centre") is not None, "the centre from the second bar's bell")
     check(s.on_output(NOTES + ".centre") == second, f"its bell opens the centre on that output ({s.on_output(NOTES + '.centre')})")
     s.msg("notifications", "centre")
@@ -2877,7 +2891,7 @@ def settings(s):
 
 def session(s):
     BAR = "victi-bar-HEADLESS-1"
-    power = s.zone(BAR, name="session_hit")
+    power = s.still_zone(BAR, name="session_hit")
     check(power is not None, "the bar has a power button")
     host = host_pid(s, "victi-host")
     s.click(*centre(power["box"]))

@@ -52,7 +52,7 @@ library Controls {
     component LitGlass(w: number, h: number, radius: number = radius_button, on: number = 1, hover: number = 0) {
         size: w, h
         let lit = on * (1 - contrast_on)
-        let reach = clamp(h / 36, 0.35, 1)
+        let reach = clamp(h / 48, 0.3, 1)
         let glow_a = if(scheme == light, 30%, 40%) * (1 + 0.25 * hover)
         // The sweep's place across the piece, 0 to 1: once, when it turns on.
         prop lit_sweep = 1 ~1000ms
