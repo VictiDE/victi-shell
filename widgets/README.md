@@ -91,3 +91,29 @@ checks the copy of every type alone (no part leans on another's
 declarations), the layout's maths, the identities, the file's edits and
 the weather's questions and answers; `tests/e2e/run.py OUT --widgets` the
 whole of it under headless limen.
+
+## Later
+
+Not in this first cut, from the earlier design's forty: world clocks (`run("date")` with
+`TZ`), timer, stopwatch, countdown, to-do, habits (logic and `files`),
+quick toggles (Wi-Fi, Bluetooth, do not disturb, stay awake), mixer
+(`audio.apps`), app folder, quote, sun and air quality (Open-Meteo, as the
+weather, opt-in), headlines (RSS: no XML reader in the logic), network
+info, updates, Steam games, screen time, colour history, and the custom
+script and QML widgets (a scene plug-in would be VictiDE's equivalent).
+The graphics card is the large system widget's row rather than a widget of
+its own.
+
+**Folders outside the scene's own**: the photo frame, the
+screenshots, the wallpapers and the agenda (`.ics`) need to list a folder
+and read its files, which a scene cannot (`files` is its own folder only;
+an `image` loads any path it is given, but nothing can list one). The
+design that keeps the scene confined: the supervisor lists the folder a
+setting names (`[widgets.photos] folder`, the screenshot folder it knows
+already, `[widgets.agenda] calendars`) and sends the scene what it may
+show (a JSON list of paths, or the next events read from the `.ics` files
+by the supervisor), so no scene gains a permission to read the home
+directory; a folder is read only while such a widget is shown, and only
+the one written in shell.toml, never found by itself. A scaena service
+(`folder:NAME` granted per folder) would be the alternative if other
+scenes than the shell's need it.
