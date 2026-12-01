@@ -32,7 +32,7 @@
 // What it asks goes into `wid.req` (widgets.luau): move, size, remove,
 // add, set, done, edit, wm …, dnd, night, settings, player.
 //
-// The edit mode: the surface rises over the windows (overlay), the
+// The edit mode: the surface rises over the windows (the top level), the
 // desktop dims, and each widget can be carried (it snaps to the grid as
 // it goes; the supervisor lines it up with its neighbours when it is let
 // go), sized (its letter, top left) and removed (the cross, top right).
@@ -56,7 +56,10 @@ scene Widgets {
     surface {
         size: full, full
         anchor: center
-        level: bottom, overlay while wid.editing
+        // Over the windows while it is edited or a note is written in: a
+        // compositor gives the keyboard to a surface of the bottom level only
+        // on a click, never when asked.
+        level: bottom, top while wid.editing or typing
         // Under every exclusive zone, as the wallpaper: a widget's place is
         // from the output's corner.
         reserve: -1

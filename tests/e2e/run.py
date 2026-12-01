@@ -4216,7 +4216,7 @@ def widgets(s):
 
     # The edit mode: over the windows, the gallery, a drag.
     s.msg("widgets", "edit")
-    s.until(lambda: (s.layer(WIDGETS1) or {}).get("layer") == "overlay", "the edit mode raises the widgets over everything")
+    s.until(lambda: (s.layer(WIDGETS1) or {}).get("layer") == "top", "the edit mode raises the widgets over the windows")
     s.until(lambda: s.zone(WIDGETS1, label="Add Calendar") is not None, "the gallery")
     s.settle()
     s.shot("widgets-edit-mode")
