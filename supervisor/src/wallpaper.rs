@@ -708,11 +708,14 @@ fn sweep(cache: &Path, used: &HashSet<String>, told: &HashMap<String, Instant>, 
     again
 }
 
+/// What is published: the wallpaper, and the PNG of a person's own picture.
+pub type Publication = (LoginWall, Option<Vec<u8>>);
+
 /// What the login screen and the lock are to show for `choice`: nothing
 /// (the shell's own gradient: they have their own), VictiDE's own picture by
 /// its name, a colour, or a person's own picture made smaller (the PNG with
 /// it). `shipped` is VictiDE's default picture where it is installed.
-pub fn login_wall(choice: &Choice, shipped: Option<&Path>) -> Result<Option<(LoginWall, Option<Vec<u8>>)>, String> {
+pub fn login_wall(choice: &Choice, shipped: Option<&Path>) -> Result<Option<Publication>, String> {
     let fit_of = |fit: &str| match Fit::parse(fit).unwrap_or_default() {
         Fit::Contain | Fit::Center => published::Fit::Contain,
         Fit::Cover | Fit::Tile => published::Fit::Cover,

@@ -690,7 +690,7 @@ mod tests {
         let d = builtin_dirs(Path::new("/usr/share/victi/scenes/greeter/greeter.scn"));
         assert_eq!(
             d.iter()
-                .filter(|p| **p == PathBuf::from("/usr/share/victi/wallpapers"))
+                .filter(|p| p.as_path() == Path::new("/usr/share/victi/wallpapers"))
                 .count(),
             1
         );

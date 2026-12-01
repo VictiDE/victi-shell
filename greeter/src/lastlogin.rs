@@ -58,9 +58,11 @@ pub fn local_login(record: &[u8]) -> Option<String> {
 /// The newest login at the screen in `bytes` (whole records) of one of `listed`.
 pub fn newest(bytes: &[u8], listed: &[&str]) -> Option<String> {
     bytes
-        .chunks_exact(RECORD)
+        .as_chunks::<RECORD>()
+        .0
+        .iter()
         .rev()
-        .filter_map(local_login)
+        .filter_map(|r| local_login(r))
         .find(|login| listed.contains(&login.as_str()))
 }
 
