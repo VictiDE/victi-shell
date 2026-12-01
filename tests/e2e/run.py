@@ -3422,13 +3422,13 @@ def now_playing(s):
     s.click(*centre(s.still_zone(BAR, name="np_hit")["box"]))
     s.until(lambda: s.get(BAR, "np.playing") == "true", "playing again from the bar")
     check(lines.count("playpause") == 2, "a second press plays it again")
-    # The right button: no player installed here, so nothing is asked.
+    # The right button: the full-screen player, on this bar's output.
+    check(s.get(BAR, "player.ok") == "true", "the bar is told the full-screen player is there")
     s.click(*centre(s.still_zone(BAR, name="np_hit")["box"]), button=BTN_RIGHT)
-    time.sleep(1.0)
-    with open(os.path.join(s.out, "shell.log"), errors="replace") as f:
-        said = f.read()
-    check(s.get(BAR, "player.ok") == "false" and "asked for something unknown" not in said,
-          "without the full-screen player its right button asks for nothing")
+    s.keyboard_on("victi-player", "the right button to open the full-screen player")
+    check(s.on_output("victi-player") == "HEADLESS-1", "the right button opens the full-screen player on the bar's output")
+    s.key("Escape")
+    s.until(lambda: s.layer("victi-player") is None, "the player to close")
     # Paused elsewhere: it goes.
     order("pause")
     s.until(lambda: s.get(BAR, "np.on") == "false", "a pause made elsewhere takes it away")
