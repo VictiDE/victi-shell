@@ -5,8 +5,9 @@
 //! `quit`'s.
 //!
 //! A *program* is the windows of one app id on one output. The scene's logic
-//! matches an app id to a desktop entry (it has scaena's `apps`); here only
-//! app ids and window identifiers are known. Everything here is pure or
+//! matches an app id to a desktop entry (it has scaena's `apps`) and makes
+//! the app ids of one entry one item, whose requests carry all of them
+//! ([`app_ids`]); here only app ids and window identifiers are known. Everything here is pure or
 //! works on paths it is given, so it is tested on its own.
 
 use std::collections::HashMap;
@@ -169,12 +170,20 @@ fn overlaps(a: &[f64; 4], b: &[f64; 4]) -> bool {
     a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
 }
 
-/// The windows of a program on an output, in metator's order.
-pub fn windows_of<'a>(state: &'a State, output: &str, app_id: &str) -> Vec<&'a WindowGeom> {
+/// The app ids of one dock item, as its requests carry them: split by
+/// commas (one program may show windows under more than one app id; the
+/// dock makes them one item, dock/logic/programs.luau).
+pub fn app_ids(words: &str) -> Vec<&str> {
+    words.split(',').filter(|a| !a.is_empty()).collect()
+}
+
+/// The windows of a program (any of its app ids) on an output, in
+/// metator's order.
+pub fn windows_of<'a>(state: &'a State, output: &str, apps: &[&str]) -> Vec<&'a WindowGeom> {
     state
         .windows
         .iter()
-        .filter(|w| w.app_id == app_id && on_output(state, w, output))
+        .filter(|w| apps.contains(&w.app_id.as_str()) && on_output(state, w, output))
         .collect()
 }
 
@@ -186,7 +195,7 @@ pub fn windows_of<'a>(state: &'a State, output: &str, app_id: &str) -> Vec<&'a W
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cycle {
     output: String,
-    app_id: String,
+    apps: Vec<String>,
     order: Vec<String>,
     at: usize,
 }
@@ -194,8 +203,8 @@ pub struct Cycle {
 /// A program's windows on an output, the one used most recently first
 /// (`focused_at`, metator's count of focus changes; never focused: last, in
 /// metator's order).
-pub fn most_recent_first(state: &State, output: &str, app_id: &str) -> Vec<String> {
-    let mut wins = windows_of(state, output, app_id);
+pub fn most_recent_first(state: &State, output: &str, apps: &[&str]) -> Vec<String> {
+    let mut wins = windows_of(state, output, apps);
     wins.sort_by_key(|w| std::cmp::Reverse(w.focused_at));
     wins.into_iter().map(|w| w.window.clone()).collect()
 }
@@ -204,15 +213,17 @@ pub fn most_recent_first(state: &State, output: &str, app_id: &str) -> Vec<Strin
 /// it used last. Focused: the next one in the order they were used last,
 /// round the end, a run of presses going through each (`cycle` keeps the
 /// run while the focus stays where its last press put it).
-pub fn window_to_focus(state: &State, output: &str, app_id: &str, cycle: &mut Option<Cycle>) -> Option<String> {
-    let recent = most_recent_first(state, output, app_id);
+pub fn window_to_focus(state: &State, output: &str, apps: &[&str], cycle: &mut Option<Cycle>) -> Option<String> {
+    let recent = most_recent_first(state, output, apps);
     if recent.is_empty() {
         return None;
     }
     let focus = state.focus.as_ref().map(|f| f.window.as_str());
-    let going_on = cycle
-        .as_ref()
-        .filter(|c| c.output == output && c.app_id == app_id && c.order.get(c.at).map(String::as_str) == focus);
+    let going_on = cycle.as_ref().filter(|c| {
+        c.output == output
+            && c.apps.iter().map(String::as_str).eq(apps.iter().copied())
+            && c.order.get(c.at).map(String::as_str) == focus
+    });
     let (order, at) = match going_on {
         Some(c) => {
             // Its windows as the run found them, those gone left out and
@@ -232,7 +243,7 @@ pub fn window_to_focus(state: &State, output: &str, app_id: &str, cycle: &mut Op
     let target = order[at].clone();
     *cycle = Some(Cycle {
         output: output.to_owned(),
-        app_id: app_id.to_owned(),
+        apps: apps.iter().map(|a| (*a).to_owned()).collect(),
         order,
         at,
     });
@@ -240,8 +251,8 @@ pub fn window_to_focus(state: &State, output: &str, app_id: &str, cycle: &mut Op
 }
 
 /// The window list of a program's menu: one line of JSON, `[{"id", "title"}]`.
-pub fn menu_windows(state: &State, output: &str, app_id: &str) -> String {
-    let list: Vec<Value> = windows_of(state, output, app_id)
+pub fn menu_windows(state: &State, output: &str, apps: &[&str]) -> String {
+    let list: Vec<Value> = windows_of(state, output, apps)
         .iter()
         .map(|w| json!({ "id": w.window, "title": if w.title.is_empty() { &w.app_id } else { &w.title } }))
         .collect();
@@ -815,8 +826,8 @@ mod tests {
     }
 
     /// A press on a program's item, followed as metator would.
-    fn press(s: &mut State, output: &str, app: &str, cycle: &mut Option<Cycle>) -> Option<String> {
-        let target = window_to_focus(s, output, app, cycle)?;
+    fn press(s: &mut State, output: &str, apps: &[&str], cycle: &mut Option<Cycle>) -> Option<String> {
+        let target = window_to_focus(s, output, apps, cycle)?;
         focus(s, &target);
         Some(target)
     }
@@ -827,49 +838,85 @@ mod tests {
         s.windows.push(win("w6", "foot", "DP-1", [0.0; 4]));
         let mut cycle = None;
         // None of foot's windows ever focused: its first.
-        assert_eq!(window_to_focus(&s, "DP-1", "foot", &mut cycle).as_deref(), Some("w1"));
+        assert_eq!(
+            window_to_focus(&s, "DP-1", &["foot"], &mut cycle).as_deref(),
+            Some("w1")
+        );
         // Used in the order w1, w6, w3, then firefox: the press goes to w3,
         // the one used last.
         for id in ["w1", "w6", "w3", "w2"] {
             focus(&mut s, id);
         }
-        assert_eq!(most_recent_first(&s, "DP-1", "foot"), ["w3", "w6", "w1"]);
+        assert_eq!(most_recent_first(&s, "DP-1", &["foot"]), ["w3", "w6", "w1"]);
         let mut cycle = None;
-        assert_eq!(press(&mut s, "DP-1", "foot", &mut cycle).as_deref(), Some("w3"));
+        assert_eq!(press(&mut s, "DP-1", &["foot"], &mut cycle).as_deref(), Some("w3"));
         // Then each press the next in the order they were used, round the
         // end: all three, not back and forth between the two used last.
         let run: Vec<_> = (0..4)
-            .map(|_| press(&mut s, "DP-1", "foot", &mut cycle).unwrap())
+            .map(|_| press(&mut s, "DP-1", &["foot"], &mut cycle).unwrap())
             .collect();
         assert_eq!(run, ["w6", "w1", "w3", "w6"]);
         // Something else focused in between: the run starts again from the
         // window used last.
         focus(&mut s, "w2");
-        assert_eq!(press(&mut s, "DP-1", "foot", &mut cycle).as_deref(), Some("w6"));
-        assert_eq!(press(&mut s, "DP-1", "foot", &mut cycle).as_deref(), Some("w3"));
+        assert_eq!(press(&mut s, "DP-1", &["foot"], &mut cycle).as_deref(), Some("w6"));
+        assert_eq!(press(&mut s, "DP-1", &["foot"], &mut cycle).as_deref(), Some("w3"));
         // A window of the run gone: left out; a new one: after the rest.
         s.windows.retain(|w| w.window != "w1");
         s.windows.push(win("w7", "foot", "DP-1", [0.0; 4]));
-        assert_eq!(press(&mut s, "DP-1", "foot", &mut cycle).as_deref(), Some("w7"));
-        assert_eq!(press(&mut s, "DP-1", "foot", &mut cycle).as_deref(), Some("w6"));
+        assert_eq!(press(&mut s, "DP-1", &["foot"], &mut cycle).as_deref(), Some("w7"));
+        assert_eq!(press(&mut s, "DP-1", &["foot"], &mut cycle).as_deref(), Some("w6"));
         // Focused already with no run (focused some other way): the next.
         let mut fresh = None;
-        assert_eq!(press(&mut s, "DP-1", "foot", &mut fresh).as_deref(), Some("w7"));
+        assert_eq!(press(&mut s, "DP-1", &["foot"], &mut fresh).as_deref(), Some("w7"));
         // One window, focused: itself.
         focus(&mut s, "w2");
         let mut one = None;
-        assert_eq!(press(&mut s, "DP-1", "firefox", &mut one).as_deref(), Some("w2"));
+        assert_eq!(press(&mut s, "DP-1", &["firefox"], &mut one).as_deref(), Some("w2"));
         // Its window on the other output is not this dock's.
         assert_eq!(
-            window_to_focus(&s, "HDMI-A-1", "foot", &mut None).as_deref(),
+            window_to_focus(&s, "HDMI-A-1", &["foot"], &mut None).as_deref(),
             Some("w4")
         );
-        assert_eq!(window_to_focus(&s, "DP-1", "mpv", &mut None), None);
-        let menu: Value = serde_json::from_str(&menu_windows(&s, "DP-1", "foot")).unwrap();
+        assert_eq!(window_to_focus(&s, "DP-1", &["mpv"], &mut None), None);
+        let menu: Value = serde_json::from_str(&menu_windows(&s, "DP-1", &["foot"])).unwrap();
         assert_eq!(
             menu,
             json!([{"id": "w3", "title": "foot w3"}, {"id": "w6", "title": "foot w6"}, {"id": "w7", "title": "foot w7"}])
         );
+    }
+
+    #[test]
+    fn one_item_of_two_app_ids_goes_round_the_windows_of_both() {
+        // A program whose launcher window says one app id and whose main
+        // windows say another: the dock makes them one item and its
+        // requests carry both ("org.example.Tool,tool").
+        let mut s = state();
+        s.windows.push(win("w6", "org.example.Tool", "DP-1", [0.0; 4]));
+        s.windows.push(win("w7", "tool", "DP-1", [0.0; 4]));
+        s.windows.push(win("w8", "tool", "HDMI-A-1", [0.0; 4]));
+        let apps = app_ids("org.example.Tool,tool");
+        assert_eq!(apps, ["org.example.Tool", "tool"]);
+        assert_eq!(app_ids(",tool,"), ["tool"], "empty ids are left out");
+        for id in ["w7", "w6"] {
+            focus(&mut s, id);
+        }
+        assert_eq!(most_recent_first(&s, "DP-1", &apps), ["w6", "w7"]);
+        let mut cycle = None;
+        let run: Vec<_> = (0..3)
+            .map(|_| press(&mut s, "DP-1", &apps, &mut cycle).unwrap())
+            .collect();
+        assert_eq!(run, ["w7", "w6", "w7"], "focused already: round both app ids' windows");
+        // The run is the item's: a press on one of its app ids alone is
+        // another item, and starts afresh.
+        assert_eq!(press(&mut s, "DP-1", &["tool"], &mut cycle).as_deref(), Some("w7"));
+        let menu: Value = serde_json::from_str(&menu_windows(&s, "DP-1", &apps)).unwrap();
+        assert_eq!(
+            menu,
+            json!([{"id": "w6", "title": "org.example.Tool w6"}, {"id": "w7", "title": "tool w7"}]),
+            "the other output's window is not in this dock's menu"
+        );
+        assert_eq!(windows_of(&s, "HDMI-A-1", &apps).len(), 1);
     }
 
     #[test]

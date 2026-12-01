@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Tool
+Exec=tool
+Icon=org.example.Tool
+StartupWMClass=tool-main

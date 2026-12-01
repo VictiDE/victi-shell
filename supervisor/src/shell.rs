@@ -1499,9 +1499,10 @@ impl Shell {
         let here = output.unwrap_or("");
         let opt = |s: &str| (s != "-" && !s.is_empty()).then(|| s.to_owned());
         match w.as_slice() {
-            ["activate", app] => {
+            ["activate", apps] => {
                 let state = self.wm_state().ok_or("no window manager")?;
-                let target = dock::window_to_focus(&state, here, app, &mut self.wm.lock().unwrap().cycle)
+                let apps = dock::app_ids(apps);
+                let target = dock::window_to_focus(&state, here, &apps, &mut self.wm.lock().unwrap().cycle)
                     .ok_or("none of its windows is here")?;
                 self.focus_window(&state, &target)
             }
@@ -1528,11 +1529,12 @@ impl Shell {
                 (*id).to_owned(),
                 at.parse().map_err(|_| "a place is a number")?,
             )),
-            ["menu", app, desktop] => {
+            ["menu", apps, desktop] => {
                 let state = self.wm_state();
+                let apps = dock::app_ids(apps);
                 let wins = state
                     .as_ref()
-                    .map_or_else(|| "[]".to_owned(), |s| dock::menu_windows(s, here, app));
+                    .map_or_else(|| "[]".to_owned(), |s| dock::menu_windows(s, here, &apps));
                 let auto = match (opt(desktop), dock::Dirs::from_env()) {
                     (Some(d), Some(dirs)) => match dock::autostart(&dirs, &d) {
                         Some(true) => 1,
@@ -1563,16 +1565,16 @@ impl Shell {
                 r
             }
             ["show", apps, name @ ..] => self.show_all(output, apps, &name.join(" ")),
-            ["minimize", app] => {
+            ["minimize", apps] => {
                 let state = self.wm_state().ok_or("no window manager")?;
-                for win in dock::windows_of(&state, here, app) {
+                for win in dock::windows_of(&state, here, &dock::app_ids(apps)) {
                     if !win.minimized {
                         self.wm_act(&["minimize-window".into(), win.window.clone()])?;
                     }
                 }
                 Ok(())
             }
-            ["quit", app, desktop] => self.quit_program(app, opt(desktop).as_deref()),
+            ["quit", apps, desktop] => self.quit_program(&dock::app_ids(apps), opt(desktop).as_deref()),
             ["icons", names @ ..] => {
                 let missing = self.missing_icons(names);
                 self.tell_dock(
@@ -1690,24 +1692,27 @@ impl Shell {
     /// first its own processes, then, once they have ended or after a
     /// while, what is left of it. A window still open after the wait (a
     /// program asking to save first), or open again, stops it there:
-    /// nothing (more) is signalled. Never SIGKILL.
-    fn quit_program(&self, app: &str, desktop: Option<&str>) -> Result<(), String> {
+    /// nothing (more) is signalled. Never SIGKILL. `apps`: the program's
+    /// app ids (one dock item may stand for several, the first named in
+    /// the log).
+    fn quit_program(&self, apps: &[&str], desktop: Option<&str>) -> Result<(), String> {
         use crate::quit::{self, Plan};
+        let app = *apps.first().ok_or("no program named")?;
         let state = self.wm_state().ok_or("no window manager")?;
         let windows: Vec<(String, Option<u32>)> = state
             .windows
             .iter()
-            .filter(|w| w.app_id == app)
+            .filter(|w| apps.contains(&w.app_id.as_str()))
             .map(|w| (w.window.clone(), w.pid))
             .collect();
         if windows.is_empty() {
-            return Err(format!("{app} has no windows"));
+            return Err(format!("{} has no windows", apps.join(",")));
         }
         let procs = quit::ProcFs::default();
         let guard = quit::Guard::here();
         // Recorded before anything closes: the pids and when they started,
         // so a pid that comes round to another process is never signalled.
-        let facts = self.quit_facts(&state, app, desktop, &procs);
+        let facts = self.quit_facts(&state, apps, desktop, &procs);
         let plan = Plan::make(&facts, &procs, &guard);
         for note in &plan.notes {
             eprintln!("victi-shell: dock: quit {app}: {note}");
@@ -1746,7 +1751,7 @@ impl Shell {
         }
         let window_open = || {
             self.wm_state()
-                .is_some_and(|s| s.windows.iter().any(|w| w.app_id == app))
+                .is_some_and(|s| s.windows.iter().any(|w| apps.contains(&w.app_id.as_str())))
         };
         let term = |p: &quit::Proc, signalled: &mut Vec<quit::Proc>| {
             if !quit::still_same(&procs, p) || signalled.contains(p) {
@@ -1814,17 +1819,21 @@ impl Shell {
     fn quit_facts(
         &self,
         state: &State,
-        app: &str,
+        apps: &[&str],
         desktop: Option<&str>,
         procs: &dyn crate::quit::Procs,
     ) -> crate::quit::Facts {
         use crate::quit::{self, Facts, Names};
+        let app = apps.first().copied().unwrap_or("");
         let entry = desktop
             .zip(crate::dock::Dirs::from_env())
             .and_then(|(d, dirs)| crate::dock::desktop_file(&dirs, d))
             .and_then(|p| std::fs::read_to_string(p).ok());
         let mut names = Names::new(app, desktop, entry.as_deref());
-        let (mine, others): (Vec<_>, Vec<_>) = state.windows.iter().partition(|w| w.app_id == app);
+        for other in apps.iter().skip(1) {
+            names.add(other);
+        }
+        let (mine, others): (Vec<_>, Vec<_>) = state.windows.iter().partition(|w| apps.contains(&w.app_id.as_str()));
         let window_pids: Vec<Option<u32>> = mine.iter().map(|w| w.pid).collect();
         let titles: Vec<String> = mine.iter().map(|w| w.title.clone()).collect();
         let bridged = |pid: &Option<u32>| {
@@ -1842,7 +1851,7 @@ impl Shell {
             match crate::x11::Display::open() {
                 Ok(d) => {
                     for w in crate::x11::windows(&d, &crate::x11::hostname()) {
-                        if w.is_of(app, names.wm_class.as_deref(), &titles) {
+                        if apps.iter().any(|a| w.is_of(a, names.wm_class.as_deref(), &titles)) {
                             x11.push(w);
                         } else if let Some(p) = w.pid {
                             other_pids.push(p);
@@ -1861,7 +1870,14 @@ impl Shell {
         let mut known: Vec<u32> = window_pids.iter().flatten().copied().collect();
         known.extend(x11.iter().filter_map(|w| w.pid));
         let items = quit::tray_items();
-        let tray = quit::tray_pids(&items, &known, app, desktop);
+        let mut tray: Vec<u32> = Vec::new();
+        for a in apps {
+            for p in quit::tray_pids(&items, &known, a, desktop) {
+                if !tray.contains(&p) {
+                    tray.push(p);
+                }
+            }
+        }
         let other_tray: Vec<u32> = items.iter().map(|i| i.pid).filter(|p| !tray.contains(p)).collect();
         let flatpak = std::env::var_os("XDG_RUNTIME_DIR")
             .map(|d| crate::flatpak::instances(std::path::Path::new(&d)))
@@ -1896,7 +1912,9 @@ impl Shell {
                 let dirs = crate::dock::Dirs::from_env().ok_or("no home folder")?;
                 crate::dock::set_autostart(&dirs, &id, on).map(|()| String::new())
             }
-            DockOrder::Quit(app, desktop) => self.quit_program(&app, desktop.as_deref()).map(|()| String::new()),
+            DockOrder::Quit(app, desktop) => self
+                .quit_program(&[app.as_str()], desktop.as_deref())
+                .map(|()| String::new()),
         }
     }
 
