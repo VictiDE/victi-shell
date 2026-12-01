@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-const SCENES: [&str; 8] = [
+const SCENES: [&str; 9] = [
     "bar",
     "notifications",
     "launcher",
@@ -29,8 +29,9 @@ const SCENES: [&str; 8] = [
     "session",
     "screenshot",
     "clipboard",
+    "polkit",
 ];
-const SOCKETS: [&str; 8] = [
+const SOCKETS: [&str; 9] = [
     "victi-bar",
     "victi-notifications",
     "victi-launcher",
@@ -39,6 +40,7 @@ const SOCKETS: [&str; 8] = [
     "victi-session-menu",
     "victi-screenshot",
     "victi-clipboard",
+    "victi-polkit",
 ];
 
 /// The supervisor running, killed if the test fails.

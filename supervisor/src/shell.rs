@@ -167,6 +167,15 @@ pub struct Shell {
     weather: crate::weather::Weather,
     /// What the bars show of it: `fact nl.ok`, `fact nl.on`, `text nl.tip`.
     night_feed: Arc<Feed>,
+    /// Whether the session is locked, as victi-lock says it (`session
+    /// locked`, `session unlocked`): `fact session.locked` for the polkit
+    /// dialog, which shows nothing while it is.
+    locked: Mutex<bool>,
+    lock_feed: Arc<Feed>,
+    /// What the polkit dialog says of itself (crate::polkit).
+    polkit: Mutex<crate::polkit::Agent>,
+    /// Components refused because their scene declares polkit, said once each.
+    refused_agents: Mutex<Vec<String>>,
 }
 
 /// What the bars show of the night light: whether its switch is shown
@@ -435,6 +444,10 @@ impl Shell {
             keyboard: Mutex::new(None),
             night: Mutex::new(None),
             night_feed: Arc::new(Feed::new(night_lines(None))),
+            locked: Mutex::new(false),
+            lock_feed: Arc::new(Feed::new(crate::polkit::lock_lines(false))),
+            polkit: Mutex::new(crate::polkit::Agent::default()),
+            refused_agents: Mutex::new(Vec::new()),
             desk: Mutex::new(desk::Desk::default()),
             weather_feed: weather_feed.clone(),
             weather: crate::weather::Weather::start(weather_feed, weather_cache),
@@ -981,6 +994,14 @@ impl Shell {
                         lists.insert(h.clone(), group::host_order(h, "list").ok());
                     }
                 }
+                // Each lock taken and let go here: the settings' guard
+                // must not live through the whole expression below.
+                let (lock_line, agent_on) = {
+                    let settings = self.settings.lock().unwrap();
+                    (lock_status(&settings.0.lock), settings.0.polkit.agent)
+                };
+                let locked = *self.locked.lock().unwrap();
+                let polkit_line = self.polkit.lock().unwrap().status(agent_on, locked);
                 Ok(seen
                     .into_iter()
                     .map(|(k, gave_up, pid, host, say_name, is_host)| {
@@ -1011,7 +1032,7 @@ impl Shell {
                         let faults = self.faults.status_words(&k, &say_name, is_host);
                         format!("{k}: {state}{}{faults}", pid.note())
                     })
-                    .chain([lock_status(&self.settings.lock().unwrap().0.lock)])
+                    .chain([lock_line, polkit_line])
                     .collect::<Vec<_>>()
                     .join("\n"))
             }
@@ -1043,6 +1064,11 @@ impl Shell {
             }
             crate::control::Order::SessionLocked => {
                 self.session_locked();
+                self.set_locked(true);
+                Ok(String::new())
+            }
+            crate::control::Order::SessionUnlocked => {
+                self.set_locked(false);
                 Ok(String::new())
             }
             crate::control::Order::ClipboardClear => {
@@ -1167,6 +1193,52 @@ impl Shell {
     pub fn session_locked(&self) {
         if self.history.lock().unwrap().limits.clear_on_lock {
             self.clip_clear();
+        }
+    }
+
+    /// Whether the session is locked, for the polkit dialog: only what
+    /// victi-lock says (the compositor confirmed the lock, or the unlock),
+    /// never a lock merely asked for.
+    pub fn set_locked(&self, locked: bool) {
+        let was = std::mem::replace(&mut *self.locked.lock().unwrap(), locked);
+        if was != locked {
+            crate::debug!("the session is {}", if locked { "locked" } else { "unlocked" });
+        }
+        self.lock_feed.set(crate::polkit::lock_lines(locked));
+    }
+
+    /// At start: logind's word on whether the session is locked (a shell
+    /// started again while it is), on a thread of its own.
+    pub fn learn_lock(&self) {
+        let Some(me) = self.me.upgrade() else { return };
+        std::thread::spawn(move || {
+            if crate::polkit::logind_says_locked() == Some(true) {
+                me.set_locked(true);
+            }
+        });
+    }
+
+    /// What the polkit dialog said of itself (`fact agent.ready`, `fact agent.held`).
+    fn polkit_said(&self, line: &str) {
+        let heard = self.polkit.lock().unwrap().heard(line);
+        match heard {
+            crate::polkit::Heard::Nothing => {}
+            crate::polkit::Heard::Say(what) => eprintln!("victi-shell: {what}"),
+            crate::polkit::Heard::CheckLock => {
+                // A request waits behind the lock the shell believes in:
+                // logind says whether it is real (victi-lock keeps
+                // LockedHint), so a lost `session unlocked` never keeps it
+                // waiting for good.
+                let Some(me) = self.me.upgrade() else { return };
+                std::thread::spawn(move || {
+                    if crate::polkit::logind_says_locked() == Some(false) && *me.locked.lock().unwrap() {
+                        eprintln!(
+                            "victi-shell: polkit: logind says the session is not locked; the request waiting for the unlock is shown"
+                        );
+                        me.set_locked(false);
+                    }
+                });
+            }
         }
     }
 
@@ -2059,6 +2131,12 @@ impl Shell {
             ],
             Kind::Screenshot => vec![self.theme.clone()],
             Kind::Clipboard => vec![self.theme.clone(), self.current_output.clone(), self.clip_feed.clone()],
+            Kind::Polkit => vec![
+                self.theme.clone(),
+                self.current_output.clone(),
+                self.keyboard_feed.clone(),
+                self.lock_feed.clone(),
+            ],
             Kind::Component(_) => vec![self.theme.clone()],
             Kind::Host(_) => Vec::new(),
         }
@@ -2128,6 +2206,16 @@ impl Shell {
             Kind::SessionMenu => Some(self.follow_text("session.req", Shell::session_request)),
             Kind::Screenshot => Some(self.follow_text("shot.req", Shell::shot_request)),
             Kind::Clipboard => Some(self.follow_text("clip.req", Shell::clip_request)),
+            // Whether it is the agent, and a request held by the lock: never
+            // the field (crate::polkit::FOLLOWED).
+            Kind::Polkit => Some(Follow {
+                prefixes: crate::polkit::FOLLOWED.iter().map(|p| (*p).to_owned()).collect(),
+                heard: Arc::new(move |line| {
+                    if let Some(shell) = me.upgrade() {
+                        shell.polkit_said(line);
+                    }
+                }),
+            }),
             Kind::Launcher | Kind::Wallpaper(_) | Kind::Osd | Kind::Component(_) | Kind::Host(_) => None,
         }
     }
@@ -2257,6 +2345,21 @@ impl Shell {
         if dock_scene.is_none() {
             planned.retain(|p| !matches!(p.kind, Kind::Dock(_)));
         }
+        // A component that would be a second polkit agent is not run.
+        planned.retain(|p| {
+            if !matches!(p.kind, Kind::Component(_)) || !crate::polkit::declares_polkit(&p.scene) {
+                return true;
+            }
+            let mut said = self.refused_agents.lock().unwrap();
+            if !said.contains(&p.key) {
+                said.push(p.key.clone());
+                eprintln!(
+                    "victi-shell: {}: not started: its scene declares the polkit service, and the shell's own dialog is the session's agent ([polkit] agent)",
+                    p.key
+                );
+            }
+            false
+        });
         self.use_tuned_scenes(&config, &mut planned);
         self.copies.planned(planned.iter().map(|p| p.scene.as_path()));
         let hosting = plan::hosting(&config, std::env::var("VICTI_SHELL_HOST").ok().as_deref());
@@ -2285,6 +2388,22 @@ impl Shell {
             })
             .map(|(k, _)| k.clone())
             .collect();
+        // The host the polkit dialog leaves goes too (crate::polkit), after it.
+        let mut stale = stale;
+        let hosts = crate::polkit::hosts_to_restart(
+            stale
+                .iter()
+                .filter_map(|k| groups.get(k))
+                .map(|r| (&r.kind, r.host.as_deref())),
+        );
+        for h in hosts {
+            if groups.contains_key(&h) && !stale.contains(&h) {
+                eprintln!(
+                    "victi-shell: {h}: started again: the polkit dialog left it, and scaena's agent lives as long as its process"
+                );
+                stale.push(h);
+            }
+        }
         for key in stale {
             if let Some(mut r) = groups.remove(&key) {
                 r.stop.trigger();

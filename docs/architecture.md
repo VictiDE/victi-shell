@@ -30,6 +30,7 @@ victi-shell/
   session/             the session menu (Settings; lock, log out, suspend, hibernate, restart, power off)
   screenshot/          the screenshot tool's overlay (region, window)
   clipboard/           the clipboard history's picker
+  polkit/              the polkit dialog: polkit.scn, polkit.luau, logic/dialog.luau (its state, pure), README.md
   lock/                the screen lock: the `victi-lock` binary (Rust) and its scene, lock.scn (see lock/README.md)
   greeter/             the login screen: `victi-greeter` and `victi-greeter-session` (Rust), greeter.scn
                        and its backdrop shader, greetd's configuration (see greeter/README.md)
@@ -81,6 +82,8 @@ victi-shell/
     src/screenshot.rs  freeze, pick, cut, where screenshots are saved
     src/clipboard.rs   the history: bounded, secrets left out, newest first
     src/power.rs       logind (Can…, inhibitors, actions), lock, log out
+    src/polkit.rs      the polkit dialog: the lock it is told, what it says of itself, the host it leaves started again,
+                       components that would be a second agent refused, logind's LockedHint
     src/notify.rs      notifications the supervisor sends (a screenshot, Settings that did not open), and their actions
   examples/
     shell.toml         a shell.toml with every bar module shown (what victi-config's default should be)
@@ -89,6 +92,7 @@ victi-shell/
     e2e/run.py         the shell end to end under headless limen (see Tests)
     e2e/sni_item.py    a StatusNotifierItem with a menu, for it
     e2e/fake_login1.py a stand-in for logind's power side on the test's private system bus
+    e2e/fake_polkit.py a stand-in for polkitd and polkit's helper on the test's private system bus (--polkit)
 ```
 
 ## Processes
@@ -107,12 +111,13 @@ The supervisor runs the scenes in two `scaena host` processes (see "Hosts" below
 | session menu | `session/session.scn` | `victi-session-menu` | must work when anything else has failed |
 | screenshot tool | `screenshot/screenshot.scn` | `victi-screenshot` | resident, so the overlay shows at once over the frozen frame |
 | clipboard history | `clipboard/clipboard.scn` | `victi-clipboard` | its picker; the history itself is the supervisor's |
+| polkit dialog | `polkit/polkit.scn` | `victi-polkit` | the session's polkit agent: one per session, for the life of its process (see "The polkit dialog") |
 | each `[components]` entry | its `scene` (relative to the scenes directory, or absolute) | `victi-NAME` | the user's own scenes, themed like the rest |
 | lock | `lock/` (`victi-lock`) | — | must not share a process with anything that can crash it |
 
 The bars are per output because metator's state is per output and a scene copied per monitor (`screens: each`) cannot match a monitor's name to a list the logic got. `screens: each` is also not available to the bar for a language reason: its popups (calendar, tray menu, tooltip) are scene-level `popup`s, which the language refuses inside the per-monitor copy that `each` makes (`a popup goes at the scene level, not inside a group or a component`), and its facts (`kb`, `kb_pos`, `cal_open`, `menu_open`, the tooltip's) would be shared by the copies, so a calendar would open on every monitor at once. With one process per output and `--screen OUTPUT` the bar's single surface is on one monitor, and `screen.width` is that monitor's own (scaena's rule: the main surface measures the monitor it has been shown on the longest, and follows its mode). The outputs come from metator; until metator has named any (no window manager, or not up within 1.5 s of start), one bar runs where the compositor puts it, with `wm.present false`. Outputs once named are kept while metator restarts, so the bars stay.
 
-The five built-in features (wallpaper, osd, session, screenshot, clipboard) run unless the table of shell.toml that is their own says `enabled = false` (`[wallpaper]`, `[osd]`, `[session]`, `[screenshot]`, `[clipboard]`; `plan::BUILTIN`). `[components]` is for scenes of one's own only; victi-config refuses those five names (and `host`) there, so a file from the days of the stop-gap, which turned a feature off or replaced its scene through `[components]`, is an error that says which table to use. What each table holds, and how the supervisor applies it, is in "The settings of the features" below.
+The six built-in features (wallpaper, osd, session, screenshot, clipboard, polkit) run unless the table of shell.toml that is their own says `enabled = false` (`[wallpaper]`, `[osd]`, `[session]`, `[screenshot]`, `[clipboard]`; the polkit dialog: `[polkit] agent = false`; `plan::BUILTIN`). `[components]` is for scenes of one's own only; victi-config refuses those five names (and `host`) there, so a file from the days of the stop-gap, which turned a feature off or replaced its scene through `[components]`, is an error that says which table to use. What each table holds, and how the supervisor applies it, is in "The settings of the features" below.
 
 The lock is its own program, `victi-lock`, not a scaena process the supervisor runs: it holds the session lock, reads the password and talks to PAM, and draws its scene through scaena's embedding. It runs as `victi-lock --daemon` (started by the session) to lock when the seat is idle for `[lock] idle_after` and before the system sleeps (`lock_before_sleep`); a key binding runs a plain `victi-lock`, which asks that daemon to lock over its socket and locks by itself if none answers, so it never starts a second program that fights the daemon for the session lock. The scenes in `wm/` are not started here: `metator` loads them.
 
@@ -123,7 +128,7 @@ A `scaena` process per scene cost 120–220 MB each (a Vulkan device, the driver
 | Host | Scenes | Why |
 |---|---|---|
 | `victi-host` | the bars, the docks, the notifications, the launcher, the wallpapers, the on-screen display, the components of `[components]` | everything that is shown all the time or for a moment, and everything that takes input from other programs |
-| `victi-host-private` | the session menu, the screenshot tool, the clipboard history | the scenes that act on the session (power off, log out) or hold what is sensitive (the frozen screen, what was copied), and take nothing from other programs: a native crash the main host may meet (in a driver, or decoding an icon a notification or a tray item sent, in a scene of the user's) takes neither the way out nor that data with it, and no scene of the user's shares their address space |
+| `victi-host-private` | the session menu, the screenshot tool, the clipboard history, the polkit dialog | the scenes that act on the session (power off, log out) or hold what is sensitive (the frozen screen, what was copied, a password being typed), and take nothing from other programs: a native crash the main host may meet (in a driver, or decoding an icon a notification or a tray item sent, in a scene of the user's) takes neither the way out nor that data with it, and no scene of the user's shares their address space |
 | (programs of their own) | the lock (`victi-lock`), the greeter | they hold the session's security: never a scene in a host |
 
 - Each host is a group of its own, run like any process (restart with back-off, give up), started before the scenes and stopped after them. `victi-host` and `victi-host-private` are roles, not names: each start of a host is `scaena host --answer-as ROLE.PID.N` (the supervisor's pid and a count of its starts: `victi-host.4242.1`), a name no other process of the session has. The supervisor reads the host's standard output for where it listens (`host   · listening on PATH`) and asks `hello` there; only once the answer comes from that very process (its pid) do its scenes go to it, at that address. A host that does not say so within 20 s is stopped and started again under a new name, after 1 s, doubling up to 30 s while it goes on, never given up; `msg status` says so (`· did not answer within 20 s 2 times, started again under a new name`).
@@ -175,6 +180,8 @@ Each process answers on its control socket (`$XDG_RUNTIME_DIR/scaena/DISPLAY/NAM
 | logind | `fact can.suspend\|hibernate\|reboot\|poweroff\|logout`, `text session.problem`, `text session.inhibitors JSON` | session menu |
 | the clipboard history | `fact clip.count N`, `text clip.list JSON` (newest first: id, kind, preview, detail, a picture's preview file, when) | clipboard |
 | the power button | `fact session.button` (the session menu runs) | bars |
+| the lock | `fact session.locked` (victi-lock's `session locked` and `session unlocked`; logind's `LockedHint` at start and for a request held back) | polkit dialog |
+| the keyboard (as for the bars) | `fact kbd.many`, `text kbd.label`, `text kbd.name`, `fact kbd.caps` | polkit dialog (the layout and the Caps Lock warning) |
 | `[dock]` | `fact dock.icon N`, `fact dock.mag X`, `fact dock.hide under_windows\|always\|never`, `fact dock.launcher`, `text dock.pinned ["foot",…]` | docks |
 | one output's widgets | `text wid.layout JSON` (its widgets: id, type, slot, place, size, options), `text wid.output NAME`, `text wid.gallery JSON`, `text wid.pinned JSON`, `fact wid.grid N`, `fact wx.allowed`; `fact wid.editing`, `fact wid.covered`; `text wx.temp\|sky\|place\|more` (the weather, once allowed); and the bar's: metator's share, the keyboard, the night light, the bell | that output's widgets |
 | one output's share for its dock | `fact wm.present`, `text dock.wm {"programs":[{"app_id","n","focused","minimized"},…],"mode"}`, `fact dock.covered`, `fact dock.fullscreen`, `fact dock.overlay` (metator's switcher, overview or a window's menu open on that output: `state.overlays` and its `overlays` event) (`dock.rs`, pushed only when they change: a window moving under a dock that stays covered pushes nothing) | that output's dock |
@@ -198,6 +205,7 @@ A scene asks through a live text the supervisor follows (`watch 0 PREFIX` on its
 | dock | `dock.box_w`, `dock.box_h` (facts) | — | the dock's size at rest, against which windows are found to cover it |
 | widgets | `wid.req` | `SEQ move ID X Y` · `place ID X Y` · `size ID` · `remove ID` · `add TYPE` · `set ID KEY VALUE` · `done` · `edit` · `wm …` · `dnd` · `night` · `launch` · `player` · `settings` | see "The desktop widgets" |
 | clipboard | `clip.req` | `SEQ pick ID` · `SEQ remove ID` · `SEQ clear` | the entry offered as the clipboard's selection again (and moved to the top), removed, everything forgotten |
+| polkit dialog | `agent.ready`, `agent.held` (facts) | — | whether it is the session's agent (the log, `msg status`); a request held by the lock (logind asked whether the lock is real). Never the field's text |
 
 `SEQ` makes two equal requests two changes. A bar may ask for those five actions only; anything else is refused and logged. Every launcher entry is started by scaena itself (`apps.launch`), with an xdg-activation token, so the new window may take the focus; one that runs in a terminal opens in `[launcher] terminal`, which the supervisor gives the launcher as `--terminal` (its words as a shell writes them; a new setting starts the launcher again), or, when it is empty (the default), in `victi-shell terminal --`, the default terminal (see "Default applications"). The supervisor's own `launch.req` is gone.
 
@@ -218,7 +226,8 @@ A scene asks through a live text the supervisor follows (`watch 0 PREFIX` on its
 | `osd layout NAME` · `osd caps on\|off` · `osd num on\|off` | show a keyboard change |
 | `session [toggle\|open\|close]` | the session menu |
 | `session lock` · `session logout\|suspend\|hibernate\|reboot\|poweroff` | lock now; the menu, opened on that action and asking |
-| `session locked` | the lock says it locked (`victi-lock` does): the clipboard history is forgotten |
+| `session locked` | the lock says it locked (`victi-lock` does): the clipboard history is forgotten, the polkit dialog shows nothing |
+| `session unlocked` | the lock says it unlocked (`victi-lock` does): the polkit dialog shows what waited |
 | `screenshot [region\|window\|output]` | a screenshot (`output` answers with the saved file's path) |
 | `clipboard [toggle\|open\|close]` · `clipboard clear` | the history's picker; forget everything |
 | `settings [PAGE]` | `victi-settings [--page PAGE]`, loose from the shell (see "Settings") |
@@ -421,6 +430,7 @@ The shell reads them from `shell.toml` through victi-config (`ShellConfig`; the 
 | `[clipboard]` | `enabled`, `max_entries`, `max_bytes`, `clear_on_lock`, `keep_pictures` | `clipboard::Limits` (`History::set_limits`: what is beyond a new limit goes, oldest first). What of a new selection is read is asked of the supervisor for each one (`wl::watch::Keeps`), so `enabled = false` reads nothing and forgets what was kept, and `keep_pictures = false` reads text only and drops the pictures kept. The data-control device itself is always bound: the screenshot's copy goes through it. |
 | `[night_light]` | `enabled`, `temperature`, `schedule`, `from`, `to`, `transition` | `wl::gamma` and `nightlight`, see "The night light": sent to the night light's thread on every change, which works out the state again and ends what was set by hand. |
 | `[shell]` | `host` | `plan::hosting`; `VICTI_SHELL_HOST` overrides it. |
+| `[polkit]` | `agent` | `plan::builtin_scene`: the dialog runs or not; turned off, its host is started again so scaena's agent leaves the bus (`polkit::hosts_to_restart`). |
 
 Not settings, because the scenes would have to change for them: where the on-screen display sits (its surface is anchored to the bottom edge of the output, the card at the foot of it), and keeping the clipboard history on disk (it is in memory on purpose).
 
@@ -506,6 +516,16 @@ command = ["victi-shell", "msg", "clipboard"]
 - Text uses the font size from settings as its base.
 - Scrolling is what the compositor sends, as scaena gives it to a scene: `wheel` in notches (positive up; a high-resolution wheel's quarter notch is 0.25, a touchpad still counted as a notch every 15 px), and beside it `scroll.dy` in pixels (down positive), `scroll.source` (0 a wheel, 1 a touchpad's fingers, 2 continuous, 3 a tilted wheel) and `on scroll end` when the fingers are lifted (scaena's language reference, §13 "Scrolling"). Natural scrolling is the compositor's (limen's `[input]` settings), never inverted here. A list of rows moves its choice a row a notch for a wheel and a row for every row (and its gap) of finger travel, adding the parts up in pixels and acting on whole rows (`wheel_rest`: the launcher, the clipboard history), so a touchpad's run of small parts or a high-resolution wheel's quarters are as many rows as they add up to, not a row each. A list that scrolls (`view:`, the notification centre) is scaena's own: `step: round(60 * ui)` a notch, the fingers pixel for pixel, a glide when they are lifted while still going (stopped by fingers landing again). tests/e2e checks the launcher's with limen's wheel, high-resolution wheel and touchpad (`launcher_wheel`) and the notification centre's (`centre_scroll`).
 
+## The polkit dialog
+
+`polkit/polkit.scn` is the session's polkit authentication agent through scaena's `polkit` service (polkit/README.md has the whole of it: what it shows, the queue, whose password, the lock, the security properties and their tests). What the supervisor does for it (`src/polkit.rs`):
+
+- It runs in the private host, and when it leaves that host (`[polkit] agent = false`, new arguments) the host is started again after it: scaena keeps a process's agent registered while the process lives, and a host without the scene would hold polkit's requests with nothing on screen.
+- It is told the lock: `fact session.locked`, from victi-lock's `session locked` (after the compositor confirmed the lock) and `session unlocked` (after an unlock only). While locked it shows nothing and does not ask for the keyboard; a request waits. A supervisor started while locked asks logind's `LockedHint` once; a request held back (`agent.held`) asks it again, so a lost `session unlocked` never keeps a request waiting.
+- It is told the keyboard as the bars are (the layout's label while there is more than one, Caps Lock).
+- It follows `agent.ready` (said in the log once per change, and in `msg status` as `polkit agent: …`) and `agent.held`, never the field. The field's text reaches no reader of the scene and no clipboard: scaena gives a secret field's text to no `get`, `wait`, `watch` or `describe`, and refuses copy and cut in it.
+- A `[components]` scene that declares the `polkit` service is not run: it would be a second agent.
+
 ## The lock
 
 `victi-lock` (`lock/`, see `lock/README.md`) is a Rust program, not a scene with logic: it owns the `ext-session-lock-v1` lock, a lock surface and a glass card subsurface per monitor, the keyboard (xkbcommon), the password (one locked, wiped buffer) and PAM (on a thread of its own, through the C interface), and shows `lock/lock.scn` with `pleamar::embed`. The scene only draws what it is told as facts: the phase (`entry`, `checking`, `failed`, `waiting`), how many dots, the message, Caps Lock, the layout, the clock and the date, each monitor's size and where its card goes. Typing never reaches the scene, so no part of the password is in the scene's state, its logic or what `--say` can read.
@@ -549,6 +569,7 @@ The shell opens programs the way every program following the freedesktop standar
 - `tests/e2e/dock_quit.py OUTDIR`: run.py's session with X11 (limen `--xwayland`, its `DISPLAY` handed to metator and the shell), and `dock_app.py` with GTK's X11 backend, run by a script that leaves a helper (`sleep`) behind and becomes the program: started from the dock (a session of its own), Quit closes its window and ends the program, its helper and its tray item, by SIGTERM, the X server having told its pid by X-Resource; the same started by the test itself (in the test's session: its descendants only); one that refuses to close is not signalled. With `VICTI_SHELL_TEST_BIN` (the supervisor's test binary) it also runs `x11::tests::a_real_server_tells_the_real_client` against its X display: a window whose `_NET_WM_PID` says 1 is found to be the test's. Skipped without xwayland-satellite.
 - The window manager's scenes are drawn by metator under headless limen in metator's end-to-end test (`tests/e2e/frames.rs`).
 - Lock scenarios: the compositor's side in `limen/tests/lock`, the program's in `lock/tests/e2e.rs` (including keys typed the moment the lock is confirmed).
+- The polkit dialog: `supervisor/tests/polkit_dialog.rs` (its state in Luau), `polkit::tests`, and `tests/e2e/run.py OUTDIR --polkit` against `fake_polkit.py` (polkitd and polkit's helper on the private system bus); polkit/README.md, "Tests".
 - `cd greeter && cargo test`: greetd's protocol against greetd's own crate and recorded bytes, the greeter's state machine through every shape of PAM conversation, session entries, accounts, the remembered state, the wrapper. `VICTI_LIMEN=… cargo test --test e2e`: the login screen under headless limen and a fake greetd (a wrong and a right password, a conversation of several messages, another user, the session menu with an X session, the accessibility menu, power against a fake logind, two monitors, the whole wrapper), with pictures in each scheme.
 
 ## Where the scene language and the parts fall short

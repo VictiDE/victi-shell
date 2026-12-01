@@ -1,12 +1,14 @@
 //! Which scene processes should run, from the settings and the outputs: one
 //! bar per output that gets one, the notifications, the launcher, the
 //! built-in features (a wallpaper per output, the on-screen display, the
-//! session menu, the screenshot tool, the clipboard history), and the extra
-//! components of `[components]`. Pure, so it is tested on its own.
+//! session menu, the screenshot tool, the clipboard history, the polkit
+//! dialog), and the extra components of `[components]`. Pure, so it is
+//! tested on its own.
 //!
 //! The built-in features run unless their own table of shell.toml says
 //! `enabled = false` (`[osd]`, `[wallpaper]`, `[session]`, `[screenshot]`,
-//! `[clipboard]`). `[components]` is for extra scenes only.
+//! `[clipboard]`; the polkit dialog: `[polkit] agent = false`).
+//! `[components]` is for extra scenes only.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -34,6 +36,8 @@ pub enum Kind {
     SessionMenu,
     Screenshot,
     Clipboard,
+    /// The polkit dialog: the session's authentication agent (polkit/).
+    Polkit,
     Component(String),
     /// A `scaena host` that runs scenes (its role: `victi-host`; each start
     /// of it answers to a name of its own, `group::host_name`).
@@ -42,12 +46,13 @@ pub enum Kind {
 
 /// The built-in features: their name (the shell.toml table), their scene, the
 /// name they answer to.
-pub const BUILTIN: [(&str, &str, &str); 5] = [
+pub const BUILTIN: [(&str, &str, &str); 6] = [
     ("wallpaper", "wallpaper/wallpaper.scn", "victi-wallpaper"),
     ("osd", "osd/osd.scn", "victi-osd"),
     ("session", "session/session.scn", "victi-session-menu"),
     ("screenshot", "screenshot/screenshot.scn", "victi-screenshot"),
     ("clipboard", "clipboard/clipboard.scn", "victi-clipboard"),
+    ("polkit", "polkit/polkit.scn", "victi-polkit"),
 ];
 
 /// Whether a built-in feature runs (its table says `enabled`), and its scene.
@@ -59,6 +64,7 @@ pub fn builtin_scene(config: &ShellConfig, name: &str, scenes: &Path) -> Option<
         "session" => config.session.enabled,
         "screenshot" => config.screenshot.enabled,
         "clipboard" => config.clipboard.enabled,
+        "polkit" => config.polkit.agent,
         _ => return None,
     };
     enabled.then(|| scenes.join(scene))
@@ -143,14 +149,15 @@ pub fn shell_words(words: &[String]) -> String {
         .join(" ")
 }
 
-/// The host of the scenes that act on the session or show what is
-/// sensitive (the session menu, the screenshot tool with its frozen screen,
-/// the clipboard's contents), and take nothing from other programs.
 /// What opens the default terminal for an entry that runs in one, before
 /// the entry's own command (found on the session's `PATH`, as metator's
 /// Super+Return finds it).
 pub const DEFAULT_TERMINAL: [&str; 3] = ["victi-shell", "terminal", "--"];
 
+/// The host of the scenes that act on the session or show what is
+/// sensitive (the session menu, the screenshot tool with its frozen screen,
+/// the clipboard's contents, the polkit dialog and the password typed into
+/// it), and take nothing from other programs.
 pub const PRIVATE_HOST: &str = "victi-host-private";
 /// The host of everything else: the bars, the notifications, the launcher,
 /// the wallpapers, the on-screen display, the components of `[components]`.
@@ -181,7 +188,7 @@ pub fn hosting(config: &ShellConfig, env: Option<&str>) -> Hosting {
 /// Which host a scene goes in.
 pub fn host_of(kind: &Kind) -> &'static str {
     match kind {
-        Kind::SessionMenu | Kind::Screenshot | Kind::Clipboard => PRIVATE_HOST,
+        Kind::SessionMenu | Kind::Screenshot | Kind::Clipboard | Kind::Polkit => PRIVATE_HOST,
         _ => HOST,
     }
 }
@@ -372,6 +379,7 @@ pub fn plan_with_dock(
         ("session", Kind::SessionMenu),
         ("screenshot", Kind::Screenshot),
         ("clipboard", Kind::Clipboard),
+        ("polkit", Kind::Polkit),
     ] {
         if let Some(scene) = builtin_scene(config, name, scenes) {
             let say_name = BUILTIN
@@ -450,7 +458,8 @@ mod tests {
                 "osd",
                 "session",
                 "screenshot",
-                "clipboard"
+                "clipboard",
+                "polkit"
             ]
         );
         assert_eq!(p[0].say_name, "victi-bar");
@@ -485,13 +494,14 @@ mod tests {
         c.screenshot.enabled = false;
         c.clipboard.enabled = false;
         c.dock.enabled = false;
+        c.polkit.agent = false;
         let p = plan(&c, None, Path::new("/s"), Path::new("/b.scn"));
         assert_eq!(keys(&p), ["notifications"]);
     }
 
     #[test]
     fn each_built_in_feature_is_turned_off_by_its_own_table() {
-        let all = ["wallpaper", "osd", "session", "screenshot", "clipboard"];
+        let all = ["wallpaper", "osd", "session", "screenshot", "clipboard", "polkit"];
         for off in all {
             let mut c = ShellConfig::default();
             match off {
@@ -499,6 +509,7 @@ mod tests {
                 "osd" => c.osd.enabled = false,
                 "session" => c.session.enabled = false,
                 "screenshot" => c.screenshot.enabled = false,
+                "polkit" => c.polkit.agent = false,
                 _ => c.clipboard.enabled = false,
             }
             let p = plan(&c, None, Path::new("/s"), Path::new("/b.scn"));
@@ -644,6 +655,14 @@ mod tests {
         assert_eq!(host("session").as_deref(), Some(PRIVATE_HOST));
         assert_eq!(host("screenshot").as_deref(), Some(PRIVATE_HOST));
         assert_eq!(host("clipboard").as_deref(), Some(PRIVATE_HOST));
+        // The polkit dialog holds what is typed into it: with the session
+        // menu, never beside a scene that takes input from other programs.
+        assert_eq!(host("polkit").as_deref(), Some(PRIVATE_HOST));
+        let dialog = p.iter().find(|p| p.key == "polkit").unwrap();
+        assert_eq!(
+            (dialog.say_name.as_str(), dialog.scene.as_path()),
+            ("victi-polkit", Path::new("/s/polkit/polkit.scn"))
+        );
         // A scene's signature names its host, so moving it is a change.
         let bar = p.iter().find(|p| p.key == "bar:DP-1").unwrap();
         assert_eq!(bar.signature_args()[0], "@victi-host");
