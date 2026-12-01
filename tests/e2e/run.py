@@ -3428,7 +3428,8 @@ def tray_menu_scroll(s):
     check(wheel < fingers - 30, f"a wheel's notch scrolls it back up ({fingers:.1f} → {wheel:.1f} px)")
     for _ in range(12):
         s.debug("axis vertical 15")
-    s.until(lambda: not (s.zone(BAR, label="Row 24") or {}).get("off_view", True), "the last row scrolled into view")
+    s.until(lambda: (s.zone(BAR, label="Row 24") or {"off_view": True}).get("off_view") is None,
+            "the last row scrolled into view")
     check(True, "the wheel brings the last row into view")
     # Escape closes it.
     s.key("Escape")
