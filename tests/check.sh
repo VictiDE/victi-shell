@@ -80,6 +80,7 @@ done
 
 # Only the polkit dialog may be the session's polkit agent: no other scene
 # declares the service or a permission for it (polkit/README.md, "Security").
+# shellcheck disable=SC2086 # one word per file, as in the loops above
 holders=$(grep -l -E '^[^/]*(service[[:space:]]+polkit\b|"polkit"|"polkit\.)' $files 2>/dev/null | tr '\n' ' ')
 if [ "$holders" = "./polkit/polkit.scn " ]; then
     echo "ok    polkit: only polkit/polkit.scn declares the polkit service"
