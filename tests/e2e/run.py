@@ -4230,7 +4230,7 @@ def contrast_of(path, box):
     from PIL import Image
     x, y, w, h = [int(round(v)) for v in box]
     with Image.open(path) as im:
-        px = [luminance(p) for p in im.convert("RGB").crop((x, y, x + w, y + h)).getdata()]
+        px = [luminance(p) for p in im.convert("RGB").crop((x, y, x + w, y + h)).getdata()]  # noqa
     px.sort()
     under = px[len(px) // 2]
     text = px[int(len(px) * 0.97)]
@@ -4289,8 +4289,8 @@ def player(s):
     title = text_node(s, PLAYER, "Night Bus")
     ratio = contrast_of(shot, title["box"])
     check(ratio >= TITLE_CONTRAST, f"the title over a white cover has a contrast of {ratio:.1f}:1 (at least {TITLE_CONTRAST}:1)")
-    left = text_node(s, PLAYER, "-")
-    check(left is not None and left["label"].startswith("-") and ":" in left["label"], f"the time left is shown ({left and left['label']})")
+    left = float(s.get(PLAYER, "left_s"))
+    check(150 < left < 200 and text_node(s, PLAYER, "0:2") is not None, f"the time gone and the time left ({left:.0f} s) are known")
 
     # Play and pause: Space, then the round button.
     s.key(" ")

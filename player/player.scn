@@ -721,7 +721,7 @@ scene Player {
 
     // ── the lyrics ───────────────────────────────────────────────
     // Last, under a clip of their own (a loose clip reaches to the end).
-    zone box lyrz { from: lx, ly; size: lw, lh; role: list; label: "Lyrics"; active: plain and lyr_show > 0.5 }
+    zone box lyrz { from: lx, ly; size: lw, lh; role: list; label: "Lyrics"; show: has_lyrics; active: plain and lyr_show > 0.5 }
     on scroll lyrz { plain_off = clamp(plain_off - wheel * lsz * 2, 0, max(lacc - lh * 0.5, 0)) }
     clip box { from: lx - lpad, ly; size: lw + 2 * lpad, lh }
     repeat i in 0..120 {
