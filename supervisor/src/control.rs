@@ -371,9 +371,6 @@ pub fn parse(words: &[&str]) -> Result<Order, String> {
         ))),
         ["widgets", "list"] => Ok(Order::Widgets(WidgetsOrder::List)),
         ["widgets", v @ ("on" | "off")] => Ok(Order::Widgets(WidgetsOrder::Enabled(*v == "on"))),
-        ["widgets", ..] => {
-            Err("widgets takes edit, done, toggle, add, remove, move, size, set, list, on or off".to_owned())
-        }
         ["settings"] => Ok(Order::Settings(None)),
         ["settings", page] if !page.is_empty() => Ok(Order::Settings(Some((*page).to_owned()))),
         [name, event, rest @ ..] if rest.len() <= 1 => {
@@ -579,7 +576,6 @@ mod tests {
             )))
         );
         assert_eq!(p("widgets off"), Ok(Order::Widgets(WidgetsOrder::Enabled(false))));
-        assert!(p("widgets frobnicate").unwrap_err().contains("widgets takes"));
     }
 
     #[test]

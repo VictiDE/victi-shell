@@ -4176,7 +4176,9 @@ def widgets(s):
     # A stand-in for curl that says it was run: nothing may run it unasked.
     curl = os.path.join(s.rt, "bin", "curl")
     with open(curl, "w") as f:
-        f.write(f"#!/bin/sh\necho \"$@\" >> {s.rt}/curl.ran\nexit 7\n")
+        f.write(f"#!/bin/sh\necho \"$@\" >> {s.rt}/curl.ran\n"
+                "case \"$*\" in *api.open-meteo.com/v1/forecast*) echo '{\"current\":{\"temperature_2m\":21.4,"
+                "\"apparent_temperature\":20.2,\"weather_code\":2,\"wind_speed_10m\":9}}' ;; *) exit 7 ;; esac\n")
     os.chmod(curl, 0o755)
 
     s.wm_action("focus-workspace", "8")
@@ -4268,6 +4270,19 @@ def widgets(s):
     s.shot("widgets-desktop-light")
     s.write_config("victi.toml", "version = 1\n")
     time.sleep(1)
+
+    # The weather, allowed: asked of Open-Meteo, https only, 10 s at most.
+    with open(os.path.join(s.config, "shell.toml")) as f:
+        toml = f.read()
+    s.write_config("shell.toml", toml + '\n[widgets.weather]\nenabled = true\nlocation = "52.52, 13.41"\n')
+    s.until(lambda: s.get(WIDGETS1, "wx.temp") == "21°", "the weather shown once allowed", timeout=30)
+    asked = s.ran("curl")
+    check(len(asked) == 1 and "--max-time 10" in asked[0] and "--proto =https" in asked[0]
+          and "latitude=52.5200&longitude=13.4100" in asked[0], f"asked once, of Open-Meteo, for that place ({asked})")
+    check(s.get(WIDGETS1, "wx.sky") == "Partly cloudy" and s.get(WIDGETS1, "wx.more") == "feels 20° · wind 9 km/h",
+          "the sky and the rest read from the answer")
+    s.settle()
+    s.shot("widgets-desktop-weather")
 
     # A full-screen window: the surface closes, the seconds stop.
     s.msg("widgets", "set", "clock-1", "seconds", "on")

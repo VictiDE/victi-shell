@@ -645,7 +645,7 @@ pub fn with_parts(
     for line in source.split_inclusive('\n') {
         let indent: String = line.chars().take_while(|c| c.is_whitespace()).collect();
         let body = line.trim_start();
-        if line.contains(MARK_PERMISSIONS) {
+        if line.contains(MARK_PERMISSIONS) && !body.starts_with("//") {
             if !body.starts_with("permissions") {
                 return Err(format!(
                     "a line marked {MARK_PERMISSIONS} is not `permissions`: {}",
@@ -829,7 +829,10 @@ pub fn with_edit(text: Option<&str>, edit: &Edit) -> Result<String, String> {
                 let at = find(list, id)?;
                 let t = list.get_mut(at).expect("found");
                 match t.get_mut("options") {
-                    Some(Item::Value(toml_edit::Value::InlineTable(o))) => set_key(o, key, edit_value(value)),
+                    Some(Item::Value(toml_edit::Value::InlineTable(o))) => {
+                        set_key(o, key, edit_value(value));
+                        o.fmt();
+                    }
                     Some(Item::Table(o)) => set_key(o, key, edit_value(value)),
                     Some(_) => return Err(format!("the options of widget \"{id}\" are not a table")),
                     None => {

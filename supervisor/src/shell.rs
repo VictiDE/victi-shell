@@ -162,6 +162,9 @@ pub struct Shell {
     night: Mutex<Option<Arc<NightLight>>>,
     /// The desktop widgets: the edit mode, the outputs, each one's feeds.
     desk: Mutex<desk::Desk>,
+    /// The weather widget's figures (`wx.*`), and the thread that asks for them.
+    weather_feed: Arc<Feed>,
+    weather: crate::weather::Weather,
     /// What the bars show of it: `fact nl.ok`, `fact nl.on`, `text nl.tip`.
     night_feed: Arc<Feed>,
 }
@@ -384,6 +387,8 @@ impl Shell {
         let appearance = Appearance::default();
         let copies = Copies::new(paths.own.clone());
         let walls = Wallpapers::new(wall_cache, wall_state, wall_picture);
+        let weather_feed = Arc::new(Feed::default());
+        let weather_cache = user_dir("XDG_CACHE_HOME", ".cache").map(|d| d.join("victi-shell/weather.json"));
         walls.set_login_roots(login_roots);
         Arc::new_cyclic(|me| Shell {
             paths,
@@ -431,6 +436,8 @@ impl Shell {
             night: Mutex::new(None),
             night_feed: Arc::new(Feed::new(night_lines(None))),
             desk: Mutex::new(desk::Desk::default()),
+            weather_feed: weather_feed.clone(),
+            weather: crate::weather::Weather::start(weather_feed, weather_cache),
         })
     }
 

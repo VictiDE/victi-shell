@@ -144,6 +144,8 @@ impl Shell {
         )
         .to_string();
         let pinned = serde_json::Value::from(self.settings.lock().unwrap().0.dock.pinned.clone()).to_string();
+        // The weather is asked for only while a weather widget is shown.
+        let mut weather_shown = false;
         for p in &places {
             let items = if config.enabled {
                 widgets::items_on(&config.items, &p.screen, &all)
@@ -158,12 +160,14 @@ impl Shell {
                 format!("text wid.output {}", say::one_line(&widgets::identity(&p.screen, &all))),
                 format!("text wid.layout {}", widgets::layout_json(&items, p.bounds)),
             ];
+            weather_shown |= items.iter().any(|i| i.kind == "weather") && (!p.covered || editing);
             self.widget_layout_feed(&p.name).set(layout);
             self.widget_state_feed(&p.name).set(vec![
                 format!("fact wid.editing {editing}"),
                 format!("fact wid.covered {}", p.covered && !editing),
             ]);
         }
+        self.weather.set(config.weather.clone(), weather_shown);
     }
 
     /// The widget scenes that should run: one per output with widgets, or
@@ -472,6 +476,7 @@ impl Shell {
             self.keyboard_feed.clone(),
             self.night_feed.clone(),
             self.relay.clone(),
+            self.weather_feed.clone(),
             self.widget_layout_feed(output),
             self.widget_state_feed(output),
         ]

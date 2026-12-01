@@ -21,6 +21,9 @@ victi-shell/
   notifications/       the notification server's popups and the notification centre
   launcher/            the application launcher
   wallpaper/           the wallpaper (one process per output): wallpaper.scn, its logic, mesh.wgsl (the shell's own)
+  widgets/             the desktop widgets (one per output, only where there are some): widgets.scn, its logic,
+                       lib/frame.scn (the glass and the frame), data/ (a part per service), types/ (a part per
+                       widget), gallery.scn (the edit mode's sheet); see widgets/README.md
   wallpapers/          the pictures VictiDE ships (victi-tide.png, the default; victi-blinds.png, victi-light.png): no scenes,
                        installed in PREFIX/share/victi/wallpapers/ beside the scenes, not with them
   osd/                 the on-screen display (volume, microphone, backlight, layout, locks)
@@ -65,6 +68,10 @@ victi-shell/
     src/scenefile.rs   the bar's height (and the dock's sizes) written into a prepared copy of it
     src/exec.rs        detached launches (a screenshot's Open, the lock, Settings)
     src/policy.rs      the restart back-off (quick failures, and exits in bursts)
+    src/widgets.rs     the desktop widgets: the types, the layout's maths (grid, neighbours, a free place), which output an
+                       item names, the prepared scene with only its parts, [[widgets.item]] edited in shell.toml
+    src/shell/desk.rs  the desktop widgets in the running shell: which outputs run them, their feeds, wid.req, msg widgets
+    src/weather.rs     the weather widget's figures: Open-Meteo through curl, only once allowed and shown
     src/faults.rs      scene hosts that left over a Wayland protocol error: the scene named, counted, told
     src/wl/            the supervisor's Wayland client: the outputs (wl_output 4, xdg_output), the night light's gamma ramps (gamma.rs), screenshots
                        (ext-image-copy-capture-v1, turned upright), the clipboard (ext-data-control-v1,
@@ -95,6 +102,7 @@ The supervisor runs the scenes in two `scaena host` processes (see "Hosts" below
 | notifications | `notifications/notifications.scn` | `victi-notifications` | owns the `org.freedesktop.Notifications` name |
 | launcher | `launcher/launcher.scn` | `victi-launcher` | resident, so it opens at once; has no surface while closed |
 | a wallpaper per output | `wallpaper/wallpaper.scn` with `--screen OUTPUT` | `victi-wallpaper-OUTPUT` | each output its own picture and size; one dying leaves the others |
+| desktop widgets per output | `widgets/widgets.scn` (a prepared copy, see "The desktop widgets") with `--screen OUTPUT` | `victi-widgets-OUTPUT` | only on an output with widgets, or while the edit mode is on |
 | on-screen display | `osd/osd.scn` | `victi-osd` | shows for a second at a time; resident, so it shows at once |
 | session menu | `session/session.scn` | `victi-session-menu` | must work when anything else has failed |
 | screenshot tool | `screenshot/screenshot.scn` | `victi-screenshot` | resident, so the overlay shows at once over the frozen frame |
@@ -168,6 +176,7 @@ Each process answers on its control socket (`$XDG_RUNTIME_DIR/scaena/DISPLAY/NAM
 | the clipboard history | `fact clip.count N`, `text clip.list JSON` (newest first: id, kind, preview, detail, a picture's preview file, when) | clipboard |
 | the power button | `fact session.button` (the session menu runs) | bars |
 | `[dock]` | `fact dock.icon N`, `fact dock.mag X`, `fact dock.hide under_windows\|always\|never`, `fact dock.launcher`, `text dock.pinned ["foot",…]` | docks |
+| one output's widgets | `text wid.layout JSON` (its widgets: id, type, slot, place, size, options), `text wid.output NAME`, `text wid.gallery JSON`, `text wid.pinned JSON`, `fact wid.grid N`, `fact wx.allowed`; `fact wid.editing`, `fact wid.covered`; `text wx.temp\|sky\|place\|more` (the weather, once allowed); and the bar's: metator's share, the keyboard, the night light, the bell | that output's widgets |
 | one output's share for its dock | `fact wm.present`, `text dock.wm {"programs":[{"app_id","n","focused","minimized"},…],"mode"}`, `fact dock.covered`, `fact dock.fullscreen`, `fact dock.overlay` (metator's switcher, overview or a window's menu open on that output: `state.overlays` and its `overlays` event) (`dock.rs`, pushed only when they change: a window moving under a dock that stays covered pushes nothing) | that output's dock |
 
 The bar's height: the `surface` slots take only literal numbers, so the supervisor copies `bar/` and `lib/` into `$XDG_RUNTIME_DIR/victi-shell-PID/scenes-H/` and writes the height into the two lines of bar.scn marked `// @bar-height`; the bar runs from there. The height is `[bar] height`, or more when the font is large (2.4 times the body text, so text always fits: 40 px at 11 pt, 64 px at 20 pt). A new height starts the bars again; everything else applies live.
@@ -187,6 +196,7 @@ A scene asks through a live text the supervisor follows (`watch 0 PREFIX` on its
 | screenshot | `shot.req` | `SEQ region X Y W H` · `SEQ window ID` · `SEQ output` · `SEQ next` · `SEQ mode M` · `SEQ cancel` | the region cut from the frozen frame, the window captured alone, the frozen output; the next output's frame; saved, copied, notified |
 | dock | `dock.req` | `SEQ activate APPS` · `window ID` · `launch` · `launcher` · `pin ID [PLACE]` · `unpin ID` · `menu APPS ID\|-` · `autostart ID on\|off` · `show APPS NAME` · `minimize APPS` · `quit APPS ID\|-` · `icons NAME…` | see "The dock" |
 | dock | `dock.box_w`, `dock.box_h` (facts) | — | the dock's size at rest, against which windows are found to cover it |
+| widgets | `wid.req` | `SEQ move ID X Y` · `place ID X Y` · `size ID` · `remove ID` · `add TYPE` · `set ID KEY VALUE` · `done` · `edit` · `wm …` · `dnd` · `night` · `launch` · `player` · `settings` | see "The desktop widgets" |
 | clipboard | `clip.req` | `SEQ pick ID` · `SEQ remove ID` · `SEQ clear` | the entry offered as the clipboard's selection again (and moved to the top), removed, everything forgotten |
 
 `SEQ` makes two equal requests two changes. A bar may ask for those five actions only; anything else is refused and logged. Every launcher entry is started by scaena itself (`apps.launch`), with an xdg-activation token, so the new window may take the focus; one that runs in a terminal opens in `[launcher] terminal`, which the supervisor gives the launcher as `--terminal` (its words as a shell writes them; a new setting starts the launcher again), or, when it is empty (the default), in `victi-shell terminal --`, the default terminal (see "Default applications"). The supervisor's own `launch.req` is gone.
@@ -213,6 +223,8 @@ A scene asks through a live text the supervisor follows (`watch 0 PREFIX` on its
 | `clipboard [toggle\|open\|close]` · `clipboard clear` | the history's picker; forget everything |
 | `settings [PAGE]` | `victi-settings [--page PAGE]`, loose from the shell (see "Settings") |
 | `night-light [on\|off\|toggle\|status]` | the night light for the moment (see "The night light"); answers with its state: on or off and why, the temperature now, each output's ramp |
+| `widgets [toggle]` · `edit` · `done` | the desktop widgets' edit mode, on every output |
+| `widgets add TYPE [OUTPUT]` · `remove ID` · `move ID X Y` · `size ID [SIZE]` · `set ID KEY VALUE` · `list` · `on\|off` | `[[widgets.item]]` of shell.toml, edited; `list` answers a line of JSON a widget, with the output it is on now |
 | `dock focus` | the keyboard to the dock of the focused output (one only, as for the bar) |
 | `dock pin ID [PLACE]` · `unpin ID` · `move ID PLACE` | `[dock] pinned` of shell.toml, edited (the order: move, or Settings) |
 | `dock autostart ID [on\|off]` | the program started with the session, or not (without on or off: which) |
@@ -261,6 +273,19 @@ One per output (`[dock] outputs`, like the bar's), on the top layer, anchored to
 - **Magnification** (in the scene, no logic): each item's scale is `1 + (magnification − 1) × e × f(d)`, `d` the pointer's distance from the item's middle at rest in item slots, `f` a raised cosine reaching 0 at 2.5 slots, `e` the engagement (0 to 1 over 120 ms as the pointer comes onto the dock or leaves it); the pointer's x is `cursor.x`, which scaena updates on every motion over the surface, so the sizes follow the pointer directly. The dock sliding in under a pointer held still at the bottom edge is entered as its strip reaches the pointer (scaena's "A pointer that does not move"), so it magnifies there at once and stays up (it used to go and come back about twice a second until the pointer moved). Each item and the gap after it grow together, the icons from the strip's bottom up out of the glass (the strip keeps its height: a glass that grew under one icon would be a capsule's bump), the strip widens to hold them and stays centred. Measured on lavapipe, a sweep of 610 pointer moves in 5.5 s: frame time median 16.7 ms, p95 20.9, p99 35.4 (2.2 % late, waiting on the software renderer), rules and springs 0.24 ms and composing 0.15 ms a frame, the dock's process 38 % of a core; on the RTX 4060 the same sweep is 60 frames a second with none late (median 16.7 ms, p99 17.1, worst 18.2; painting 0.26 ms), 6 % of a core. At rest (pointer elsewhere, nothing moving) the dock's own threads do not wake (measured as a process of its own, `VICTI_SHELL_HOST=off`: lavapipe 0, the NVIDIA driver's own thread 4 a second); `tests/e2e/run.py OUT --idle` with the dock: the shell 4.7 and 5.0 wake-ups a second without the driver's threads, the dock's group thread 0.1 (its look once a minute, as every group).
 - **A narrow output**: the icons shrink so all fit, down to 24 px; past that the last items are left out (40 running programs and 4 kept ones on a 1280 px output: 43 of its 46 items shown at 24 px).
 - **Without metator**: the kept programs and the launcher's button (`wm.present false`); with it back, the running ones again. A restarted supervisor or host starts the docks again with their feeds.
+
+## The desktop widgets
+
+`widgets/` (widgets/README.md has the types, their sizes and data). One scene per output, hosted in `victi-host`, on layer-shell's bottom level (`reserve: -1`, from the output's corner, as the wallpaper), keyboard only in the edit mode or while a note is written in.
+
+- **What runs** (`shell/desk.rs`, `widget_plan`): an output runs `widgets:OUTPUT` only while `[widgets] enabled` and it has widgets, or the edit mode is on; a desktop without widgets runs nothing. The scene is a copy of `widgets/` and `lib/` (`widgets::prepare`, kept by `Copies` like the bar's) with only the parts its widgets need: the include lines marked `// @widget NAME` and `// @data NAME` of the others become comments (line numbers stay), and the `permissions` line marked `// @widgets-permissions` asks only for their services. So an output with a clock listens to `clock` alone, and to `clock.seconds` only while a clock there shows them; a type new to an output, or the seconds turned on, is another copy and starts its scene again (the edit mode's state is the supervisor's and is told again). `widgets::tests::each_type_alone_is_a_scene_scaena_accepts` checks every type's copy with scaena.
+- **Which output an item names** (`widgets::identity`, `is_on`): the monitor's make and model as `wl_output.geometry` says them (`wl::OutputInfo`), so it follows the monitor to another connector; with two of one kind plugged in, make, model and connector; a monitor that says neither, its connector. An item saved under make and model alone while it was the only one of its kind stays with the first of that kind by connector. A connector written by hand works too.
+- **Where a widget lands** (`widgets::landing`): on the grid (`[widgets] grid`, 8), then lined up with its neighbours (an edge within 12 px of another's edge takes it, or sits 16 px beside it, the nearer of left and right, of top and bottom), then kept on the output. A size the type does not come in is its default size; a place off the output is kept on it when it is told (`layout_json`), not rewritten. A new widget goes to the first free place of the usable area, 32 px from its edges and a gap from the others.
+- **Saved** (`widgets::with_edit`): `[[widgets.item]]` edited in place with `toml_edit` (an item's keys and the comments above it kept; `options` an inline table, formatted again when a key is added), checked by victi-config, written beside the file and renamed over it; applied at once, and the watcher brings the same back. A type this version does not know is kept through every edit and shown as a plate that says so.
+- **Covered**: a full-screen window over the output (`dock::covers_output` on metator's windows) is `fact wid.covered`; the surface's `open:` is false then, so scaena unmaps it and reads none of the services it listens to (the seconds, the spectrum, the machine's figures; the minute goes on). tests/e2e counts the scene host's `clock` thread: 6 wake-ups in 6 s with a clock showing seconds, none while covered. A monitor that is off sends no frames and scaena stops reading for it the same way.
+- **The edit mode** is the supervisor's (`Desk::editing`), on every output at once: `msg widgets edit|done|toggle`, a widget's right-click (`edit`), Done or Escape (`done`). The surface rises to the overlay level over the windows.
+- **The weather** (`weather.rs`): only with `[widgets.weather] enabled = true` and a `location`, and only while a weather widget is shown on some output, a thread asks Open-Meteo with `curl -sSf --proto =https --max-time 10` (a town through its place search first), keeps the answer in `$XDG_CACHE_HOME/victi-shell/weather.json` and asks again after 30 minutes (5 after a failure). tests/e2e puts a `curl` of its own first on the `PATH`: nothing runs it before the weather is allowed.
+- **The machine's figures** are scaena's `system`, `system.disks` and `system.processes` services (read from `/proc` and `/sys` only while a scene that listens shows something; processes behind a permission of their own), not a feed of the supervisor's: they are a system's facts behind a permission, as scaena's other services, and their reading stops with the surface by itself.
 
 ## Shared pieces
 
