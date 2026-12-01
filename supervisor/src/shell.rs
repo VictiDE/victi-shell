@@ -223,6 +223,20 @@ fn user_dir(var: &str, default: &str) -> Option<PathBuf> {
         })
 }
 
+/// Whether the full-screen player is installed (`player/player.scn` beside
+/// the other scenes): what a bar's now-playing element opens with its right
+/// button, through the bar request "player toggle". Without it the element
+/// asks for nothing.
+fn player_installed(scenes: &Path) -> bool {
+    scenes.join("player/player.scn").is_file()
+}
+
+/// What the on-screen display is told of a full-screen window over the
+/// primary output.
+fn osd_covered_lines(covered: bool) -> Vec<String> {
+    vec![format!("fact osd.covered {covered}")]
+}
+
 /// What the bars are told of the keyboard: whether there is more than one
 /// layout (the module shows only then), the active one's short label and
 /// its name.
@@ -567,6 +581,9 @@ impl Shell {
         // The power button opens the session menu: shown while that runs.
         let session = plan::builtin_scene(&config, "session", &self.paths.scenes).is_some();
         bar.push(format!("fact session.button {session}"));
+        // The now-playing element's right button opens the full-screen
+        // player: only where it is installed (its scene beside the others).
+        bar.push(format!("fact player.ok {}", player_installed(&self.paths.scenes)));
         self.bar_settings.set(bar);
         let mut osd = facts::osd_lines(&config.osd);
         osd.extend(facts::osd_bar_lines(&config.bar, height));
@@ -2533,6 +2550,18 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The bars' now-playing element opens the player only where it is
+    /// installed: its scene beside the others.
+    #[test]
+    fn the_player_is_offered_only_where_it_is_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!player_installed(dir.path()));
+        std::fs::create_dir_all(dir.path().join("player")).unwrap();
+        assert!(!player_installed(dir.path()));
+        std::fs::write(dir.path().join("player/player.scn"), "scene Player {}").unwrap();
+        assert!(player_installed(dir.path()));
+    }
 
     /// The main loop sleeps for a minute between looks: a wake-up that
     /// comes while it looks (an output removed during a reconcile) must end

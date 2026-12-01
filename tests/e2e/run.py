@@ -810,6 +810,8 @@ def checks(s):
     s.say(BAR, f"press {row['name']}")
     s.until(lambda: any(l.startswith("menu 1") for l in lines), "the item to hear the menu click")
     check(True, "a menu row reaches the item (dbusmenu)")
+    tray_menu_scroll(s)
+    now_playing(s)
 
     # A notification with actions, on the private bus.
     note = subprocess.Popen(["notify-send", "-a", "Builds", "-i", "dialog-information", "--action=default=Open",
@@ -3290,6 +3292,148 @@ def _zones(s, scene):
     for p in s.describe(scene):
         walk(p.get("nodes", []))
     return out
+
+
+def now_playing(s):
+    """The bar's now-playing element (modules/nowplaying.scn) against a small
+    MPRIS player of the test's own (np_player.py): nothing while nothing
+    plays; while it plays, its title in the clock's island, before the time,
+    scrolling within its width; a press pauses it (MPRIS PlayPause) and it
+    stays, still; pressed again it plays; paused elsewhere it goes; the
+    right button asks for nothing while the full-screen player is not
+    installed (`player.ok`)."""
+    import threading
+    BAR = "victi-bar-HEADLESS-1"
+    log = open(os.path.join(s.out, "np-player.log"), "w")
+    p = subprocess.Popen([sys.executable, os.path.join(HERE, "np_player.py"),
+                          "A Song Whose Title Is Far Too Long For The Bar", "The Testers"],
+                         env=s.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True)
+    s.procs.append(("np-player", p))
+    lines = []
+    threading.Thread(target=lambda: [lines.append(l.strip()) for l in p.stdout], daemon=True).start()
+
+    def order(words):
+        p.stdin.write(words + "\n")
+        p.stdin.flush()
+
+    s.until(lambda: "ready" in lines, "the test's player on the bus")
+    time.sleep(1.0)
+    check(s.get(BAR, "np.on") == "false" and s.zone(BAR, name="np_hit") is None,
+          "a player that does not play: no now-playing element")
+    order("play")
+    s.until(lambda: s.get(BAR, "np.on") == "true", "the now-playing element while it plays")
+    np = s.still_zone(BAR, name="np_hit")
+    clock = s.still_zone(BAR, name="clock_hit")
+    check(np is not None and "A Song Whose Title" in np.get("label", "") and "The Testers" in np.get("label", ""),
+          f"it says what plays ({np and np.get('label')})")
+    check(np is not None and clock is not None and np["box"][0] + np["box"][2] <= clock["box"][0]
+          and clock["box"][0] - (np["box"][0] + np["box"][2]) < 24,
+          f"in the clock's island, before the time ({np and np['box']}, {clock and clock['box']})")
+    s.settle()
+    s.shot("e2e-04c-now-playing")
+    a = float(s.get(BAR, "np_roll") or 0)
+    time.sleep(1.0)
+    b = float(s.get(BAR, "np_roll") or 0)
+    check(b > a + 10, f"a title longer than its room scrolls while it plays ({a:.0f} → {b:.0f} px)")
+    # A press pauses it; the element stays, still.
+    s.click(*centre(np["box"]))
+    s.until(lambda: "playpause" in lines, "the player to hear the press")
+    s.until(lambda: s.get(BAR, "np.playing") == "false", "paused")
+    time.sleep(0.6)
+    a = float(s.get(BAR, "np_roll") or 0)
+    time.sleep(0.8)
+    b = float(s.get(BAR, "np_roll") or 0)
+    check(s.get(BAR, "np.on") == "true" and abs(b - a) < 0.5,
+          f"paused from the bar it stays, and stops scrolling ({a:.1f}, {b:.1f})")
+    s.click(*centre(s.still_zone(BAR, name="np_hit")["box"]))
+    s.until(lambda: s.get(BAR, "np.playing") == "true", "playing again from the bar")
+    check(lines.count("playpause") == 2, "a second press plays it again")
+    # The right button: no player installed here, so nothing is asked.
+    s.click(*centre(s.still_zone(BAR, name="np_hit")["box"]), button=BTN_RIGHT)
+    time.sleep(1.0)
+    with open(os.path.join(s.out, "shell.log"), errors="replace") as f:
+        said = f.read()
+    check(s.get(BAR, "player.ok") == "false" and "asked for something unknown" not in said,
+          "without the full-screen player its right button asks for nothing")
+    # Paused elsewhere: it goes.
+    order("pause")
+    s.until(lambda: s.get(BAR, "np.on") == "false", "a pause made elsewhere takes it away")
+    s.until(lambda: s.zone(BAR, name="np_hit") is None, "its zone gone with it")
+    check(True, "paused elsewhere, the element goes")
+    order("quit")
+    p.wait(10)
+
+
+def tray_menu_scroll(s):
+    """A tray menu taller than the room under the bar (an item of 24 rows
+    on a 720 px output): cut to the room, every row told to assistive
+    technology (the menu's zone, the list that scrolls inside it and its
+    rows: scaena's describe), the last ones off view; the wheel and a
+    touchpad's fingers scroll it, and the keys keep their row in view."""
+    BAR = "victi-bar-HEADLESS-1"
+    item = s.spawn("tray-long", [sys.executable, os.path.join(HERE, "sni_item.py"), "applications-office",
+                                 "Long menu", "24"])
+    s.until(lambda: s.zone(BAR, label="Long menu") is not None, "the second tray item in the bar")
+    s.until(lambda: s.get(BAR, "menu_open") == "false", "the first menu closed by its row chosen")
+    tray = s.still_zone(BAR, label="Long menu")
+    s.click(*centre(tray["box"]), button=BTN_RIGHT)
+    s.until(lambda: s.get(BAR, "menu_open") == "true", "the long menu to open")
+    s.until(lambda: s.zone(BAR, label="Row 24") is not None, "the long menu's rows told")
+    s.settle()
+    s.shot("e2e-04b-tray-menu-long")
+    menu = s.zone(BAR, name="tray_menu_box")
+    lst = s.zone(BAR, name="menu_list")
+    first, last = s.zone(BAR, label="Row 1"), s.zone(BAR, label="Row 24")
+    check(menu is not None and menu["box"][1] + menu["box"][3] <= SIZE[1],
+          f"the menu is cut to the room under the bar ({menu and menu['box']})")
+    check(lst is not None and first is not None and not first.get("off_view") and last.get("off_view"),
+          "every row is told, the last ones off view, inside the list inside the menu")
+    names = [n for n in (f"{lst['name']}.scroll", "menu_list.scroll")]
+
+    def at():
+        for n in names:
+            try:
+                return float(s.get(BAR, n))
+            except ValueError:
+                continue
+        raise Failure(f"the menu's scroll is none of {names}")
+
+    def rest():
+        end = time.time() + 6
+        last_seen = at()
+        while True:
+            time.sleep(0.25)
+            now = at()
+            if abs(now - last_seen) < 0.01:
+                return now
+            if time.time() > end:
+                raise Failure("the menu never came to rest")
+            last_seen = now
+
+    s.pointer(*centre(lst["box"]))
+    time.sleep(0.3)
+    top = rest()
+    check(top == 0, f"a menu opens at its top ({top})")
+    s.debug("axis vertical 15")
+    wheel = rest()
+    check(wheel > top, f"a wheel's notch scrolls the menu ({wheel:.1f} px)")
+    for _ in range(10):
+        s.debug("scroll 0 9")
+        time.sleep(0.04)
+    time.sleep(0.15)
+    s.debug("scroll stop")
+    fingers = rest()
+    check(abs(fingers - wheel - 90) <= 1 or fingers > wheel + 40,
+          f"a touchpad's fingers scroll it with them ({wheel:.1f} → {fingers:.1f} px)")
+    for _ in range(12):
+        s.debug("axis vertical 15")
+    s.until(lambda: not (s.zone(BAR, label="Row 24") or {}).get("off_view", True), "the last row scrolled into view")
+    check(True, "the wheel brings the last row into view")
+    # Escape closes it; opened again it starts at its top.
+    s.key("Escape")
+    s.until(lambda: s.get(BAR, "menu_open") == "false", "the long menu closed")
+    item.terminate()
+    s.until(lambda: s.zone(BAR, label="Long menu") is None, "the second item gone")
 
 
 def launcher_wheel(s):

@@ -23,6 +23,7 @@ require("logic/clock")(shell)
 require("logic/wm")(shell)
 require("logic/tray")(shell)
 require("logic/status")(shell)
+require("logic/media")(shell)
 
 on("bell_press", function()
     request("notifications", "centre")
@@ -111,5 +112,7 @@ on("activate", function(stop)
         request("wm", "switch-layout", "next")
     elseif stop == 25 then
         request("night", "toggle")
+    elseif stop == 26 then
+        shell.media_toggle()
     end
 end)

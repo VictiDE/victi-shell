@@ -5,7 +5,8 @@
 // tall ([bar] height, 30 by default), a gap of 8 px from the edge and from
 // each other, so the bar keeps `bar_h + 16` px (46). Up to eight modules on
 // three sides, as shell.toml says: workspaces, title, clock, tray, battery,
-// network, volume, the night light's switch. The modules of one side share
+// network, volume, the night light's switch; and, while something plays,
+// what plays, before the clock in its island (modules/nowplaying.scn). The modules of one side share
 // an island; the title has one of its own. At the far end of the right
 // island, the keyboard layout (while there is more than one, or Caps Lock
 // is on) and the notification bell. Before the right island, each in an
@@ -29,7 +30,7 @@
 // is open a zone over everything else (`sheet_away`) takes the next press
 // and closes it, as a popup's grab did, and the bar has the keyboard
 // (Escape closes it). Nothing reaches below the output: a sheet taller than
-// the room under the bar is cut there.
+// the room under the bar is cut there, and a tray menu scrolls.
 //
 // One process per monitor: the supervisor (`victi-shell`) starts this scene
 // with `--screen NAME --answer-as victi-bar-NAME` for each output the bar
@@ -55,6 +56,8 @@
 //     notif.count, notif.dnd
 //   the night light, from the supervisor (see modules/nightlight.scn)
 //     nl.ok, nl.on, text nl.tip
+//   whether the full-screen player is installed (modules/nowplaying.scn)
+//     player.ok
 //   and, for whoever records the screen, `capture.active` (a hook: nothing
 //   sets it yet).
 //
@@ -168,10 +171,11 @@ scene Bar {
 
     // ── the layout: where each module goes ───────────────────────
     // Modules, by number: 0 workspaces, 1 title, 2 clock, 3 tray, 4 battery,
-    // 5 network, 6 volume, 11 the night light, and four that always go on
-    // the right: 10 the keyboard layout and 7 the notification bell at its
-    // end, 8 the capture indicator and 9 the power button before it.
-    let side[12]
+    // 5 network, 6 volume, 11 the night light, four that always go on the
+    // right: 10 the keyboard layout and 7 the notification bell at its end,
+    // 8 the capture indicator and 9 the power button before it; and 12 what
+    // plays, just before the clock in its island (on the right without one).
+    let side[13]
     side[0] = pick(place.workspaces, 0, 1, 2, 3)
     side[1] = pick(place.title, 0, 1, 2, 3)
     side[2] = pick(place.clock, 0, 1, 2, 3)
@@ -184,7 +188,8 @@ scene Bar {
     side[9] = 3
     side[10] = 3
     side[11] = pick(place.night_light, 0, 1, 2, 3)
-    let rank[12]
+    side[12] = if(side[2] > 0, side[2], 3)
+    let rank[13]
     rank[0] = order.workspaces
     rank[1] = order.title
     rank[2] = order.clock
@@ -197,8 +202,9 @@ scene Bar {
     rank[9] = -1
     rank[10] = 99
     rank[11] = order.night_light
+    rank[12] = if(side[2] > 0, rank[2] - 0.5, -0.5)
     // Whether each has something to show (its data source is there).
-    let has[12]
+    let has[13]
     has[0] = wm.present
     has[1] = wm.present and wm.has_focus
     has[2] = 1
@@ -211,13 +217,14 @@ scene Bar {
     has[9] = session.button
     has[10] = kbd.many or kbd.caps
     has[11] = nl.ok
-    let vis[12]
-    repeat m in 0..12 {
+    has[12] = np.on
+    let vis[13]
+    repeat m in 0..13 {
         vis[m] = side[m] > 0 and has[m]
     }
     // Their widths, as measured by their own layouts (declared in modules/,
     // read here before they are written, which layouts allow).
-    let wid[12]
+    let wid[13]
     wid[0] = m_workspaces.width
     wid[1] = m_title.width
     wid[2] = m_clock.width
@@ -230,22 +237,23 @@ scene Bar {
     wid[9] = m_session.width
     wid[10] = m_keyboard.width
     wid[11] = m_night.width
+    wid[12] = m_media.width
 
     // ── islands ──────────────────────────────────────────────────
     // Which island each module is in (`slot`, 0 to 14): five on each side,
     // in the order they come: the side's modules before the title, the
     // title, the side's modules after it, and on the right the capture
     // indicator and the power button, each alone.
-    let slot[12]
-    repeat m in 0..12 {
+    let slot[13]
+    repeat m in 0..13 {
         let after_title = side[m] == side[1] and vis[1] and (rank[m] > rank[1] or (rank[m] == rank[1] and m > 1))
         slot[m] = (side[m] - 1) * 5 + if(m == 1, 1, if(m == 8, 3, if(m == 9, 4, if(after_title, 2, 0))))
     }
     // How many shown modules share each module's island.
-    let mates[12]
-    repeat i in 0..12 {
+    let mates[13]
+    repeat i in 0..13 {
         let c = 0
-        repeat j in 0..12 {
+        repeat j in 0..13 {
             c += vis[j] * (slot[j] == slot[i])
         }
         mates[i] = max(c, 1)
@@ -260,10 +268,10 @@ scene Bar {
     let take_r = 0
     let take_c_bare = 0
     let beside_title = 0
-    let lead[12]
-    repeat i in 0..12 {
+    let lead[13]
+    repeat i in 0..13 {
         let o = 0
-        repeat j in 0..12 {
+        repeat j in 0..13 {
             let before = (side[j] == side[i]) * vis[j] * ((rank[j] < rank[i]) or (rank[j] == rank[i] and j < i))
             o += before * (wid[j] + bar_gap + (slot[j] != slot[i]) * apart / mates[j])
         }
@@ -282,15 +290,15 @@ scene Bar {
     // Where each module goes, and where it is: it springs there on
     // motion_smooth (whole pixels), as the earlier design's islands do, so an island and
     // what it holds move together. One that appears starts where it goes.
-    let mx_to[12]
-    repeat m in 0..12 {
+    let mx_to[13]
+    repeat m in 0..13 {
         mx_to[m] = round(pick(side[m], -10000, island_gap + isl_pad, start_c, start_r) + lead[m])
     }
     // Before the bar has laid itself out once, everything is where it goes.
     fact laid = false
     every 700ms while not laid { laid = true }
-    let mx[12]
-    repeat m in 0..12 {
+    let mx[13]
+    repeat m in 0..13 {
         prop mxs.$m = 0 ~motion_smooth
         follow mxs.$m = mx_to[m]
         on change vis[m] while vis[m] { mxs.$m: mx_to[m] ~0ms }
@@ -315,7 +323,7 @@ scene Bar {
         let lo = 100000
         let hi = -100000
         let n = 0
-        repeat m in 0..12 {
+        repeat m in 0..13 {
             lo = min(lo, if(vis[m] and slot[m] == q, mx[m], 100000))
             hi = max(hi, if(vis[m] and slot[m] == q, mx[m] + wid[m], -100000))
             n += vis[m] * (slot[m] == q)
@@ -338,12 +346,13 @@ scene Bar {
     // ── keyboard stops ───────────────────────────────────────────
     // Everything that can be pressed, numbered: workspaces 0 to 9, the mode
     // 10, the clock 11, tray icons 12 to 19, network 20, volume 21, the bell
-    // 22, the power button 23, the keyboard layout 24, the night light 25.
+    // 22, the power button 23, the keyboard layout 24, the night light 25,
+    // what plays 26.
     // They are ordered by
     // where they are, so Left and Right go along the bar; one that is not
     // shown goes last and is never reached.
-    let stop_x[26]
-    let stop_on[26]
+    let stop_x[27]
+    let stop_on[27]
     repeat k in 0..10 {
         stop_x[k] = mx[0] + ws_pad + k * ws_cw
         stop_on[k] = vis[0] and k < ws.count
@@ -368,18 +377,21 @@ scene Bar {
     stop_on[24] = vis[10] and kbd.many
     stop_x[25] = mx[11]
     stop_on[25] = vis[11]
-    let stop_order[26] = sort(s in 0..26 by not stop_on[s], stop_x[s])
+    stop_x[26] = mx[12]
+    stop_on[26] = vis[12]
+    let stop_order[27] = sort(s in 0..27 by not stop_on[s], stop_x[s])
     let stops_shown = 0
-    repeat s in 0..26 {
+    repeat s in 0..27 {
         stops_shown += stop_on[s]
     }
     // The stop that has the ring (-1: none); each module draws its own ring.
-    let ring_at = if(kb, stop_order[clamp(kb_pos, 0, 25)], -1)
+    let ring_at = if(kb, stop_order[clamp(kb_pos, 0, 26)], -1)
 
     // ── the sheets: which, where, how far out ────────────────────
     // On limen the sheets drop out of their islands as one glass with them
-    // (`drop_mode`); elsewhere each is its own piece a gap off its island.
-    let drop_mode = materials_on
+    // (`drop_mode`: its groups, materials version 4); elsewhere each is its
+    // own piece a gap off its island.
+    let drop_mode = groups_on
     // The panel's drop: the calendar, a tray item's menu or the tooltip,
     // one at a time. `dk` is whose sheet it holds, kept while it closes.
     fact dk: none | cal | menu | tip = none
@@ -418,11 +430,15 @@ scene Bar {
     let cal_h = cal_pad + cal_head + cal_wd_h + 6 * cal_cell + cal_foot + cal_pad - space_2
     let menu_w = round(240 * ui)
     // The menu's rows, as MenuRow lays them out (a separator 9 px, a row
-    // 28 at the default size): its full height, cut to the room.
+    // 28 at the default size): its full height, cut to the room (its rows
+    // scroll), and where the keys' row starts in them and how tall it is.
     let menu_full = 2 * space_2
+    let menu_sel_top = 0
     repeat r in 0..24 {
         menu_full += (r < menu_rows.count) * if(menu_rows[r].separator, 9, 28 * ui + 2)
+        menu_sel_top += (r < menu_sel) * (r < menu_rows.count) * if(menu_rows[r].separator, 9, 28 * ui + 2)
     }
+    let menu_sel_h = if(menu_rows[clamp(menu_sel, 0, 23)].separator, 9, 28 * ui + 2)
     let menu_h = min(menu_full, sheet_room)
     let tip_w = tip_m.width + 2 * space_pad
     let tip_h = round(28 * ui)
@@ -559,6 +575,7 @@ scene Bar {
     include "modules/session.scn"
     include "modules/keyboard.scn"
     include "modules/nightlight.scn"
+    include "modules/nowplaying.scn"
 
     // ── what is over the rest of the bar while a sheet is open ───
     // While the calendar or a menu is open, a press anywhere else on the
