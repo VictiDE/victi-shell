@@ -8,6 +8,8 @@ part VisualizerWidget {
             let n = max(bands.count, 1)
             let bw = (c.w - 32) / n
             let room = c.h - 32
+            text "Nothing is playing" { at: c.w / 2, c.h / 2; anchor: center; size: size_small; color: fg_3; family: font
+                                        show: bands.count == 0 }
             for b in bands {
                 let bh = max(3, room * b.level)
                 box { from: 16 + b.index * bw + 1.5, if(c.o1 > 0.5, c.h / 2 - bh / 2, c.h - 16 - bh); size: max(bw - 3, 2), bh
