@@ -2420,14 +2420,19 @@ def wallpaper(s):
     check(all(near(g, c) for g, c in zip(got, (RED, GREEN, BLUE, YELLOW))),
           f"on the turned 1.25 output the picture is upright and covers it ({got})")
     # A screenshot of that output comes upright too. `screenshot output`
-    # takes the output the pointer is on (b83135d), so the pointer goes there.
+    # takes the output the pointer is on (b83135d): metator learns where the
+    # pointer is with limen's next update (see pointer_outputs), so the
+    # pointer goes there before the focus does.
     s.msg("notifications", "clear")
+    s.pointer(round(rect[0] + rect[2] / 2), round(rect[1] + rect[3] / 2))
+    time.sleep(0.2)
     s.wm_action("focus-output", second)
     s.until(lambda: s.metator_state()["outputs"][1]["focused"] is True, "the second output focused")
-    # metator learns where the pointer is with a key's update (see
-    # pointer_outputs): an Escape pressed there (nothing is open) says it.
-    s.pointer(round(rect[0] + rect[2] / 2), round(rect[1] + rect[3] / 2))
-    s.key("Escape")
+    if not next((o for o in s.metator_state()["outputs"] if o["name"] == second), {}).get("pointer"):
+        s.chord("LeftMeta", "d")
+        s.until(lambda: s.layer("victi-launcher") is not None, "the launcher (an update that says the pointer)")
+        s.msg("launcher", "close")
+        s.until(lambda: s.layer("victi-launcher") is None, "the launcher closed")
     s.until(lambda: next((o for o in s.metator_state()["outputs"] if o["name"] == second), {}).get("pointer") is True,
             "metator to say the pointer is on the turned output")
     path = s.msg("screenshot", "output")
