@@ -1,6 +1,14 @@
-// The on-screen display: a small glass card near the bottom of the primary
-// output that says what just changed (the volume, the microphone, the
-// backlight, the keyboard's layout, Caps Lock, Num Lock) and fades away.
+// The on-screen display: the earlier design's pill, an island of glass hanging a gap
+// under the bar's islands (over them for a bottom bar) in the middle of the
+// primary output, that says what just changed (the volume, the microphone,
+// the backlight, the keyboard's layout, Caps Lock, Num Lock) and goes away.
+// A level is its glyph in the accent (dim when muted), the earlier design's meter and
+// the number; a keyboard change, its glyph and what it is now.
+//
+// Where it hangs comes from the supervisor with the bar's settings
+// (`osd.edge`, `osd.bar_h`, `osd.bar`). TODO(limen, joined glass):
+// The earlier design's display drops out of the centre island as one piece of glass;
+// that needs limen to join regions and the bar to host the display.
 //
 // What changes it:
 //   - the services' own reports (scaena's `audio` and `brightness`): a change
@@ -26,9 +34,8 @@ import "../lib/overlay.scn"
 
 scene Osd {
     surface {
-        size: 520, 220
-        anchor: bottom
-        margin: 0, 0, 40, 0
+        size: 520, 160
+        anchor: osd.edge
         level: overlay
         keyboard: none
         // The primary output when it showed (set by the logic).
@@ -55,6 +62,10 @@ scene Osd {
     text osd.layout = ""
     fact osd.caps = false
     fact osd.num = false
+    // From the supervisor, with the bar's settings: where the pill hangs.
+    fact osd.edge: top | bottom = top
+    fact osd.bar_h = 30
+    fact osd.bar = true
 
     // ── orders (victi-shell msg osd …) ───────────────────────────
     event vol_up ->
@@ -69,72 +80,70 @@ scene Osd {
 
     // ── measures ─────────────────────────────────────────────────
     let surf_w = 520
-    let surf_h = 220
+    let surf_h = 160
     let level_kind = osd.kind == volume or osd.kind == mic or osd.kind == brightness
-    let cw = round(min(max(312 * ui, 312), surf_w - 2 * space_6))
-    let ch = round(68 * ui)
-    let cx = (surf_w - cw) / 2
-    let cy = surf_h - ch - space_6
-    let plate = round(40 * ui)
-    let pad = round(space_3 * ui + 2)
-    let tx = pad + plate + space_3
-    let tw = cw - tx - pad
+    let ph = max(osd.bar_h, round(island_h * ui))
+    let pw = round(min(osd_width * max(ui, 1), surf_w - 2 * space_6))
+    let px = (surf_w - pw) / 2
+    // A gap under the bar's room (its islands and a gap either side), or a
+    // gap from the edge with no bar.
+    let hang = if(osd.bar, osd.bar_h + 3 * island_gap, island_gap)
+    let py = if(osd.edge == top, hang, surf_h - hang - ph)
+    let pad = space_pad
+    let glyph_s = round(icon_sm * ui)
+    let tx = pad + glyph_s + space_2
+    // The number, right-aligned in the room "100%" takes.
+    measure osd_digits
+    text "100%" { at: -1000, -1000; size: size_small; weight: weight_medium; family: font; measure: osd_digits; opacity: 0 }
+    let num_w = osd_digits.width
 
     // ── showing and going ────────────────────────────────────────
-    prop seen_t = 0 ~motion_base
+    // In on the earlier design's fast time and out the same, sliding a little from the
+    // bar's side; a cut with reduced motion.
+    prop seen_t = 0 ~dur_fast
     follow seen_t = if(shown, 1, 0)
     let seen = if(still, if(shown, 1, 0), seen_t)
-    prop lvl = 0 ~motion_fast
+    prop lvl = 0 ~motion_snappy
     follow lvl = osd.level
     let level_now = if(still, osd.level, lvl)
 
     group {
         opacity: seen
-        pivot: surf_w / 2, cy + ch
-        scale: 0.96 + 0.04 * seen
-        move: 0, (1 - seen) * 10
+        move: 0, (1 - seen) * if(osd.edge == top, -8, 8)
 
         group {
-            move: cx, cy
-            OsdGlass(cw, ch, radius_lg + 4)
-            // The glyph on its plate: the accent while it is on, a quiet veil
-            // while it is muted or off.
-            box { from: pad, (ch - plate) / 2; size: plate, plate; corner: radius_lg
-                  color: if(osd.quiet, fg, accent); opacity: if(osd.quiet, if(contrast_on, 0%, 10%), 100%) }
-            box { from: pad, (ch - plate) / 2; size: plate, plate; corner: radius_lg; stroke: border_w; color: fg
-                  opacity: if(contrast_on and osd.quiet, 100%, 0%) }
+            move: px, py
+            OsdGlass(pw, ph, radius_island)
+            // The glyph: the accent while it is on, dim while it is muted or off.
             group {
-                move: pad + (plate - icon_md * ui) / 2, (ch - icon_md * ui) / 2
-                let glyph = if(osd.quiet, fg_2, on_accent)
-                group { show: osd.kind == volume; IconSpeaker(icon_md * ui, glyph, level_now, osd.quiet) }
-                group { show: osd.kind == mic; IconMic(icon_md * ui, glyph, osd.quiet) }
-                group { show: osd.kind == brightness; IconSun(icon_md * ui, glyph, level_now) }
-                group { show: osd.kind == layout; IconKeyboard(icon_md * ui, glyph) }
-                group { show: osd.kind == caps; IconCapsLock(icon_md * ui, glyph) }
-                group { show: osd.kind == num; IconNumLock(icon_md * ui, glyph) }
+                move: pad, (ph - glyph_s) / 2
+                let glyph = if(osd.quiet, fg_3, if(contrast_on, fg, accent))
+                group { show: osd.kind == volume; IconSpeaker(glyph_s, glyph, level_now, osd.quiet) }
+                group { show: osd.kind == mic; IconMic(glyph_s, glyph, osd.quiet) }
+                group { show: osd.kind == brightness; IconSun(glyph_s, glyph, level_now) }
+                group { show: osd.kind == layout; IconKeyboard(glyph_s, glyph) }
+                group { show: osd.kind == caps; IconCapsLock(glyph_s, glyph) }
+                group { show: osd.kind == num; IconNumLock(glyph_s, glyph) }
             }
 
-            // A level: its name and value over a bar.
+            // A level: the meter and the number.
             group {
                 show: level_kind
-                text osd.label { at: tx, ch / 2 - round(8 * ui); anchor: left center; size: size_small; weight: weight_medium
-                                 color: fg; family: font; width: tw - 60 * ui; lines: 1 }
-                text osd.value { at: cw - pad, ch / 2 - round(8 * ui); anchor: right center; size: size_small
-                                 weight: weight_medium; color: if(osd.quiet, fg_3, fg_2); family: font }
                 group {
-                    move: tx, ch / 2 + round(7 * ui)
-                    LevelBar(tw, round(6 * ui), level_now, osd.quiet)
+                    move: tx, (ph - meter_h) / 2
+                    Meter(pw - tx - pad - num_w - space_2, meter_h, level_now, osd.quiet)
                 }
+                text osd.value { at: pw - pad, ph / 2; anchor: right center; size: size_small
+                                 weight: weight_medium; color: if(osd.quiet, fg_3, fg); family: font }
             }
-            // A keyboard change: what it is, and what it is now, larger.
+            // A keyboard change: what it is now (its name in the label, for
+            // assistive technology and the tooltip-less glance).
             group {
                 show: not level_kind
-                text osd.label { at: tx, ch / 2 - round(9 * ui); anchor: left center; size: size_caption; color: fg_3; family: font
-                                 width: tw; lines: 1 }
-                text osd.value { at: tx, ch / 2 + round(8 * ui); anchor: left center; size: size_title; weight: weight_strong
-                                 color: if(osd.quiet, fg_2, fg); family: font; width: tw; lines: 1 }
+                text osd.value { at: tx, ph / 2; anchor: left center; size: size_small; weight: weight_medium
+                                 color: if(osd.quiet, fg_2, fg); family: font; width: pw - tx - pad; lines: 1 }
             }
-            zone box osd_now { from: 0, 0; size: cw, ch; corner: radius_lg + 4; role: region
+            zone box osd_now { from: 0, 0; size: pw, ph; corner: radius_island; role: region
                                label: "{osd.label}: {osd.value}"; value: "{osd.value}" }
         }
     }
