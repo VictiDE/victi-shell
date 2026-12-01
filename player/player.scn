@@ -744,7 +744,7 @@ scene Player {
                                 show: not lyr.$i.gap }
             group { move: if(wide, lx, lx + (lw - lsz) / 2), ly + yy + lpad; show: lyr.$i.gap; Glyph(6, lsz, fg) }
         }
-        zone box lhit.$i { from: lx, ly + yy; size: lw, max(lyr_h[i], 1); cursor: pointer; role: item
+        zone box lhit.$i { from: lx, ly + yy; size: lw, max(lyr_h[i], 1); cursor: pointer; role: item; show: i < lyr.count
                            label: pick(lyr.$i.gap, lyr.$i.words, "Instrumental")
                            active: lyr_mode == synced and i < lyr.count and mid > 0 and mid < lh and lyr_show > 0.5 }
         on press lhit.$i { emit seek_to(lyr.$i.t) }
