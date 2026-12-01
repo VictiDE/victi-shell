@@ -950,6 +950,7 @@ impl Shell {
     /// An order from `victi-shell msg`.
     pub fn answer(&self, words: &[&str]) -> Result<String, String> {
         match crate::control::parse(words)? {
+            crate::control::Order::Memory(trim) => Ok(crate::memory::counts(trim)),
             crate::control::Order::Status => {
                 type Seen = (String, bool, Arc<Pid>, Option<String>, String, bool);
                 let seen: Vec<Seen> = {

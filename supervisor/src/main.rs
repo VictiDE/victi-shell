@@ -22,6 +22,7 @@ mod feed;
 mod flatpak;
 mod group;
 mod log;
+mod memory;
 mod metator;
 mod nightlight;
 mod notify;
@@ -243,6 +244,9 @@ fn watch_settings<T: victi_config::ConfigFile>(
 }
 
 fn run(cli: Cli) -> ExitCode {
+    // Before any thread: malloc's arenas and thresholds bounded, so what a
+    // large output's wallpaper took goes back (found in a soak run; memory.rs).
+    memory::bound();
     // Programs installed with Flatpak or Snap are in the docks and the
     // launcher (scaena's `apps`, its icons, the dock's own look-ups) even
     // when the session was not started from a login shell that named their
