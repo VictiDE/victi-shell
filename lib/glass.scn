@@ -37,42 +37,54 @@ library Glass {
     // ── the tints, in one place ──────────────────────────────────
     // The earlier design's fills are 10 % to 22 % (an island), 62 % (a frosted sheet or
     // card) and 22 % (the launcher, nearly clear), legible because its
-    // compositor dims what is under the glass. limen does that now (`dim`,
-    // materials version 3), and the first step takes it where it is
-    // measured (tests/e2e `--glass-dim`, and the shots of the look): the
-    // bar's islands and the sheets that hang from them, in the dark scheme,
-    // whose light words over a white window must still read at 4.5:1 or
-    // better. On a compositor without version 3, scaena folds the dim into
-    // the tint as a black veil: the glass is darker there, and the words
-    // read the same.
-    // TODO(limen, next steps): notification cards, the launcher's panel,
-    // the display's pill and the dock, measured the same way. The light
-    // scheme keeps its tints: a dim takes a white window down, under dark
-    // words, which is the wrong way for them.
+    // compositor dims what is under the glass. limen does too (`dim`,
+    // materials version 3): white seen through a glass is brought down to
+    // a grey of 1 − dim, darker colours less, so light words read over a
+    // white window through a much lighter tint. In the dark scheme every
+    // glass here takes it, each to where its words still read at 4.5:1 or
+    // better over a white window (the e2e's `--glass-dim`, and the shots
+    // of the look with their contrast tables): the islands and the dock 22 %
+    // at 65 %; the sheets, the notification cards, the centre and the
+    // display's pill 62 % at 60 % (their secondary words, `fg_2`, need the
+    // darker glass); the launcher nearly clear, 30 % at 72 %, little blur
+    // and the colours behind it lifted (`vivid`, the earlier design's vibrance). On a
+    // compositor without version 3, scaena folds the dim into the tint as a
+    // black veil: the glass is darker there, and the words read the same.
+    //
+    // The light scheme keeps its tints: under dark words what is needed is
+    // the other end, a floor that lifts a black window to a light grey.
+    // limen's `set_luminance_range` takes one (its first value), but scaena
+    // sends 0 there and has no property for it (materials.rs, `params`,
+    // `luminance: (0.0, …)`).
     //
     // Where there are no materials at all (another compositor: scaena's own
     // glass, or the compositor's blur under a veil), the lower tints are
     // not legible over a white window (3.6:1 measured): there the old tints
     // stay and nothing is dimmed. limen says it draws materials by telling
     // its high-contrast fill (`contrast.fill.*`, 0 until a compositor has
-    // said it), which is what `materials_on` reads. On limen without
-    // version 3 the dim is a black veil in the tint that brings white to the
-    // same grey (scaena's materials.rs), so the words read there too.
+    // said it), which is what `materials_on` reads.
     // TODO(scaena): a built-in fact saying the compositor draws materials
-    // (and the tone) would replace this reading of the contrast fill.
-    let materials_on = contrast.fill.r + contrast.fill.g + contrast.fill.b > 0.001
+    // (and the tone, and groups) would replace this reading of the contrast
+    // fill.
+    // (`materials_on` is in lib/materials.scn.)
     let glass_dimmed = materials_on and scheme == dark
     let tint_island_dark  = if(materials_on, 22%, 46%)
     let tint_island_light = 74%
     let tint_island = if(scheme == light, tint_island_light, tint_island_dark)
     let tint_sheet = if(glass_dimmed, 62%, 95%)   // a sheet that hangs from the bar: calendar, menus, tooltip
-    let tint_note  = 94%       // a notification card
-    let tint_panel = 96%       // the launcher's panel and the notification centre
-    let tint_dock  = if(scheme == light, 74%, 46%)
+    let tint_note  = if(glass_dimmed, 62%, 94%)   // a notification card
+    let tint_panel = if(glass_dimmed, 62%, 96%)   // the notification centre, the clipboard's panel
+    let tint_dock  = if(scheme == light, 74%, if(glass_dimmed, 22%, 46%))
+    let tint_launcher = if(glass_dimmed, 30%, 96%)
     // limen's adaptive dim under the glass: white seen through it is brought
     // to a grey of 1 − dim (0: none).
     let dim_island = if(glass_dimmed, 65%, 0%)
     let dim_sheet  = if(glass_dimmed, 60%, 0%)
+    let dim_launcher = if(glass_dimmed, 72%, 0%)
+    // The launcher's glass lifts the colours behind it (the earlier design's vibrance
+    // 0.45 and its compositor's saturation 1.25 there), only where it is
+    // nearly clear.
+    let vivid_launcher = if(glass_dimmed, 145%, 100%)
     // How much each glass blurs: `frost_glass`, `frost_island` and
     // `frost_clear`, in lib/materials.scn.
     // The light caught on a glass's rim (drawn by scaena; limen's rim light
@@ -165,7 +177,7 @@ library Glass {
     // off the windows it comes up over. The shadow reaches 16 px below and
     // 10 around: the dock's surface ends at the screen's edge, where it is
     // cut on purpose.
-    component DockGlass(w: number, h: number, radius: number = radius_panel, dim: number = 0) {
+    component DockGlass(w: number, h: number, radius: number = radius_panel, dim: number = dim_island) {
         size: w, h
         body {
             color: mix(glass_tint, solid_plate, contrast_on)
@@ -209,7 +221,7 @@ library Glass {
     // A notification card: a little clearer than a sheet, as it sits over
     // windows for seconds, not while it is being read on purpose. `lift` (0
     // to 1) is how far it stands off them: a card being dragged lifts.
-    component NoteGlass(w: number, h: number, radius: number = radius_panel, lift: number = 0, tint: number = tint_note, dim: number = 0) {
+    component NoteGlass(w: number, h: number, radius: number = radius_panel, lift: number = 0, tint: number = tint_note, dim: number = dim_sheet) {
         size: w, h
         body {
             color: mix(glass_tint, solid_plate, contrast_on)
@@ -226,12 +238,9 @@ library Glass {
         }
     }
 
-    // The launcher's panel and the notification centre: the most tint of
-    // all, since they are read closely and typed into; the widest shadow (24
-    // px below, 16 around).
-    // TODO(limen, vibrance and dim): the earlier design's launcher is nearly
-    // clear glass (frost 20 %, vibrance 0.45, its own dim).
-    component PanelGlass(w: number, h: number, radius: number = radius_panel, tint: number = tint_panel, dim: number = 0) {
+    // The notification centre and the clipboard's panel: read closely; the
+    // widest shadow (24 px below, 16 around).
+    component PanelGlass(w: number, h: number, radius: number = radius_panel, tint: number = tint_panel, dim: number = dim_sheet) {
         size: w, h
         body {
             color: mix(glass_tint, solid_plate, contrast_on)
@@ -240,6 +249,27 @@ library Glass {
             tint: tint
             dim: dim
             refraction: 25%
+            dispersion: 0%
+            highlight: highlight_sheet
+            shadow: 0, 10, 16, 30% - 30% * contrast_on
+            border: border_w, edge_line
+            box { from: 0, 0; size: w, h; corner: radius }
+        }
+    }
+
+    // The launcher's panel: the earlier design's nearly clear glass in the dark scheme
+    // where limen dims (little blur, the colours behind it lifted, a strong
+    // bend at the edge); elsewhere as tinted as the centre.
+    component LauncherGlass(w: number, h: number, radius: number = radius_panel) {
+        size: w, h
+        body {
+            color: mix(glass_tint, solid_plate, contrast_on)
+            glass: 100% - 100% * contrast_on
+            frost: if(glass_dimmed, frost_clear, frost_glass)
+            tint: tint_launcher
+            dim: dim_launcher
+            vivid: vivid_launcher
+            refraction: if(glass_dimmed, 150%, 25%)
             dispersion: 0%
             highlight: highlight_sheet
             shadow: 0, 10, 16, 30% - 30% * contrast_on

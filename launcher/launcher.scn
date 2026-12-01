@@ -113,7 +113,7 @@ scene Launcher {
 
         group {
             move: px, m
-            PanelGlass(pw, ph_now, radius_panel)
+            LauncherGlass(pw, ph_now, radius_panel)
         }
 
         // ── the field ────────────────────────────────────────────
