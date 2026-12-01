@@ -10,7 +10,8 @@
 // opens it on that output. Open, it takes the
 // keyboard (exclusive): typing filters, Up and Down (or Tab and Shift+Tab)
 // choose, Enter opens the chosen one, Escape closes. The pointer works too:
-// a row under it is chosen, a press opens it.
+// a row under it is chosen, a press opens it, the wheel (or a touchpad)
+// moves the choice a row a notch.
 //
 // Every entry is started by scaena (`apps.launch`: detached, field codes
 // dropped, with an xdg-activation token); one that runs in a terminal opens
@@ -136,6 +137,9 @@ scene Launcher {
         box { from: px, m + field_h; size: pw, border_w; color: edge; opacity: edge_alpha }
 
         // ── the hits ─────────────────────────────────────────────
+        // Their room, for the wheel (before the rows: their own zones take
+        // the presses).
+        zone box list_wheel { from: px, m + field_h; size: pw, list_h + 2 * pad; role: list; label: "The applications found" }
         column list {
             at: px + pad, m + field_h + pad
             gap: space_half
@@ -233,4 +237,19 @@ scene Launcher {
     on key Ctrl+p while shown { sel = max(sel - 1, 0) }
     on submit query { emit launch(sel) }
     on key Escape while shown { shown = false }
+
+    // ── the wheel ────────────────────────────────────────────────
+    // A notch moves the choice a row, whatever sent it. scaena says a
+    // wheel's click as one notch (a high-resolution wheel's as parts of
+    // one) and a touchpad's fingers as a notch for every 15 px they move,
+    // in many small parts (`wheel`, positive up). The parts are added up
+    // here (`wheel_rest`, what is left short of a row), so a run of them is
+    // as many rows as the notches it makes, not a row for each part; a
+    // turn the other way starts again from nothing.
+    fact wheel_rest = 0
+    on scroll list_wheel while shown {
+        sel = clamp(sel - sign(if(wheel * wheel_rest < 0, 0, wheel_rest) + wheel) * floor(abs(if(wheel * wheel_rest < 0, 0, wheel_rest) + wheel) + 0.001), 0, max(rows - 1, 0))
+        wheel_rest = if(wheel * wheel_rest < 0, 0, wheel_rest) + wheel - sign(if(wheel * wheel_rest < 0, 0, wheel_rest) + wheel) * floor(abs(if(wheel * wheel_rest < 0, 0, wheel_rest) + wheel) + 0.001)
+    }
+    on change shown { wheel_rest = 0 }
 }

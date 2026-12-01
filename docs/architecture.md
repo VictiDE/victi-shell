@@ -464,6 +464,7 @@ command = ["victi-shell", "msg", "clipboard"]
 - With reduced motion on, springs settle at once.
 - Elements that act carry a role and a label.
 - Text uses the font size from settings as its base.
+- The wheel is counted in notches, the same for every device: a wheel's click is one, a high-resolution wheel's click comes as parts of one (`axis_value120`), a touchpad's fingers as a notch for every 15 px they move (scaena's `wheel`, positive up; scaena reports no axis source to a scene, and a touchpad's parts come many to a gesture). A list of rows moves its choice a row a notch, adding the parts up and acting on whole notches (`wheel_rest`: the launcher, the clipboard history), so a touchpad's run of small parts or a high-resolution wheel's quarters are as many rows as the notches they make, not a row each; a list that scrolls (`view:`, the notification centre) moves `step: round(60 * ui)` a notch, about a row, parts of a notch moving it a part. tests/e2e checks the launcher's with limen's wheel, high-resolution wheel and touchpad (`launcher_wheel`).
 
 ## The lock
 

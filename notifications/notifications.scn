@@ -295,9 +295,14 @@ scene Notifications {
                 Separator(panel_w - 2 * space_5)
             }
 
+            // Scrolled by the runtime, `step` a notch: a wheel's click, or
+            // 15 px of a touchpad's fingers as scaena counts them (parts of
+            // a notch move it a part of the step), about a row of the
+            // shell's lists, growing with the text as they do.
             column centre_list {
                 at: px + space_4, space_2 + 2 * space_5 + 24 * ui + space_3
                 view: panel_w - 2 * space_4, ph - 4 * space_5 - 24 * ui - 40 * ui
+                step: round(60 * ui)
                 gap: space_2
                 for n in all {
                     NoteCard(n, all_open, all_close, all_close, all_action, all_hover, panel_w - 2 * space_4, if(centre_kb and centre_sel == n.index, 1, 0), if(centre_side == right, 1, -1), true)

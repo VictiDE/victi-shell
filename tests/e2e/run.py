@@ -741,6 +741,7 @@ def checks(s):
     # The launcher: toggled from outside, typed into, Enter starts the entry.
     s.msg("launcher", "toggle")
     s.until(lambda: (s.layer("victi-launcher") or {}).get("keyboard_interactivity") == "exclusive", "the launcher with the keyboard")
+    launcher_wheel(s)
     s.type("stub")
     s.until(lambda: s.get("victi-launcher", "matched") not in ("", "0") and s.get("victi-launcher", "searching") == "true", "matches for what was typed")
     s.settle()
@@ -3009,6 +3010,34 @@ def _zones(s, scene):
     for p in s.describe(scene):
         walk(p.get("nodes", []))
     return out
+
+
+def launcher_wheel(s):
+    """The wheel over the launcher's rows: a row a notch, whatever sends it.
+    A wheel's click is one notch; a touchpad's fingers come as many small
+    parts (limen's `scroll`: 15 px a notch, as scaena counts them) and a
+    high-resolution wheel's click as parts of one (`v120`), which add up to
+    as many rows as the notches they make, not a row each."""
+    L = "victi-launcher"
+    s.until(lambda: s.zone(L, label="The applications found") is not None, "the launcher's rows")
+    s.until(lambda: int(s.get(L, "matched") or 0) >= 5, "five applications or more", timeout=10)
+    area = s.zone(L, label="The applications found")
+    rect = s.layer(L)["rect"]
+    s.pointer(rect[0] + area["box"][0] + area["box"][2] / 2, rect[1] + area["box"][1] + 8)
+    time.sleep(0.3)
+    s.until(lambda: s.get(L, "sel") == "0", "the first row chosen")
+    s.debug("axis vertical 15")
+    s.until(lambda: s.get(L, "sel") == "1", "a wheel's notch down: the next row")
+    for _ in range(10):
+        s.debug("scroll 0 3")
+    time.sleep(0.4)
+    s.until(lambda: s.get(L, "sel") == "3", "ten touchpad parts of 3 px (two notches): two rows")
+    for _ in range(4):
+        s.debug("axis vertical -3.75 v120 -30")
+    time.sleep(0.4)
+    s.until(lambda: s.get(L, "sel") == "2", "four high-resolution quarters up (one notch): one row")
+    check(s.get(L, "sel") == "2",
+          "the launcher's wheel moves a row a notch, the same for a wheel, a high-resolution wheel and a touchpad")
 
 
 def clipboard(s):
