@@ -1,0 +1,19 @@
+// The network's throughput now: down and up, and medium, how it went over
+// the last minute and a half. Sizes S, M.
+part NetSpeedWidget {
+    model netspeeds max 2 { id: text; title: text; slot: number; x: number; y: number; w: number; h: number; sz: number; size: text; sizes: number; o1: number; o2: number }
+    model rxh2 max 45 { v: number }
+    for c in netspeeds {
+        Frame(c) {
+            let gx = if(c.sz == 0, 16, 160)
+            text "↓" { at: 18, 46; anchor: left center; size: size_title; color: accent; family: font }
+            text "{net.down}" { at: 44, 46; anchor: left center; size: size_title; weight: weight_light; color: fg; family: font }
+            text "↑" { at: 18, 102; anchor: left center; size: size_title; color: fg_2; family: font }
+            text "{net.up}" { at: 44, 102; anchor: left center; size: size_title; weight: weight_light; color: fg; family: font }
+            group {
+                show: c.sz > 0
+                for p in rxh2 { box { from: gx + p.index * 3.6, 140 - 112 * p.v; size: 2.6, max(1, 112 * p.v); color: accent; opacity: 70% } }
+            }
+        }
+    }
+}

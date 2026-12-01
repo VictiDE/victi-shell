@@ -31,6 +31,10 @@
 //! | `dock pin ID [PLACE]` · `unpin ID` · `move ID PLACE` | `[dock] pinned` of shell.toml, edited |
 //! | `dock autostart ID [on\|off]` | the program started with the session (`~/.config/autostart`), or not; without on or off, which |
 //! | `dock quit APP_ID [DESKTOP_ID]` | its windows asked to close; once they have gone, its processes still there sent SIGTERM |
+//! | `widgets [toggle]` · `widgets edit` · `widgets done` | the desktop widgets' edit mode, on every output (see widgets.rs) |
+//! | `widgets add TYPE [OUTPUT]` | a widget of that type on that output (else where the pointer is), at the first free place; answers its id |
+//! | `widgets remove ID` · `widgets move ID X Y` · `widgets size ID [s\|m\|l\|xl]` · `widgets set ID KEY VALUE` | a widget of `[[widgets.item]]` removed, moved (it lands as a drop does), sized (the next size without one), an option set |
+//! | `widgets list` · `widgets on\|off` | the widgets as JSON, with the output each is on now; `[widgets] enabled` |
 //! | `NAME EVENT [NUMBER]` | `emit EVENT [NUMBER]` to that group's scenes (`bar`, `notifications`, `launcher`, a component) |
 //! | `status` | the groups, their pids; a host's restarts after a protocol error and the errors of each scene, if any |
 //!
@@ -166,6 +170,23 @@ pub enum Order {
     Dock(DockOrder),
     /// `night-light on|off|toggle|status`.
     NightLight(crate::wl::gamma::Order),
+    Widgets(WidgetsOrder),
+}
+
+/// What `victi-shell msg widgets …` asks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WidgetsOrder {
+    /// The edit mode: on, off, or the other way (`None`).
+    Edit(Option<bool>),
+    /// A new widget of a type, on an output (else the one the pointer is on).
+    Add(String, Option<String>),
+    Remove(String),
+    Move(String, i64, i64),
+    /// The next size, or the one named.
+    Size(String, Option<String>),
+    Set(String, String, String),
+    List,
+    Enabled(bool),
 }
 
 /// What `victi-shell msg dock …` asks besides events.
@@ -327,6 +348,29 @@ pub fn parse(words: &[&str]) -> Result<Order, String> {
                 _ => return Err("night-light takes on, off, toggle or status".to_owned()),
             }))
         }
+        ["widgets"] | ["widgets", "toggle"] => Ok(Order::Widgets(WidgetsOrder::Edit(None))),
+        ["widgets", "edit"] => Ok(Order::Widgets(WidgetsOrder::Edit(Some(true)))),
+        ["widgets", "done"] => Ok(Order::Widgets(WidgetsOrder::Edit(Some(false)))),
+        ["widgets", "add", kind, rest @ ..] if rest.len() <= 1 => Ok(Order::Widgets(WidgetsOrder::Add(
+            (*kind).to_owned(),
+            rest.first().map(|o| (*o).to_owned()),
+        ))),
+        ["widgets", "remove", id] => Ok(Order::Widgets(WidgetsOrder::Remove((*id).to_owned()))),
+        ["widgets", "move", id, x, y] => {
+            let n = |v: &str| v.parse::<i64>().map_err(|_| format!("'{v}' is not a place in pixels"));
+            Ok(Order::Widgets(WidgetsOrder::Move((*id).to_owned(), n(x)?, n(y)?)))
+        }
+        ["widgets", "size", id, rest @ ..] if rest.len() <= 1 => Ok(Order::Widgets(WidgetsOrder::Size(
+            (*id).to_owned(),
+            rest.first().map(|s| (*s).to_owned()),
+        ))),
+        ["widgets", "set", id, key, value @ ..] if !value.is_empty() => Ok(Order::Widgets(WidgetsOrder::Set(
+            (*id).to_owned(),
+            (*key).to_owned(),
+            value.join(" "),
+        ))),
+        ["widgets", "list"] => Ok(Order::Widgets(WidgetsOrder::List)),
+        ["widgets", v @ ("on" | "off")] => Ok(Order::Widgets(WidgetsOrder::Enabled(*v == "on"))),
         ["settings"] => Ok(Order::Settings(None)),
         ["settings", page] if !page.is_empty() => Ok(Order::Settings(Some((*page).to_owned()))),
         [name, event, rest @ ..] if rest.len() <= 1 => {
@@ -499,6 +543,39 @@ mod tests {
 
     fn summon(t: Target, l: &str) -> Result<Order, String> {
         Ok(Order::Summon(t, vec![l.to_owned()]))
+    }
+
+    #[test]
+    fn the_widgets_orders_are_read() {
+        let p = |l: &str| parse(&l.split(' ').collect::<Vec<_>>());
+        assert_eq!(p("widgets"), Ok(Order::Widgets(WidgetsOrder::Edit(None))));
+        assert_eq!(p("widgets edit"), Ok(Order::Widgets(WidgetsOrder::Edit(Some(true)))));
+        assert_eq!(p("widgets done"), Ok(Order::Widgets(WidgetsOrder::Edit(Some(false)))));
+        assert_eq!(
+            p("widgets add clock HEADLESS-2"),
+            Ok(Order::Widgets(WidgetsOrder::Add(
+                "clock".into(),
+                Some("HEADLESS-2".into())
+            )))
+        );
+        assert_eq!(
+            p("widgets move clock-1 200 -8"),
+            Ok(Order::Widgets(WidgetsOrder::Move("clock-1".into(), 200, -8)))
+        );
+        assert!(p("widgets move clock-1 a 8").is_err());
+        assert_eq!(
+            p("widgets size clock-1"),
+            Ok(Order::Widgets(WidgetsOrder::Size("clock-1".into(), None)))
+        );
+        assert_eq!(
+            p("widgets set s-1 apps foot firefox"),
+            Ok(Order::Widgets(WidgetsOrder::Set(
+                "s-1".into(),
+                "apps".into(),
+                "foot firefox".into()
+            )))
+        );
+        assert_eq!(p("widgets off"), Ok(Order::Widgets(WidgetsOrder::Enabled(false))));
     }
 
     #[test]

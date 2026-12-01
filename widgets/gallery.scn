@@ -1,0 +1,39 @@
+// The edit mode's sheet, at the foot of the output: the widgets there are
+// (the supervisor's catalogue, `wid.gallery`), each added to this output
+// with a press, and Done. A part of widgets/widgets.scn.
+part Gallery {
+    model gal max 32 { name: text; title: text }
+    let gw = 6 * 132 + 40
+    let grows = ceil(gal.count / 6)
+    let gh = 76 + grows * 44
+    let gx = (W - gw) / 2
+    let gy = H - gh - 96
+    group {
+        show: wid.editing
+        move: gx, gy
+        PanelGlass(gw, gh, radius_xl) { }
+        text "Add a widget" { at: 20, 30; anchor: left center; size: size_body; weight: weight_medium; color: fg; family: font }
+        text "Drag to move · the letter sizes · ✕ removes · Escape ends" { at: 20, 54; anchor: left center; size: size_caption
+                                                                          color: fg_3; family: font }
+        grid {
+            at: 20, 68
+            columns: 6
+            width: 792
+            gap: 0
+            for g in gal {
+                group {
+                    size: 132, 44
+                    Plate(124, 36, chip.hover, chip.pressed, 0, radius_md) { }
+                    box { from: 0, 0; size: 124, 36; corner: radius_md; stroke: 1; color: fg; opacity: 14% }
+                    text "{g.title}" { at: 62, 18; anchor: center; size: size_small; color: fg; family: font; width: 116; lines: 1; align: center }
+                    zone box chip { from: 0, 0; size: 124, 36; corner: radius_md; cursor: pointer; role: button; label: "Add {g.title}" }
+                    on press chip { emit add(g.index) }
+                }
+            }
+        }
+        group {
+            move: gw - 108, 16
+            Button("Done", done, primary: true) { }
+        }
+    }
+}

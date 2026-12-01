@@ -1,0 +1,6 @@
+// The seconds, every second: left in only where a clock shows them, so a
+// desktop whose clocks show minutes is woken once a minute.
+part SecondsData {
+    service clock.seconds as tick { second: number }
+    on change tick.second { sec = tick.second }
+}

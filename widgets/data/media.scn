@@ -1,0 +1,22 @@
+// What plays: the player the media service reports (the one playing, else
+// the one that played last), its cover and its colour.
+part MediaData {
+    service media as song {
+        playing: bool
+        title: text
+        artist: text
+        length: number
+        position: number
+        can_seek: bool
+        art: text
+        player: text
+        art_tinted: bool
+        art_r: number
+        art_g: number
+        art_b: number
+    }
+    image cover = from song.art, 160, 160
+    // Something to show: a title (the logic's, from the same service).
+    fact media.has = false
+    let song_tint = if(song.art_tinted, rgb(song.art_r, song.art_g, song.art_b), accent)
+}

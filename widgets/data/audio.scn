@@ -1,0 +1,4 @@
+// The speaker's volume and whether it is muted.
+part AudioData {
+    service audio { volume: number; muted: bool }
+}

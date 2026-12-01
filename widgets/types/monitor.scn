@@ -1,0 +1,31 @@
+// The machine over the last minute and a half: the processor and the memory
+// as bars, one every 2 s (the logic keeps them), and the network's
+// throughput. Sizes M, L, XL.
+part MonitorWidget {
+    model monitors max 2 { id: text; title: text; slot: number; x: number; y: number; w: number; h: number; sz: number; size: text; sizes: number; o1: number; o2: number }
+    // Kept by the logic from what `system` says: 45 looks, the newest last,
+    // each 0 to 1 (the network's against the most of those 45).
+    model cpuh max 45 { v: number }
+    model memh max 45 { v: number }
+    model rxh max 45 { v: number }
+    for c in monitors {
+        Frame(c) {
+            let gw = c.w - 32
+            let rows = if(c.sz == 1, 2, 3)
+            let gh = (c.h - 24 - rows * 22) / rows
+            let bw = gw / 45
+            // The processor.
+            text "CPU {round(sys.cpu * 100)} %" { at: 16, 22; anchor: left center; size: size_small; color: fg_2; family: font }
+            for p in cpuh { box { from: 16 + p.index * bw, 32 + gh - gh * p.v; size: max(bw - 1, 1), max(1, gh * p.v); color: accent; opacity: 80% } }
+            // The memory.
+            text "Memory {round(sys.memory * 100)} %" { at: 16, 22 + gh + 22; anchor: left center; size: size_small; color: fg_2; family: font }
+            for p in memh { box { from: 16 + p.index * bw, 54 + 2 * gh - gh * p.v; size: max(bw - 1, 1), max(1, gh * p.v); color: fg; opacity: 45% } }
+            // The network, large only.
+            group {
+                show: rows == 3
+                text "Network ↓ {net.down} ↑ {net.up}" { at: 16, 22 + 2 * (gh + 22); anchor: left center; size: size_small; color: fg_2; family: font }
+                for p in rxh { box { from: 16 + p.index * bw, 76 + 3 * gh - gh * p.v; size: max(bw - 1, 1), max(1, gh * p.v); color: accent; opacity: 55% } }
+            }
+        }
+    }
+}

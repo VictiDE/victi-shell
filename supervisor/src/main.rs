@@ -42,6 +42,8 @@ mod scenefile;
 mod screenshot;
 mod shell;
 mod wallpaper;
+mod weather;
+mod widgets;
 mod wl;
 mod x11;
 
@@ -125,6 +127,10 @@ victi-shell msg COMPONENT EVENT [VALUE]
   dock pin|unpin ID · move ID PLACE [dock] pinned of shell.toml (ID: a desktop file id)
   dock autostart ID [on|off]        start it with the session (~/.config/autostart)
   dock quit APP_ID [DESKTOP_ID]     close its windows; once gone, end what is left
+  widgets [toggle|edit|done]        the desktop widgets' edit mode, on every output
+  widgets add TYPE [OUTPUT]         a widget (clock, calendar, media, system…) there
+  widgets remove|size ID · move ID X Y · set ID KEY VALUE · list · on|off
+                                    [[widgets.item]] of shell.toml, edited
   NAME EVENT [NUMBER]               emit EVENT to that group's scenes
   status                            what runs";
 

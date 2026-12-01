@@ -1,0 +1,17 @@
+// The battery: its level, whether it charges; a machine without one says so.
+// Sizes S, M.
+part BatteryWidget {
+    model batteries max 2 { id: text; title: text; slot: number; x: number; y: number; w: number; h: number; sz: number; size: text; sizes: number; o1: number; o2: number }
+    for c in batteries {
+        Frame(c) {
+            group {
+                show: bat.present
+                group { move: c.w / 2 - 28, 26; IconBattery(56, fg, bat.percent, bat.charging, tone_danger) { } }
+                text "{round(bat.percent)} %" { at: c.w / 2, 104; anchor: center; size: size_title; weight: weight_light; color: fg; family: font }
+                    text "Charging" { at: c.w / 2, c.h - 26; anchor: center; size: size_small; color: fg_2; family: font; show: bat.charging }
+                text "On battery" { at: c.w / 2, c.h - 26; anchor: center; size: size_small; color: fg_2; family: font; show: not bat.charging }
+            }
+            text "No battery" { at: c.w / 2, c.h / 2; anchor: center; size: size_body; color: fg_2; family: font; show: not bat.present }
+        }
+    }
+}

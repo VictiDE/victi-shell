@@ -1,0 +1,203 @@
+// The desktop widgets of one output: a clock, the calendar, what plays, the
+// machine's figures… on the desktop, under every window and over the
+// wallpaper (layer-shell's bottom level), each a plate of glass on
+// the earlier design's grid.
+//
+// One scene per output, like the wallpaper and the dock: the supervisor
+// starts it with `--screen NAME --answer-as victi-widgets-NAME`, only on
+// an output that has widgets (or while the edit mode is on), from a copy
+// of this folder in which only the parts its widgets need are left in and
+// only their permissions asked for (supervisor/src/widgets.rs, `prepare`:
+// the lines marked `// @widget NAME`, `// @data NAME` and
+// `// @widgets-permissions`). So an output with a clock listens to the
+// clock and nothing else, and the seconds are listened to only where a
+// clock shows them. This file as it is holds every part (tests/check.sh
+// checks it whole).
+//
+// What the supervisor says (supervisor/src/shell/desk.rs):
+//
+//   text wid.layout   this output's widgets, JSON (widgets.luau reads it)
+//   text wid.output   the name this output's widgets are saved under
+//   text wid.gallery  the types there are, for the edit mode's gallery
+//   text wid.pinned   [dock] pinned, the shortcuts' default
+//   fact wid.grid     the step a moved widget snaps to
+//   fact wid.editing  the edit mode (on every output at once)
+//   fact wid.covered  a full-screen window covers this output: the surface
+//                     closes, and every service it listens to stops being
+//                     read (scaena reads a service only for a scene that
+//                     shows something); the clock's minute goes on
+//   and what the bars are told: metator's share of this output, the
+//   keyboard, the night light, the notifications' count and do not disturb.
+//
+// What it asks goes into `wid.req` (widgets.luau): move, size, remove,
+// add, set, done, edit, wm …, dnd, night, settings, player.
+//
+// The edit mode: the surface rises over the windows (the top level), the
+// desktop dims, and each widget can be carried (it snaps to the grid as
+// it goes; the supervisor lines it up with its neighbours when it is let
+// go), sized (its letter, top left) and removed (the cross, top right).
+// The gallery below adds one; Done or Escape ends it. Keyboard: Tab goes
+// from widget to widget, the arrows move the chosen one a grid step (with
+// Shift, a cell), S sizes it, Delete removes it, Escape ends.
+//
+// It never takes the keyboard but in the edit mode and while a note is
+// written in.
+
+language 0.9
+import "../lib/tokens.scn"
+import "../lib/materials.scn"
+import "../lib/glass.scn"
+import "../lib/controls.scn"
+import "../lib/icons.scn"
+import "../lib/glyphs.scn"
+import "lib/frame.scn"
+
+scene Widgets {
+    surface {
+        size: full, full
+        anchor: center
+        // Over the windows while it is edited or a note is written in: a
+        // compositor gives the keyboard to a surface of the bottom level only
+        // on a click, never when asked.
+        level: bottom, top while wid.editing or typing
+        // Under every exclusive zone, as the wallpaper: a widget's place is
+        // from the output's corner.
+        reserve: -1
+        keyboard: on_demand while wid.editing or typing
+        open: wid.editing or not wid.covered
+    }
+
+    permissions { services: "clock", "media", "media.*", "audio", "audio.*", "audio.spectrum", "battery", "network", "bluetooth", "apps", "apps.launch", "system", "system.processes", "files", "files.write" } // @widgets-permissions
+
+    include "../lib/theme.scn"
+
+    // ── what the supervisor says ─────────────────────────────────
+    text wid.layout = "[]"
+    text wid.output = ""
+    text wid.gallery = "[]"
+    text wid.pinned = "[]"
+    fact wid.grid = 8
+    fact wid.editing = false
+    fact wid.covered = false
+    text wid.req = ""
+    // As the bar of this output is told.
+    fact wm.present = false
+    text wm.state = ""
+    fact kbd.many = false
+    text kbd.label = ""
+    text kbd.name = ""
+    fact kbd.caps = false
+    fact nl.ok = false
+    fact nl.on = false
+    text nl.tip = "Night light"
+    fact notif.count = 0
+    fact notif.dnd = false
+    // The weather, once allowed in shell.toml (supervisor/src/weather.rs).
+    fact wx.allowed = false
+    text wx.temp = ""
+    text wx.sky = ""
+    text wx.place = ""
+    text wx.more = ""
+
+    // ── the edit mode ────────────────────────────────────────────
+    fact sel = -1              // the chosen widget's slot
+    fact mv.slot = -1          // the one let go, and where
+    fact mv.x = 0
+    fact mv.y = 0
+    event moved ->
+    event remove ->            // (slot)
+    event resize ->            // (slot)
+    event edit_me ->
+    event landed               // the logic: the place it was let go at is its own now
+    event add ->               // (the gallery's index)
+    event done ->
+    event nudge ->             // (direction * 2 + big): 0 left, 2 right, 4 up, 6 down
+    event next_one ->          // Tab
+    fact typing = false        // a note is being written in
+
+    // The seconds, where a clock shows them (data/seconds.scn sets it).
+    fact sec = -1
+
+    let W = screen.width
+    let H = screen.height
+
+    // ── what the widgets listen to ───────────────────────────────
+    include "data/clock.scn"        // @data clock
+    include "data/seconds.scn"      // @data seconds
+    include "data/media.scn"        // @data media
+    include "data/audio.scn"        // @data audio
+    include "data/spectrum.scn"     // @data spectrum
+    include "data/battery.scn"      // @data battery
+    include "data/network.scn"      // @data network
+    include "data/bluetooth.scn"    // @data bluetooth
+    include "data/system.scn"       // @data system
+    include "data/disks.scn"        // @data disks
+    include "data/processes.scn"    // @data processes
+
+    shader ring = file "lib/ring.wgsl"
+
+    // ── the edit mode's backdrop: the desktop dimmed, its grid ───
+    let bg_dim = if(scheme == light, #d9dde3, #0b0d10)
+    group {
+        show: wid.editing
+        box { from: 0, 0; size: W, H; color: bg_dim; opacity: if(contrast_on, 100%, 86%) }
+        repeat i in 0..48 {
+            box { from: i * (widget_cell + widget_gap), 0; size: 1, H; color: fg; opacity: 6% }
+        }
+        repeat j in 0..30 {
+            box { from: 0, j * (widget_cell + widget_gap); size: W, 1; color: fg; opacity: 6% }
+        }
+        // Presses on the empty desktop: nothing chosen.
+        zone box desk { from: 0, 0; size: W, H; role: region; label: "Desktop" }
+    }
+    on press desk { sel = -1 }
+
+    // ── the widgets ──────────────────────────────────────────────
+    include "types/clock.scn"          // @widget clock
+    include "types/analog.scn"         // @widget analog
+    include "types/calendar.scn"       // @widget calendar
+    include "types/moon.scn"           // @widget moon
+    include "types/media.scn"          // @widget media
+    include "types/visualizer.scn"     // @widget visualizer
+    include "types/volume.scn"         // @widget volume
+    include "types/battery.scn"        // @widget battery
+    include "types/network.scn"        // @widget network
+    include "types/devices.scn"        // @widget devices
+    include "types/notifications.scn"  // @widget notifications
+    include "types/workspaces.scn"     // @widget workspaces
+    include "types/keyboard.scn"       // @widget keyboard
+    include "types/nightlight.scn"     // @widget nightlight
+    include "types/note.scn"           // @widget note
+    include "types/shortcuts.scn"      // @widget shortcuts
+    include "types/system.scn"         // @widget system
+    include "types/monitor.scn"        // @widget monitor
+    include "types/netspeed.scn"       // @widget netspeed
+    include "types/disks.scn"          // @widget disks
+    include "types/processes.scn"      // @widget processes
+    include "types/weather.scn"        // @widget weather
+    include "types/missing.scn"
+
+    // ── the edit mode's sheet: the gallery, and Done ─────────────
+    include "gallery.scn"
+
+    // ── the keyboard, in the edit mode ───────────────────────────
+    // A field that takes no key: focused as the edit mode begins, it has the
+    // surface ask for the keyboard (exclusively, while the edit mode lasts),
+    // as the launcher does when it is opened from a key.
+    text kb_catch = ""
+    input kb_catch { at: 4, 4; width: 2; size: 12; color: fg; opacity: 0; passive: true; label: "Edit mode"; show: wid.editing }
+    on change wid.editing while wid.editing { focus kb_catch }
+    on key Escape while wid.editing { emit done }
+    on key Tab while wid.editing { emit next_one }
+    on key Left while wid.editing and sel >= 0 { emit nudge(0) }
+    on key Shift+Left while wid.editing and sel >= 0 { emit nudge(1) }
+    on key Right while wid.editing and sel >= 0 { emit nudge(2) }
+    on key Shift+Right while wid.editing and sel >= 0 { emit nudge(3) }
+    on key Up while wid.editing and sel >= 0 { emit nudge(4) }
+    on key Shift+Up while wid.editing and sel >= 0 { emit nudge(5) }
+    on key Down while wid.editing and sel >= 0 { emit nudge(6) }
+    on key Shift+Down while wid.editing and sel >= 0 { emit nudge(7) }
+    on key Delete while wid.editing and sel >= 0 { emit remove(sel) }
+    on key s while wid.editing and sel >= 0 { emit resize(sel) }
+    on change wid.editing while not wid.editing { sel = -1 }
+}

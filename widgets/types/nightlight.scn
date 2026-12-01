@@ -1,0 +1,19 @@
+// The night light: on or off, its moon filled while it is on; a press turns
+// it on or off until the next scheduled change. Size S.
+part NightLightWidget {
+    model nights max 2 { id: text; title: text; slot: number; x: number; y: number; w: number; h: number; sz: number; size: text; sizes: number; o1: number; o2: number }
+    event night_toggle ->
+    for c in nights {
+        Frame(c) {
+            repeat one in 0..1 { group {
+                group { move: c.w / 2 - 24, 30; IconNightLight(48, if(nl.on, accent, fg), nl.on) { } }
+                text "{nl.tip}" { at: c.w / 2, 112; anchor: center; size: size_small; color: fg_2; family: font; width: c.w - 20; lines: 2; align: center
+                                  show: nl.ok }
+                text "No gamma control" { at: c.w / 2, 112; anchor: center; size: size_small; color: fg_3; family: font; show: not nl.ok }
+                zone box night { from: 0, 0; size: c.w, c.h; corner: radius_widget; cursor: pointer; role: toggle; checked: nl.on
+                                 label: "Night light"; active: nl.ok }
+                on press night { emit night_toggle }
+            } }
+        }
+    }
+}

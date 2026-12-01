@@ -1,0 +1,4 @@
+// The network the machine is on.
+part NetworkData {
+    service network as net { online: bool; kind: none | wired | wifi; name: text; strength: number }
+}

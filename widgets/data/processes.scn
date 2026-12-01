@@ -1,0 +1,6 @@
+// What takes the processor (scaena's `system.processes`, its own
+// permission), every 3 s while shown, the busiest first.
+part ProcessesData {
+    model procs max 8 { name: text; cpu: number; memory: number }
+    service system.processes as top { processes: procs }
+}
