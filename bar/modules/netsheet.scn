@@ -59,7 +59,7 @@ part NetSheet {
                                       family: font; width: ss_in - ss_g - 3 * space_2 - 64 * ui; lines: 1 }
                         text if(n.known and not n.active, "Saved", "") { at: ss_in - space_2 - ss_g - space_1, (ss_row - 2) / 2
                                                                           anchor: right center; size: size_caption; color: fg_2; family: font }
-                        group { show: n.active; move: ss_in - space_2 - ss_g, (ss_row - 2 - ss_g) / 2; IconCheck(ss_g, fg) }
+                        group { show: n.active; move: ss_in - space_2 - ss_g, (ss_row - 2 - ss_g) / 2; IconTick(ss_g, fg) }
                         group { show: n.secure and not n.active; move: ss_in - space_2 - ss_g, (ss_row - 2 - ss_g) / 2; IconSecure(ss_g, fg_2) }
                         zone box net_row { from: 0, 0; size: ss_in, ss_row - 2; corner: radius_button; cursor: pointer; role: item
                                            label: pick(if(n.active, 0, if(n.secure, 1, 2)), "{n.ssid}, connected", "{n.ssid}, secured", "{n.ssid}, open")

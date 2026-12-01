@@ -198,7 +198,7 @@ library Icons {
     }
 
     // A tick (check).
-    component IconCheck(s: number, tone: color) {
+    component IconTick(s: number, tone: color) {
         size: s, s
         PhGlyph("", s, tone)
     }
