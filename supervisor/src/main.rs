@@ -71,6 +71,15 @@ const HELP: &str = "victi-shell [options]
   -h, --help        this text
   --version         the version
 
+victi-shell terminal [--] [COMMAND...]
+  Opens the default terminal, running COMMAND in it when given: the first
+  terminal xdg-terminals.list names (~/.config/victi-xdg-terminals.list,
+  ~/.config/xdg-terminals.list, /etc/xdg/..., as the xdg-terminal-exec
+  specification reads them; Settings, Default apps, writes it), else foot,
+  else another installed terminal. metator's Super+Return runs it, and the
+  launcher's and the dock's entries that run in a terminal unless
+  [launcher] terminal names one.
+
 victi-shell msg COMPONENT EVENT [VALUE]
   Tells the running shell something. For a key binding in metator.toml:
   spawn = [\"victi-shell\", \"msg\", \"launcher\", \"toggle\"].
@@ -125,6 +134,8 @@ struct Cli {
 enum Parsed {
     Run(Cli),
     Msg(Vec<String>),
+    /// `terminal [--] [COMMAND...]`: the command (empty: none).
+    Terminal(Vec<String>),
     Help,
     Version,
 }
@@ -132,6 +143,11 @@ enum Parsed {
 fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
     if args.first().is_some_and(|a| a == "msg") {
         return Ok(Parsed::Msg(args[1..].to_vec()));
+    }
+    if args.first().is_some_and(|a| a == "terminal") {
+        let rest = &args[1..];
+        let command = rest.strip_prefix(&["--".to_owned()]).unwrap_or(rest);
+        return Ok(Parsed::Terminal(command.to_vec()));
     }
     let mut cli = Cli {
         scenes: None,
@@ -407,6 +423,26 @@ fn absolute_paths(mut words: Vec<String>) -> Vec<String> {
     words
 }
 
+/// `victi-shell terminal`: becomes the default terminal (the process is
+/// replaced, so the activation token metator or scaena gave it, and its
+/// session, are the terminal's).
+fn terminal(command: &[String]) -> ExitCode {
+    use std::os::unix::process::CommandExt;
+    use victi_config::xdg::{Applications, Dirs, Locale, terminals};
+    let dirs = Dirs::from_env();
+    let apps = Applications::load(&dirs, &Locale::from_env());
+    let Some(t) = terminals::resolve(&dirs, &apps) else {
+        eprintln!(
+            "victi-shell: no terminal is installed (no desktop entry in the TerminalEmulator category); choose one in Settings, Default apps, or name one in xdg-terminals.list"
+        );
+        return ExitCode::FAILURE;
+    };
+    let words = t.command(command);
+    let err = std::process::Command::new(&words[0]).args(&words[1..]).exec();
+    eprintln!("victi-shell: cannot run the terminal {} ({}): {err}", t.id, words[0]);
+    ExitCode::FAILURE
+}
+
 fn main() -> ExitCode {
     match parse_args(std::env::args().skip(1).collect()) {
         Ok(Parsed::Run(cli)) => run(cli),
@@ -422,6 +458,7 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Ok(Parsed::Terminal(command)) => terminal(&command),
         Ok(Parsed::Help) => {
             println!("{HELP}");
             ExitCode::SUCCESS
@@ -496,6 +533,19 @@ mod tests {
         assert!(parse_args(args(&["--scenes"])).is_err());
         assert!(parse_args(args(&["--nope"])).is_err());
         assert!(matches!(parse_args(args(&["--help"])), Ok(Parsed::Help)));
+    }
+
+    #[test]
+    fn terminal_takes_the_command_after_it() {
+        assert_eq!(parse_args(args(&["terminal"])), Ok(Parsed::Terminal(vec![])));
+        assert_eq!(
+            parse_args(args(&["terminal", "--", "btop", "-x"])),
+            Ok(Parsed::Terminal(args(&["btop", "-x"])))
+        );
+        assert_eq!(
+            parse_args(args(&["terminal", "htop"])),
+            Ok(Parsed::Terminal(args(&["htop"])))
+        );
     }
 
     #[test]

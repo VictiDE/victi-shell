@@ -139,6 +139,11 @@ pub fn shell_words(words: &[String]) -> String {
 /// The host of the scenes that act on the session or show what is
 /// sensitive (the session menu, the screenshot tool with its frozen screen,
 /// the clipboard's contents), and take nothing from other programs.
+/// What opens the default terminal for an entry that runs in one, before
+/// the entry's own command (found on the session's `PATH`, as metator's
+/// Super+Return finds it).
+pub const DEFAULT_TERMINAL: [&str; 3] = ["victi-shell", "terminal", "--"];
+
 pub const PRIVATE_HOST: &str = "victi-host-private";
 /// The host of everything else: the bars, the notifications, the launcher,
 /// the wallpapers, the on-screen display, the components of `[components]`.
@@ -379,12 +384,20 @@ pub fn plan_with_dock(
         });
     }
     // The launcher and the docks start desktop entries; one that runs in a
-    // terminal opens in `[launcher] terminal`.
+    // terminal opens in `[launcher] terminal`, or, without one, in the
+    // default terminal (xdg-terminals.list), which `victi-shell terminal`
+    // finds when the entry is started (so a terminal chosen in Settings is
+    // used at once).
+    let terminal = if config.launcher.terminal.is_empty() {
+        DEFAULT_TERMINAL.iter().map(|w| (*w).to_owned()).collect()
+    } else {
+        config.launcher.terminal.clone()
+    };
     for l in out
         .iter_mut()
         .filter(|p| p.kind == Kind::Launcher || matches!(p.kind, Kind::Dock(_)))
     {
-        l.terminal = Some(shell_words(&config.launcher.terminal));
+        l.terminal = Some(shell_words(&terminal));
     }
     out
 }
@@ -653,6 +666,18 @@ mod tests {
             "{args:?}"
         );
         assert_eq!(shell_words(&["it's".into()]), "'it'\\''s'");
+        // Not set: the default terminal, found when the entry is started.
+        let p = plan(&ShellConfig::default(), None, Path::new("/s"), Path::new("/b.scn"));
+        for planned in p
+            .iter()
+            .filter(|p| p.kind == Kind::Launcher || matches!(p.kind, Kind::Dock(_)))
+        {
+            assert_eq!(
+                planned.terminal.as_deref(),
+                Some("victi-shell terminal --"),
+                "{planned:?}"
+            );
+        }
     }
 
     #[test]
