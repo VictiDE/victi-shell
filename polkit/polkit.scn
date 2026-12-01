@@ -217,10 +217,11 @@ scene Polkit {
         let ly = fy + fh + space_2 + round(10 * ui)
         text "That was not the password. Try again." { at: pad, ly; anchor: left center; size: size_small; weight: weight_medium
                                                         color: tone_danger; family: font; show: refused and not kbd.caps }
-        text "Checking…" { at: pad, ly; anchor: left center; size: size_small; color: fg_3; family: font
-                            show: checking and auth.info == "" and not kbd.caps }
-        text auth.info { at: pad, ly; anchor: left center; size: size_small; color: fg_2; family: font; width: inner; lines: 1
+        // What the system says on the left, "Checking…" on the right.
+        text auth.info { at: pad, ly; anchor: left center; size: size_small; color: fg_2; family: font; width: inner - 90 * ui; lines: 1
                          show: not refused and not kbd.caps }
+        text "Checking…" { at: pad + inner, ly; anchor: right center; size: size_small; color: fg_3; family: font
+                            show: checking }
         group {
             show: kbd.caps
             move: pad, ly - round(8 * ui)
