@@ -209,10 +209,10 @@ scene Player {
     let H = screen.height
     let u = round(30 * ui)                       // the unit of the player's layout
     let gap = round(space_2 * ui)
-    let edge = round(max(2 * space_3, min(W, H) * 0.05))
+    let p_edge = round(max(2 * space_3, min(W, H) * 0.05))
     let wide = W > H * 1.2 and W >= u * 40
     let col_gap = u * 2
-    let box_w = min(W - 2 * edge, u * 64 + col_gap)
+    let box_w = min(W - 2 * p_edge, u * 64 + col_gap)
     let box_x = (W - box_w) / 2
     let half_w = (box_w - col_gap) / 2
     // Type: the shared sizes, grown for a screen read from across the room.
@@ -230,7 +230,7 @@ scene Player {
     // What the block holds under the cover at its tallest (a title of two
     // rows): the cover gives way to it on a low screen.
     let under = gap * 8.75 + t_size * 2.6 + a_size * 1.3 + al_size * 1.3 + wave_h + size_small * 1.5 + ctl * 1.15 + vol_h + chips_h
-    let cs = round(max(u * 6, if(wide, min(min(H * 0.38, u * 18), min(half_w, H - 2 * edge - under)), min(min(H * 0.26, u * 14), W - 2 * edge))))
+    let cs = round(max(u * 6, if(wide, min(min(H * 0.38, u * 18), min(half_w, H - 2 * p_edge - under)), min(min(H * 0.26, u * 14), W - 2 * p_edge))))
     let rc = radius_xl
     // The block's rows, from its top.
     measure m_title
@@ -244,12 +244,12 @@ scene Player {
     let y_chips = y_vol + vol_h + gap * 2
     let block_h = y_vol + vol_h + chips_h
     let block_x = if(wide, mix((W - cs) / 2, box_x + (half_w - cs) / 2, split), (W - cs) / 2)
-    let block_y = max(edge, if(wide, (H - block_h) / 2, mix((H - block_h) / 2, edge + u * 1.5, split)))
+    let block_y = max(p_edge, if(wide, (H - block_h) / 2, mix((H - block_h) / 2, p_edge + u * 1.5, split)))
     // The lyrics' column.
-    let lx = if(wide, box_x + half_w + col_gap, edge)
-    let ly = if(wide, edge + u, edge + u * 1.5 + block_h + gap * 3)
-    let lw = if(wide, half_w, W - 2 * edge)
-    let lh = max(0, if(wide, H - 2 * (edge + u), H - ly - edge))
+    let lx = if(wide, box_x + half_w + col_gap, p_edge)
+    let ly = if(wide, p_edge + u, p_edge + u * 1.5 + block_h + gap * 3)
+    let lw = if(wide, half_w, W - 2 * p_edge)
+    let lh = max(0, if(wide, H - 2 * (p_edge + u), H - ly - p_edge))
     // The volume's line and the players' chips.
     let vw = round(cs * 0.6)
     let vol_x = round((cs - vw) / 2 + vol_h * 0.6)
@@ -281,7 +281,8 @@ scene Player {
     let spec_on = if(still, if(song.playing, 1, 0), spec_t)
 
     // ── the lyrics' rows ─────────────────────────────────────────
-    // Each row is as tall as its words wrap to (`lrow.N`, drawn at the end);
+    // Each row is as tall as its words wrap to (`lm.N`, measured where they
+    // are drawn, at the end);
     // the line being sung is the last that has started, a quarter second
     // early, and the column scrolls to put it two fifths of the way down.
     let lyr_show = lyr_in * split
@@ -293,7 +294,8 @@ scene Player {
     let lacc = 0
     let lcur = -1
     repeat i in 0..120 {
-        lyr_h[i] = if(i < lyr.count, lrow.$i.height, 0)
+        measure lm.$i
+        lyr_h[i] = if(i < lyr.count, if(lyr.$i.gap, lsz, lm.$i.height) + 2 * lpad, 0)
         lyr_y[i] = lacc
         lacc += lyr_h[i]
         lcur = if(i < lyr.count and lyr.$i.t >= 0 and lyr.$i.t <= el + 0.25, i, lcur)
@@ -695,18 +697,18 @@ scene Player {
     group {
         show: has_player
         opacity: back_in * 0.6
-        move: edge, edge
+        move: p_edge, p_edge
         Glyph(6, round(icon_md * ui), fg)
         text srcs[src_cur].name { at: round(icon_md * ui) + gap, round(icon_md * ui) / 2; anchor: left center; size: size_body; color: fg; family: font }
     }
     group {
-        move: W - edge - round(u * 1.2), edge
+        move: W - p_edge - round(u * 1.2), p_edge
         opacity: back_in
         RoundBtn(round(u * 1.2), 8, close, "Close")
     }
     row {
         show: has_player
-        at: W / 2, H - round(edge / 2)
+        at: W / 2, H - round(p_edge / 2)
         anchor: center bottom
         gap: space_5
         align: center
@@ -728,25 +730,19 @@ scene Player {
         let away = abs(i - lcf)
         let o = if(plain, 0.85, if(away < 1, 1 - 0.5 * away, max(0.18, 0.5 * pow(0.72, away - 1))))
         let sc = if(plain, 1, if(away < 1, 1 - 0.1 * away, max(0.84, 0.9 - 0.06 * (away - 1))))
-        let fade = smooth(0, lh * 0.16, mid) * (1 - smooth(lh * 0.74, lh, mid))
+        // Faded out towards the column's top and bottom, rather than cut by them.
+        let f1 = clamp(mid / max(lh * 0.16, 1), 0, 1)
+        let f2 = clamp((lh - mid) / max(lh * 0.26, 1), 0, 1)
+        let fade = f1 * f1 * (3 - 2 * f1) * f2 * f2 * (3 - 2 * f2)
         group {
             show: i < lyr.count
             opacity: lyr_show * o * fade * lfresh
             pivot: if(wide, lx, lx + lw / 2), ly + mid
             scale: sc
-            column lrow.$i {
-                at: lx - lpad, ly + yy
-                padding: lpad
-                text lyr.$i.words { width: lw; size: lsz; weight: if(plain, weight_medium, weight_strong); color: fg; family: font
-                                    show: wide and not lyr.$i.gap }
-                text lyr.$i.words { width: lw; size: lsz; weight: if(plain, weight_medium, weight_strong); color: fg; family: font
-                                    align: center; show: not wide and not lyr.$i.gap }
-                group {
-                    size: lw, lsz
-                    show: lyr.$i.gap
-                    group { move: if(wide, 0, (lw - lsz) / 2), 0; Glyph(6, lsz, fg) }
-                }
-            }
+            text lyr.$i.words { at: if(wide, lx, lx + (lw - lm.$i.width) / 2), ly + yy + lpad; anchor: left top; width: lw; tight: true
+                                size: lsz; weight: if(plain, weight_medium, weight_strong); color: fg; family: font; measure: lm.$i
+                                show: not lyr.$i.gap }
+            group { move: if(wide, lx, lx + (lw - lsz) / 2), ly + yy + lpad; show: lyr.$i.gap; Glyph(6, lsz, fg) }
         }
         zone box lhit.$i { from: lx, ly + yy; size: lw, max(lyr_h[i], 1); cursor: pointer; role: item
                            label: pick(lyr.$i.gap, lyr.$i.words, "Instrumental")
