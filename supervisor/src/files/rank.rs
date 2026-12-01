@@ -243,9 +243,12 @@ mod tests {
         })
     }
 
+    /// A word, a name, and the class and letters it should match (`None`: none).
+    type Case = (&'static str, &'static str, Option<(&'static str, &'static str)>);
+
     #[test]
     fn the_classes_of_a_match() {
-        let table: &[(&str, &str, Option<(&str, &str)>)] = &[
+        let table: &[Case] = &[
             ("report.pdf", "report.pdf", Some(("exact", "report.pdf"))),
             ("report", "Report.pdf", Some(("stem", "report"))),
             ("rep", "Report-2024.pdf", Some(("prefix", "rep"))),

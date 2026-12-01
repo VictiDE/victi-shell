@@ -746,7 +746,7 @@ mod tests {
         assert!(g("*cache*", "my-cache-dir"));
         assert!(g("/h/**/build", "/h/a/b/build") && g("/h/**/build", "/h//build"));
         assert!(g("/h/*/build", "/h/a/build") && !g("/h/*/build", "/h/a/b/build"));
-        assert!(g("*a*a*a*a*a*b", &"a".repeat(200)) == false, "no blow-up");
+        assert!(!g("*a*a*a*a*a*b", &"a".repeat(200)), "no blow-up");
     }
 
     fn rules(exclude: &[&str], hidden: bool) -> Rules {
