@@ -24,73 +24,132 @@ library Controls {
     // How lit glass is made (LitGlass). limen draws each glass from what is
     // behind the surface, not from the glass under it, so a lit piece is its
     // own frosted glass as tinted as a sheet (over a white window it would
-    // otherwise be white under white text): its colour is the glass's own,
-    // lifted toward white, which is what "lighter and frostier" is.
-    // TODO(limen): with adaptive dim this tint can come down to the earlier design's
-    // white frost (20 % to 10 %).
+    // otherwise be white under white text), and the earlier design's white frost is laid
+    // over it as a gradient of white with alpha.
+    //
+    // The earlier design's alphas are blended by Qt in sRGB; limen blends in linear
+    // light, where the same alpha of white lights a dark glass far more. So
+    // each is the one that gives the same colour over the glass it lies on
+    // (a dark glass about #262626, a light one about #e6e6e6): the frost
+    // 20 % → 10 % is 6 % → 2.5 % over dark, 55 % → 30 % is 50 % → 27 % over
+    // light, and the glow's 65 % (45 % light) at its core, × 0.6, is 21 %
+    // (36 % light).
     let lit_tint = 96%
-    let lit_lift = if(scheme == light, 60%, 10%)
+    let lit_lift = if(scheme == light, 40%, 4%)
     let lit_rim = if(scheme == light, 0%, 14%)
+    let lit_frost_top = if(scheme == light, 50%, 6%)
+    let lit_frost_bottom = if(scheme == light, 27%, 2.5%)
+    let lit_glow_core = if(scheme == light, 36%, 21%)
+    // A lit piece is frosted as the bar's islands are (lib/glass.scn).
+    let frost_lit = 150%
+
+    // The light under a lit piece `w` × `h` (corners `radius`): the earlier design's
+    // (Tint.qml), a radial gradient of `glow` squashed to an ellipse round
+    // the piece, reaching 12 px past its sides and 18 px past its bottom
+    // (less on a small piece), dropped 4 px, its stops at α × 0.6, 0.6, 0.3,
+    // 0.1 and 0, drawn only outside the piece (the path's second stroke is a
+    // hole: the glass shows through it, not the light). `strength` 0 to 1;
+    // `drift` (0 to 1) moves it 16 % of the width toward the far side and
+    // makes it a quarter stronger.
+    component GlowUnder(w: number, h: number, radius: number, strength: number, drift: number = 0) {
+        size: w, h
+        let gs = clamp(h / 36, 0.3, 1)
+        let gx = 12 * gs
+        let gb = 18 * gs
+        let gdy = 4 * gs
+        let grx = w / 2 + gx
+        let gry = h / 2 - gdy + gb
+        let gm = gx + w * 0.16
+        let gt = gb - 2 * gdy
+        // Shape y × gk is the piece's y: the circle of the gradient, drawn
+        // squashed, is the ellipse. Where the piece's bottom edge falls on
+        // the gradient is 7/16 of the way out on every piece from 11 to 36
+        // px tall (the earlier design works it out: it is that, or near it): the first
+        // stops are written for it, at 44 %, 61 % and 80 %.
+        let gk = gry / max(1, grx)
+        let ga = lit_glow_core / 0.6 * strength * (1 + 0.25 * drift)
+        let r = min(radius, min(w / 2, h / 2))
+        let pw = w + 2 * gm
+        let ph = (h + gt + gb) / gk
+        let it = gt / gk
+        let ih = h / gk
+        let ry = r / gk
+        let gcx = w / 2 + w * 0.16 * drift + gm
+        let gcy = (h / 2 + gdy + gt) / gk
+        group {
+            show: strength > 0.004
+            move: -gm, -gt
+            scale: 1, gk
+            body {
+                gradient: radial gcx, gcy radius grx, fade(glow, ga * 0.6), fade(glow, ga * 0.6) 44%, fade(glow, ga * 0.3) 61%, fade(glow, ga * 0.1) 80%, fade(glow, 0)
+                path {
+                    move 0, 0; line pw, 0; line pw, ph; line 0, ph; line 0, 0
+                    move gm + r, it; line gm + w - r, it; curve gm + w, it + ry via gm + w, it
+                    line gm + w, it + ih - ry; curve gm + w - r, it + ih via gm + w, it + ih
+                    line gm + r, it + ih; curve gm, it + ih - ry via gm, it + ih
+                    line gm, it + ry; curve gm + r, it via gm, it
+                    close
+                }
+            }
+        }
+    }
 
     // Lit glass: a piece that is on (`on` 0 to 1). The earlier design's recipe
     // from what scaena and limen have:
-    //   - the frost: the piece is a small glass of its own, the glass's
-    //     colour lifted toward white (`lit_lift`), which limen frosts; light
-    //     from the top fades down it (the body's `light:`), and a thin rim of
-    //     light runs inside its edge (`rim:`);
-    //   - the glow: the body's shadow in `glow` (the accent, lightness
-    //     capped), outside the piece only, smaller on a small piece;
+    //   - the glow: GlowUnder, in `glow` (the accent, lightness capped);
+    //   - the piece: a small glass of its own, the glass's colour a little
+    //     toward white (`lit_lift`), which limen frosts, with a thin rim of
+    //     light inside its edge (`rim:`);
+    //   - the frost: a white gradient over it, from the top down;
     //   - a 1 px light along its top;
     //   - drift: the rim's highlight leans toward the pointer (`shine:
-    //     pointer`); one sweep of light crosses it when it turns on. Neither
-    //     moves under reduced motion (`still`).
+    //     pointer`) and the glow toward the far side while hovered; one sweep
+    //     of light crosses it when it turns on. None of it moves under
+    //     reduced motion (`still`).
     // `hover` 0 to 1 makes the glow a quarter stronger.
-    // TODO(scaena, alpha colours): the earlier design's frost is a white gradient
-    // from 20 % to 10 % (55 % to 30 % in light); here it is limen's white
-    // tint plus the body's light, and the glow's stops are one shadow.
-    // TODO(limen): the frost's tint may come down with the islands'.
     component LitGlass(w: number, h: number, radius: number = radius_button, on: number = 1, hover: number = 0) {
         size: w, h
         let lit = on * (1 - contrast_on)
-        let reach = clamp(h / 48, 0.3, 1)
-        let glow_a = if(scheme == light, 30%, 40%) * (1 + 0.25 * hover)
         // The sweep's place across the piece, 0 to 1: once, when it turns on.
         prop lit_sweep = 1 ~1000ms
         let turned_on = on > 0.5
         on change turned_on while turned_on and not still { lit_sweep: 0 ~0ms; lit_sweep: 1 after 16ms }
         group {
             show: lit > 0.004
+            GlowUnder(w, h, radius, lit, if(still, 0, hover))
             // Two bodies, the same but for where the light comes from: the
             // pointer while things may move, the top left while they may not.
             body {
                 show: not still
                 color: mix(if(scheme == light, #f1f3f6, #14171b), #ffffff, lit_lift)
                 glass: 100%
-                frost: 100%
+                frost: frost_lit
                 tint: lit_tint
                 refraction: 0%
                 dispersion: 0%
                 highlight: 90%
                 shine: pointer
-                light: 0.06, 0, 24
                 rim: lit_rim
                 opacity: lit
-                shadow: 0, 4 * reach, 16 * reach, glow_a, glow
                 box { from: 0, 0; size: w, h; corner: radius }
             }
             body {
                 show: still
                 color: mix(if(scheme == light, #f1f3f6, #14171b), #ffffff, lit_lift)
                 glass: 100%
-                frost: 100%
+                frost: frost_lit
                 tint: lit_tint
                 refraction: 0%
                 dispersion: 0%
                 highlight: 90%
-                light: 0.06, 0, 24
                 rim: lit_rim
                 opacity: lit
-                shadow: 0, 4 * reach, 16 * reach, glow_a, glow
+                box { from: 0, 0; size: w, h; corner: radius }
+            }
+            // The frost, lighter at the top.
+            body {
+                gradient: 0, 0 to 0, h, fade(#ffffff, lit_frost_top), fade(#ffffff, lit_frost_bottom)
+                opacity: lit
                 box { from: 0, 0; size: w, h; corner: radius }
             }
             // The light along the top, thinning out before the corners.
@@ -104,7 +163,7 @@ library Controls {
                 show: lit_sweep > 0.002 and lit_sweep < 0.998 and not still
                 clip box { from: 0, 0; size: w, h; corner: radius }
                 box { at: -0.25 * w + lit_sweep * 1.5 * w, h / 2; size: max(w * 0.22, h * 0.8), h * 3; rotate: 18deg
-                      color: #ffffff; opacity: lit * if(scheme == light, 45%, 16%) * sin(180 * lit_sweep) }
+                      color: #ffffff; opacity: lit * if(scheme == light, 45%, 6%) * sin(180 * lit_sweep) }
             }
         }
         // High contrast: a full-strength outline, so what is on it keeps its colour.
@@ -211,7 +270,7 @@ library Controls {
               opacity: if(contrast_on, 0%, 16%) }
         box { from: 0.5, 0.5; size: max(14 * ui, badge_text.width + 8 * ui) - 1, 14 * ui - 1; corner: radius_meter + 0.5; stroke: 1
               color: if(contrast_on, fg, accent) }
-        text "{n}" { at: max(14 * ui, badge_text.width + 8 * ui) / 2, 7 * ui; anchor: center; size: size_caption * 0.9
+        text "{n}" { tabular: true; at: max(14 * ui, badge_text.width + 8 * ui) / 2, 7 * ui; anchor: center; size: size_caption * 0.9
                      weight: weight_strong; color: fg; family: font; measure: badge_text }
         measure badge_text
     }
