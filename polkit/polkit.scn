@@ -80,7 +80,6 @@ scene Polkit {
     text polkit.where = ""          // the output, chosen as it opens
     fact agent.ready = false        // the scene is the session's agent (the supervisor follows it)
     fact agent.held = false         // a request waits for the unlock (the supervisor follows it)
-    fact agent.shown = false        // shown, with the keyboard (the supervisor guards the clipboard)
     // What is typed: the hidden field's and, for a question PAM asks openly
     // (`auth.secret` false), the plain one's. Never followed, never logged.
     text answer = ""

@@ -35,7 +35,7 @@ pub fn lock_lines(locked: bool) -> Vec<String> {
 
 /// The facts of the dialog the supervisor follows (`watch 0 PREFIX`). Never a
 /// prefix of the field's text (`answer`, `reply`).
-pub const FOLLOWED: [&str; 3] = ["agent.ready", "agent.held", "agent.shown"];
+pub const FOLLOWED: [&str; 2] = ["agent.ready", "agent.held"];
 
 /// What the supervisor knows of the dialog.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -44,11 +44,6 @@ pub struct Agent {
     pub ready: Option<bool>,
     /// A request waits because the session is locked.
     pub held: bool,
-    /// The dialog is shown, with the keyboard: a selection made meanwhile is
-    /// the field's (Ctrl+A, Ctrl+C in it: scaena's fields copy even a secret
-    /// one), so the clipboard manager neither reads nor keeps it and puts
-    /// back what was there before.
-    pub shown: bool,
 }
 
 /// What a line the dialog said changes.
@@ -85,10 +80,6 @@ impl Agent {
                             .into(),
                     ),
                 }
-            }
-            "agent.shown" => {
-                self.shown = on;
-                Heard::Nothing
             }
             "agent.held" => {
                 let was = std::mem::replace(&mut self.held, on);
@@ -214,15 +205,6 @@ mod tests {
         assert_eq!(a.heard("fact agent.ready false"), Heard::Nothing);
         assert_eq!(a.heard("text agent.ready true"), Heard::Nothing);
         assert_eq!(a.heard("garbage"), Heard::Nothing);
-    }
-
-    #[test]
-    fn the_clipboard_is_guarded_while_the_dialog_is_shown() {
-        let mut a = Agent::default();
-        assert_eq!(a.heard("fact agent.shown true"), Heard::Nothing);
-        assert!(a.shown);
-        a.heard("fact agent.shown false");
-        assert!(!a.shown);
     }
 
     #[test]

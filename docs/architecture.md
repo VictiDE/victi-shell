@@ -205,7 +205,7 @@ A scene asks through a live text the supervisor follows (`watch 0 PREFIX` on its
 | dock | `dock.box_w`, `dock.box_h` (facts) | — | the dock's size at rest, against which windows are found to cover it |
 | widgets | `wid.req` | `SEQ move ID X Y` · `place ID X Y` · `size ID` · `remove ID` · `add TYPE` · `set ID KEY VALUE` · `done` · `edit` · `wm …` · `dnd` · `night` · `launch` · `player` · `settings` | see "The desktop widgets" |
 | clipboard | `clip.req` | `SEQ pick ID` · `SEQ remove ID` · `SEQ clear` | the entry offered as the clipboard's selection again (and moved to the top), removed, everything forgotten |
-| polkit dialog | `agent.ready`, `agent.held`, `agent.shown` (facts) | — | whether it is the session's agent (the log, `msg status`); a request held by the lock (logind asked whether the lock is real); shown with the keyboard (a selection made meanwhile is not read and the one before is put back). Never the field's text |
+| polkit dialog | `agent.ready`, `agent.held` (facts) | — | whether it is the session's agent (the log, `msg status`); a request held by the lock (logind asked whether the lock is real). Never the field's text |
 
 `SEQ` makes two equal requests two changes. A bar may ask for those five actions only; anything else is refused and logged. Every launcher entry is started by scaena itself (`apps.launch`), with an xdg-activation token, so the new window may take the focus; one that runs in a terminal opens in `[launcher] terminal`, which the supervisor gives the launcher as `--terminal` (its words as a shell writes them; a new setting starts the launcher again), or, when it is empty (the default), in `victi-shell terminal --`, the default terminal (see "Default applications"). The supervisor's own `launch.req` is gone.
 
@@ -522,7 +522,7 @@ command = ["victi-shell", "msg", "clipboard"]
 - It runs in the private host, and when it leaves that host (`[polkit] agent = false`, new arguments) the host is started again after it: scaena keeps a process's agent registered while the process lives, and a host without the scene would hold polkit's requests with nothing on screen.
 - It is told the lock: `fact session.locked`, from victi-lock's `session locked` (after the compositor confirmed the lock) and `session unlocked` (after an unlock only). While locked it shows nothing and does not ask for the keyboard; a request waits. A supervisor started while locked asks logind's `LockedHint` once; a request held back (`agent.held`) asks it again, so a lost `session unlocked` never keeps a request waiting.
 - It is told the keyboard as the bars are (the layout's label while there is more than one, Caps Lock).
-- It follows `agent.ready` (said in the log once per change, and in `msg status` as `polkit agent: …`), `agent.held` and `agent.shown`, never the field. While the dialog is shown with the keyboard, the clipboard manager reads no new selection and puts the one before back (scaena's fields copy from a secret field on Ctrl+C).
+- It follows `agent.ready` (said in the log once per change, and in `msg status` as `polkit agent: …`) and `agent.held`, never the field. The field's text reaches no reader of the scene and no clipboard: scaena gives a secret field's text to no `get`, `wait`, `watch` or `describe`, and refuses copy and cut in it.
 - A `[components]` scene that declares the `polkit` service is not run: it would be a second agent.
 
 ## The lock

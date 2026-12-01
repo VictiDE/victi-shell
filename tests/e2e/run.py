@@ -4239,6 +4239,29 @@ def keyring_prompter(s):
         asker.kill()
 
 
+def field_picture(s, tag):
+    """The polkit dialog's field as it is on the screen now (but for its
+    first few pixels, where the caret blinks), grey: the only way to see
+    whether it holds something, since nothing tells its text."""
+    from PIL import Image
+    s.settle()
+    z = s.zone(POLKIT, label="Password")
+    rect = s.layer(POLKIT)["rect"]
+    x, y, w, h = z["box"]
+    path = s.shot(f"polkit-field-{tag}")
+    with Image.open(path) as im:
+        return im.convert("L").crop((int(rect[0] + x + 14), int(rect[1] + y + 3),
+                                     int(rect[0] + x + min(w, 200)), int(rect[1] + y + h - 3)))
+
+
+def field_empty(s, empty, tag):
+    """Whether the field looks as it did empty (its placeholder, no dots)."""
+    from PIL import ImageChops
+    now = field_picture(s, tag)
+    diff = ImageChops.difference(now, empty)
+    return sum(diff.getdata()) / max(1, diff.width * diff.height) < 4
+
+
 def polkit_result(s, cookie):
     """What the agent answered polkit's BeginAuthentication for COOKIE: `ok`,
     an error's name, or None while it is pending."""
@@ -4289,6 +4312,7 @@ def polkit(s):
     audit(s, POLKIT, "the dialog")
     s.settle()
     s.shot("polkit-01-asking")
+    empty = field_picture(s, "empty")
     watcher = subprocess.Popen([s.scaena, "--say", POLKIT, "watch", "0", "answer", "reply"], env=s.env,
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     time.sleep(0.3)
@@ -4296,13 +4320,22 @@ def polkit(s):
     time.sleep(0.5)
     told = json.dumps(s.describe(POLKIT)) + json.dumps(s.state())
     check(wrong not in told, "what is typed is in neither what the dialog tells (describe, AT-SPI's source) nor limen's state")
-    if s.get(POLKIT, "answer") == wrong:
-        print("  note: `scaena --say victi-polkit get answer` gives a secret field's text to a peer of the same user "
-              "(scaena's; polkit/README.md, \"Security\")", flush=True)
+    check(s.get(POLKIT, "answer") == "(hidden)" and s.say(POLKIT, f'wait answer == "{wrong}" 1s').startswith("?"),
+          "the field's text to no peer of the socket: `get answer` says (hidden), `wait` will not compare it")
+    check(not field_empty(s, empty, "typed"), "what was typed shows in the field (as dots)")
+    # Copied from the field (all of it selected, then each key that copies or
+    # cuts): the clipboard keeps what it had.
+    s.wl("wl-copy", data=b"before the dialog")
+    s.until(lambda: s.wl("wl-paste", "--no-newline") == b"before the dialog", "the clipboard set")
+    for keys in (("LeftCtrl", "a"), ("LeftCtrl", "c"), ("LeftCtrl", "x")):
+        s.chord(*keys)
+    time.sleep(0.8)
+    check(s.wl("wl-paste", "--no-newline") == b"before the dialog" and not field_empty(s, empty, "after-copy"),
+          "Ctrl+C and Ctrl+X in the field: nothing reaches the clipboard, the field keeps its text")
     s.key("Return")
     s.until(lambda: f"helper c1 {me} wrong" in s.polkit_lines, "polkit's helper to get a wrong answer")
     s.until(lambda: s.says(POLKIT, "That was not the password"), "the dialog to say it was wrong")
-    s.until(lambda: s.get(POLKIT, "answer") == "", "the field emptied")
+    s.until(lambda: field_empty(s, empty, "wrong"), "the field emptied")
     s.settle()
     s.shot("polkit-02-wrong")
     check(polkit_result(s, "c1") is None and s.layer(POLKIT) is not None,
@@ -4312,7 +4345,6 @@ def polkit(s):
     s.until(lambda: polkit_result(s, "c1") is not None, "the request to end")
     check(polkit_result(s, "c1") == "ok" and f"helper c1 {me} right" in s.polkit_lines, "the right answer: granted")
     s.until(lambda: s.layer(POLKIT) is None, "the dialog to go")
-    check(s.get(POLKIT, "answer") == "", "the dialog gone, its field empty")
     watcher.terminate()
     watched = watcher.communicate(timeout=5)[0]
     check(wrong not in watched and pw not in watched,
@@ -4322,14 +4354,16 @@ def polkit(s):
     s.polkit_order(f"begin c2 {uid} org.victi.test.mount {msg1}")
     s.keyboard_on(POLKIT, "the dialog again")
     s.until(lambda: s.says(POLKIT, "Password:"), "PAM's prompt")
+    check(field_empty(s, empty, "c2"), "after the request granted, the next one opens with an empty field")
     s.type(partial)
     s.key("Escape")
     s.until(lambda: polkit_result(s, "c2") is not None, "the request to end")
     check(polkit_result(s, "c2") == CANCELLED, "Escape: polkit is told the request was cancelled")
     s.until(lambda: s.layer(POLKIT) is None, "the dialog to go")
-    check(s.get(POLKIT, "answer") == "", "cancelled: the field empty")
     s.polkit_order(f"begin c3 {uid} org.victi.test.mount {msg1}")
     s.keyboard_on(POLKIT, "the dialog again")
+    s.until(lambda: s.says(POLKIT, "Password:"), "PAM's prompt")
+    check(field_empty(s, empty, "c3"), "after Escape, the next request opens with an empty field")
     s.polkit_order("cancel c3")
     s.until(lambda: polkit_result(s, "c3") is not None and s.layer(POLKIT) is None, "polkit's cancel to close it")
     check(polkit_result(s, "c3") == CANCELLED, "polkit gives up on a request (CancelAuthentication): the dialog goes")
@@ -4345,7 +4379,7 @@ def polkit(s):
     s.key("Return")
     s.until(lambda: polkit_result(s, "c4") == "ok", "the first granted")
     s.until(lambda: s.says(POLKIT, msg5) and s.says(POLKIT, "Request 2") and s.says(POLKIT, "Password:"), "the second, counted")
-    check(polkit_result(s, "c5") is None and s.get(POLKIT, "answer") == "",
+    check(polkit_result(s, "c5") is None and field_empty(s, empty, "c5"),
           "then the second, with its own message, \"Request 2\", the field empty")
     s.settle()
     s.shot("polkit-03-second")
@@ -4375,10 +4409,10 @@ def polkit(s):
     s.type(partial)
     s.msg("session", "locked")
     s.until(lambda: s.layer(POLKIT) is None, "the dialog to hide")
-    check(s.get(POLKIT, "answer") == "" and polkit_result(s, "c7") is None,
-          "the session locks with the dialog open: hidden, its field emptied, the request kept")
+    check(polkit_result(s, "c7") is None, "the session locks with the dialog open: hidden, the request kept")
     s.msg("session", "unlocked")
     s.keyboard_on(POLKIT, "the dialog after the unlock")
+    check(field_empty(s, empty, "c7"), "back after the unlock with its field emptied")
     s.type(pw)
     s.key("Return")
     s.until(lambda: polkit_result(s, "c7") == "ok", "the request granted after the unlock")

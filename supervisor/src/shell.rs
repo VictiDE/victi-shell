@@ -176,9 +176,6 @@ pub struct Shell {
     polkit: Mutex<crate::polkit::Agent>,
     /// Components refused because their scene declares polkit, said once each.
     refused_agents: Mutex<Vec<String>>,
-    /// A selection made while the polkit dialog was shown, left unread: what
-    /// was there before goes back.
-    clip_guarded: Mutex<bool>,
 }
 
 /// What the bars show of the night light: whether its switch is shown
@@ -342,24 +339,11 @@ impl Listener for Heard {
     fn skipped(&self, generation: u64, _offered: Vec<String>) {
         if let Some(shell) = self.0.upgrade() {
             shell.clip_read(generation, None);
-            if std::mem::take(&mut *shell.clip_guarded.lock().unwrap()) {
-                shell.undo_copy();
-            }
         }
     }
 
     fn keeps(&self) -> Keeps {
         match self.0.upgrade() {
-            // Asked once for each new selection. While the polkit dialog has
-            // the keyboard, a new one is its field's (crate::polkit, `shown`):
-            // not read, and what was there before is put back (`skipped`).
-            Some(shell) if shell.polkit.lock().unwrap().shown => {
-                *shell.clip_guarded.lock().unwrap() = true;
-                Keeps {
-                    text: false,
-                    pictures: false,
-                }
-            }
             Some(shell) => {
                 let c = shell.settings.lock().unwrap().0.clone().clipboard;
                 Keeps {
@@ -464,7 +448,6 @@ impl Shell {
             lock_feed: Arc::new(Feed::new(crate::polkit::lock_lines(false))),
             polkit: Mutex::new(crate::polkit::Agent::default()),
             refused_agents: Mutex::new(Vec::new()),
-            clip_guarded: Mutex::new(false),
             desk: Mutex::new(desk::Desk::default()),
             weather_feed: weather_feed.clone(),
             weather: crate::weather::Weather::start(weather_feed, weather_cache),
@@ -1560,26 +1543,6 @@ impl Shell {
         }
         self.clip_changed();
         Some(id)
-    }
-
-    /// A selection was made while the polkit dialog had the keyboard (its
-    /// field, copied): the newest entry of the history goes back on the
-    /// clipboard, or nothing (an empty text) without one. The copy was never
-    /// read, so nothing of it is kept anywhere.
-    fn undo_copy(&self) {
-        let newest = self.history.lock().unwrap().entries_where(|_| true).first().copied();
-        crate::debug!("a selection made while the polkit dialog was shown: not read, the one before put back");
-        match newest {
-            Some(id) => self.offer_entry(id),
-            None => {
-                if let Some(w) = self.watch.lock().unwrap().clone() {
-                    w.offer(Content {
-                        types: vec!["text/plain;charset=utf-8".into(), "text/plain".into()],
-                        bytes: Arc::new(Vec::new()),
-                    });
-                }
-            }
-        }
     }
 
     fn offer_entry(&self, id: u64) {

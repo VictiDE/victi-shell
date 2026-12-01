@@ -31,7 +31,6 @@ local function apply(fx)
     fact.shown = s.shown
     fact["agent.ready"] = s.ready
     fact["agent.held"] = s.held
-    fact["agent.shown"] = s.shown
 end
 
 sys.watch("polkit", function(v)
