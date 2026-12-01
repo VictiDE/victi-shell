@@ -14,6 +14,11 @@ driven through limen's debug socket like a person would, and photographed.
     tests/e2e/run.py OUTDIR --dock     only the dock's checks
     tests/e2e/run.py OUTDIR --night-light
                                        only the night light's checks
+    tests/e2e/run.py OUTDIR --player   only the full-screen player's checks,
+                                       against players of its own
+                                       (fake_mpris.py) and a stand-in for
+                                       lrclib.net; VICTI_PLAYER_SHOTS=DIR
+                                       keeps its pictures there too
     tests/e2e/run.py OUTDIR --idle [SECONDS]
                                        only the wake-ups of every process at
                                        rest with victi-config's default
@@ -4109,6 +4114,303 @@ def idle(s, seconds):
               f"{shell_own:.1f} without the card driver's threads", flush=True)
 
 
+# ── the player ──────────────────────────────────────────────────
+
+PLAYER = "victi-player"
+# The title's contrast over the brightest cover there is (white), measured
+# off the screen: WCAG's ratio for body text.
+TITLE_CONTRAST = 4.5
+
+LRC = "[00:00.50]First line of the song\n[00:03.00]Second line\n[00:06.00]\n[00:09.00]Fourth line, after a pause\n" + \
+      "".join(f"[00:{12 + 3 * i:02d}.00]Line {i + 5}\n" for i in range(12))
+
+
+class Lrclib:
+    """A stand-in for lrclib.net on this machine: says every question it
+    was asked, answers "Night Bus" with timed lines and nothing else."""
+
+    def __init__(self):
+        import http.server
+        import threading
+        import urllib.parse
+        self.asked = []
+        me = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                url = urllib.parse.urlsplit(self.path)
+                q = urllib.parse.parse_qs(url.query)
+                me.asked.append((url.path, q))
+                if url.path.endswith("/get") and q.get("track_name") == ["Night Bus"]:
+                    body = json.dumps({"trackName": "Night Bus", "artistName": "The Test Band", "duration": 200,
+                                       "syncedLyrics": LRC, "plainLyrics": ""}).encode()
+                    self.send_response(200)
+                elif url.path.endswith("/search"):
+                    body = b"[]"
+                    self.send_response(200)
+                else:
+                    body = b'{"code":404,"name":"TrackNotFound"}'
+                    self.send_response(404)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+
+
+class Mpris:
+    """A media player of the test's own (fake_mpris.py) on the session bus."""
+
+    def __init__(self, s, name, *args):
+        import threading
+        self.lines = []
+        self.p = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_mpris.py"), s.env["DBUS_SESSION_BUS_ADDRESS"], name, *args],
+                                  env=s.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=open(os.path.join(s.out, f"mpris-{name}.log"), "w"), text=True)
+        s.procs.append((f"mpris-{name}", self.p))
+        threading.Thread(target=lambda: [self.lines.append(l.strip()) for l in self.p.stdout], daemon=True).start()
+        s.until(lambda: "ready" in self.lines, f"the player {name}")
+
+    def tell(self, line):
+        self.p.stdin.write(line + "\n")
+        self.p.stdin.flush()
+
+    def heard(self, prefix):
+        return [l for l in self.lines if l.startswith(prefix)]
+
+    def quit(self):
+        self.tell("quit")
+        self.p.wait(5)
+
+
+def covers(s):
+    """Three covers made for the test: white (the brightest there is), one
+    of colours, one of greys only."""
+    from PIL import Image, ImageDraw
+    out = {}
+    white = Image.new("RGB", (400, 400), (255, 255, 255))
+    ImageDraw.Draw(white).rectangle((0, 300, 400, 400), fill=(255, 250, 225))
+    out["white"] = os.path.join(s.rt, "cover-white.png")
+    white.save(out["white"])
+    colour = Image.new("RGB", (400, 400), (230, 60, 40))
+    d = ImageDraw.Draw(colour)
+    d.rectangle((200, 0, 400, 200), fill=(250, 190, 40))
+    d.rectangle((0, 200, 200, 400), fill=(40, 60, 160))
+    out["colour"] = os.path.join(s.rt, "cover-colour.png")
+    colour.save(out["colour"])
+    grey = Image.new("RGB", (400, 400), (90, 90, 90))
+    ImageDraw.Draw(grey).ellipse((80, 80, 320, 320), fill=(170, 170, 170))
+    out["grey"] = os.path.join(s.rt, "cover-grey.png")
+    grey.save(out["grey"])
+    return out
+
+
+def luminance(rgb):
+    def lin(c):
+        c = c / 255.0
+        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+    r, g, b = rgb
+    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+
+
+def contrast_of(path, box):
+    """The contrast of a text over what is under it, from the screen: the
+    text's colour is the brightest tenth of the box's pixels, what is
+    under it the median (a line of letters covers well under half of its
+    box)."""
+    from PIL import Image
+    x, y, w, h = [int(round(v)) for v in box]
+    with Image.open(path) as im:
+        px = [luminance(p) for p in im.convert("RGB").crop((x, y, x + w, y + h)).getdata()]
+    px.sort()
+    under = px[len(px) // 2]
+    text = px[int(len(px) * 0.97)]
+    hi, lo = max(text, under), min(text, under)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def text_node(s, scene, words):
+    def walk(nodes):
+        for n in nodes:
+            if n.get("role") == "text" and words in (n.get("label") or ""):
+                yield n
+            yield from walk(n.get("children", []))
+    for p in s.describe(scene):
+        for n in walk(p.get("nodes", [])):
+            return n
+    return None
+
+
+def player_shot(s, name, shots):
+    s.settle()
+    path = s.shot(name)
+    if shots:
+        shutil.copy(path, os.path.join(shots, os.path.basename(path)))
+    return path
+
+
+def player(s):
+    """The full-screen player against players of the test's own."""
+    shots = os.environ.get("VICTI_PLAYER_SHOTS")
+    if shots:
+        os.makedirs(shots, exist_ok=True)
+    art = covers(s)
+    lrclib = s.lrclib
+
+    # Nothing plays: it says so, and closes itself.
+    s.msg("player", "toggle")
+    s.keyboard_on(PLAYER, "the player with the keyboard")
+    check(s.on_output(PLAYER) == "HEADLESS-1", "the player opens on the output the pointer is on")
+    s.until(lambda: s.says(PLAYER, "Nothing playing"), "'Nothing playing'")
+    player_shot(s, "player-00-nothing", shots)
+    s.until(lambda: s.layer(PLAYER) is None, "the player to close by itself with nothing to play", timeout=10)
+    check(True, "with nothing playing it says so and closes itself after 4 s")
+
+    # One player, a white cover.
+    a = Mpris(s, "testa", "--title", "Night Bus", "--artist", "The Test Band", "--album", "Late Album",
+              "--length", "200", "--position", "20", "--art", art["white"], "--identity", "Test Player A")
+    s.msg("player", "open")
+    s.keyboard_on(PLAYER, "the player again")
+    s.until(lambda: s.says(PLAYER, "Night Bus") and s.says(PLAYER, "The Test Band"), "the title and the artist")
+    s.until(lambda: float(s.get(PLAYER, "op_a") or 0) > 0.99 or float(s.get(PLAYER, "op_b") or 0) > 0.99, "the cover")
+    check(s.get(PLAYER, "song.playing") == "true", "it plays")
+    shot = player_shot(s, "player-01-playing", shots)
+    s.dump("player", PLAYER)
+    audit(s, PLAYER, "the player")
+    title = text_node(s, PLAYER, "Night Bus")
+    ratio = contrast_of(shot, title["box"])
+    check(ratio >= TITLE_CONTRAST, f"the title over a white cover has a contrast of {ratio:.1f}:1 (at least {TITLE_CONTRAST}:1)")
+    left = text_node(s, PLAYER, "-")
+    check(left is not None and left["label"].startswith("-") and ":" in left["label"], f"the time left is shown ({left and left['label']})")
+
+    # Play and pause: Space, then the round button.
+    s.key(" ")
+    s.until(lambda: a.heard("call PlayPause"), "Space to reach the player")
+    s.until(lambda: s.get(PLAYER, "song.playing") == "false", "the player to say it paused")
+    s.until(lambda: s.zone(PLAYER, label="Play") is not None, "the button to say Play")
+    player_shot(s, "player-02-paused", shots)
+    s.click(*centre(s.zone(PLAYER, label="Play")["box"]))
+    s.until(lambda: len(a.heard("call PlayPause")) == 2, "the button to reach the player")
+    s.until(lambda: s.get(PLAYER, "song.playing") == "true", "it plays again")
+    check(True, "play and pause go round to the player and back, by Space and by the button")
+
+    # Seek: a press on the line a quarter of the way, then the keys.
+    line = s.zone(PLAYER, label="Position")
+    x, y, w, h = line["box"]
+    s.click(x + w * 0.25, y + h / 2)
+    s.until(lambda: a.heard("call SetPosition"), "a press on the line to seek")
+    to = float(a.heard("call SetPosition")[-1].split()[-1])
+    check(abs(to - 50) < 3, f"a press a quarter of the way along seeks to a quarter of the song ({to:.1f} s of 200)")
+    s.until(lambda: abs(float(s.get(PLAYER, "el")) - to) < 3, "the line to show where it went")
+    s.key("Right")
+    s.until(lambda: len(a.heard("call SetPosition")) == 2, "→ to seek")
+    to2 = float(a.heard("call SetPosition")[-1].split()[-1])
+    check(4 < to2 - to < 8, f"→ seeks 5 s on ({to:.1f} → {to2:.1f})")
+    s.key("n")
+    s.key("p")
+    s.until(lambda: a.heard("call Next") and a.heard("call Previous"), "N and P")
+    check(True, "N and P go to the next and the previous track")
+
+    # Shuffle, loop and the player's volume.
+    s.click(*centre(s.zone(PLAYER, label="Shuffle")["box"]))
+    s.until(lambda: a.heard("set Shuffle true"), "shuffle on")
+    s.until(lambda: s.zone(PLAYER, label="Shuffle").get("checked") is True, "the shuffle button lit")
+    s.key("r")
+    s.until(lambda: a.heard("set LoopStatus"), "R to loop")
+    s.key("Up")
+    s.until(lambda: a.heard("set Volume 0.650"), "↑ to turn the player up a step")
+    check(True, "shuffle, loop and the player's volume reach the player")
+
+    # Lyrics are off: nothing was asked of anybody.
+    time.sleep(1)
+    check(s.get(PLAYER, "lyr_mode") == "off" and lrclib.asked == [],
+          f"with [player] lyrics off no request is made ({len(lrclib.asked)} asked)")
+
+    # A second player with no cover, that cannot seek or be controlled.
+    b = Mpris(s, "testb", "--title", "Second Song", "--artist", "Other Artist", "--album", "Other",
+              "--length", "0", "--paused", "--no-seek", "--no-control", "--identity", "Test Player B")
+    s.until(lambda: s.zone(PLAYER, label="Test Player B") is not None, "a chip for each player")
+    chip_b = s.zone(PLAYER, label="Test Player B")
+    s.click(*centre(chip_b["box"]))
+    s.until(lambda: s.says(PLAYER, "Second Song"), "the second player chosen")
+    s.until(lambda: float(s.get(PLAYER, "art_on")) < 0.01, "no cover shown")
+    shot = player_shot(s, "player-03-no-cover", shots)
+    cx, cy = float(s.get(PLAYER, "block_x")) + float(s.get(PLAYER, "cs")) / 2, float(s.get(PLAYER, "block_y")) + float(s.get(PLAYER, "cs")) / 2
+    check(luminance(s.pixel(shot, cx, cy)) < 0.3, "without a cover the plate shows, not the last cover")
+    pos = s.zone(PLAYER, label="Position")
+    check(pos is None or pos.get("active") is False, "a player that cannot seek has no line to press")
+    shuffle = s.zone(PLAYER, label="Shuffle")
+    check(shuffle.get("active") is False, "a player that cannot be controlled has its switches dimmed")
+    s.key("Right")
+    time.sleep(0.8)
+    check(not b.heard("call SetPosition") and not b.heard("call Seek"), "→ does not seek one that cannot")
+    s.key(" ")
+    s.until(lambda: b.heard("call PlayPause"), "Space to the chosen player")
+    check(len(a.heard("call PlayPause")) == 2, "and not to the other")
+    s.key("Tab")
+    s.until(lambda: s.says(PLAYER, "Night Bus"), "Tab back to the first player")
+    check(True, "a chip and Tab choose between players")
+
+    # A cover with no colour of its own: the accent instead.
+    a.tell(f"art {art['grey']}")
+    s.until(lambda: s.get(PLAYER, "song.art_tinted") == "false", "a grey cover to have no colour")
+    a.tell(f"art {art['colour']}")
+    s.until(lambda: s.get(PLAYER, "song.art_tinted") == "true", "a cover of colours to have one")
+    player_shot(s, "player-04-colour", shots)
+    check(True, "the cover's colour, and the accent where a cover has none")
+
+    # Lyrics turned on: asked for with the four fields only, and shown.
+    # Paused, so the line being sung stays put while it is looked at.
+    s.key(" ")
+    s.until(lambda: s.get(PLAYER, "song.playing") == "false", "the first player paused")
+    s.write_config("shell.toml", SHELL_TOML + "[player]\nlyrics = true\n")
+    s.until(lambda: s.get(PLAYER, "player.lyrics") == "true", "the player told lyrics are on")
+    s.until(lambda: s.get(PLAYER, "lyr_mode") == "synced", "timed lyrics", timeout=20)
+    asked = {k for _, q in lrclib.asked for k in q}
+    check(asked and asked <= {"artist_name", "track_name", "album_name", "duration"},
+          f"lrclib is asked for the artist, title, album and length only ({sorted(asked)})")
+    s.say(PLAYER, "emit seek_to 10")
+    s.until(lambda: s.get(PLAYER, "lcur") == "3", "the line being sung to follow the song")
+    player_shot(s, "player-05-lyrics", shots)
+    line4 = s.zone(PLAYER, label="Line 5")
+    s.click(*centre(line4["box"]))
+    s.until(lambda: any(abs(float(l.split()[-1]) - 12) < 0.5 for l in a.heard("call SetPosition")), "a press on a line to go to it")
+    check(True, "timed lyrics follow the song and a press on a line goes to it")
+
+    # Closed by Escape; toggled twice.
+    s.key("Escape")
+    s.until(lambda: s.layer(PLAYER) is None, "Escape to close it")
+    s.msg("player", "toggle")
+    s.keyboard_on(PLAYER, "toggle to open it")
+    s.msg("player", "toggle")
+    s.until(lambda: s.layer(PLAYER) is None, "toggle to close it")
+    check(True, "Escape and toggle close it")
+
+    # The looks: light, high contrast.
+    for name, toml in THEMES[1:3]:
+        s.write_config("victi.toml", toml)
+        time.sleep(1.5)
+        s.msg("player", "open")
+        s.keyboard_on(PLAYER, f"the player, {name}")
+        time.sleep(1.2)
+        player_shot(s, f"player-06-{name}", shots)
+        s.key("Escape")
+        s.until(lambda: s.layer(PLAYER) is None, "it to close")
+    s.write_config("victi.toml", "version = 1\n")
+    s.write_config("shell.toml", SHELL_TOML)
+    a.quit()
+    b.quit()
+
+
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
@@ -4130,6 +4432,17 @@ def main():
             s.start()
             print("dock:", flush=True)
             dock(s)
+        elif "--player" in sys.argv:
+            # lrclib.net stands in on this machine, so the test can tell
+            # whether anything was asked at all.
+            s.lrclib = Lrclib()
+            s.env["VICTI_SHELL_LYRICS_URL"] = f"http://127.0.0.1:{s.lrclib.port}/api"
+            s.start()
+            print("player:", flush=True)
+            try:
+                player(s)
+            finally:
+                s.lrclib.close()
         elif "--night-light" in sys.argv:
             s.start()
             print("night light:", flush=True)
