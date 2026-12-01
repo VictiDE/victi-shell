@@ -13,12 +13,13 @@
 // The plate is limen's glass (limen_materials_v1), as every glass of the
 // shell: a scene asks for the name. WidgetGlass is the design's "widget
 // glass": radius_widget, tinted enough that the
-// figures read over a bright wallpaper (no adaptive dim on limen yet: a
-// tint of 22 % as the earlier design's would not). High contrast makes it an opaque
+// figures read over a bright wallpaper; in the dark scheme on limen, less
+// tint over its adaptive dim, as the bar's sheets (lib/glass.scn). High contrast makes it an opaque
 // plate with a full-strength border, as everywhere.
 
 language 0.9
 import "../../lib/materials.scn"
+import "../../lib/glass.scn"
 import "../../lib/controls.scn"
 import "../../lib/icons.scn"
 
@@ -30,7 +31,10 @@ library WidgetFrame {
             color: mix(glass_tint, solid_plate, contrast_on)
             glass: 100% - 100% * contrast_on
             frost: 100%
-            tint: if(scheme == light, 72%, 58%)
+            // The hanging sheets' treatment (lib/glass.scn): in the dark scheme on a
+            // compositor that draws materials, less tint over limen's dim.
+            tint: if(glass_dimmed, 40%, if(scheme == light, 72%, 58%))
+            dim: dim_sheet
             refraction: 40%
             dispersion: 0%
             highlight: 50%
