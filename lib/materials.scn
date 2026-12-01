@@ -79,6 +79,26 @@ library Materials {
         }
     }
 
+    // The glass of a field over a backdrop of the scene's own (the lock's and
+    // the login screen's password field): the earlier design's lock glass, lightly tinted
+    // and dimmed where limen dims (dark: 40 % at a dim of 60 %), frosted,
+    // with a hairline of the text colour at 12 %; opaque in high contrast.
+    component FieldGlass(w: number, h: number, radius: number = 12) {
+        size: w, h
+        body {
+            color: mix(glass_tint, glass_solid, high_contrast)
+            glass: 100% - 100% * high_contrast
+            frost: frost_glass
+            tint: if(scheme == light, 70%, if(materials_on, 40%, 60%))
+            dim: if(scheme == dark and materials_on, 60%, 0%)
+            refraction: 40%
+            dispersion: 0%
+            highlight: 45%
+            border: if(high_contrast, 2, 1), if(high_contrast, if(scheme == light, #000000, #ffffff), fade(if(scheme == light, #000000, #ffffff), 12%))
+            box { from: 0, 0; size: w, h; corner: radius }
+        }
+    }
+
     // The glass of a window frame: a bit more tint, so a title reads on any
     // window. `lift` (0 to 1) is how strongly it stands off what is behind:
     // a soft shadow that stays within 8 px of its edge (a frame's reach).

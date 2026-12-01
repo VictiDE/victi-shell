@@ -28,7 +28,7 @@ pub const SLOTS: usize = 4;
 /// The card's size at the default font size when a scene does not say it
 /// (`let card_w` / `let card_h`): only for a scene that is not this one's
 /// own, and for the plain surfaces drawn when no scene opens.
-pub const FALLBACK_CARD: (f32, f32) = (360.0, 232.0);
+pub const FALLBACK_CARD: (f32, f32) = (360.0, 284.0);
 
 /// The lock's window for assistive technologies.
 pub const ACCESSIBLE_NAME: &str = "Lock screen";
@@ -327,7 +327,7 @@ mod tests {
         )
         .expect("lock.scn loads");
         assert_eq!(scene.let_value("card_w"), Some(360.0));
-        assert_eq!(scene.let_value("card_h"), Some(232.0));
+        assert_eq!(scene.let_value("card_h"), Some(284.0));
         assert_eq!(scene.let_value("no_such_let"), None);
     }
 

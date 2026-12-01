@@ -772,6 +772,28 @@ struct Screen {
     shown: bool,
 }
 
+/// The user's own picture for the avatar: `~/.face`, else `~/.face.icon`
+/// (where display managers look), a regular file of at most 8 MiB; `None`
+/// otherwise, and the avatar shows the initials.
+fn face_path() -> Option<String> {
+    let home = std::env::var_os("HOME")?;
+    [".face", ".face.icon"].iter().find_map(|name| {
+        let path = std::path::Path::new(&home).join(name);
+        let meta = std::fs::metadata(&path).ok()?;
+        (meta.is_file() && meta.len() > 0 && meta.len() <= 8 << 20)
+            .then(|| path.to_str().map(str::to_owned))
+            .flatten()
+    })
+}
+
+/// A name's first letter, as a capital: the avatar's initials.
+fn initials(name: &str) -> String {
+    name.chars()
+        .next()
+        .map(|c| c.to_uppercase().collect())
+        .unwrap_or_default()
+}
+
 /// Tells the scene where slot `k`'s monitor and card are.
 fn tell_place(scene: &mut LockScene, k: usize, size: (u32, u32), card: (i32, i32, u32, u32)) {
     let (cx, cy, cw, ch) = card;
@@ -925,6 +947,14 @@ impl Screen {
     /// surface has its size.
     fn scene_ready(&mut self, mut scene: LockScene) {
         scene.text("user_name", &self.user);
+        scene.text("user_initials", &initials(&self.user));
+        match face_path() {
+            Some(path) => {
+                scene.text("user_face", &path);
+                scene.fact("user_has_face", "true");
+            }
+            None => scene.fact("user_has_face", "false"),
+        }
         for (text, name, value) in &self.wall {
             if *text {
                 scene.text(name, value);
@@ -1360,12 +1390,19 @@ mod tests {
     use super::card_rect;
 
     /// What lock.scn says (see scene.rs's test).
-    const BASE: (f64, f64) = (360.0, 232.0);
+    const BASE: (f64, f64) = (360.0, 284.0);
+
+    #[test]
+    fn initials_are_the_first_letter_as_a_capital() {
+        assert_eq!(super::initials("lena"), "L");
+        assert_eq!(super::initials("élise"), "É");
+        assert_eq!(super::initials(""), "");
+    }
 
     #[test]
     fn the_card_is_centred_and_fits() {
         let (x, y, w, h) = card_rect((1280, 720), 11.0, BASE);
-        assert_eq!((w, h), (360, 232));
+        assert_eq!((w, h), (360, 284));
         assert_eq!(x, (1280 - 360) / 2);
         assert!(y > 720 / 3 && y as u32 + h < 720);
         // A bigger font, a bigger card; a tiny monitor, a card that fits.

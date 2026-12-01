@@ -1,0 +1,60 @@
+// lockface: what the lock screen and the login screen share, in the earlier design's
+// open layout: no card, but a clock, a date, an avatar and a field over the
+// screen's own blurred picture.
+//
+// A scene that uses these imports lib/tokens.scn, lib/materials.scn and
+// lib/controls.scn and includes lib/theme.scn.
+
+language 0.9
+
+library LockFace {
+    // The clock: its time `label` with its bottom middle at (x, y), `s` px
+    // tall (the earlier design's: 17 % of the monitor's height). The earlier design cuts it out of
+    // glass, the picture bending through its digits; scaena has no glass in
+    // the shape of words yet (being built: `textglass`), so it is lit text
+    // for now: white, a little less toward its foot, with a soft bloom of
+    // its own light and a shadow under it. In the light scheme the text
+    // colour, in high contrast plain. When the glass comes, it comes here.
+    component LitClock(label: text, x: number, y: number, s: number) {
+        size: 0, 0
+        let lit = if(contrast_on, 0, if(scheme == light, 0, 1))
+        let top = if(lit > 0.5, #ffffff, ink)
+        let foot = if(lit > 0.5, #ffffffd0, ink)
+        group {
+            glow: s * 0.08, 28% * lit
+            text label {
+                at: x, y
+                anchor: center bottom
+                size: s
+                weight: weight_strong
+                family: font
+                tabular: true
+                tracking: -2%
+                color: ink
+                gradient: x, y - s * 0.95 to x, y - s * 0.1, top, foot
+                shadow: 0, s * 0.02, s * 0.06, 30% * lit
+            }
+        }
+    }
+
+    // Someone's picture, or their initials, on a round disc inside a rim of
+    // lit glass (the earlier design's avatar: round by nature), `d` across, from its own
+    // top left corner. `pic` is shown where `has_pic` holds; the disc is
+    // `disc` at `disc_alpha` (a veil of the text colour, or the person's own
+    // colour), the initials in `letters`.
+    component Avatar(d: number, initials: text, pic: image, has_pic: bool = false, disc: color = fg, disc_alpha: number = 8%, letters: color = fg) {
+        size: d, d
+        let band = max(4, round(d * 0.06))
+        let inner = d / 2 - band
+        LitGlass(d, d, d / 2, 1)
+        ellipse { at: d / 2, d / 2; radius: inner; color: if(contrast_on, solid_plate, disc); opacity: if(contrast_on, 100%, disc_alpha) }
+        ellipse { at: d / 2, d / 2; radius: inner; stroke: border_w; color: fg; opacity: if(contrast_on, 100%, 18%) }
+        text initials { at: d / 2, d / 2; anchor: center; size: d * 0.34; weight: weight_strong; color: if(contrast_on, fg, letters); family: font
+                        show: not has_pic }
+        group {
+            show: has_pic
+            clip ellipse { at: d / 2, d / 2; radius: inner }
+            image pic { at: band, band; size: 2 * inner, 2 * inner; fit: cover }
+        }
+    }
+}

@@ -1,17 +1,23 @@
-// The lock screen, as `victi-lock` shows it (lock/src/scene.rs).
+// The lock screen, as `victi-lock` shows it (lock/src/scene.rs), in
+// the earlier design's open layout: no card, but over the screen's own blurred picture
+// a large clock, the date, the user's avatar and name, and the password
+// field, all down the middle.
 //
 // victi-lock owns the session lock (ext-session-lock-v1), the keyboard and
 // the password; this scene only draws what it is told. It is shown on two
 // surfaces per monitor, both pieces of this one plane:
 //
 //   - the monitor's lock surface shows the backdrop of monitor k (the
-//     desktop's wallpaper where the session published it, wall.*), at
-//     (k * 16384, 0), as big as the monitor: a dim solid colour with a soft
-//     light of the accent behind the card, the clock and the date;
-//   - a subsurface over its middle shows the card of monitor k, at
-//     (k * 16384 + 12288, 0), as big as the card: glass (CardGlass, drawn by
-//     limen over the backdrop below it), the user, the password field with a
-//     dot per character, a message line and the hints.
+//     desktop's wallpaper where the session published it, wall.*, blurred
+//     and under a veil; else a dim solid colour with a soft light of the
+//     accent), at (k * 16384, 0), as big as the monitor, with the clock and
+//     the date;
+//   - a subsurface over its middle shows the rest of monitor k, at
+//     (k * 16384 + 12288, 0), `cw` × `ch`: the avatar in its rim of lit
+//     glass, the name, the password field (glass: FieldGlass, drawn by limen
+//     over the backdrop below it) with a dot per character, a message line
+//     and the hints. Nothing but those is drawn there: the backdrop shows
+//     through the rest.
 //
 // The compositor shows nothing of the session while locked, so the backdrop
 // is the lock's own and the glass blurs only that.
@@ -19,28 +25,33 @@
 // Facts victi-lock sets (besides the theme's, lib/theme.scn):
 //
 //   ow.K oh.K      monitor K's size (0: no monitor K), K = 0..3
-//   cx.K cy.K      where the card's top left corner is on monitor K
-//   cw ch          the card's size (victi-lock works it out from card_w and
-//                  card_h below, which it reads from this scene, and the
-//                  font size)
+//   cx.K cy.K      where the subsurface's top left corner is on monitor K
+//   cw ch          its size (victi-lock works it out from card_w and card_h
+//                  below, which it reads from this scene, and the font size)
 //   phase          entry | checking | failed | waiting | unlocked
 //   dots           how many characters the field holds
 //   caps           Caps Lock is on
 //   layouts        the keymap has more than one layout (then its name shows)
 //   text clock_text, date_text, message, layout_name, user_name
+//   text user_initials  the name's first letter, for the avatar
+//   text user_face, fact user_has_face  the user's own picture (~/.face)
 //   text layout_said  what the field's name adds for assistive technology:
 //                  ", " and the layout's name while there is more than one
 //                  (the name drawn in the field is inside the field's zone,
 //                  whose words are not told)
 //
 // Keyboard only: typing, Backspace, Enter, Escape. The field always has the
-// focus, and shows it with its ring. Reduced motion: the error ring changes
-// at once. High contrast: a black or white backdrop without the patches, an
-// opaque card with a full-strength border.
+// focus, and shows it with its ring. As it fills, the field turns to lit
+// glass (up to eight characters); a refusal is a red ring and red dots and
+// one damped shake. Reduced motion: no shake, the error ring changes at
+// once. High contrast: a black or white backdrop without the picture, an
+// opaque field with a full-strength border.
 
 language 0.9
 import "../lib/tokens.scn"
 import "../lib/materials.scn"
+import "../lib/controls.scn"
+import "../lib/lockface.scn"
 
 scene Lock {
     // Its size is the caller's: each surface is attached with its own.
@@ -54,13 +65,14 @@ scene Lock {
         fact cx.$k = 0
         fact cy.$k = 0
     }
-    // The card's size at the default font size. victi-lock reads these two
-    // (`Scene::let_value`) to size and place the card's surface, so they are
-    // written here and nowhere else; what is drawn follows `cw` and `ch`,
-    // which it sets to the size it worked out (the font size, the monitor)
-    // before any monitor is shown.
+    // The size of what goes down the middle (the avatar, the name, the field
+    // and the lines under it) at the default font size. victi-lock reads
+    // these two (`Scene::let_value`) to size and place its surface, so they
+    // are written here and nowhere else; what is drawn follows `cw` and
+    // `ch`, which it sets to the size it worked out (the font size, the
+    // monitor) before any monitor is shown.
     let card_w = 360
-    let card_h = 232
+    let card_h = 284
     fact cw = 0
     fact ch = 0
     fact phase: entry | checking | failed | waiting | unlocked = entry
@@ -73,6 +85,10 @@ scene Lock {
     text layout_name = ""
     text layout_said = ""
     text user_name = ""
+    text user_initials = ""
+    text user_face = ""
+    fact user_has_face = false
+    image user_pic = from user_face, 0, 0
     // The wallpaper the session published for the login screen and the lock
     // (src/wallpaper.rs): none (the backdrop below), a picture (wall.file:
     // the session's own copy, or one of VictiDE's), or a colour; wall.r/g/b
@@ -88,10 +104,10 @@ scene Lock {
     // ── colours ──────────────────────────────────────────────────
     let backdrop = mix(if(scheme == light, #d9dee6, #0b0d11), if(scheme == light, #ffffff, #000000), high_contrast)
     // A soft light of the accent behind the card, none in high contrast.
-    let glow = mix(accent, if(scheme == light, #ffffff, #8f6bff), 30%)
-    let glow_in = mix(backdrop, glow, 26% - 26% * high_contrast)
-    let glow_mid = mix(backdrop, glow, 13% - 13% * high_contrast)
-    let glow_out = mix(backdrop, glow, 4% - 4% * high_contrast)
+    let back_glow = mix(accent, if(scheme == light, #ffffff, #8f6bff), 30%)
+    let glow_in = mix(backdrop, back_glow, 26% - 26% * high_contrast)
+    let glow_mid = mix(backdrop, back_glow, 13% - 13% * high_contrast)
+    let glow_out = mix(backdrop, back_glow, 4% - 4% * high_contrast)
     let danger = mix(if(scheme == light, #b3261e, #ff8a80), if(scheme == light, #8c0000, #ff5c5c), high_contrast)
     let warn = mix(if(scheme == light, #8a5a00, #ffd27a), if(scheme == light, #5c3c00, #ffe08a), high_contrast)
 
@@ -100,15 +116,27 @@ scene Lock {
     prop err = 0 ~motion_base
     follow err = if(wrong, 1, 0)
     let err_now = if(still, if(wrong, 1, 0), err)
+    // One damped shake on a refusal (none with reduced motion).
+    prop shake = 0 ~spring(700, 26)
+    on change phase while phase == failed and not still { impulse shake -280 }
+    let shake_now = if(still, 0, shake)
 
-    // ── the card's insides, in the card's own coordinates ─────────
-    let fx = space_6
-    let fw = cw - 2 * space_6
+    // ── down the middle, in the subsurface's own coordinates ─────
+    let k_s = cw / card_w
+    let av_d = round(90 * k_s)
+    let av_y = round(14 * k_s)
+    let name_y = av_y + av_d + round(12 * k_s)
+    let fw = min(cw - 2 * space_6, round(312 * k_s))
+    let fx = (cw - fw) / 2
     let fh = field_height * font_size / 11
-    let fy = ch * 0.42
+    let fy = name_y + round(40 * k_s)
     let dot_gap = 3 * dot_radius
     let shown_dots = min(dots, 32)
     let dot_x0 = fx + fw / 2 - (shown_dots - 1) * dot_gap / 2
+    // The field turns to lit glass as it fills (the earlier design's: up to eight).
+    prop fill_t = 0 ~motion_smooth
+    follow fill_t = min(dots, 8) / 8
+    let fill_now = if(still, min(dots, 8) / 8, fill_t) * (1 - err_now)
 
     repeat k in 0..4 {
         // The backdrop of monitor k.
@@ -119,53 +147,49 @@ scene Lock {
                 gradient: radial ow.$k * 0.5, oh.$k * 0.42 radius max(ow.$k, oh.$k) * 0.75, glow_in, glow_mid 35%, glow_out 70%, backdrop
                 box { from: 0, 0; size: ow.$k, oh.$k }
             }
-            // The desktop's wallpaper, as on the login screen: under a veil
-            // that keeps the clock readable; never in high contrast.
+            // The desktop's wallpaper, as on the login screen, blurred (as
+            // the earlier design's lock does) and under a veil that keeps the clock
+            // readable; never in high contrast.
             let walled = wall.kind != none and not contrast_on
             box { from: 0, 0; size: ow.$k, oh.$k; color: rgb(wall.r, wall.g, wall.b)
                   show: walled and (wall.kind == color or wall.contain) }
-            image wall.pic { at: 0, 0; size: ow.$k, oh.$k; fit: cover; show: walled and wall.kind == picture and not wall.contain }
-            image wall.pic { at: 0, 0; size: ow.$k, oh.$k; fit: contain; show: walled and wall.kind == picture and wall.contain }
+            group {
+                show: walled and wall.kind == picture
+                blur: 28
+                image wall.pic { at: 0, 0; size: ow.$k, oh.$k; fit: cover; show: not wall.contain }
+                image wall.pic { at: 0, 0; size: ow.$k, oh.$k; fit: contain; show: wall.contain }
+            }
             box { from: 0, 0; size: ow.$k, oh.$k; color: if(scheme == light, #ffffff, #000000)
                   opacity: if(scheme == light, 30%, 34%); show: walled }
         }
+        // The clock, 17 % of the monitor's height, and the date under it,
+        // over the middle column.
         group {
             move: k * 16384, 0
             show: ow.$k > 0
-            text clock_text { tabular: true;
-                at: ow.$k / 2, cy.$k - space_6 - size_body * type_lead - space_2
+            let clock_s = max(round(oh.$k * 0.17), size_body * 3)
+            LitClock(clock_text, ow.$k / 2, cy.$k - space_4 - size_large * 1.15 - space_1, clock_s)
+            text date_text { tabular: true
+                at: ow.$k / 2, cy.$k - space_4
                 anchor: center bottom
-                size: size_body * type_display
-                weight: weight_light
+                size: size_large * 1.15
+                weight: weight_strong
                 color: ink
                 family: font
-            }
-            text date_text { tabular: true;
-                at: ow.$k / 2, cy.$k - space_6
-                anchor: center bottom
-                size: size_body * type_lead
-                weight: weight_regular
-                color: ink
-                family: font
-                opacity: mix(80%, 100%, high_contrast)
+                opacity: mix(88%, 100%, high_contrast)
             }
         }
 
-        // The card of monitor k.
+        // The middle column of monitor k.
         group {
             move: k * 16384 + 12288, 0
             show: ow.$k > 0
-            CardGlass(cw, ch, radius_lg)
-            box {
-                from: 0, 0
-                size: cw, ch
-                corner: radius_lg
-                stroke: 1
-                color: ink
-                opacity: mix(16%, 100%, high_contrast)
+            group {
+                move: (cw - av_d) / 2, av_y
+                Avatar(av_d, user_initials, user_pic, user_has_face)
             }
             text user_name {
-                at: cw / 2, space_6
+                at: cw / 2, name_y
                 anchor: center top
                 size: size_title
                 weight: weight_strong
@@ -180,35 +204,44 @@ scene Lock {
             // keeps `dots` from the bus, with all that reads it.
             zone box password_field { from: fx, fy; size: fw, fh; role: region; label: "Password{layout_said}"; agent: no }
 
-            // The field, its focus ring (red when the password was wrong), the dots.
-            box { from: fx, fy; size: fw, fh; corner: radius_md; color: ink; opacity: mix(6%, 0%, high_contrast) }
-            box {
-                from: fx - focus_ring_gap, fy - focus_ring_gap
-                size: fw + 2 * focus_ring_gap, fh + 2 * focus_ring_gap
-                corner: radius_md + focus_ring_gap
-                stroke: focus_ring_width
-                color: mix(accent, danger, err_now)
-            }
-            repeat i in 0..32 {
-                ellipse { at: dot_x0 + i * dot_gap, fy + fh / 2; radius: dot_radius; color: ink; show: i < shown_dots }
-            }
-            text "Password" {
-                at: fx + space_3, fy + fh / 2
-                anchor: left center
-                size: size_body
-                color: ink
-                family: font
-                opacity: mix(opacity_muted, 100%, high_contrast)
-                show: dots == 0 and phase != checking
-            }
-            text layout_name {
-                at: fx + fw - space_3, fy + fh / 2
-                anchor: right center
-                size: size_small
-                color: ink
-                family: font
-                opacity: mix(opacity_muted, 100%, high_contrast)
-                show: layouts
+            // The field: glass, lit as it fills; its focus ring (red when
+            // the password was wrong); the dots.
+            group {
+                move: shake_now, 0
+                group {
+                    move: fx, fy
+                    FieldGlass(fw, fh, radius_tile)
+                    LitGlass(fw, fh, radius_tile, fill_now)
+                }
+                box {
+                    from: fx - focus_ring_gap, fy - focus_ring_gap
+                    size: fw + 2 * focus_ring_gap, fh + 2 * focus_ring_gap
+                    corner: radius_tile + focus_ring_gap
+                    stroke: focus_ring_width
+                    color: mix(accent, danger, err_now)
+                    opacity: mix(55%, 100%, max(err_now, high_contrast))
+                }
+                repeat i in 0..32 {
+                    ellipse { at: dot_x0 + i * dot_gap, fy + fh / 2; radius: dot_radius; color: mix(ink, danger, err_now); show: i < shown_dots }
+                }
+                text "Password" {
+                    at: fx + space_3, fy + fh / 2
+                    anchor: left center
+                    size: size_body
+                    color: ink
+                    family: font
+                    opacity: mix(opacity_muted, 100%, high_contrast)
+                    show: dots == 0 and phase != checking
+                }
+                text layout_name {
+                    at: fx + fw - space_3, fy + fh / 2
+                    anchor: right center
+                    size: size_small
+                    color: ink
+                    family: font
+                    opacity: mix(opacity_muted, 100%, high_contrast)
+                    show: layouts
+                }
             }
 
             // What happened, under the field.
@@ -223,7 +256,7 @@ scene Lock {
 
             // The bottom line: Caps Lock, or how to use it.
             text "Caps Lock is on" {
-                at: cw / 2, ch - space_4
+                at: cw / 2, ch - space_2
                 anchor: center bottom
                 size: size_small
                 weight: weight_medium
@@ -232,7 +265,7 @@ scene Lock {
                 show: caps
             }
             text "Enter unlocks · Escape clears" {
-                at: cw / 2, ch - space_4
+                at: cw / 2, ch - space_2
                 anchor: center bottom
                 size: size_small
                 color: ink
