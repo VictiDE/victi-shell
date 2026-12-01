@@ -1,0 +1,47 @@
+// Pending updates, in the network's island (the status island), while
+// there are some and they were not put off ("Later"): a glyph and their
+// count. A press (or Enter on its stop) drops the updates' sheet
+// (updsheet.scn): the packages, "Update…" and "Later".
+//
+// Data: the supervisor's `[updates]` (supervisor/src/updates.rs): it counts
+// them every `interval` hours with `command` (checkupdates), never on a
+// metered connection or a battery under 20 %, and runs nothing as root:
+// "Update…" asks it to start `action` (a terminal with pacman in it).
+//   upd.count   how many
+//   upd.shown   there are some, not put off
+//   upd.more    how many are not in the list (it holds the first ones)
+//   upd.list    JSON: [{"n": name, "o": old, "v": new, "a": from the AUR}, …]
+//   upd.note    when they were counted, or why not
+
+part Updates {
+    fact upd.count = 0
+    fact upd.shown = false
+    fact upd.more = 0
+    text upd.list = "[]"
+    text upd.note = ""
+    model upd_rows max 8 { name: text; from: text; to: text }
+
+    group {
+        move: mx[14], item_y
+        show: vis[14]
+        Plate(m_upd.width, item_h, upd_hit.hover, upd_hit.pressed, if(sheet == upd, 1, 0))
+        FocusRing(m_upd.width, item_h, radius_button, if(ring_at == 28, 1, 0))
+        zone box upd_hit { from: 0, 0; size: m_upd.width, item_h; corner: radius_button; cursor: pointer; role: button
+                           checked: sheet == upd; label: "Updates: {upd.count}" }
+    }
+    row m_upd {
+        at: mx[14], cy
+        anchor: left middle
+        show: vis[14]
+        gap: space_1
+        align: center
+        space bar_item_pad - space_1 - 2
+        IconUpdates(icon_s, fg)
+        text "{upd.count}" { tabular: true; size: size_small; weight: weight_medium; color: fg; family: font }
+        space bar_item_pad - space_1
+    }
+    on press upd_hit while sheet == upd { sheet = none }
+    on press upd_hit while sheet != upd { sheet = upd }
+    on activate(v) while v == 28 and sheet == upd { sheet = none }
+    on activate(v) while v == 28 and sheet != upd { sheet = upd }
+}

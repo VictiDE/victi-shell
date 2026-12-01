@@ -1,0 +1,103 @@
+// The network's sheet, out of the network's island (the earlier design's status
+// island): Wi-Fi's switch; the connection in use; the networks in range,
+// the strongest first (a scan is asked for only while this sheet is open:
+// the service's scan lease), each with its strength, a padlock when
+// secured, a tick on the one in use, "Saved" on one this computer knows: a
+// press joins it (a saved one as it was saved; a new secured one asks the
+// network dialog for its password); airplane mode; what did not work; and
+// Network settings…, which opens Settings on its Network page.
+
+part NetSheet {
+    group {
+        show: dk == net and d_on
+        clip box { from: if(drop_mode, d_sx, tx), if(drop_mode, d_sy, sep_y); size: if(drop_mode, d_w, tw), if(drop_mode, d_h, th) }
+        group {
+            move: c_x, c_y
+            opacity: c_op
+            zone box net_sheet { from: 0, 0; size: ss_w, net_h; role: region; label: "The network's sheet"; active: sheet == net }
+
+            // Wi-Fi, and its switch.
+            text if(net.wifi_device, "Wi-Fi", "Network") { at: ss_pad + space_1, ss_pad + ss_head / 2; anchor: left center; size: size_body
+                                                           weight: weight_strong; color: fg; family: font }
+            group {
+                show: net.wifi_device
+                move: ss_w - ss_pad - round(switch_w * ui), ss_pad + (ss_head - round(switch_h * ui)) / 2
+                Switch(net.wifi and not net.airplane, sheet_press, 0, "Wi-Fi", if(sk_on and sk == 0, 1, 0))
+            }
+
+            // The connection in use.
+            let cy0 = ss_pad + ss_head
+            group {
+                move: ss_pad, cy0
+                group {
+                    move: space_1, (ss_row - ss_g) / 2
+                    group { show: net.online and net.kind == wifi; IconWifi(ss_g, fg, net.strength) }
+                    group { show: net.online and net.kind != wifi; IconWired(ss_g, fg) }
+                    group { show: not net.online; IconOffline(ss_g, fg_2) }
+                }
+                text pick(if(net.online, 0, if(net.airplane, 1, 2)), "{net.name}", "Airplane mode is on", "Not connected") {
+                    at: space_1 + ss_g + space_2, ss_row / 2; anchor: left center; size: size_small; weight: weight_medium
+                    color: fg; family: font; width: ss_in - ss_g - 3 * space_2 - 60 * ui; lines: 1 }
+                text if(net.online, "Connected", "") { at: ss_in - space_1, ss_row / 2; anchor: right center; size: size_caption
+                                                        color: fg_2; family: font }
+            }
+
+            // The networks in range.
+            let n_ly0 = cy0 + ss_row
+            group {
+                show: net_list > 0
+                text if(net.scanning, "Looking for networks…", "No networks in range") {
+                    at: ss_pad + space_1, n_ly0 + ss_row / 2; anchor: left center; size: size_small; color: fg_2; family: font
+                    show: nets.count == 0 }
+                for n in nets {
+                    group {
+                        move: ss_pad, n_ly0 + n.index * ss_row
+                        Plate(ss_in, ss_row - 2, net_row.hover, net_row.pressed, if(n.active, 1, 0))
+                        FocusRing(ss_in, ss_row - 2, radius_button, if(sk_on and sk == 1 + n.index, 1, 0))
+                        group { move: space_2, (ss_row - 2 - ss_g) / 2; IconWifi(ss_g, fg, n.strength) }
+                        text n.ssid { at: space_2 + ss_g + space_2, (ss_row - 2) / 2; anchor: left center; size: size_small; color: fg
+                                      family: font; width: ss_in - ss_g - 3 * space_2 - 64 * ui; lines: 1 }
+                        text if(n.known and not n.active, "Saved", "") { at: ss_in - space_2 - ss_g - space_1, (ss_row - 2) / 2
+                                                                          anchor: right center; size: size_caption; color: fg_2; family: font }
+                        group { show: n.active; move: ss_in - space_2 - ss_g, (ss_row - 2 - ss_g) / 2; IconTick(ss_g, fg) }
+                        group { show: n.secure and not n.active; move: ss_in - space_2 - ss_g, (ss_row - 2 - ss_g) / 2; IconSecure(ss_g, fg_2) }
+                        zone box net_row { from: 0, 0; size: ss_in, ss_row - 2; corner: radius_button; cursor: pointer; role: item
+                                           label: pick(if(n.active, 0, if(n.secure, 1, 2)), "{n.ssid}, connected", "{n.ssid}, secured", "{n.ssid}, open")
+                                           selected: sk_on and sk == 1 + n.index }
+                        on press net_row { emit sheet_press(1 + n.index) }
+                    }
+                }
+            }
+
+            // Airplane mode.
+            let ay0 = n_ly0 + net_list * ss_row + ss_sep
+            group { move: ss_pad, ay0 - ss_sep / 2 - 0.5; Separator(ss_in) }
+            group {
+                move: ss_pad, ay0
+                group { move: space_1, (ss_row - ss_g) / 2; IconAirplane(ss_g, fg) }
+                text "Airplane mode" { at: space_1 + ss_g + space_2, ss_row / 2; anchor: left center; size: size_small; color: fg; family: font }
+                group {
+                    move: ss_in - round(switch_w * ui), (ss_row - round(switch_h * ui)) / 2
+                    Switch(net.airplane, sheet_press, 8, "Airplane mode", if(sk_on and sk == 8, 1, 0))
+                }
+            }
+            // What did not work.
+            text net.say { at: ss_pad + space_1, ay0 + ss_row + ss_row / 2; anchor: left center; size: size_caption; color: tone_danger
+                           family: font; width: ss_in - space_2; lines: 2; show: net.err }
+
+            // Network settings….
+            let n_sy0 = ay0 + ss_row + if(net.err, ss_row, 0) + ss_sep
+            group { move: ss_pad, n_sy0 - ss_sep / 2 - 0.5; Separator(ss_in) }
+            group {
+                move: ss_pad, n_sy0
+                Plate(ss_in, ss_link - 2, net_link.hover, net_link.pressed)
+                FocusRing(ss_in, ss_link - 2, radius_button, if(sk_on and sk == 9, 1, 0))
+                text "Network settings…" { at: space_2, (ss_link - 2) / 2; anchor: left center; size: size_small; color: fg; family: font }
+                group { move: ss_in - space_2 - ss_g, (ss_link - 2 - ss_g) / 2; IconChevron(ss_g, fg_2, 1) }
+                zone box net_link { from: 0, 0; size: ss_in, ss_link - 2; corner: radius_button; cursor: pointer; role: button
+                                    label: "Network settings" }
+                on press net_link { emit sheet_press(9) }
+            }
+        }
+    }
+}

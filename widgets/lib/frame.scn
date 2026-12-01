@@ -31,10 +31,14 @@ library WidgetFrame {
             color: mix(glass_tint, solid_plate, contrast_on)
             glass: 100% - 100% * contrast_on
             frost: 100%
-            // The hanging sheets' treatment (lib/glass.scn): in the dark scheme on a
-            // compositor that draws materials, less tint over limen's dim.
+            // In the dark scheme on a compositor that draws materials, less
+            // tint over limen's dim (lib/glass.scn), as clear as the launcher's
+            // dim keeps it legible: a light wallpaper under it is brought down
+            // to a dark grey, so the tertiary text reads at 4.5:1 or better
+            // (tests/e2e/run.py --contrast, "widget"; at the sheets' 60 % it
+            // was 3.9:1).
             tint: if(glass_dimmed, 40%, if(scheme == light, 72%, 58%))
-            dim: dim_sheet
+            dim: dim_launcher
             refraction: 40%
             dispersion: 0%
             highlight: 50%

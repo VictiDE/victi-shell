@@ -45,7 +45,7 @@ part Weather {
 
 Rules every module follows:
 
-- Sizes from `lib/tokens.scn` and the bar (`item_h`, `item_y`, `cy`, `icon_s`, `bar_item_pad`), colours from the palette (`fg`, `fg_2`, `fg_3`, `accent`, `tone_*`), text in `family: font` at `size_small`/`size_body`. Nothing hard-coded, so dark, light, high contrast and every font size work.
+- Sizes from `lib/tokens.scn` and the bar (`item_h`, `item_y`, `cy`, `icon_s`, `bar_item_pad`), colours from the palette (`fg`, `fg_2`, `accent`, `tone_*`; not `fg_3` on an island: its clear glass leaves it under 4.5:1, which `tests/e2e/run.py --contrast` checks), text in `family: font` at `size_small`/`size_body`. Nothing hard-coded, so dark, light, high contrast and every font size work.
 - Hover and press through `Plate`, and what is on (a panel it opened, a switch that is on) as `Plate`'s `selected` (lit glass); keyboard focus through `FocusRing`, a `role:` and a `label:` on every zone.
 - Glyphs from `lib/icons.scn` and `lib/glyphs.scn`: Phosphor Light by name (a new one is a component there with `PhGlyph` and the glyph's code point), drawn shapes only for a glyph that shows a value as it changes.
 - No room without data: its `has[K]` is false until the source has said something.

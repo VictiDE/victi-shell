@@ -13,7 +13,7 @@ return function(shell)
         fact.net_ok = true
         local tip
         if not n.online then
-            tip = "Offline"
+            tip = if n.airplane then "Airplane mode" else "Offline"
         elseif n.kind == "wifi" then
             tip = "Wi-Fi · " .. ((n.name ~= nil and n.name ~= "") and n.name or "connected") .. " · " .. tostring(math.floor(n.strength or 0)) .. " %"
         elseif n.kind == "wired" then
@@ -22,6 +22,10 @@ return function(shell)
             tip = "Online" .. ((n.name ~= nil and n.name ~= "") and (" · " .. n.name) or "")
         end
         text["net.tip"] = tip
+        -- The network's sheet (logic/sheets.luau).
+        if shell.on_network then
+            shell.on_network(n)
+        end
     end)
 
     -- ── sound ────────────────────────────────────────────────────

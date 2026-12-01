@@ -24,6 +24,7 @@ mod group;
 mod log;
 mod memory;
 mod metator;
+mod netagent;
 mod nightlight;
 mod notify;
 mod picture;
@@ -43,6 +44,7 @@ mod say;
 mod scenefile;
 mod screenshot;
 mod shell;
+mod updates;
 mod wallpaper;
 mod weather;
 mod widgets;
@@ -122,6 +124,8 @@ victi-shell msg COMPONENT EVENT [VALUE]
   clipboard [toggle|open|close]     the clipboard history
   clipboard clear                   forget it
   settings [PAGE]                   victi-settings, on that page (keyboard, bar, …)
+  updates [status|check|later|run] the pending updates: count them now, put them off,
+                                    or open the terminal that installs them
   night-light [on|off|toggle|status]
                                     the night light now: on until the next morning
                                     of [night_light], off until the next evening
@@ -349,6 +353,10 @@ fn run(cli: Cli) -> ExitCode {
     shell.start_wayland();
     // A shell started again while the session is locked keeps its polkit dialog hidden.
     shell.learn_lock();
+    // nm-applet or blueman-applet, if they run, keep the network dialog's roles.
+    shell.watch_agents();
+    // The pending updates, when [updates] check is on.
+    shell.start_updates();
 
     // metator.
     {
@@ -621,6 +629,10 @@ mod tests {
         assert_eq!(config.clipboard, own.clipboard);
         assert_eq!(config.night_light, own.night_light);
         assert_eq!(config.shell, own.shell);
+        assert_eq!(config.polkit, own.polkit);
+        assert_eq!(config.network, own.network);
+        assert_eq!(config.bluetooth, own.bluetooth);
+        assert_eq!(config.updates, own.updates);
         for table in [
             "[wallpaper]",
             "[osd]",
@@ -629,6 +641,10 @@ mod tests {
             "[clipboard]",
             "[night_light]",
             "[shell]",
+            "[polkit]",
+            "[network]",
+            "[bluetooth]",
+            "[updates]",
         ] {
             assert!(source.contains(&format!("\n{table}\n")), "{table}");
         }

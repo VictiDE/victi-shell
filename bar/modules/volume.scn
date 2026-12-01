@@ -33,7 +33,9 @@ part Volume {
         text "{round(audio.volume * 100)}%" { tabular: true;
             size: size_small
             weight: weight_medium
-            color: if(audio.muted, fg_3, fg)
+            // Full strength when muted too: the island's clear glass leaves
+            // the dimmer text colours under 4.5:1; the glyph says it is muted.
+            color: fg
             family: font
             // A fixed width, so the bar does not shift as the number changes.
             width: vol_digits.width

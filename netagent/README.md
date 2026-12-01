@@ -6,7 +6,7 @@ It is scaena's `netagent` service (being NetworkManager's agent: `scaena/src/pla
 
 ## What it shows
 
-A card over a frosted scrim, on the overlay level of the output the compositor gives it (the focused one; it names none itself, so it shows with or without a supervisor), with the keyboard while shown:
+A card over a frosted scrim, on the overlay level of the output the pointer is on when it opens (`out.current`, from the supervisor, as for the polkit dialog), with the keyboard while shown:
 
 - **A network's password.** "Wi-Fi network “Home”" (or "VPN “Office”", "Network “…”"), what is wanted, a hidden field (`secret: true`, `agent: no`): Connect (Enter) or Cancel (Escape). A wrong password: NetworkManager asks again (`REQUEST_NEW`), the card shakes, says "That did not work: the password may be wrong", and the field is empty. An enterprise network (802.1X): a user name above the password, filled with the one the connection has. A VPN: its plugin's own message ("Your token, please") when it sends one. "N more waiting" in the corner when other questions wait behind (one is shown at a time, in the order they came).
 - **Bluetooth.** "Pair with Buds?" and the six digits to compare (Pair, Cancel); the digits to type on the device; a field for a PIN or a passkey; "It shows no code" for a device that asks nothing; "Keys asks for a service: Audio (A2DP)" for a paired, untrusted device (Allow, Cancel).
@@ -29,11 +29,18 @@ Settings makes a new connection system-owned, unless polkit's rules let the user
 
 ## How it runs
 
-By hand, for now: `scaena --scene /usr/share/victi/scenes/netagent/netagent.scn` (or `scaena host`'s `add`). The supervisor's hook-up comes after the bar's restyle lands (the look work): it would run it as the polkit dialog is run, a built-in feature in the private host (`victi-host-private`), with `session.locked` from the supervisor; a `[network] agent = false` key in shell.toml would turn it off, as `[polkit] agent` does. Until then a request while the session is locked is shown at once (the scene hides only when told `session.locked`).
+The supervisor keeps it as it keeps the polkit dialog (`supervisor/src/netagent.rs`, docs/architecture.md, "The network and Bluetooth dialog"):
+
+- **Behind two switches.** `[network] agent` (NetworkManager's secret agent) and `[bluetooth] agent` (BlueZ's default pairing agent) of shell.toml, both on by default; Settings has them on its Network and Bluetooth pages. The scene runs while either is on, with only the permissions of the roles it takes: the supervisor runs a copy whose permissions line (marked `// @netagent-permissions`) leaves out `netagent` or `bluetooth`, and without the permission scaena registers no such agent.
+- **In the private host** (`victi-host-private`), beside the polkit dialog, the session menu and the clipboard: it holds a password while it is typed, and takes nothing from other programs. Restarted with the host's back-off when it fails. When it leaves the host or changes its roles the host is started again after it: scaena keeps NetworkManager's agent registered for as long as its process lives.
+- **Passive while another agent holds a role.** NetworkManager asks the agent registered last first, and BlueZ has one default agent, the last to ask: two would fight. The supervisor follows the names nm-applet (`org.freedesktop.network-manager-applet`), blueman-applet (`org.blueman.Applet`) and GNOME Shell (`org.gnome.Shell`) own on the session bus; while one runs the dialog leaves it that role (the log says so once, `msg status` while it lasts), and takes the role back when it goes.
+- **Where the person is**: `out.current`, the output the pointer is on, as it opens.
+- **Hidden while the session is locked**, its fields emptied: `session.locked`, from victi-lock through the supervisor. A question asked meanwhile waits (NetworkManager gives up after two minutes and asks again the next time).
+- **`msg status`**: `network agent: NetworkManager's secret agent · bluetooth agent: BlueZ's default pairing agent` (or `off ([network] agent = false)`, `passive: nm-applet holds it`, `not registered (no NetworkManager on the bus?)`), from what the scene says of itself (`agent.network`, `agent.bluetooth`), never a field.
+
+By hand (another session, a test): `scaena --scene /usr/share/victi/scenes/netagent/netagent.scn --no-hud`, then `scaena --say netagent text out.current OUTPUT` so it knows where to open. Without `--no-hud` scaena draws its frame-time graph under the scene (the strip at the bottom of the first pictures of this dialog: victi-settings' e2e started it without the flag); every part the supervisor runs gets `--no-hud` (`plan::tests::no_scene_shows_the_frame_graph`).
 
 scaena keeps the agents registered for as long as the process lives: NetworkManager's again whenever NetworkManager comes back to the bus, BlueZ's default agent again whenever bluetoothd does.
-
-**Another agent.** NetworkManager asks every agent of the user, the last registered first; GNOME Shell's and nm-applet's only run in their desktops. BlueZ has one default agent; the last to ask for it takes it.
 
 ## Security
 
@@ -47,7 +54,8 @@ scaena keeps the agents registered for as long as the process lives: NetworkMana
 
 ## Tests
 
-- `sh tests/check.sh`: the scene compiles.
+- `sh tests/check.sh`: the scene compiles; `supervisor` `netagent::tests`: the copies with one role compile too (with `SCAENA` set), the roles left to nm-applet and blueman-applet, the status line.
+- `tests/e2e/run.py OUT --netagent`: the supervisor runs it against fake NetworkManager and BlueZ on the test's private system bus (scaena's `tests/fakes/netbt.py`): registered with both, a question shown on the pointer's output and hidden while locked, nm-applet's and blueman-applet's names taken on the session bus (the roles left, the host started again, the agents gone from the fakes) and let go (taken back), `[network] agent = false`.
 - victi-settings `tests/e2e.rs` `a_network_is_joined_through_the_dialog_and_forgotten` (with `VICTI_SCENES` set to this checkout and `VICTI_SCAENA` to scaena's binary): this scene as the agent of a fake NetworkManager on a private system bus (`scaena/tests/fakes/netbt.py`), a password typed wrong and asked again, then right; where it went; nowhere else.
 - scaena's tests of the services underneath (`src/platform/networkmanager/bus_tests.rs`, `src/platform/bluez_bus_tests.rs`).
 

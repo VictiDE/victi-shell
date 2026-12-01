@@ -23,12 +23,20 @@
 // minutes and asks again the next time).
 //
 // A modal card over a frosted scrim on the overlay level, as the polkit
-// dialog, with the keyboard while shown: Enter answers, Escape cancels. The
-// compositor places it (the output that has the focus): no `screens:` of
-// its own, so it shows whether or not a supervisor says where the person is.
+// dialog, on the output the pointer is on when it opens (`out.current`, as
+// the polkit dialog and the launcher), with the keyboard while shown: Enter
+// answers, Escape cancels.
 //
-// From the supervisor, when it runs this scene: the theme and
-// `session.locked`. Started by hand it works without them.
+// From the supervisor (`victi-shell`, which keeps it in its private host
+// while `[network] agent` or `[bluetooth] agent` is on): the theme,
+// `out.current` and `session.locked`, and only the permissions of the
+// roles it takes (the line marked @netagent-permissions: a copy without
+// `netagent` while nm-applet holds the network role or `[network] agent`
+// is off, without `bluetooth` while blueman-applet holds the Bluetooth one
+// or `[bluetooth] agent` is off). It says `agent.network` and
+// `agent.bluetooth` (whether NetworkManager and BlueZ took it), which the
+// supervisor follows; never a field. Started by hand it needs
+// `text out.current OUTPUT` to show (`scaena --say`).
 
 language 0.9
 import "../lib/tokens.scn"
@@ -45,10 +53,11 @@ scene NetAgent {
         level: overlay
         reserve: -1
         keyboard: exclusive while visible
+        screens: netagent.where
         open: visible or seen_t > 0.01
     }
 
-    permissions { services: "netagent", "netagent.*", "bluetooth", "bluetooth.*" }
+    permissions { services: "netagent", "netagent.*", "bluetooth", "bluetooth.*" } // @netagent-permissions
 
     include "../lib/theme.scn"
 
@@ -72,9 +81,13 @@ scene NetAgent {
     }
 
     // ── from the supervisor ──────────────────────────────────────
+    text out.current = ""           // the output the person is on
     fact session.locked = false
 
     // ── the logic's (netagent.luau) ──────────────────────────────
+    text netagent.where = ""        // the output, chosen as it opens
+    fact agent.network = false      // NetworkManager took this scene as its agent
+    fact agent.bluetooth = false    // BlueZ made it its default agent
     // What is typed. Never followed, never logged; the secret field tells nobody.
     text secret = ""
     text identity = ""
