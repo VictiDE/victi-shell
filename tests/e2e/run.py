@@ -26,6 +26,10 @@ driven through limen's debug socket like a person would, and photographed.
                                        only the check that light words on
                                        a lightly tinted glass with `dim`
                                        read over a white window
+    tests/e2e/run.py OUTDIR --contrast only the text colours on every glass
+                                       over a black and a white window,
+                                       in both schemes (fg_3 at 4.5:1 or
+                                       better; the table in contrast.txt)
     tests/e2e/run.py OUTDIR --idle [SECONDS]
                                        only the wake-ups of every process at
                                        rest with victi-config's default
@@ -3706,6 +3710,103 @@ def glass_dim(s):
     check("the compositor draws the backdrop's tone" in log, "limen draws the backdrop's tone (version 3)")
 
 
+# ── the text colours on every glass, over black and over white ──
+
+CONTRAST_GLASSES = ["island", "dock", "sheet", "card", "panel", "launcher", "osd pill", "session scrim",
+                    "screenshot bar", "widget", "login card"]
+# Where the shell writes fg_3 (see `fg_3_uses`): the bar's islands carry
+# none of it (the muted volume's figure and a paused player's glyph are fg).
+FG3_GLASSES = [g for g in CONTRAST_GLASSES if g not in ("island", "dock")]
+
+
+def darkest(path, box):
+    """The lowest relative luminance in a box (x0, y0, x1, y1) of a picture."""
+    from PIL import Image
+    with Image.open(path) as im:
+        crop = im.convert("RGB").crop(box)
+        return min(relative_luminance(p) for p in crop.getdata())
+
+
+def median_luminance(path, box):
+    from PIL import Image
+    with Image.open(path) as im:
+        crop = im.convert("RGB").crop(box)
+        values = sorted(relative_luminance(p) for p in crop.getdata())
+        return values[len(values) // 2]
+
+
+def fg_3_uses():
+    """The bar's modules that draw on an island (not a sheet) and write fg_3."""
+    on_islands = ["battery", "bell", "capture", "clock", "keyboard", "network", "nightlight", "nowplaying",
+                  "session", "title", "tray", "volume", "workspaces"]
+    found = []
+    for m in on_islands:
+        path = os.path.join(REPO, "bar", "modules", f"{m}.scn")
+        if os.path.exists(path) and "fg_3" in open(path).read():
+            found.append(m)
+    return found
+
+
+def glass_contrast(s):
+    """The tertiary and secondary text colours (`fg_3`, `fg_2` of
+    lib/theme.scn) on every glass the shell has, over a black and a white
+    window, in both schemes (tests/e2e/glass-contrast.scn): each word read
+    against the glass beside it (its strongest pixel, the glass's median),
+    as WCAG says. `fg_3` must read at 4.5:1 or better everywhere; the
+    table goes to OUT/contrast.txt."""
+    s.window("victi-e2e-black", "000000")
+    s.window("victi-e2e-white", "ffffff")
+    s.settle()
+    black = windows_of(s, "victi-e2e-black")[0]["rect"]
+    white = windows_of(s, "victi-e2e-white")[0]["rect"]
+    s.spawn("glass-contrast", [s.scaena, "--scene", os.path.join(HERE, "glass-contrast.scn"),
+                               "--answer-as", "glass-contrast", "--no-hud"])
+    s.until(lambda: s.layer("glass-contrast") is not None, "the contrast check's scene")
+    ox, oy = (round(v) for v in s.layer("glass-contrast")["rect"][:2])
+    # Plates 160 x 85 in a grid of 170 x 100, 3 x 4, kept well inside each
+    # window (the blur reaches some 40 px), the grid in its middle.
+    origin = {}
+    for key, rect in (("b", black), ("w", white)):
+        x = round(rect[0] + (rect[2] - 500) / 2) - ox
+        y = round(rect[1] + (rect[3] - 385) / 2) - oy
+        check(rect[2] >= 580 and rect[3] >= 465, f"the {key} window ({rect}) holds the plates with room for the blur")
+        origin[key] = (x, y)
+        s.say("glass-contrast", f"fact {key}.x {x}", f"fact {key}.y {y}")
+    rows = []
+    worst = None
+    for scheme in ("dark", "light"):
+        s.say("glass-contrast", f"fact scheme {scheme}")
+        s.settle()
+        path = s.shot(f"contrast-{scheme}")
+        for key, backdrop in (("b", "black"), ("w", "white")):
+            bx, by = origin[key]
+            for i, name in enumerate(CONTRAST_GLASSES):
+                px = ox + bx + (i % 3) * 170
+                py = oy + by + (i // 3) * 100
+                glass = median_luminance(path, (px + 118, py + 12, px + 150, py + 73))
+                read = brightest if scheme == "dark" else darkest
+                # The words' boxes, clear of the plate's rounded corners
+                # (where the window shows past the glass).
+                word3 = read(path, (px + 10, py + 18, px + 58, py + 70))
+                word2 = read(path, (px + 62, py + 18, px + 112, py + 70))
+                ratio = lambda a, b: (max(a, b) + 0.05) / (min(a, b) + 0.05)
+                c3, c2 = ratio(word3, glass), ratio(word2, glass)
+                rows.append((scheme, backdrop, name, glass, c3, c2))
+                if worst is None or c3 < worst[4]:
+                    worst = (scheme, backdrop, name, glass, c3, c2)
+    lines = ["scheme  backdrop  glass            glass L   fg_3     fg_2"]
+    for scheme, backdrop, name, glass, c3, c2 in rows:
+        lines.append(f"{scheme:<7} {backdrop:<9} {name:<16} {glass:6.3f}  {c3:5.2f}:1  {c2:5.2f}:1")
+    table = "\n".join(lines)
+    print(table, flush=True)
+    with open(os.path.join(s.out, "contrast.txt"), "w") as f:
+        f.write(table + "\n")
+    for scheme, backdrop, name, glass, c3, c2 in rows:
+        if name in FG3_GLASSES:
+            check(c3 >= 4.5, f"fg_3 on the {name} glass over {backdrop}, {scheme}: {c3:.2f}:1 (4.5:1 or better)")
+    check(fg_3_uses() == [], f"fg_3 on no island of the bar: {fg_3_uses()}")
+
+
 # ── the night light ─────────────────────────────────────────────
 
 def kelvin_factors(kelvin):
@@ -5145,6 +5246,10 @@ def main():
             s.start()
             print("glass dim:", flush=True)
             glass_dim(s)
+        elif "--contrast" in sys.argv:
+            s.start()
+            print("text on glass:", flush=True)
+            glass_contrast(s)
         else:
             s.start()
             print("checks:", flush=True)

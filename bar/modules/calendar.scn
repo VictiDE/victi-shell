@@ -56,8 +56,7 @@ part Calendar {
                     }
                     text number(day.n) { tabular: true; at: cal_cell / 2, cal_cell / 2; anchor: center; size: size_small
                                          weight: if(day.today, weight_strong, weight_regular)
-                                         color: if(day.out, fg_3, fg); family: font
-                                         opacity: if(day.out and not contrast_on, 70%, 100%) }
+                                         color: if(day.out, fg_3, fg); family: font }
                 }
             }
 

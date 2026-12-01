@@ -70,13 +70,19 @@ library Materials {
     // rim of light on the dark backdrop without lifting the card's inside.
     // It was 0 while scaena's output stepped in the faint tail of a highlight
     // over dark; the output is dithered now (scaena victi/runtime.md).
+    // Where limen draws materials it is tinted as a sheet (62 %) and takes
+    // limen's dim (dark) or lift (light) of 60 %, as lib/glass.scn's sheets
+    // do: its words read at 4.5:1 or better whatever picture the backdrop
+    // blurs (tests/e2e/run.py --contrast, "login card"); 50 % elsewhere.
     component CardGlass(w: number, h: number, radius: number = 0) {
         size: w, h
         body {
             color: mix(glass_tint, glass_solid, high_contrast)
             glass: 100% - 100% * high_contrast
             frost: 100%
-            tint: 50%
+            tint: if(materials_on, 62%, 50%)
+            dim: if(materials_on and scheme == dark, 60%, 0%)
+            lift: if(materials_on and scheme == light, 60%, 0%)
             refraction: 15%
             dispersion: 0%
             highlight: 35%
