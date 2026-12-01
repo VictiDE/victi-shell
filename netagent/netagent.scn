@@ -1,0 +1,329 @@
+// The network and Bluetooth dialog: the session's NetworkManager secret
+// agent and BlueZ's default pairing agent. When NetworkManager needs a
+// password it does not keep —a Wi-Fi network joined for the first time, a
+// password that turned out wrong, a VPN that asks every time— it asks the
+// session's secret agent, and this scene is that agent while it runs
+// (scaena's `netagent` service). When a Bluetooth device pairs or wants a
+// service, BlueZ asks its default agent, which this scene also is (scaena's
+// `bluetooth` service with `pairing`, and `bluetooth.agent(true)` in
+// netagent.luau). Pairing started from Settings is asked in Settings' own
+// window: BlueZ asks the agent of whoever pairs.
+//
+// What it shows comes from the services and from nowhere else: what asks
+// (`ask.kind`, `ask.network`, `ask.prompt`, `ask.again`, `bt.pairing_name`,
+// `bt.pairing_code`). Nothing said to its socket opens it: it is shown while
+// a question is asked, and only then.
+//
+// A secret goes from the hidden field to NetworkManager and nowhere else
+// (netagent.luau, `netagent.answer`); the field is emptied as it goes, when
+// it is asked again (a wrong password), on Cancel, when the question is
+// withdrawn (the network went, NetworkManager gave up) and when the session
+// locks. While the session is locked nothing is shown and the keyboard is
+// not asked for: the question waits (NetworkManager gives up after two
+// minutes and asks again the next time).
+//
+// A modal card over a frosted scrim on the overlay level, as the polkit
+// dialog, on the output the pointer is on when it opens (`out.current`, as
+// the polkit dialog and the launcher), with the keyboard while shown: Enter
+// answers, Escape cancels.
+//
+// From the supervisor (`victi-shell`, which keeps it in its private host
+// while `[network] agent` or `[bluetooth] agent` is on): the theme,
+// `out.current` and `session.locked`, and only the permissions of the
+// roles it takes (the line marked @netagent-permissions: a copy without
+// `netagent` while nm-applet holds the network role or `[network] agent`
+// is off, without `bluetooth` while blueman-applet holds the Bluetooth one
+// or `[bluetooth] agent` is off). It says `agent.network` and
+// `agent.bluetooth` (whether NetworkManager and BlueZ took it), which the
+// supervisor follows; never a field. Started by hand it needs
+// `text out.current OUTPUT` to show (`scaena --say`).
+
+language 0.9
+import "../lib/tokens.scn"
+import "../lib/materials.scn"
+import "../lib/controls.scn"
+import "../lib/icons.scn"
+import "../lib/glyphs.scn"
+import "../lib/overlay.scn"
+
+scene NetAgent {
+    surface {
+        size: full, full
+        anchor: center
+        level: overlay
+        reserve: -1
+        keyboard: exclusive while visible
+        screens: netagent.where
+        open: visible or seen_t > 0.01
+    }
+
+    permissions { services: "netagent", "netagent.*", "bluetooth", "bluetooth.*" } // @netagent-permissions
+
+    include "../lib/theme.scn"
+
+    service netagent as ask {
+        ready: bool
+        asking: bool
+        id: number
+        kind: none | wifi | enterprise | vpn | wireguard | wired | mobile | other = none
+        network: text
+        prompt: text
+        again: bool
+        identity: bool
+        user: text
+        waiting: number
+    }
+    service bluetooth as bt {
+        pairing: none | pin | passkey | confirm | display | authorize | service = none
+        pairing_id: number
+        pairing_name: text
+        pairing_code: text
+    }
+
+    // ── from the supervisor ──────────────────────────────────────
+    text out.current = ""           // the output the person is on
+    fact session.locked = false
+
+    // ── the logic's (netagent.luau) ──────────────────────────────
+    text netagent.where = ""        // the output, chosen as it opens
+    fact agent.network = false      // NetworkManager took this scene as its agent
+    fact agent.bluetooth = false    // BlueZ made it its default agent
+    // What is typed. Never followed, never logged; the secret field tells nobody.
+    text secret = ""
+    text identity = ""
+    text code = ""
+    event send ->
+    event dismiss ->
+    event shake
+    event focus_field
+
+    let net = ask.asking
+    let pairing = bt.pairing != none and not net
+    let visible = (net or pairing) and not session.locked
+    let wants_code = pairing and (bt.pairing == pin or bt.pairing == passkey)
+    let shows_code = pairing and (bt.pairing == confirm or bt.pairing == display)
+    let has_field = net or wants_code
+
+    // ── measures ─────────────────────────────────────────────────
+    let W = screen.width
+    let H = screen.height
+    let pad = round(space_6 * ui)
+    let cw = round(min(460 * ui, W - 2 * space_6))
+    let inner = cw - 2 * pad
+    let gs = round(40 * ui)
+    let fh = round(field_height * ui)
+    let bh = round(32 * ui)
+    let idh = if(net and ask.identity, fh + space_5, 0)
+    let fields_h = if(has_field, space_5 + space_2 + idh + fh + round(24 * ui), 0)
+    let code_h = if(shows_code, round(56 * ui), 0)
+
+    prop seen_t = 0 ~motion_base
+    follow seen_t = if(visible, 1, 0)
+    let seen = if(still, if(visible, 1, 0), seen_t)
+    prop jolt = 0 ~motion_lively
+    follow jolt = 0
+    on shake while not still { impulse jolt 520 }
+    prop err_t = 0 ~motion_base
+    follow err_t = if(net and ask.again, 1, 0)
+    let err = if(still, if(net and ask.again, 1, 0), err_t)
+
+    ScrimGlass(W, H, seen)
+
+    let ch = pad + max(gs, words.height) + code_h + fields_h + space_4 + bh + pad
+    let ccx = (W - cw) / 2
+    let ccy = (H - ch) / 2
+    group {
+        show: seen > 0.01
+        opacity: seen
+        pivot: W / 2, H / 2
+        scale: 0.97 + 0.03 * seen
+        move: ccx + jolt, ccy
+        CardPlate(cw, ch, radius_xl)
+
+        // The glyph: Wi-Fi, a padlock (a VPN, a secret of another kind) or
+        // Bluetooth's rune, on the accent's veil.
+        group {
+            move: pad, pad
+            box { from: 0, 0; size: gs, gs; corner: radius_lg; color: accent; opacity: if(contrast_on, 0%, 16%) }
+            box { from: 0, 0; size: gs, gs; corner: radius_lg; stroke: border_w; color: fg; opacity: if(contrast_on, 100%, 0%) }
+            group {
+                move: (gs - round(22 * ui)) / 2, (gs - round(22 * ui)) / 2
+                group { show: net and (ask.kind == wifi or ask.kind == enterprise); IconWifi(round(22 * ui), if(contrast_on, fg, accent)) }
+                group { show: net and ask.kind != wifi and ask.kind != enterprise; IconLock(round(22 * ui), if(contrast_on, fg, accent)) }
+                group {
+                    show: pairing
+                    let k = round(22 * ui) / 16
+                    path { at: 0, 0; stroke: max(1.2 * k, 1); color: if(contrast_on, fg, accent)
+                           move 4.5 * k, 5 * k; line 11.5 * k, 11 * k; line 8 * k, 14 * k; line 8 * k, 2 * k
+                           line 11.5 * k, 5 * k; line 4.5 * k, 11 * k }
+                }
+            }
+        }
+        text "{ask.waiting} more waiting" { at: cw - pad, pad + round(9 * ui); anchor: right center; size: size_caption
+                                            weight: weight_medium; color: fg_3; family: font; show: net and ask.waiting > 0.5 }
+
+        let wx = pad + gs + space_4
+        let ww = cw - wx - pad
+        column words {
+            at: wx, pad
+            gap: space_1 + 2
+            // What asks.
+            text "Wi-Fi network “{ask.network}”" { size: size_title; weight: weight_strong; color: fg; family: font; width: ww; lines: 2
+                                                     show: net and (ask.kind == wifi or ask.kind == enterprise) }
+            text "VPN “{ask.network}”" { size: size_title; weight: weight_strong; color: fg; family: font; width: ww; lines: 2
+                                          show: net and (ask.kind == vpn or ask.kind == wireguard) }
+            text "Network “{ask.network}”" { size: size_title; weight: weight_strong; color: fg; family: font; width: ww; lines: 2
+                                              show: net and ask.kind != wifi and ask.kind != enterprise and ask.kind != vpn and ask.kind != wireguard }
+            text "Pair with {bt.pairing_name}?" { size: size_title; weight: weight_strong; color: fg; family: font; width: ww; lines: 2
+                                                   show: pairing and bt.pairing != service }
+            text "{bt.pairing_name} asks for a service" { size: size_title; weight: weight_strong; color: fg; family: font; width: ww; lines: 2
+                                                           show: pairing and bt.pairing == service }
+            // What is wanted.
+            text "A password is needed to join it." { size: size_body; color: fg_2; family: font; width: ww; lines: 2
+                                                     show: net and not ask.again and (ask.kind == wifi or ask.kind == wired) }
+            text "A user name and password are needed to join it." { size: size_body; color: fg_2; family: font; width: ww; lines: 2
+                                                                      show: net and not ask.again and ask.kind == enterprise }
+            text ask.prompt { size: size_body; color: fg_2; family: font; width: ww; lines: 3
+                              show: net and not ask.again and ask.kind != wifi and ask.kind != wired and ask.kind != enterprise }
+            text "That did not work: the password may be wrong. Try again." { size: size_body; weight: weight_medium; color: tone_danger
+                                                                                family: font; width: ww; lines: 3; show: net and ask.again }
+            text "Does {bt.pairing_name} show this number?" { size: size_body; color: fg_2; family: font; width: ww; lines: 2
+                                                             show: pairing and bt.pairing == confirm }
+            text "Type this number on {bt.pairing_name}, then Enter on it." { size: size_body; color: fg_2; family: font; width: ww; lines: 2
+                                                                              show: pairing and bt.pairing == display }
+            text "Type the PIN {bt.pairing_name} shows, or the one written on it (often 0000)." { size: size_body; color: fg_2; family: font; width: ww; lines: 3
+                                                                                                   show: pairing and bt.pairing == pin }
+            text "Type the six digits {bt.pairing_name} shows." { size: size_body; color: fg_2; family: font; width: ww; lines: 2
+                                                                  show: pairing and bt.pairing == passkey }
+            text "It shows no code. Pair only if you are pairing it now." { size: size_body; color: fg_2; family: font; width: ww; lines: 2
+                                                                            show: pairing and bt.pairing == authorize }
+            text "It is paired but not trusted, and wants {bt.pairing_code}." { size: size_body; color: fg_2; family: font; width: ww; lines: 3
+                                                                                 show: pairing and bt.pairing == service }
+        }
+
+        // ── the number to compare, or to type on the device ──────
+        let cy = pad + max(gs, words.height) + space_3
+        text bt.pairing_code { at: cw / 2, cy + code_h / 2; anchor: center; size: 30; weight: weight_strong; color: fg
+                               family: font; show: shows_code }
+
+        // ── the fields ───────────────────────────────────────────
+        let fy = pad + max(gs, words.height) + space_5 + space_2
+        // A user name, for an enterprise network: not a secret.
+        group {
+            show: net and ask.identity
+            text "User name" { at: pad, fy - space_2; anchor: left bottom; size: size_caption; color: fg_3; family: font }
+            box { from: pad, fy; size: inner, fh; corner: radius_md; color: fg; opacity: if(contrast_on, 0%, 7%) }
+            box { from: pad, fy; size: inner, fh; corner: radius_md; stroke: border_w; color: fg; opacity: if(contrast_on, 100%, 0%) }
+            input identity {
+                at: pad + space_3, fy + fh / 2 - 11
+                width: inner - 2 * space_3
+                size: 16
+                color: fg
+                family: font
+                placeholder: "User name"
+                selection: accent
+                agent: no
+                label: "User name"
+            }
+        }
+        let sy = fy + idh
+        group {
+            show: has_field
+            text ask.prompt { at: pad, sy - space_2; anchor: left bottom; size: size_caption; color: fg_3; family: font; width: inner; lines: 1
+                              show: net }
+            text "Code" { at: pad, sy - space_2; anchor: left bottom; size: size_caption; color: fg_3; family: font; show: wants_code }
+            box { from: pad, sy; size: inner, fh; corner: radius_md; color: fg; opacity: if(contrast_on, 0%, 7%) }
+            box { from: pad, sy; size: inner, fh; corner: radius_md; stroke: border_w; color: fg; opacity: if(contrast_on, 100%, 0%) }
+            box {
+                from: pad - focus_ring_gap - focus_ring_width / 2, sy - focus_ring_gap - focus_ring_width / 2
+                size: inner + 2 * focus_ring_gap + focus_ring_width, fh + 2 * focus_ring_gap + focus_ring_width
+                corner: radius_md + focus_ring_gap + focus_ring_width / 2
+                stroke: focus_ring_width
+                color: mix(if(contrast_on, fg, accent), tone_danger, err)
+            }
+            // The secret: hidden, kept for a hand (an agent at the desktop is
+            // not let in), never told to anyone who reads the scene.
+            input secret {
+                at: pad + space_3, sy + fh / 2 - 11
+                width: inner - 2 * space_3
+                size: 16
+                color: fg
+                family: font
+                placeholder: "Password"
+                selection: accent
+                secret: true
+                agent: no
+                label: "Password"
+                show: net
+            }
+            // A pairing code is shown on the device too: not a secret.
+            input code {
+                at: pad + space_3, sy + fh / 2 - 11
+                width: inner - 2 * space_3
+                size: 16
+                color: fg
+                family: font
+                placeholder: "Code"
+                selection: accent
+                agent: no
+                label: "Pairing code"
+                show: wants_code
+            }
+        }
+
+        // ── the buttons ──────────────────────────────────────────
+        row {
+            at: cw - pad, ch - pad
+            anchor: right bottom
+            gap: space_2
+            align: center
+            Button("Cancel", dismiss)
+            group {
+                show: not (pairing and bt.pairing == display)
+                size: go_row.width, bh
+                box { from: 0, 0; size: go_row.width, bh; corner: radius_md; color: accent; opacity: 100% - 12% * go.pressed }
+                row go_row {
+                    at: 0, 0
+                    padding: space_1 * ui + 2
+                    align: center
+                    space space_2 * ui
+                    text "Connect" { size: size_small; weight: weight_medium; color: on_accent; family: font; show: net }
+                    text "Pair" { size: size_small; weight: weight_medium; color: on_accent; family: font
+                                  show: pairing and bt.pairing != service }
+                    text "Allow" { size: size_small; weight: weight_medium; color: on_accent; family: font
+                                   show: pairing and bt.pairing == service }
+                    space space_2 * ui
+                }
+                zone box go { from: 0, 0; size: go_row.width, bh; corner: radius_md; cursor: pointer; role: button
+                              label: "Connect"; agent: no }
+                on press go { emit send }
+            }
+        }
+    }
+
+    group {
+        opacity: seen
+        show: seen > 0.01
+        row {
+            at: W / 2, ccy + ch + round(28 * ui)
+            anchor: center middle
+            gap: space_5
+            align: center
+            KeyHint("↵", "answer")
+            KeyHint("esc", "cancel")
+        }
+    }
+
+    // ── keys ─────────────────────────────────────────────────────
+    on change visible while visible and net and ask.identity { focus identity }
+    on change visible while visible and net and not ask.identity { focus secret }
+    on change visible while visible and wants_code { focus code }
+    on focus_field while net and not ask.identity { focus secret }
+    on focus_field while wants_code { focus code }
+    on change visible while not visible { blur }
+    on submit identity { focus secret }
+    on submit secret { emit send }
+    on submit code { emit send }
+    on key Return while visible and not has_field { emit send }
+    on key Escape while visible { emit dismiss }
+}

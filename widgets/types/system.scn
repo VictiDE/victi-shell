@@ -1,0 +1,55 @@
+// The machine at a glance (scaena's `system`, read every 2 s while shown):
+// the processor, the memory and the temperature as rings; large, the swap,
+// the load, the graphics card where it says, how long it has been up.
+// Sizes S, M, L.
+part SystemWidget {
+    model systems max 2 { id: text; title: text; slot: number; x: number; y: number; w: number; h: number; sz: number; size: text; sizes: number; o1: number; o2: number }
+    for c in systems {
+        Frame(c) {
+            let rs = if(c.sz == 0, 104, 84)
+            let gap3 = (c.w - 3 * rs) / 4
+            // Small: the processor, and the memory under it.
+            group {
+                show: c.sz == 0
+                shader ring { at: (c.w - rs) / 2, 14; size: rs, rs; values: sys.cpu, 7, 0.16; colors: accent, fg }
+                text "{round(sys.cpu * 100)} %" { tabular: true; at: c.w / 2, 14 + rs / 2; anchor: center; size: size_title; weight: weight_light; color: fg; family: font }
+                text "CPU · memory {round(sys.memory * 100)} %" { tabular: true; at: c.w / 2, c.h - 22; anchor: center; size: size_caption; color: fg_2; family: font }
+            }
+            group {
+                show: c.sz > 0
+                shader ring { at: gap3, 16; size: rs, rs; values: sys.cpu, 6, 0.16; colors: accent, fg }
+                shader ring { at: 2 * gap3 + rs, 16; size: rs, rs; values: sys.memory, 6, 0.16; colors: accent, fg }
+                shader ring { at: 3 * gap3 + 2 * rs, 16; size: rs, rs; values: sys.temperature / 100, 6, 0.16
+                              colors: if(sys.temperature >= 80, tone_warning, accent), fg }
+                text "{round(sys.cpu * 100)}%" { tabular: true; at: gap3 + rs / 2, 16 + rs / 2; anchor: center; size: size_body; color: fg; family: font }
+                text "{round(sys.memory * 100)}%" { tabular: true; at: 2 * gap3 + 1.5 * rs, 16 + rs / 2; anchor: center; size: size_body; color: fg; family: font }
+                text "{round(sys.temperature)}°" { tabular: true; at: 3 * gap3 + 2.5 * rs, 16 + rs / 2; anchor: center; size: size_body; color: fg; family: font
+                                                  show: sys.temperature > 0 }
+                text "–" { at: 3 * gap3 + 2.5 * rs, 16 + rs / 2; anchor: center; size: size_body; color: fg_3; family: font; show: sys.temperature <= 0 }
+                text "CPU" { at: gap3 + rs / 2, 30 + rs; anchor: center; size: size_caption; color: fg_2; family: font }
+                text "Memory" { at: 2 * gap3 + 1.5 * rs, 30 + rs; anchor: center; size: size_caption; color: fg_2; family: font }
+                text "Temperature" { at: 3 * gap3 + 2.5 * rs, 30 + rs; anchor: center; size: size_caption; color: fg_2; family: font }
+            }
+            // Large: the rest, as meters.
+            column {
+                at: 20, 150
+                gap: 12
+                show: c.sz >= 2
+                group { size: c.w - 40, 30
+                    text "Memory {sys.memory_used, 1} of {sys.memory_total, 1} GiB" { tabular: true; at: 0, 8; anchor: left center; size: size_small; color: fg_2; family: font }
+                    group { move: 0, 22; Meter(c.w - 40, sys.memory, 0.9) { } }
+                }
+                group { size: c.w - 40, 30
+                    text "Swap {round(sys.swap * 100)} %" { tabular: true; at: 0, 8; anchor: left center; size: size_small; color: fg_2; family: font }
+                    group { move: 0, 22; Meter(c.w - 40, sys.swap, 0.8) { } }
+                }
+                group { size: c.w - 40, 30; show: sys.gpu >= 0
+                    text "Graphics {round(sys.gpu * 100)} %" { tabular: true; at: 0, 8; anchor: left center; size: size_small; color: fg_2; family: font }
+                    group { move: 0, 22; Meter(c.w - 40, sys.gpu) { } }
+                }
+                text "Load {sys.load, 2} · up {floor(sys.uptime / 86400)} d {floor(mod(sys.uptime, 86400) / 3600)} h {floor(mod(sys.uptime, 3600) / 60)} min" { tabular: true;
+                    size: size_small; color: fg_2; family: font }
+            }
+        }
+    }
+}

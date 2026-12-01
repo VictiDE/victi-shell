@@ -9,7 +9,8 @@
 // picture if it brought one, and up to three action buttons. A press on the
 // card is its default action; the cross (shown on hover) dismisses it; a
 // sideways swipe throws it away. Critical cards carry a danger stripe and
-// border, low ones a quieter title. A popup that times out stays in the
+// border, low ones a quieter title. The earlier design's look: cards of glass 360 wide,
+// radius 20, sliding in from the corner's side over 380 ms. A popup that times out stays in the
 // centre; one that is dismissed or acted on is gone.
 //
 // Do not disturb (`victi-shell msg notifications dnd`, or the centre's
@@ -153,11 +154,14 @@ scene Notifications {
         let critical = n.urgency > 1.5
         let low = n.urgency < 0.5
         let card_h = body.height + 2 * pad
+        // The earlier design's card radius, and a card's inside a panel.
+        let cr = if(flat, radius_inner, radius_panel)
         size: w, card_h
 
-        // Arriving: from the side of the corner, fading in. Leaving: the same way out.
-        prop arrive = 1 ~motion_base
-        prop gone = 0 ~motion_fast
+        // Arriving: from the side of the corner, fading in, over the earlier design's
+        // emphasized time (380 ms). Leaving: the same way out, standard (240).
+        prop arrive = 1 ~dur_emph
+        prop gone = 0 ~dur_std
         prop dx = 0 ~motion_base
         on change n.fresh while n.fresh { arrive: 0 ~0ms; arrive: 1 after 30ms }
         follow gone = if(n.leaving, 1, 0)
@@ -171,15 +175,15 @@ scene Notifications {
 
             group {
                 show: not flat
-                NoteGlass(w, card_h, radius_lg, lift)
+                NoteGlass(w, card_h, cr, lift)
             }
-            box { from: 0, 0; size: w, card_h; corner: radius_lg; color: fg; opacity: if(flat, if(contrast_on, 0%, 6%), 0%) }
-            box { from: 0, 0; size: w, card_h; corner: radius_lg; stroke: border_w; color: edge; opacity: if(flat, edge_alpha, 0%) }
+            box { from: 0, 0; size: w, card_h; corner: cr; color: fg; opacity: if(flat, if(contrast_on, 0%, 6%), 0%) }
+            box { from: 0, 0; size: w, card_h; corner: cr; stroke: border_w; color: edge; opacity: if(flat, edge_alpha, 0%) }
             // The card itself, under its buttons: pressed, its default action;
             // dragged, it follows.
-            zone box card_hit { from: 0, 0; size: w, card_h; corner: radius_lg; cursor: pointer; role: item; label: "{n.app}: {n.title}. {n.body}" }
+            zone box card_hit { from: 0, 0; size: w, card_h; corner: cr; cursor: pointer; role: item; label: "{n.app}: {n.title}. {n.body}" }
             // Critical: a danger stripe inside the left edge, and the border in that colour.
-            box { from: 0, 0; size: w, card_h; corner: radius_lg; stroke: border_w + 0.5; color: tone_danger; opacity: if(critical, 1, 0) }
+            box { from: 0, 0; size: w, card_h; corner: cr; stroke: border_w + 0.5; color: tone_danger; opacity: if(critical, 1, 0) }
             box { from: 5, pad; size: 3, card_h - 2 * pad; corner: 1; color: tone_danger; opacity: if(critical, 1, 0) }
 
             column body {
@@ -196,7 +200,7 @@ scene Notifications {
                     }
                     text n.app { size: size_caption; weight: weight_medium; color: fg_2; family: font; width: text_w - 90 * ui; tight: true; lines: 1 }
                     text "·" { size: size_caption; color: fg_3; family: font }
-                    text n.ago { size: size_caption; color: fg_3; family: font }
+                    text n.ago { tabular: true; size: size_caption; color: fg_3; family: font }
                 }
                 // What.
                 row {
@@ -222,7 +226,7 @@ scene Notifications {
                     }
                 }
             }
-            box { from: 1, 1; size: w - 2, card_h - 2; corner: radius_lg - 1; stroke: focus_ring_width; color: if(contrast_on, fg, accent); opacity: focus }
+            box { from: 1, 1; size: w - 2, card_h - 2; corner: cr - 1; stroke: focus_ring_width; color: if(contrast_on, fg, accent); opacity: focus }
 
             // The cross, always there and quiet, with its plate under the pointer.
             group {
@@ -230,7 +234,7 @@ scene Notifications {
                 Plate(20 * ui, 20 * ui, close_hit.hover, close_hit.pressed)
                 group { move: 2 * ui, 2 * ui; IconClose(16 * ui, if(contrast_on, fg, fg_3)) }
             }
-            zone box close_hit { from: w - pad - 20 * ui + 6, pad - 6; size: 20 * ui, 20 * ui; corner: radius_md; cursor: pointer; role: button; label: "Dismiss: {n.title}" }
+            zone box close_hit { from: w - pad - 20 * ui + 6, pad - 6; size: 20 * ui, 20 * ui; corner: radius_button; cursor: pointer; role: button; label: "Dismiss: {n.title}" }
         }
         on enter card_hit { emit hovered(1) }
         on leave card_hit { emit hovered(0) }
@@ -243,7 +247,7 @@ scene Notifications {
     }
 
     // ── the popups ───────────────────────────────────────────────
-    column stack ~motion_base {
+    column stack ~dur_std {
         at: stack_x, stack_y
         gap: space_2
         for n in pops {
@@ -252,7 +256,7 @@ scene Notifications {
     }
 
     // ── the centre ───────────────────────────────────────────────
-    prop centre_t = 0 ~motion_slow
+    prop centre_t = 0 ~dur_emph
     follow centre_t = if(centre_open, 1, 0)
     let centre_in = if(still, if(centre_open, 1, 0), centre_t)
     // Where the centre opens is chosen as it opens (`while` reads it as it
@@ -277,7 +281,7 @@ scene Notifications {
             opacity: centre_in
             group {
                 move: px, space_2
-                PanelGlass(panel_w, ph, radius_xl)
+                PanelGlass(panel_w, ph, radius_panel)
             }
 
             // Header: the title, do not disturb, clear all.

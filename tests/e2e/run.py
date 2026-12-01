@@ -19,6 +19,32 @@ driven through limen's debug socket like a person would, and photographed.
                                        (fake_mpris.py) and a stand-in for
                                        lrclib.net; VICTI_PLAYER_SHOTS=DIR
                                        keeps its pictures there too
+    tests/e2e/run.py OUTDIR --polkit   only the polkit dialog's checks, against
+                                       a fake polkit and a fake helper on the
+                                       test's private system bus
+                                       (fake_polkit.py; the real polkit is
+                                       never asked)
+    tests/e2e/run.py OUTDIR --widgets  only the desktop widgets' checks
+                                       (pictures of a desktop with several
+                                       in OUTDIR/widgets-*.png)
+    tests/e2e/run.py OUTDIR --glass-dim
+                                       only the check that light words on
+                                       a lightly tinted glass with `dim`
+                                       read over a white window
+    tests/e2e/run.py OUTDIR --status   only the bar's network, Bluetooth and
+                                       power sheets, against scaena's fake
+                                       NetworkManager, BlueZ and
+                                       power-profiles-daemon on the test's
+                                       private system bus
+    tests/e2e/run.py OUTDIR --netagent only the network and Bluetooth dialog
+                                       kept by the supervisor, against the
+                                       same fakes
+    tests/e2e/run.py OUTDIR --updates  only the pending updates, with a fake
+                                       check command
+    tests/e2e/run.py OUTDIR --contrast only the text colours on every glass
+                                       over a black and a white window,
+                                       in both schemes (fg_3 at 4.5:1 or
+                                       better; the table in contrast.txt)
     tests/e2e/run.py OUTDIR --idle [SECONDS]
                                        only the wake-ups of every process at
                                        rest with victi-config's default
@@ -104,6 +130,16 @@ show_date = true
 timeout_ms = 60000
 """
 
+# `--updates`: SHELL_TOML with [updates] (RT: the test's runtime directory,
+# where the fake check command and the stand-in terminal are).
+UPDATES_TOML = None
+UPDATES_TOML_TEMPLATE = SHELL_TOML + """[updates]
+check = false
+interval = 1
+command = ["RT/upd-bin/fake-checkupdates"]
+action = ["RT/upd-bin/fake-update", "--", "sudo", "pacman", "-Syu"]
+"""
+
 # limen's own settings: one keyboard layout to begin with (not the build
 # machine's, which systemd-localed would give), more written in by the
 # keyboard's checks; the primary output marked by the outputs' checks.
@@ -112,6 +148,8 @@ LIMEN_TOML = """version = 1
 layout = "us"
 """
 
+# mode = "tiling" without a tiling layout is what files before scrolling was
+# a mode of its own said for scrolling columns: it starts in scrolling.
 METATOR_TOML = """version = 1
 mode = "tiling"
 [columns]
@@ -197,6 +235,14 @@ class Session:
         with open(os.path.join(data, "applications", "victi-dock-app.desktop"), "w") as f:
             f.write(f"[Desktop Entry]\nType=Application\nName=Dock Tray App\n"
                     f"Exec={sys.executable} {os.path.join(HERE, 'dock_app.py')} victi-dock-app --tray\nIcon=applications-games\n")
+        # A screenshot's Open runs the default image viewer (3ae64d4): this
+        # session's own, so the build machine's (a desktop entry for PNG in
+        # /usr/share) is never started; it runs the xdg-open stand-in.
+        with open(os.path.join(data, "applications", "victi-e2e-viewer.desktop"), "w") as f:
+            f.write("[Desktop Entry]\nType=Application\nName=E2E Viewer\nExec=xdg-open %f\nMimeType=image/png;\nNoDisplay=true\n")
+        os.makedirs(os.path.join(self.rt, "xdg-config"), exist_ok=True)
+        with open(os.path.join(self.rt, "xdg-config", "mimeapps.list"), "w") as f:
+            f.write("[Default Applications]\nimage/png=victi-e2e-viewer.desktop\n")
         wp = os.path.join(self.rt, "xdg-config", "wireplumber", "wireplumber.conf.d")
         os.makedirs(wp)
         with open(os.path.join(wp, "90-victi-test.conf"), "w") as f:
@@ -239,7 +285,7 @@ class Session:
 
     # ── starting and stopping ───────────────────────────────────
 
-    def start(self, victi_toml="", shell_toml=SHELL_TOML):
+    def start(self, victi_toml="", shell_toml=SHELL_TOML, polkit=False, fakes=()):
         self.write_config("shell.toml", shell_toml)
         self.write_config("metator.toml", METATOR_TOML)
         self.write_config("limen.toml", LIMEN_TOML)
@@ -270,6 +316,10 @@ class Session:
         import threading
         threading.Thread(target=lambda: [self.logind_lines.append(l.strip()) for l in self.logind.stdout], daemon=True).start()
         self.until(lambda: "ready" in self.logind_lines, "the fake logind")
+        if polkit:
+            self.start_polkit()
+        for what in fakes:
+            self.start_fake(what)
         # Stand-ins for the programs the shell runs: the lock and xdg-open
         # say they were run; a sleeping process plays the session launcher
         # that logging out ends.
@@ -279,6 +329,9 @@ class Session:
             with open(os.path.join(bin_dir, name), "w") as f:
                 f.write(f"#!/bin/sh\necho \"$@\" >> {self.rt}/{name}.ran\n")
             os.chmod(os.path.join(bin_dir, name), 0o755)
+        # metator's own `msg` is on the PATH, as installed: the on-screen
+        # display asks it whether a full-screen window hides the bar.
+        os.symlink(self.metator, os.path.join(bin_dir, "metator"))
         self.env["PATH"] = bin_dir + ":" + self.system_path(("victi-settings",))
         self.launcher = self.spawn("fake-launcher", ["sleep", "3600"])
         self.env["VICTI_SESSION_PID"] = str(self.launcher.pid)
@@ -303,6 +356,63 @@ class Session:
         self.spawn("shell", [self.shell, "--scenes", REPO, "--scaena", self.scaena, "--config-dir", self.config])
         self.until(lambda: self.bar_layer() is not None, "the bar")
         self.until(lambda: self.zone("victi-bar-HEADLESS-1", name="clock_hit") is not None, "the bar's clock to be laid out", timeout=60)
+
+    def start_polkit(self):
+        """A fake polkit and helper on the private system bus (fake_polkit.py):
+        the session is `e2e`, the helper's socket the fake's, the password
+        a word made now that nothing else knows."""
+        import random
+        import string
+        import threading
+        rnd = random.SystemRandom()
+        self.polkit_password = "tide" + "".join(rnd.choice(string.ascii_lowercase) for _ in range(12))
+        self.env["XDG_SESSION_ID"] = "e2e"
+        self.env["PLEAMAR_POLKIT_HELPER"] = os.path.join(self.rt, "polkit-helper.sock")
+        log = open(os.path.join(self.out, "fake-polkit.log"), "w")
+        self.polkit = subprocess.Popen(
+            [sys.executable, os.path.join(HERE, "fake_polkit.py"), self.env["DBUS_SYSTEM_BUS_ADDRESS"],
+             self.env["PLEAMAR_POLKIT_HELPER"], self.polkit_password],
+            env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True)
+        self.procs.append(("fake-polkit", self.polkit))
+        self.polkit_lines = []
+
+        def read():
+            for line in self.polkit.stdout:
+                self.polkit_lines.append(line.strip())
+                log.write(line)
+                log.flush()
+        threading.Thread(target=read, daemon=True).start()
+        self.until(lambda: "ready" in self.polkit_lines, "the fake polkit")
+
+    def start_fake(self, what):
+        """One of scaena's fakes on the private system bus (its
+        tests/fakes/netbt.py): `nm` (NetworkManager), `bluez`, `ppd`
+        (power-profiles-daemon). Before the shell, which picks
+        NetworkManager over the kernel when it starts. Steered through
+        `fake_call`."""
+        script = os.path.join(ROOT, "scaena", "tests", "fakes", "netbt.py")
+        p = subprocess.Popen([sys.executable, "-I", script, what, self.env["DBUS_SYSTEM_BUS_ADDRESS"]],
+                             env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=open(os.path.join(self.out, f"fake-{what}.log"), "w"), text=True)
+        self.procs.append((f"fake-{what}", p))
+        line = p.stdout.readline().strip()
+        if line != "ready":
+            raise Failure(f"the fake {what} did not start ({line!r})")
+        return p
+
+    def fake_call(self, name, iface, method, *args, sig=None):
+        """A method of a fake's steering (`/org/pleamar/Fake`), through
+        gdbus on the private system bus: its answer as text."""
+        cmd = ["gdbus", "call", "--address", self.env["DBUS_SYSTEM_BUS_ADDRESS"], "--dest", name,
+               "--object-path", "/org/pleamar/Fake", "--method", f"{iface}.{method}", *[str(a) for a in args]]
+        r = subprocess.run(cmd, env=self.env, capture_output=True, text=True, timeout=10)
+        if r.returncode != 0:
+            raise Failure(f"{name} {method}: {r.stderr.strip()}")
+        return r.stdout.strip()
+
+    def polkit_order(self, line):
+        self.polkit.stdin.write(line + "\n")
+        self.polkit.stdin.flush()
 
     def stop(self):
         """Stops everything; fails if a process of the session is left."""
@@ -498,6 +608,20 @@ class Session:
                     return n
         return None
 
+    def still_zone(self, scene, label=None, name=None, part=None):
+        """A zone of the bar once its island has come to rest: the bar's
+        islands spring to their new widths (as the earlier design's do) when a module
+        comes or goes, so a zone read mid-way would be pressed where it was.
+        Two reads 0.3 s apart that agree."""
+        last = None
+        for _ in range(40):
+            z = self.zone(scene, label=label, name=name, part=part)
+            if z is not None and last is not None and z["box"] == last["box"]:
+                return z
+            last = z
+            time.sleep(0.3)
+        return last
+
     def get(self, scene, name):
         return self.say(scene, f"get {name}").strip()
 
@@ -580,6 +704,26 @@ class Session:
         return json.loads(r.stdout)["state"]
 
 
+def pointer_onto(s, output, at):
+    """The pointer onto OUTPUT at AT (global logical pixels), and metator
+    told: limen says where the pointer is only with an update it starts, and
+    a move alone starts none, so the launcher's key (victi-config's default
+    Super+D, which starts one) opens the launcher there and Escape closes it.
+    What `msg screenshot output` and every summoning order then take is that
+    output."""
+    link = os.path.join(s.rt, "bin", "victi-shell")
+    if not os.path.lexists(link):
+        os.symlink(s.shell, link)
+    s.pointer(*at)
+    time.sleep(0.2)
+    s.chord("LeftMeta", "d")
+    s.until(lambda: s.on_output("victi-launcher") == output, f"the launcher on {output} (the pointer's update)")
+    s.key("Escape")
+    s.until(lambda: s.layer("victi-launcher") is None, "the launcher closed")
+    s.until(lambda: next((o for o in s.metator_state()["outputs"] if o["name"] == output), {}).get("pointer") is True,
+            f"metator to say the pointer is on {output}")
+
+
 def centre(box, origin=(0, 0)):
     x, y, w, h = box
     return origin[0] + x + w / 2, origin[1] + y + h / 2
@@ -634,7 +778,12 @@ def checks(s):
     """The shell's functions, through limen's input and the private services."""
     BAR = "victi-bar-HEADLESS-1"
     bar = s.bar_layer()
-    check(bar["exclusive_zone"] == 40 and round(bar["rect"][3]) == 40, "the bar is a 40 px top layer that reserves its height")
+    # [bar] height is the islands' height (30 by default); the bar keeps it
+    # and a gap of 8 px either side.
+    # The bar's sheets hang from it on its own surface, the whole output:
+    # it reserves 46 px all the same (30 px islands and a gap either side).
+    check(bar["exclusive_zone"] == 46 and round(bar["rect"][3]) == SIZE[1],
+          f"the bar is a top layer over the whole output that reserves 46 px (30 px islands and their gaps) ({bar['rect']}, {bar['exclusive_zone']})")
     s.until(lambda: s.layer(WALL) is not None, "the wallpaper")
     names = s.mapped_layers()
     check(sorted(names) == AT_REST, f"nothing but the bar, the dock and the wallpaper is mapped while closed ({names})")
@@ -656,13 +805,21 @@ def checks(s):
     s.until(lambda: s.metator_state()["outputs"][0]["workspaces"][0]["active"] is True, "back to workspace 1")
     check(True, "and back")
 
-    # The mode indicator.
-    mode = s.zone(BAR, name="mode_hit")
-    s.click(*centre(mode["box"]))
-    s.until(lambda: s.metator_state()["mode"] == "stacking", "stacking after a click on the mode")
-    s.click(*centre(mode["box"]))
-    s.until(lambda: s.metator_state()["mode"] == "tiling", "tiling again")
-    check(True, "the mode indicator switches tiling and stacking")
+    # The mode indicator: three modes, each its glyph and its name in words
+    # (the zone's label, the tooltip); a click goes to the next.
+    check(s.metator_state()["mode"] == "scrolling", "an older file's tiling with columns starts in scrolling")
+    for now, then in (("scrolling", "tiling"), ("tiling", "stacking"), ("stacking", "scrolling")):
+        s.until(lambda: s.get(BAR, "wm.mode") == now, f"the indicator says {now}")
+        mode = s.still_zone(BAR, name="mode_hit")
+        check(now.capitalize() in mode.get("label", ""), f"its name says {now} ({mode.get('label')})")
+        # Off the button and back: the tooltip comes after a rest on it.
+        s.pointer(640, 400)
+        time.sleep(0.3)
+        s.pointer(*centre(mode["box"]))
+        s.until(lambda: text_of(s, BAR, "tip_text").lower().startswith(now), f"the tooltip names {now}")
+        s.click(*centre(mode["box"]))
+        s.until(lambda: s.metator_state()["mode"] == then, f"{then} after a click on the mode")
+    check(True, "the mode indicator goes scrolling, tiling, stacking, scrolling, saying each in words")
 
     # The wheel over a workspace cell cycles the workspaces (the module's zone
     # is under the cells, and the cells do not swallow the wheel).
@@ -680,7 +837,7 @@ def checks(s):
     clock = s.zone(BAR, name="clock_hit")
     s.click(*centre(clock["box"]))
     s.until(lambda: s.get(BAR, "cal_open") == "true", "the calendar to open")
-    s.until(lambda: any(p.get("name") == "calendar" for p in s.describe(BAR)), "the calendar popup on screen")
+    s.until(lambda: s.zone(BAR, name="cal_region") is not None, "the calendar's sheet on screen")
     s.settle()
     s.shot("e2e-03-calendar")
     s.dump("bar-calendar", BAR)
@@ -688,6 +845,7 @@ def checks(s):
     s.click(*centre(clock["box"]))
     s.until(lambda: s.get(BAR, "cal_open") == "false", "the calendar to close")
     check(True, "the clock opens and closes the calendar")
+    bar_sheets(s)
 
     # Volume: the private sound server's null sink.
     s.until(lambda: s.zone(BAR, name="vol_hit") is not None, "the volume module")
@@ -705,7 +863,7 @@ def checks(s):
     lines = []
     import threading
     threading.Thread(target=lambda: [lines.append(l.strip()) for l in item.stdout], daemon=True).start()
-    tray = s.zone(BAR, label="Test item")
+    tray = s.still_zone(BAR, label="Test item")
     s.click(*centre(tray["box"]))
     s.until(lambda: "activate" in lines, "the item to hear its click")
     check(True, "a click on a tray icon activates its item")
@@ -714,11 +872,13 @@ def checks(s):
     s.settle()
     s.shot("e2e-04-tray-menu")
     audit(s, BAR, "the bar and the tray menu")
-    row = s.zone(BAR, label="Open window", part="tray_menu")
+    row = s.zone(BAR, label="Open window")
     check(row is not None, "the menu shows the item's rows")
     s.say(BAR, f"press {row['name']}")
     s.until(lambda: any(l.startswith("menu 1") for l in lines), "the item to hear the menu click")
     check(True, "a menu row reaches the item (dbusmenu)")
+    tray_menu_scroll(s)
+    now_playing(s)
 
     # A notification with actions, on the private bus.
     note = subprocess.Popen(["notify-send", "-a", "Builds", "-i", "dialog-information", "--action=default=Open",
@@ -793,8 +953,82 @@ def checks(s):
 
 
 
+def bar_sheets(s):
+    """The bar's sheets are on the bar's own surface, as tall as the output,
+    and not popups (the earlier design's drop: island, neck and sheet one glass). What
+    popups gave for free, checked: the pointer reaches the windows under the
+    transparent part; a press outside an open sheet closes it and goes no
+    further; the bar has the keyboard while one is open and gives it back;
+    Escape closes; one sheet at a time; no sheet below the output; and a
+    full-screen window still hides the bar."""
+    BAR = "victi-bar-HEADLESS-1"
+    wins = {w["app_id"]: w for w in s.windows() if w.get("visible")}
+    check({"editor", "paper"} <= set(wins), f"two windows side by side ({sorted(wins)})")
+    focus = lambda: (s.metator_state().get("focus") or {}).get("app_id")
+    other = "editor" if focus() == "paper" else "paper"
+    r = wins[other]["rect"]
+    spot = (r[0] + r[2] / 2, r[1] + r[3] * 0.6)
+    s.click(*spot)
+    s.until(lambda: focus() == other, f"a press on {other}, under the bar's surface, to focus it")
+    check(True, "a press under the bar's transparent part goes to the window there")
+    names = sorted(s.mapped_layers())
+
+    # The calendar: on the bar's surface, with the keyboard, not below the output.
+    other = "editor" if focus() == "paper" else "paper"
+    r = wins[other]["rect"]
+    spot = (r[0] + r[2] / 2, r[1] + r[3] * 0.6)
+    clock = s.still_zone(BAR, name="clock_hit")
+    s.click(*centre(clock["box"]))
+    s.until(lambda: s.get(BAR, "cal_open") == "true", "the calendar")
+    s.until(lambda: s.zone(BAR, name="cal_region") is not None, "the calendar's sheet")
+    check(sorted(s.mapped_layers()) == names, f"the calendar is no surface of its own ({s.mapped_layers()})")
+    s.until(lambda: (s.bar_layer() or {}).get("focused") is True, "the bar to have the keyboard while its calendar is open")
+    s.settle()
+    box = s.zone(BAR, name="cal_region")["box"]
+    check(46 <= box[1] and box[1] + box[3] <= SIZE[1], f"the calendar hangs under the bar, within the output ({box})")
+    s.click(*spot)
+    s.until(lambda: s.get(BAR, "cal_open") == "false", "a press outside to close the calendar")
+    time.sleep(0.5)
+    check(focus() != other, f"the press that closed it went no further ({other} not focused: {focus()})")
+    s.until(lambda: (s.bar_layer() or {}).get("focused") is not True, "the keyboard given back")
+    check(True, "a press outside the calendar closes it, and the bar gives the keyboard back")
+    s.click(*centre(clock["box"]))
+    s.until(lambda: s.get(BAR, "cal_open") == "true", "the calendar again")
+    s.until(lambda: (s.bar_layer() or {}).get("focused") is True, "the keyboard")
+    s.key("Escape")
+    s.until(lambda: s.get(BAR, "cal_open") == "false", "Escape to close the calendar")
+    check(True, "Escape closes it")
+    # One sheet at a time: the calendar open, a menu asked for.
+    s.click(*centre(clock["box"]))
+    s.until(lambda: s.get(BAR, "cal_open") == "true", "the calendar again")
+    s.say(BAR, "fact menu_open true")
+    s.until(lambda: s.get(BAR, "cal_open") == "false", "a menu opened to close the calendar")
+    check(s.get(BAR, "menu_open") == "true", "one sheet at a time: a menu opened closes the calendar")
+    s.say(BAR, "fact menu_open false")
+    s.until(lambda: float(s.get(BAR, "drop_t") or 1) < 0.01, "the drop to close")
+
+    # A full-screen window hides the whole bar, its sheets with it.
+    s.click(*spot)
+    s.until(lambda: focus() == other, f"{other} focused")
+    s.wm_action("toggle-fullscreen")
+    s.until(lambda: (s.bar_layer() or {}).get("hidden") is True, "a full-screen window to hide the bar")
+    check(True, "a full-screen window still hides the bar (the whole surface)")
+    # The display cannot drop out of a hidden bar: it is the pill there.
+    s.msg("osd", "caps", "on")
+    s.until(lambda: s.layer("victi-osd") is not None, "the on-screen display's pill over the full-screen window")
+    check(s.get("victi-osd", "in_bar") == "false" and s.get(BAR, "osd.on") != "true",
+          "over a full-screen window the on-screen display is the pill, not the bar's drop")
+    s.say("victi-osd", "emit hide_now")
+    s.until(lambda: s.layer("victi-osd") is None, "the pill gone")
+    s.wm_action("toggle-fullscreen")
+    s.until(lambda: (s.bar_layer() or {}).get("hidden") is False, "the bar back")
+
+
 # ── the dock ──────────────────────────────────────────────────────────────
 DOCK = "victi-dock-HEADLESS-1"
+# victi-config's default `[dock] magnification` (the earlier design's): what the dock
+# grows an icon to when nothing says otherwise.
+DOCK_MAG = 1.4
 
 
 def dock_items(s, scene=DOCK):
@@ -937,11 +1171,14 @@ def open_menu(s, start, scene=DOCK):
     time.sleep(0.4)
 
 
-def dots(s, path, label, scene=DOCK):
-    """How many dots are drawn under an item: bright runs along its dots' row
-    (the wallpaper a plain dark colour, the dots the text colour or the
-    accent). The row is the middle of what lies below the icon, inside its
-    zone: the padding and the dot, 6 px over the strip's bottom at 48 px."""
+def marks(s, path, label, scene=DOCK):
+    """The marks drawn under an item, as the widths of the runs along their
+    row brighter than the glass around them (a mark is the text colour or
+    the accent's gradient): the earlier design's one mark for a running program, a fifth
+    of an icon wide, 0.4 of one for the focused program; none for one not
+    running. The row is the middle of what lies below the icon, inside its
+    zone: the padding and the mark's row, 6 px over the strip's bottom at
+    44 px."""
     _, box = dock_item(s, label, scene)
     ox, oy = dock_origin(s, scene)
     x0, y0, w, h = box
@@ -949,18 +1186,24 @@ def dots(s, path, label, scene=DOCK):
     from PIL import Image
     with Image.open(path) as im:
         im = im.convert("RGB")
-        best = 0
+        best = []
         for dy in (-1, 0, 1):
-            runs, inside = 0, 0
-            for x in range(int(ox + x0), int(ox + x0 + w)):
-                r, g, b = im.getpixel((x, int(y + dy)))
-                if max(r, g, b) > 110:
+            runs, inside = [], 0
+            row = [max(im.getpixel((x, int(y + dy)))) for x in range(int(ox + x0), int(ox + x0 + w))]
+            # Brighter than the strip's glass there (which, over the light
+            # part of the wallpaper, is itself fairly bright).
+            base = sorted(row)[len(row) // 2]
+            for v in row:
+                if v > base + 30:
                     inside += 1
                     if inside == 2:
-                        runs += 1
+                        runs.append(2)
+                    elif inside > 2:
+                        runs[-1] = inside
                 else:
                     inside = 0
-            best = max(best, runs)
+            if sum(runs) > sum(best):
+                best = runs
         return best
 
 
@@ -1635,7 +1878,7 @@ def dock_menus(s):
         ups.append(dock_up(s) and s.get(DOCK, "over") == "true")
         time.sleep(0.2)
     check(all(ups), f"it stays up with the pointer held still on it ({ups})")
-    check(all(abs(w - size * 1.6) <= 3 for w in widths), f"…Dock A magnified under it without a motion ({[round(w, 1) for w in widths]} of {size * 1.6:.1f})")
+    check(all(abs(w - size * DOCK_MAG) <= 3 for w in widths), f"…Dock A magnified under it without a motion ({[round(w, 1) for w in widths]} of {size * DOCK_MAG:.1f})")
     s.shot("dock-18-magnified-still")
     s.pointer(W // 2, 300)
     s.until(lambda: not dock_up(s), "away again once the pointer left")
@@ -1702,14 +1945,19 @@ def dock(s):
     s.pointer(W // 2, 300)
     s.settle()
     path = s.shot("dock-02-running")
-    check(dots(s, path, "Dock A") == 3, f"three windows, three dots ({dots(s, path, 'Dock A')})")
-    check(dots(s, path, "Dock B") == 1, f"one window, one dot ({dots(s, path, 'Dock B')})")
-    check(dots(s, path, "Dock C") == 0, "not running, no dot")
+    # The earlier design's marks: one under a running program (how many windows it has
+    # is in what it tells, "running, 3 windows"), a wider one under the
+    # focused program, none under one that is not running.
+    a, b, c = marks(s, path, "Dock A"), marks(s, path, "Dock B"), marks(s, path, "Dock C")
+    check(len(a) == 1 and 5 <= a[0] <= 12, f"three windows, one mark a fifth of an icon wide ({a})")
+    check(len(b) == 1 and 14 <= b[0] <= 22, f"the focused program, one mark 0.4 of an icon wide ({b})")
+    check(c == [], f"not running, no mark ({c})")
     s.wm_action("close-window", windows_of(s, "victi-dock-a")[0]["id"])
     s.until(lambda: "running, 2 windows" in dock_item(s, "Dock A")[0], "two windows of Dock A")
     s.settle()
     path = s.shot("dock-03-two")
-    check(dots(s, path, "Dock A") == 2, f"two windows, two dots ({dots(s, path, 'Dock A')})")
+    a = marks(s, path, "Dock A")
+    check(len(a) == 1 and 5 <= a[0] <= 12, f"two windows, still one mark ({a})")
 
     # A press on a running program focuses its window used last; again, the next.
     dock_click(s, "Dock A")
@@ -1728,7 +1976,7 @@ def dock(s):
     check(len([r for r in rows if r not in ("Options", "Show All Windows", "Quit")]) == len(wins),
           f"a row for each of its windows ({rows})")
     check(rows[-3:] == ["Options", "Show All Windows", "Quit"], f"then Options, Show All Windows, Quit ({rows})")
-    check("Minimize All Windows" not in rows, "no Minimize All Windows while tiling")
+    check("Minimize All Windows" not in rows, "no Minimize All Windows while scrolling")
     mo = menu_origin(s)
     menu_hover(s, "Options")
     s.until(lambda: menu_rows(s, which=("options",)), "the submenu on hover")
@@ -1801,8 +2049,15 @@ def dock(s):
     menu_click(s, "Remove from Dock")
     s.until(lambda: dock_item(s, "Dock C") is None, "Dock C gone from the dock")
     check("victi-dock-c" not in toml(), "a program not running, removed, leaves the dock at once")
-    # Minimize All Windows: stacking only.
-    s.wm_action("toggle-mode")
+    # Minimize All Windows: stacking only (not in tiling mode either).
+    s.wm_action("set-mode", "tiling")
+    s.until(lambda: s.metator_state()["mode"] == "tiling", "tiling")
+    s.until(lambda: '"mode":"tiling"' in s.get(DOCK, "dock.wm").replace(" ", ""), "the dock to know the mode")
+    open_menu(s, "Dock A")
+    check("Minimize All Windows" not in [r for r, _ in menu_rows(s)], "no Minimize All Windows while tiling")
+    s.key("Escape")
+    s.until(lambda: s.get(DOCK, "menu_open") == "false", "the menu closed")
+    s.wm_action("set-mode", "stacking")
     s.until(lambda: s.metator_state()["mode"] == "stacking", "stacking")
     open_menu(s, "Dock A")
     check("Minimize All Windows" in [r for r, _ in menu_rows(s)], "Minimize All Windows while stacking")
@@ -1812,8 +2067,8 @@ def dock(s):
     s.until(lambda: any(not w["minimized"] for w in windows_of(s, "victi-dock-a"))
             and s.metator_state()["focus"]["app_id"] == "victi-dock-a", "a press brings one back")
     check(True, "Minimize All Windows, and a press on the item brings it back")
-    s.wm_action("toggle-mode")
-    s.until(lambda: s.metator_state()["mode"] == "tiling", "tiling again")
+    s.wm_action("set-mode", "scrolling")
+    s.until(lambda: s.metator_state()["mode"] == "scrolling", "scrolling again")
 
     # Quit: a program that stays in the tray.
     BAR = "victi-bar-HEADLESS-1"
@@ -1896,7 +2151,7 @@ def dock(s):
         widths = [b[2] for _, b in items]
         k2 = max(range(len(widths)), key=lambda i: widths[i])
         check(k2 == k, f"pointer on item {k}: it is the largest ({[round(x, 1) for x in widths]})")
-        check(abs(widths[k] - size * 1.6) <= 3, f"…grown to the magnification ({widths[k]:.1f} of {size * 1.6:.1f})")
+        check(abs(widths[k] - size * DOCK_MAG) <= 3, f"…grown to the magnification ({widths[k]:.1f} of {size * DOCK_MAG:.1f})")
         check(all(widths[i] >= widths[i - 1] - 0.5 for i in range(1, k + 1)) and
               all(widths[i] <= widths[i - 1] + 0.5 for i in range(k + 1, len(widths))),
               "…falling off smoothly either side")
@@ -1937,7 +2192,7 @@ def dock(s):
     s.until(lambda: s.get(DOCK, "dock.mag") == "1", "magnification 1 told")
     unmagnified("magnification = 1.0")
     s.write_config("shell.toml", never)
-    s.until(lambda: s.get(DOCK, "dock.mag") == "1.6", "magnification back")
+    s.until(lambda: s.get(DOCK, "dock.mag") == str(DOCK_MAG), "magnification back")
     # The light look.
     s.write_config("victi.toml", "version = 1\n[appearance]\nscheme = \"light\"\n")
     s.msg("wallpaper", "default")
@@ -2117,7 +2372,8 @@ def bar_copies(s):
     """The copies of the bar's scene with its height written in
     (`scenes-HEIGHT`) and of the tuned overlays (`scenes-tuned-STEP-COUNTDOWN`:
     the on-screen display and the session menu), on two outputs, as
-    `[bar] height`, `[osd] step` and `[session] countdown` change five times a
+    `[bar] height` (the islands' height: the bar is 16 px taller),
+    `[osd] step` and `[session] countdown` change five times a
     moment apart: no scene reads a copy that is gone. Before the supervisor's
     `copies`, each new height removed the copy the running bars read, and a
     soak walk's log had `reload · the scene stays as it was: … cannot read
@@ -2140,8 +2396,9 @@ def bar_copies(s):
         time.sleep(0.15)
     height, step, countdown = steps[-1]
     for scene in (BAR, bar2):
+        # The surface is the whole output; the room it keeps is the height.
         s.until(lambda: s.get(scene, "bar_h") == str(height)
-                and (s.layer(scene) or {}).get("rect", [0, 0, 0, 0])[3] == height,
+                and (s.layer(scene) or {}).get("exclusive_zone") == height + 16,
                 f"{scene} at the last height", timeout=60)
     tuned = f"scenes-tuned-{step}-{countdown}"
     s.until(lambda: s.msg("status").count(f"/scenes-{height}/bar/bar.scn") >= 2
@@ -2164,7 +2421,7 @@ def bar_copies(s):
     s.until(lambda: s.layer(bar2) is None, "the second bar gone with its output")
     s.write_config("shell.toml", SHELL_TOML)
     # The bar started again from a copy at its height, and laid out.
-    s.until(lambda: f"/scenes-{height}/bar/" not in s.msg("status") and "/scenes-40" in s.msg("status")
+    s.until(lambda: f"/scenes-{height}/bar/" not in s.msg("status") and "/scenes-30" in s.msg("status")
             and s.zone(BAR, name="session_hit") is not None, "the bar back at its height", timeout=60)
 
 
@@ -2202,6 +2459,25 @@ def png_size(path):
 
 def text_of(s, scene, name):
     return s.get(scene, name).strip().strip('"')
+
+
+def osd_where(s):
+    """Where the on-screen display shows: the output of its own pill, or of
+    the bar it dropped out of (osd/osd.luau tells the primary output's bar,
+    `in_bar`, where the compositor draws materials); None while it shows
+    nowhere."""
+    out = s.on_output(OSD)
+    if out:
+        return out
+    if s.get(OSD, "in_bar") == "true":
+        where = text_of(s, OSD, "osd.where")
+        if where and s.get(f"victi-bar-{where}", "osd.on") == "true":
+            return where
+    return None
+
+
+def osd_shown(s):
+    return osd_where(s) is not None
 
 
 def fades(s, scene, seconds=2.5):
@@ -2383,10 +2659,22 @@ def wallpaper(s):
     got = [s.pixel(layout, ox + x, oy + y) for x, y in [(160, 256), (480, 256), (160, 768), (480, 768)]]
     check(all(near(g, c) for g, c in zip(got, (RED, GREEN, BLUE, YELLOW))),
           f"on the turned 1.25 output the picture is upright and covers it ({got})")
-    # A screenshot of that output comes upright too.
+    # A screenshot of that output comes upright too. `screenshot output`
+    # takes the output the pointer is on (b83135d): metator learns where the
+    # pointer is with limen's next update (see pointer_outputs), so the
+    # pointer goes there before the focus does.
     s.msg("notifications", "clear")
+    s.pointer(round(rect[0] + rect[2] / 2), round(rect[1] + rect[3] / 2))
+    time.sleep(0.2)
     s.wm_action("focus-output", second)
     s.until(lambda: s.metator_state()["outputs"][1]["focused"] is True, "the second output focused")
+    if not next((o for o in s.metator_state()["outputs"] if o["name"] == second), {}).get("pointer"):
+        s.chord("LeftMeta", "d")
+        s.until(lambda: s.layer("victi-launcher") is not None, "the launcher (an update that says the pointer)")
+        s.msg("launcher", "close")
+        s.until(lambda: s.layer("victi-launcher") is None, "the launcher closed")
+    s.until(lambda: next((o for o in s.metator_state()["outputs"] if o["name"] == second), {}).get("pointer") is True,
+            "metator to say the pointer is on the turned output")
     path = s.msg("screenshot", "output")
     check(png_size(path) == (800, 1280), f"a screenshot of the turned output is a portrait picture ({png_size(path)})")
     got = [s.pixel(path, x, y) for x, y in [(200, 320), (600, 320), (200, 960), (600, 960)]]
@@ -2427,7 +2715,7 @@ def wallpaper(s):
                 continue
             raise Failure(f"{e}: {seen.get('last')}; limen's own frame and grim's: {extra}; layers {layers}; outputs {outs}")
         check(True, f"turned {t}: the wallpaper made for it and the screenshot of it are upright")
-    s.wm_action("focus-output", "HEADLESS-1")
+    pointer_onto(s, "HEADLESS-1", (640, 360))
     s.debug(f"output-remove {second}")
     s.until(lambda: len(s.state()["outputs"]) == 1, "the second output gone")
     s.until(lambda: s.layer(f"victi-wallpaper-{second}") is None, "its wallpaper gone")
@@ -2460,23 +2748,25 @@ def wallpaper(s):
 
 def osd(s):
     s.pactl("set-sink-volume", "@DEFAULT_SINK@", "62%")
-    s.until(lambda: s.layer(OSD) is None, "no on-screen display at rest", timeout=8)
+    s.until(lambda: not osd_shown(s), "no on-screen display at rest", timeout=8)
     # Held while it is looked at and audited (on lavapipe that may take longer than it shows).
     s.say(OSD, "fact hold_ms 60000")
     s.msg("osd", "volume", "up")
     s.until(lambda: "65%" in s.pactl("get-sink-volume", "@DEFAULT_SINK@"), "the volume key to raise the sink to 65 %")
-    s.until(lambda: s.layer(OSD) is not None, "the on-screen display")
+    s.until(lambda: osd_shown(s), "the on-screen display")
     check(text_of(s, OSD, "osd.value") == "65%" and text_of(s, OSD, "osd.label") == "Volume", "it shows the volume, 65 %")
     s.settle()
     s.shot("osd-01-volume")
-    s.dump("osd", OSD)
-    audit(s, OSD, "the on-screen display")
+    # Out of the bar's centre island (limen draws materials), or its pill.
+    told = "victi-bar-HEADLESS-1" if s.get(OSD, "in_bar") == "true" else OSD
+    s.dump("osd", told)
+    audit(s, told, "the on-screen display")
     s.say(OSD, "fact hold_ms 1600")
     s.msg("osd", "caps", "off")
-    s.until(lambda: s.layer(OSD) is None, "it to go by itself", timeout=8)
+    s.until(lambda: not osd_shown(s), "it to go by itself", timeout=8)
     check(True, "it goes by itself")
     s.pactl("set-sink-volume", "@DEFAULT_SINK@", "40%")
-    s.until(lambda: s.layer(OSD) is not None and text_of(s, OSD, "osd.value") == "40%", "a change made elsewhere to show")
+    s.until(lambda: osd_shown(s) and text_of(s, OSD, "osd.value") == "40%", "a change made elsewhere to show")
     check(True, "a change made by another program shows too")
     s.msg("osd", "volume", "mute")
     s.until(lambda: "yes" in s.pactl("get-sink-mute", "@DEFAULT_SINK@") and text_of(s, OSD, "osd.value") == "Muted", "mute")
@@ -2484,7 +2774,7 @@ def osd(s):
     s.until(lambda: "no" in s.pactl("get-sink-mute", "@DEFAULT_SINK@"), "the volume key to unmute")
     check(True, "the mute key mutes, the volume key turns the sound on again")
     # Let the volume's own reports come in and the display go first.
-    s.until(lambda: s.layer(OSD) is None, "it to go", timeout=8)
+    s.until(lambda: not osd_shown(s), "it to go", timeout=8)
     source = s.pactl("get-default-source")
     if source and not source.endswith(".monitor"):
         muted = "yes" in s.pactl("get-source-mute", "@DEFAULT_SOURCE@")
@@ -2500,17 +2790,17 @@ def osd(s):
     s.msg("osd", "layout", "German")
     s.until(lambda: text_of(s, OSD, "osd.value") == "German", "the layout")
     check(True, "Caps Lock and the keyboard layout show")
-    s.until(lambda: s.layer(OSD) is None, "it to go", timeout=8)
+    s.until(lambda: not osd_shown(s), "it to go", timeout=8)
     s.msg("osd", "brightness", "up")
     time.sleep(1.2)
-    check(s.layer(OSD) is None, "with no backlight the brightness keys show nothing")
+    check(not osd_shown(s), "with no backlight the brightness keys show nothing")
     s.pactl("set-sink-volume", "@DEFAULT_SINK@", "62%")
-    s.until(lambda: s.layer(OSD) is None, "it to go", timeout=8)
+    s.until(lambda: not osd_shown(s), "it to go", timeout=8)
 
 
 def keyboard(s):
     BAR = "victi-bar-HEADLESS-1"
-    s.until(lambda: s.layer(OSD) is None, "no on-screen display", timeout=8)
+    s.until(lambda: not osd_shown(s), "no on-screen display", timeout=8)
     host = host_pid(s, "victi-host")
     s.until(lambda: (s.metator_state().get("keyboard") or {}).get("layouts") == ["English (US)"], "metator to say one layout")
     check(s.get(BAR, "kbd.many") == "false" and s.zone(BAR, name="kbd_hit") is None,
@@ -2527,10 +2817,12 @@ def keyboard(s):
     check(vol["box"][0] < kbd["box"][0] < bell["box"][0], "it sits on the right, before the bell")
     time.sleep(0.5)
     # (The display may still be going from the volume set back before.)
-    check(s.layer(OSD) is None or text_of(s, OSD, "osd.kind") != "layout",
+    check(not osd_shown(s) or text_of(s, OSD, "osd.kind") != "layout",
           "a layout added is not a layout switched: the display does not show it")
     audit(s, BAR, "the bar with the layout")
     s.say(OSD, "fact hold_ms 60000")
+    # Pressed once its island is at rest (it sprang wider when the layout came).
+    kbd = s.still_zone(BAR, name="kbd_hit")
     s.click(*centre(kbd["box"]))
     s.until(lambda: s.metator_state()["keyboard"]["name"] == "Russian", "a click to switch to the next layout")
     s.until(lambda: text_of(s, BAR, "kbd.label") == "RU", "the bar to show RU")
@@ -2539,18 +2831,18 @@ def keyboard(s):
     # the press (a tooltip never grabs), and the host lives through it
     # (checked at the end).
     time.sleep(1.2)
-    s.until(lambda: s.layer(OSD) is not None and text_of(s, OSD, "osd.value") == "Russian", "the display to show the layout")
+    s.until(lambda: osd_shown(s) and text_of(s, OSD, "osd.value") == "Russian", "the display to show the layout")
     check(text_of(s, OSD, "osd.label") == "Keyboard layout", "the on-screen display shows the new layout (Russian)")
     s.settle()
     s.shot("kbd-01-russian")
-    s.say(OSD, "fact hold_ms 1600", "fact shown false")
-    s.until(lambda: s.layer(OSD) is None, "the display to go", timeout=8)
+    s.say(OSD, "fact hold_ms 1600", "emit hide_now")
+    s.until(lambda: not osd_shown(s), "the display to go", timeout=8)
     # Switched in limen (as the keymap's own keys would): the bar and the display follow.
     s.debug("layout 0")
     s.until(lambda: text_of(s, BAR, "kbd.label") == "EN", "the bar to follow a switch made in limen")
-    s.until(lambda: s.layer(OSD) is not None and text_of(s, OSD, "osd.value") == "English (US)", "the display too")
+    s.until(lambda: osd_shown(s) and text_of(s, OSD, "osd.value") == "English (US)", "the display too")
     check(True, "a switch made elsewhere (the keymap's own keys) shows in the bar and on the display")
-    s.until(lambda: s.layer(OSD) is None, "the display to go", timeout=8)
+    s.until(lambda: not osd_shown(s), "the display to go", timeout=8)
     # Enter on its keyboard stop does what a click does.
     s.say(BAR, "emit activate 24")
     s.until(lambda: text_of(s, BAR, "kbd.label") == "RU", "Enter on the layout's stop to switch it")
@@ -2560,7 +2852,7 @@ def keyboard(s):
     s.until(lambda: s.get(BAR, "kbd.many") == "false", "one layout again")
     s.until(lambda: s.zone(BAR, name="kbd_hit") is None, "the layout gone from the bar")
     check(True, "with one layout again the bar shows none")
-    s.until(lambda: s.layer(OSD) is None, "the display to go", timeout=8)
+    s.until(lambda: not osd_shown(s), "the display to go", timeout=8)
     check(host is None or host_pid(s, "victi-host") == host, "the bar's host lived through it all")
 
 
@@ -2595,8 +2887,8 @@ def outputs(s):
     # the other has the focus; the launcher, the session menu and the
     # clipboard history: where the pointer is, not where the focus is.
     s.msg("osd", "caps", "on")
-    s.until(lambda: s.on_output(OSD) is not None, "the on-screen display")
-    check(s.on_output(OSD) == "HEADLESS-1", f"the on-screen display on the primary output ({s.on_output(OSD)})")
+    s.until(lambda: osd_where(s) is not None, "the on-screen display")
+    check(osd_where(s) == "HEADLESS-1", f"the on-screen display on the primary output ({osd_where(s)})")
     subprocess.run(["notify-send", "-a", "Mail", "Where does it go?", "On the primary output"], env=s.env, timeout=10)
     s.until(lambda: s.on_output(NOTES) is not None, "the popup")
     check(s.on_output(NOTES) == "HEADLESS-1", f"a notification popup on the primary output ({s.on_output(NOTES)})")
@@ -2626,12 +2918,12 @@ def outputs(s):
     # Pressed on the second output's bar: there.
     layer2 = s.layer(bar2)
     origin2 = (layer2["rect"][0], layer2["rect"][1])
-    s.click(*centre(s.zone(bar2, name="session_hit")["box"], origin2))
+    s.click(*centre(s.still_zone(bar2, name="session_hit")["box"], origin2))
     s.until(lambda: s.on_output(MENU) is not None, "the session menu from the second bar")
     check(s.on_output(MENU) == second, f"the second bar's power button opens the menu on that output ({s.on_output(MENU)})")
     s.msg("session", "close")
     s.until(lambda: s.layer(MENU) is None, "the menu closed")
-    s.click(*centre(s.zone(bar2, name="bell_hit")["box"], origin2))
+    s.click(*centre(s.still_zone(bar2, name="bell_hit")["box"], origin2))
     s.until(lambda: s.on_output(NOTES + ".centre") is not None, "the centre from the second bar's bell")
     check(s.on_output(NOTES + ".centre") == second, f"its bell opens the centre on that output ({s.on_output(NOTES + '.centre')})")
     s.msg("notifications", "centre")
@@ -2648,17 +2940,17 @@ def outputs(s):
     s.until(lambda: s.layer(NOTES + ".centre") is None, "the centre closed")
 
     # limen.toml marks the second output primary: what shows next goes there.
-    s.say(OSD, "fact shown false")
-    s.until(lambda: s.layer(OSD) is None, "the display gone", timeout=8)
+    s.say(OSD, "emit hide_now")
+    s.until(lambda: not osd_shown(s), "the display gone", timeout=8)
     s.write_config("limen.toml", LIMEN_TOML + f'\n[[output]]\nname = "{second}"\nprimary = true\n')
     s.until(lambda: [o["name"] for o in s.metator_state()["outputs"] if o.get("primary")] == [second], "metator to say the second is primary")
     s.wm_action("focus-output", "HEADLESS-1")
     s.until(lambda: s.metator_state()["outputs"][0]["focused"] is True, "the first output focused")
     s.msg("osd", "caps", "off")
-    s.until(lambda: s.on_output(OSD) is not None, "the on-screen display")
-    check(s.on_output(OSD) == second, f"with limen.toml's primary output, the display goes there ({s.on_output(OSD)})")
-    s.say(OSD, "fact shown false")
-    s.until(lambda: s.layer(OSD) is None, "the display gone", timeout=8)
+    s.until(lambda: osd_where(s) is not None, "the on-screen display")
+    check(osd_where(s) == second, f"with limen.toml's primary output, the display goes there ({osd_where(s)})")
+    s.say(OSD, "emit hide_now")
+    s.until(lambda: not osd_shown(s), "the display gone", timeout=8)
 
     s.write_config("limen.toml", LIMEN_TOML)
     s.until(lambda: [o["name"] for o in s.metator_state()["outputs"] if o.get("primary")] == ["HEADLESS-1"], "the first primary again")
@@ -2773,15 +3065,15 @@ def pointer_outputs(s):
 
     # What appears by itself: the primary output, whatever the pointer does.
     s.msg("osd", "caps", "on")
-    s.until(lambda: s.on_output(OSD) is not None, "the on-screen display")
-    check(s.on_output(OSD) == "HEADLESS-1", f"the on-screen display stays on the primary output ({s.on_output(OSD)})")
+    s.until(lambda: osd_where(s) is not None, "the on-screen display")
+    check(osd_where(s) == "HEADLESS-1", f"the on-screen display stays on the primary output ({osd_where(s)})")
     subprocess.run(["notify-send", "-a", "Mail", "Where does it go?", "The primary output"], env=s.env, timeout=10)
     s.until(lambda: s.on_output(NOTES) is not None, "the popup")
     check(s.on_output(NOTES) == "HEADLESS-1", f"a notification popup stays on the primary output ({s.on_output(NOTES)})")
     s.msg("notifications", "clear")
     s.until(lambda: s.layer(NOTES) is None, "the popup gone")
-    s.say(OSD, "fact shown false")
-    s.until(lambda: s.layer(OSD) is None, "the display gone", timeout=8)
+    s.say(OSD, "emit hide_now")
+    s.until(lambda: not osd_shown(s), "the display gone", timeout=8)
 
     for name, p in s.procs:
         if name == "stub-ptrfocus" and p.poll() is None:
@@ -2862,7 +3154,7 @@ def settings(s):
 
 def session(s):
     BAR = "victi-bar-HEADLESS-1"
-    power = s.zone(BAR, name="session_hit")
+    power = s.still_zone(BAR, name="session_hit")
     check(power is not None, "the bar has a power button")
     host = host_pid(s, "victi-host")
     s.click(*centre(power["box"]))
@@ -3074,6 +3366,150 @@ def _zones(s, scene):
     for p in s.describe(scene):
         walk(p.get("nodes", []))
     return out
+
+
+def now_playing(s):
+    """The bar's now-playing element (modules/nowplaying.scn) against a small
+    MPRIS player of the test's own (np_player.py): nothing while nothing
+    plays; while it plays, its title in the clock's island, before the time,
+    scrolling within its width; a press pauses it (MPRIS PlayPause) and it
+    stays, still; pressed again it plays; paused elsewhere it goes; the
+    right button asks for nothing while the full-screen player is not
+    installed (`player.ok`)."""
+    import threading
+    BAR = "victi-bar-HEADLESS-1"
+    log = open(os.path.join(s.out, "np-player.log"), "w")
+    p = subprocess.Popen([sys.executable, os.path.join(HERE, "np_player.py"),
+                          "A Song Whose Title Is Far Too Long For The Bar", "The Testers"],
+                         env=s.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True)
+    s.procs.append(("np-player", p))
+    lines = []
+    threading.Thread(target=lambda: [lines.append(l.strip()) for l in p.stdout], daemon=True).start()
+
+    def order(words):
+        p.stdin.write(words + "\n")
+        p.stdin.flush()
+
+    s.until(lambda: "ready" in lines, "the test's player on the bus")
+    time.sleep(1.0)
+    check(s.get(BAR, "np.on") == "false" and s.zone(BAR, name="np_hit") is None,
+          "a player that does not play: no now-playing element")
+    order("play")
+    s.until(lambda: s.get(BAR, "np.on") == "true", "the now-playing element while it plays")
+    np = s.still_zone(BAR, name="np_hit")
+    clock = s.still_zone(BAR, name="clock_hit")
+    check(np is not None and "A Song Whose Title" in np.get("label", "") and "The Testers" in np.get("label", ""),
+          f"it says what plays ({np and np.get('label')})")
+    check(np is not None and clock is not None and np["box"][0] + np["box"][2] <= clock["box"][0]
+          and clock["box"][0] - (np["box"][0] + np["box"][2]) < 24,
+          f"in the clock's island, before the time ({np and np['box']}, {clock and clock['box']})")
+    s.settle()
+    s.shot("e2e-04c-now-playing")
+    a = float(s.get(BAR, "np_roll") or 0)
+    time.sleep(1.0)
+    b = float(s.get(BAR, "np_roll") or 0)
+    check(b > a + 10, f"a title longer than its room scrolls while it plays ({a:.0f} → {b:.0f} px)")
+    # A press pauses it; the element stays, still.
+    s.click(*centre(np["box"]))
+    s.until(lambda: "playpause" in lines, "the player to hear the press")
+    s.until(lambda: s.get(BAR, "np.playing") == "false", "paused")
+    time.sleep(0.6)
+    a = float(s.get(BAR, "np_roll") or 0)
+    time.sleep(0.8)
+    b = float(s.get(BAR, "np_roll") or 0)
+    check(s.get(BAR, "np.on") == "true" and abs(b - a) < 0.5,
+          f"paused from the bar it stays, and stops scrolling ({a:.1f}, {b:.1f})")
+    s.click(*centre(s.still_zone(BAR, name="np_hit")["box"]))
+    s.until(lambda: s.get(BAR, "np.playing") == "true", "playing again from the bar")
+    check(lines.count("playpause") == 2, "a second press plays it again")
+    # The right button: no player installed here, so nothing is asked.
+    s.click(*centre(s.still_zone(BAR, name="np_hit")["box"]), button=BTN_RIGHT)
+    time.sleep(1.0)
+    with open(os.path.join(s.out, "shell.log"), errors="replace") as f:
+        said = f.read()
+    check(s.get(BAR, "player.ok") == "false" and "asked for something unknown" not in said,
+          "without the full-screen player its right button asks for nothing")
+    # Paused elsewhere: it goes.
+    order("pause")
+    s.until(lambda: s.get(BAR, "np.on") == "false", "a pause made elsewhere takes it away")
+    s.until(lambda: s.zone(BAR, name="np_hit") is None, "its zone gone with it")
+    check(True, "paused elsewhere, the element goes")
+    order("quit")
+    p.wait(10)
+
+
+def tray_menu_scroll(s):
+    """A tray menu taller than the room under the bar (an item of 24 rows
+    on a 720 px output): cut to the room, every row told to assistive
+    technology (the menu's zone, the list that scrolls inside it and its
+    rows: scaena's describe), the last ones off view; the wheel and a
+    touchpad's fingers scroll it."""
+    BAR = "victi-bar-HEADLESS-1"
+    item = s.spawn("tray-long", [sys.executable, os.path.join(HERE, "sni_item.py"), "applications-office",
+                                 "Long menu", "24"])
+    s.until(lambda: s.zone(BAR, label="Long menu") is not None, "the second tray item in the bar")
+    s.until(lambda: s.get(BAR, "menu_open") == "false", "the first menu closed by its row chosen")
+    tray = s.still_zone(BAR, label="Long menu")
+    s.click(*centre(tray["box"]), button=BTN_RIGHT)
+    s.until(lambda: s.get(BAR, "menu_open") == "true", "the long menu to open")
+    s.until(lambda: s.zone(BAR, label="Row 24") is not None, "the long menu's rows told")
+    s.settle()
+    s.shot("e2e-04b-tray-menu-long")
+    menu = s.zone(BAR, name="tray_menu_box")
+    lst = s.zone(BAR, name="menu_list")
+    first, last = s.zone(BAR, label="Row 1"), s.zone(BAR, label="Row 24")
+    check(menu is not None and menu["box"][1] + menu["box"][3] <= SIZE[1],
+          f"the menu is cut to the room under the bar ({menu and menu['box']})")
+    check(lst is not None and first is not None and not first.get("off_view") and last.get("off_view"),
+          "every row is told, the last ones off view, inside the list inside the menu")
+    names = [n for n in (f"{lst['name']}.scroll", "menu_list.scroll")]
+
+    def at():
+        for n in names:
+            try:
+                return float(s.get(BAR, n))
+            except ValueError:
+                continue
+        raise Failure(f"the menu's scroll is none of {names}")
+
+    def rest():
+        end = time.time() + 6
+        last_seen = at()
+        while True:
+            time.sleep(0.25)
+            now = at()
+            if abs(now - last_seen) < 0.01:
+                return now
+            if time.time() > end:
+                raise Failure("the menu never came to rest")
+            last_seen = now
+
+    s.pointer(*centre(lst["box"]))
+    time.sleep(0.3)
+    top = rest()
+    check(top == 0, f"a menu opens at its top ({top})")
+    # Fingers: 90 px in parts of 9, slowly, lifted after resting (the
+    # menu has some 94 px more than its room).
+    for _ in range(10):
+        s.debug("scroll 0 9")
+        time.sleep(0.04)
+    time.sleep(0.15)
+    s.debug("scroll stop")
+    fingers = rest()
+    check(abs(fingers - top - 90) <= 1, f"a touchpad's fingers scroll the menu with them ({top:.1f} → {fingers:.1f} px)")
+    s.debug("axis vertical -15")
+    wheel = rest()
+    check(wheel < fingers - 30, f"a wheel's notch scrolls it back up ({fingers:.1f} → {wheel:.1f} px)")
+    for _ in range(12):
+        s.debug("axis vertical 15")
+    s.until(lambda: (s.zone(BAR, label="Row 24") or {"off_view": True}).get("off_view") is None,
+            "the last row scrolled into view")
+    check(True, "the wheel brings the last row into view")
+    # Escape closes it.
+    s.key("Escape")
+    s.until(lambda: s.get(BAR, "menu_open") == "false", "the long menu closed")
+    item.terminate()
+    s.until(lambda: s.zone(BAR, label="Long menu") is None, "the second item gone")
 
 
 def launcher_wheel(s):
@@ -3288,6 +3724,500 @@ def clipboard(s):
                 os.kill(pid, signal.SIGTERM)
             except OSError:
                 pass
+
+
+# ── a dimmed glass over a white window ──────────────────────────
+
+def relative_luminance(rgb):
+    def lin(c):
+        c = c / 255.0
+        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+    r, g, b = (lin(c) for c in rgb[:3])
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def brightest(path, box):
+    """The highest relative luminance in a box (x0, y0, x1, y1) of a picture."""
+    from PIL import Image
+    with Image.open(path) as im:
+        crop = im.convert("RGB").crop(box)
+        return max(relative_luminance(p) for p in crop.getdata())
+
+
+def glass_dim(s):
+    """`dim` of lib/glass.scn on limen (limen_materials_v1 version 3): two
+    popups' glass tinted 10 % over a white window (tests/e2e/glass-dim.scn),
+    light words on each. On the one with `dim` 60 % the words read at 4.5:1
+    or better, measured on limen's screenshot as WCAG says (the brightest
+    pixel of the words against the brightest of the glass beside them); on
+    the one without, the white shows through and they do not."""
+    app = "victi-e2e-white"
+    s.window(app, "ffffff")
+    rect = windows_of(s, app)[0]["rect"]
+    s.spawn("glass-dim", [s.scaena, "--scene", os.path.join(HERE, "glass-dim.scn"), "--no-hud"])
+    s.until(lambda: s.layer("glass-dim") is not None, "the glass check's scene")
+    s.settle()
+    # The scene's two glasses are at (20, 20) and (300, 20) in its surface,
+    # 240 x 180 each, its words 30 px in and 50 px down.
+    x, y = (round(v) for v in s.layer("glass-dim")["rect"][:2])
+    check(rect[0] <= x + 10 and rect[1] <= y + 10 and rect[0] + rect[2] >= x + 550 and rect[1] + rect[3] >= y + 210,
+          f"the white window ({rect}) lies under both glasses (the surface at {x}, {y})")
+    path = s.shot("glass-dim")
+    dimmed = brightest(path, (x + 225, y + 35, x + 252, y + 185))
+    plain = brightest(path, (x + 505, y + 35, x + 532, y + 185))
+    words = brightest(path, (x + 40, y + 80, x + 220, y + 140))
+    words_plain = brightest(path, (x + 320, y + 80, x + 500, y + 140))
+    contrast = (words + 0.05) / (dimmed + 0.05)
+    contrast_plain = (words_plain + 0.05) / (plain + 0.05)
+    print(f"  glass with dim: {dimmed:.3f}, without: {plain:.3f}; words {words:.3f}; "
+          f"contrast {contrast:.2f}:1 against {contrast_plain:.2f}:1", flush=True)
+    check(dimmed < 0.135, f"the white under the dimmed glass is at most the dim's grey ({dimmed:.3f})")
+    check(plain > 0.8, f"the white shows through the glass without dim ({plain:.3f})")
+    check(contrast >= 4.5, f"light words on the dimmed glass read at 4.5:1 or better ({contrast:.2f}:1)")
+    check(contrast_plain < 1.5, f"…and do not on the same glass without dim ({contrast_plain:.2f}:1)")
+    with open(os.path.join(s.out, "glass-dim.log")) as f:
+        log = f.read()
+    check("the compositor draws the backdrop's tone" in log, "limen draws the backdrop's tone (version 3)")
+
+
+# ── the text colours on every glass, over black and over white ──
+
+CONTRAST_GLASSES = ["island", "dock", "sheet", "card", "panel", "launcher", "osd pill", "session scrim",
+                    "screenshot bar", "widget", "login card"]
+# Where the shell writes fg_3 (see `fg_3_uses`): the bar's islands carry
+# none of it (the muted volume's figure and a paused player's glyph are fg).
+FG3_GLASSES = [g for g in CONTRAST_GLASSES if g not in ("island", "dock")]
+
+
+def darkest(path, box):
+    """The lowest relative luminance in a box (x0, y0, x1, y1) of a picture."""
+    from PIL import Image
+    with Image.open(path) as im:
+        crop = im.convert("RGB").crop(box)
+        return min(relative_luminance(p) for p in crop.getdata())
+
+
+def median_luminance(path, box):
+    from PIL import Image
+    with Image.open(path) as im:
+        crop = im.convert("RGB").crop(box)
+        values = sorted(relative_luminance(p) for p in crop.getdata())
+        return values[len(values) // 2]
+
+
+def fg_3_uses():
+    """The bar's modules that draw on an island (not a sheet) and write fg_3."""
+    on_islands = ["battery", "bell", "capture", "clock", "keyboard", "network", "nightlight", "nowplaying",
+                  "session", "title", "tray", "volume", "workspaces"]
+    found = []
+    for m in on_islands:
+        path = os.path.join(REPO, "bar", "modules", f"{m}.scn")
+        if os.path.exists(path) and "fg_3" in open(path).read():
+            found.append(m)
+    return found
+
+
+def glass_contrast(s):
+    """The tertiary and secondary text colours (`fg_3`, `fg_2` of
+    lib/theme.scn) on every glass the shell has, over a black and a white
+    window, in both schemes (tests/e2e/glass-contrast.scn): each word read
+    against the glass beside it (its strongest pixel, the glass's median),
+    as WCAG says. `fg_3` must read at 4.5:1 or better everywhere; the
+    table goes to OUT/contrast.txt."""
+    s.window("victi-e2e-black", "000000")
+    s.window("victi-e2e-white", "ffffff")
+    s.settle()
+    black = windows_of(s, "victi-e2e-black")[0]["rect"]
+    white = windows_of(s, "victi-e2e-white")[0]["rect"]
+    s.spawn("glass-contrast", [s.scaena, "--scene", os.path.join(HERE, "glass-contrast.scn"),
+                               "--answer-as", "glass-contrast", "--no-hud"])
+    s.until(lambda: s.layer("glass-contrast") is not None, "the contrast check's scene")
+    ox, oy = (round(v) for v in s.layer("glass-contrast")["rect"][:2])
+    # Plates 160 x 85 in a grid of 170 x 100, 3 x 4, kept well inside each
+    # window (the blur reaches some 40 px), the grid in its middle.
+    origin = {}
+    for key, rect in (("b", black), ("w", white)):
+        x = round(rect[0] + (rect[2] - 500) / 2) - ox
+        y = round(rect[1] + (rect[3] - 385) / 2) - oy
+        check(rect[2] >= 580 and rect[3] >= 465, f"the {key} window ({rect}) holds the plates with room for the blur")
+        origin[key] = (x, y)
+        s.say("glass-contrast", f"fact {key}.x {x}", f"fact {key}.y {y}")
+    rows = []
+    worst = None
+    for scheme in ("dark", "light"):
+        s.say("glass-contrast", f"fact scheme {scheme}")
+        s.settle()
+        path = s.shot(f"contrast-{scheme}")
+        for key, backdrop in (("b", "black"), ("w", "white")):
+            bx, by = origin[key]
+            for i, name in enumerate(CONTRAST_GLASSES):
+                px = ox + bx + (i % 3) * 170
+                py = oy + by + (i // 3) * 100
+                glass = median_luminance(path, (px + 118, py + 12, px + 150, py + 73))
+                read = brightest if scheme == "dark" else darkest
+                # The words' boxes, clear of the plate's rounded corners
+                # (where the window shows past the glass).
+                word3 = read(path, (px + 10, py + 18, px + 58, py + 70))
+                word2 = read(path, (px + 62, py + 18, px + 112, py + 70))
+                ratio = lambda a, b: (max(a, b) + 0.05) / (min(a, b) + 0.05)
+                c3, c2 = ratio(word3, glass), ratio(word2, glass)
+                rows.append((scheme, backdrop, name, glass, c3, c2))
+                if worst is None or c3 < worst[4]:
+                    worst = (scheme, backdrop, name, glass, c3, c2)
+    lines = ["scheme  backdrop  glass            glass L   fg_3     fg_2"]
+    for scheme, backdrop, name, glass, c3, c2 in rows:
+        lines.append(f"{scheme:<7} {backdrop:<9} {name:<16} {glass:6.3f}  {c3:5.2f}:1  {c2:5.2f}:1")
+    table = "\n".join(lines)
+    print(table, flush=True)
+    with open(os.path.join(s.out, "contrast.txt"), "w") as f:
+        f.write(table + "\n")
+    for scheme, backdrop, name, glass, c3, c2 in rows:
+        if name in FG3_GLASSES:
+            check(c3 >= 4.5, f"fg_3 on the {name} glass over {backdrop}, {scheme}: {c3:.2f}:1 (4.5:1 or better)")
+    check(fg_3_uses() == [], f"fg_3 on no island of the bar: {fg_3_uses()}")
+
+
+# ── the network's, Bluetooth's and the power's sheets ───────────
+
+FAKE_NM = ("org.freedesktop.NetworkManager", "org.pleamar.FakeNM")
+FAKE_BT = ("org.bluez", "org.pleamar.FakeBluez")
+FAKE_PPD = ("org.freedesktop.UPower.PowerProfiles", "org.pleamar.FakePPD")
+NETAGENT = "victi-netagent"
+
+
+def num(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def fake_counts(s, fake):
+    """What a fake counted of each call (its `Counts`), as a dict."""
+    import re
+    out = s.fake_call(fake[0], fake[1], "Counts")
+    return {k: int(v) for k, v in re.findall(r"'([^']+)': (?:uint32 )?(\d+)", out)}
+
+
+def press(s, scene, label=None, name=None, what=None):
+    """Clicks a zone of a scene (a bar's surface is the whole output) once
+    it has come to rest."""
+    z = s.still_zone(scene, label=label, name=name)
+    if z is None:
+        raise Failure(f"no zone {label or name} in {scene}" + (f" ({what})" if what else ""))
+    s.click(*centre(z["box"]))
+    return z
+
+
+def open_sheet(s, bar, zone, which):
+    if s.get(bar, "sheet") != which:
+        press(s, bar, name=zone)
+    s.until(lambda: s.get(bar, "sheet") == which, f"the {which} sheet to open")
+    s.settle()
+
+
+def settings_stand_in(s):
+    s.stand_in("victi-settings", f'echo "$@" >> {s.rt}/victi-settings.ran')
+
+
+def status_sheets(s):
+    """The bar's status island against fake NetworkManager, BlueZ and
+    power-profiles-daemon on the test's private system bus (scaena's
+    tests/fakes/netbt.py): the network's sheet (a scan only while it is
+    open, a network joined in a click, Wi-Fi and airplane mode, Network
+    settings…), Bluetooth's (a paired device connected and disconnected,
+    the adapter off and on, Bluetooth settings…), the power's (a profile
+    chosen with the pointer and with the keys, why performance is held
+    back, Power settings…), and the power module gone with the daemon."""
+    BAR = "victi-bar-HEADLESS-1"
+    settings_stand_in(s)
+    s.until(lambda: s.zone(BAR, name="net_hit") is not None, "the network module")
+
+    # ── the network ─────────────────────────────────────────────
+    scans = fake_counts(s, FAKE_NM).get("RequestScan", 0)
+    open_sheet(s, BAR, "net_hit", "net")
+    s.until(lambda: fake_counts(s, FAKE_NM).get("RequestScan", 0) > scans, "a scan while the sheet is open")
+    s.until(lambda: s.says(BAR, "Home, secured") and s.says(BAR, "Cafe, open"), "the networks in range listed")
+    s.shot("status-01-network-sheet")
+    s.dump("bar-network-sheet", BAR)
+    audit(s, BAR, "the bar and its network sheet")
+    check(True, "the network's sheet lists the networks in range, scanned for while it is open")
+    press(s, BAR, label="Cafe, open")
+    s.until(lambda: s.says(BAR, "Cafe, connected"), "Cafe joined in a click", timeout=30)
+    check(True, "an open network is joined in a click")
+    press(s, BAR, label="Wi-Fi")
+    s.until(lambda: s.get(BAR, "net.wifi") == "false", "Wi-Fi off")
+    s.settle()
+    s.shot("status-02-wifi-off")
+    press(s, BAR, label="Wi-Fi")
+    s.until(lambda: s.get(BAR, "net.wifi") == "true", "Wi-Fi on again")
+    check(True, "the sheet's switch turns Wi-Fi off and on")
+    press(s, BAR, label="Airplane mode")
+    s.until(lambda: s.get(BAR, "net.airplane") == "true", "airplane mode on")
+    press(s, BAR, label="Airplane mode")
+    s.until(lambda: s.get(BAR, "net.airplane") == "false", "airplane mode off")
+    check(True, "airplane mode from the sheet")
+    press(s, BAR, label="Network settings")
+    s.until(lambda: "--page network" in s.ran("victi-settings"), "Settings on its Network page")
+    s.until(lambda: s.get(BAR, "sheet") == "none", "the sheet closed behind it")
+    check(True, "Network settings… opens Settings on the Network page")
+    # The scan lease ends with the sheet: none for a rescan's period.
+    scans = fake_counts(s, FAKE_NM).get("RequestScan", 0)
+    time.sleep(23)
+    check(fake_counts(s, FAKE_NM).get("RequestScan", 0) == scans,
+          "no scan once the sheet is closed (one every 20 s while open)")
+
+    # ── Bluetooth ───────────────────────────────────────────────
+    s.until(lambda: s.zone(BAR, name="bt_hit") is not None, "the Bluetooth module (the fake has an adapter)")
+    open_sheet(s, BAR, "bt_hit", "bt")
+    s.until(lambda: s.says(BAR, "Keys: connect") or s.says(BAR, "Keys, connected: disconnect"), "the paired device listed")
+    check(not s.says(BAR, "Buds"), "only paired devices are listed (Buds is nearby, not paired)")
+    s.shot("status-03-bluetooth-sheet")
+    s.dump("bar-bluetooth-sheet", BAR)
+    audit(s, BAR, "the bar and its Bluetooth sheet")
+    if s.says(BAR, "Keys: connect"):
+        press(s, BAR, label="Keys: connect")
+        s.until(lambda: s.says(BAR, "Keys, connected: disconnect"), "Keys connected")
+    press(s, BAR, label="Keys, connected: disconnect")
+    s.until(lambda: s.says(BAR, "Keys: connect"), "Keys disconnected")
+    check(True, "a paired device connects and disconnects from the sheet")
+    press(s, BAR, label="Bluetooth adapter")
+    s.until(lambda: s.get(BAR, "bt.powered") == "false", "the adapter off")
+    press(s, BAR, label="Bluetooth adapter")
+    s.until(lambda: s.get(BAR, "bt.powered") == "true", "the adapter on again")
+    check(True, "the sheet's switch turns the adapter off and on")
+    press(s, BAR, label="Bluetooth settings")
+    s.until(lambda: "--page bluetooth" in s.ran("victi-settings"), "Settings on its Bluetooth page")
+    check(True, "Bluetooth settings… opens Settings on the Bluetooth page")
+
+    # ── the power profile ───────────────────────────────────────
+    s.until(lambda: s.zone(BAR, name="bat_hit") is not None, "the power module (no battery here, the daemon is there)")
+    open_sheet(s, BAR, "bat_hit", "pwr")
+    press(s, BAR, label="Performance")
+    s.until(lambda: "performance" in s.fake_call(*FAKE_PPD, "Active"), "performance chosen")
+    s.until(lambda: num(s.get(BAR, "pp.active")) == 2, "the sheet told")
+    check(True, "a profile chosen with the pointer")
+    s.key("Left")
+    s.until(lambda: "balanced" in s.fake_call(*FAKE_PPD, "Active"), "Left: balanced")
+    check(True, "Left and Right choose the profile beside")
+    s.fake_call(*FAKE_PPD, "Degrade", "lap-detected")
+    s.until(lambda: "Performance is held back: the computer is on a lap" in s.get(BAR, "pw.note")
+            and s.says(BAR, "the computer is on a lap"), "why performance is held back")
+    s.settle()
+    s.shot("status-04-power-sheet")
+    s.dump("bar-power-sheet", BAR)
+    audit(s, BAR, "the bar and its power sheet")
+    check(True, "the sheet says why performance is held back")
+    s.key("Escape")
+    s.until(lambda: s.get(BAR, "sheet") == "none", "Escape to close the sheet")
+    open_sheet(s, BAR, "bat_hit", "pwr")
+    press(s, BAR, label="Power settings")
+    s.until(lambda: "--page power" in s.ran("victi-settings"), "Settings on its power page")
+    check(True, "Power settings… opens Settings on the Lock & power page")
+    # Light: the network's sheet once more.
+    s.write_config("victi.toml", 'version = 1\n[appearance]\nscheme = "light"\n')
+    s.until(lambda: s.get(BAR, "scheme") == "light", "the light scheme")
+    open_sheet(s, BAR, "net_hit", "net")
+    s.shot("status-05-network-sheet-light")
+    s.key("Escape")
+    s.write_config("victi.toml", "version = 1\n")
+    # Without the daemon (and with no battery) the module is not there.
+    for name, p in s.procs:
+        if name == "fake-ppd":
+            p.terminate()
+    s.until(lambda: s.get(BAR, "pp.present") == "false", "the daemon gone")
+    s.until(lambda: s.zone(BAR, name="bat_hit") is None, "no power module without the daemon")
+    check(True, "without power-profiles-daemon (and no battery) the power control is absent")
+
+
+# ── the network and Bluetooth dialog ────────────────────────────
+
+def own_name(s, name, bus):
+    """A program that owns `name` on a bus (nm-applet, blueman-applet as the
+    shell sees them), until it is stopped."""
+    code = ("import sys, dbus, dbus.mainloop.glib, dbus.service\n"
+            "from gi.repository import GLib\n"
+            "dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)\n"
+            "bus = dbus.bus.BusConnection(sys.argv[2])\n"
+            "held = dbus.service.BusName(sys.argv[1], bus, do_not_queue=True)\n"
+            "print('ready', flush=True)\n"
+            "GLib.MainLoop().run()\n")
+    p = subprocess.Popen([sys.executable, "-c", code, name, bus], env=s.env, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    s.procs.append((f"owner-{name}", p))
+    if p.stdout.readline().strip() != "ready":
+        raise Failure(f"could not own {name}")
+    return p
+
+
+def netagent(s):
+    """The network and Bluetooth dialog kept by the supervisor, against fake
+    NetworkManager and BlueZ: registered with both (msg status says so,
+    the fake lists the agent), a new secured network joined from the bar
+    with its password typed into the dialog, which opens on the pointer's
+    output and hides while the session is locked; passive while nm-applet
+    or blueman-applet holds the role (their names taken on the test's
+    session bus: the host started again, the agent gone from the fake) and
+    taking it back when they go; both roles turned off in shell.toml."""
+    BAR = "victi-bar-HEADLESS-1"
+    status = lambda: s.msg("status")
+    s.until(lambda: "network agent: NetworkManager's secret agent" in status(), "the NetworkManager agent", timeout=30)
+    s.until(lambda: "bluetooth agent: BlueZ's default pairing agent" in status(), "BlueZ's default agent", timeout=30)
+    check("netagent: running" in status(), "the dialog runs (in the private host)")
+    s.until(lambda: "':" in s.fake_call(*FAKE_NM, "Agents"), "the agent registered with NetworkManager")
+    check(True, "the shell is NetworkManager's secret agent and BlueZ's default agent")
+
+    # A new secured network, from the bar: NetworkManager asks the dialog.
+    open_sheet(s, BAR, "net_hit", "net")
+    s.until(lambda: s.says(BAR, "Home, secured"), "Home listed")
+    press(s, BAR, label="Home, secured")
+    s.until(lambda: s.layer(NETAGENT) is not None, "the dialog asking for Home's password")
+    s.keyboard_on(NETAGENT, "the dialog to take the keyboard")
+    check(s.on_output(NETAGENT) == "HEADLESS-1", f"on the pointer's output ({s.on_output(NETAGENT)})")
+    s.settle()
+    s.shot("netagent-01-asked")
+    # Locked: nothing is shown; unlocked: it is again.
+    s.msg("session", "locked")
+    s.until(lambda: s.layer(NETAGENT) is None, "the dialog hidden while locked")
+    check(True, "nothing is shown while the session is locked")
+    s.msg("session", "unlocked")
+    s.until(lambda: s.layer(NETAGENT) is not None, "the dialog back after the unlock")
+    s.keyboard_on(NETAGENT, "the keyboard back")
+    s.type("correct horse")
+    s.key("Return")
+    s.until(lambda: s.layer(NETAGENT) is None, "the dialog gone once answered")
+    s.until(lambda: s.says(BAR, "Home, connected"), "Home joined", timeout=40)
+    check(True, "a new secured network is joined with its password typed into the dialog")
+    s.key("Escape")
+
+    # nm-applet runs: the role is its; it goes: the shell's again.
+    session_bus = s.env["DBUS_SESSION_BUS_ADDRESS"]
+    applet = own_name(s, "org.freedesktop.network-manager-applet", session_bus)
+    s.until(lambda: "network agent: passive: nm-applet holds it" in status(), "passive while nm-applet runs", timeout=30)
+    s.until(lambda: "':" not in s.fake_call(*FAKE_NM, "Agents"), "the shell's agent gone from NetworkManager", timeout=30)
+    s.until(lambda: "bluetooth agent: BlueZ's default pairing agent" in status(), "Bluetooth still the shell's", timeout=30)
+    check(True, "while nm-applet runs the shell leaves it NetworkManager's questions")
+    applet.terminate()
+    s.until(lambda: "network agent: NetworkManager's secret agent" in status(), "the role back", timeout=30)
+    s.until(lambda: "':" in s.fake_call(*FAKE_NM, "Agents"), "registered again", timeout=30)
+    check(True, "and takes them back when it goes")
+    blueman = own_name(s, "org.blueman.Applet", session_bus)
+    s.until(lambda: "bluetooth agent: passive: blueman-applet holds it" in status(), "passive while blueman runs", timeout=30)
+    s.until(lambda: "network agent: NetworkManager's secret agent" in status(), "the network role kept", timeout=30)
+    blueman.terminate()
+    s.until(lambda: "bluetooth agent: BlueZ's default pairing agent" in status(), "Bluetooth back", timeout=30)
+    check(True, "the same for blueman-applet and BlueZ's default agent")
+
+    # Off in shell.toml: no dialog.
+    s.write_config("shell.toml", SHELL_TOML + "[network]\nagent = false\n[bluetooth]\nagent = false\n")
+    s.until(lambda: "network agent: off ([network] agent = false) · bluetooth agent: off ([bluetooth] agent = false)" in status(),
+            "both roles off", timeout=30)
+    s.until(lambda: "netagent:" not in status(), "the dialog stopped", timeout=30)
+    s.until(lambda: "':" not in s.fake_call(*FAKE_NM, "Agents"), "no agent left with NetworkManager", timeout=30)
+    check(True, "[network] agent = false and [bluetooth] agent = false: no dialog, no agent")
+
+
+# ── pending updates ─────────────────────────────────────────────
+
+def updates(s):
+    """`[updates]` with a fake check command (it prints what the test
+    says and counts its runs) and a stand-in for the terminal: nothing runs
+    while `check` is off; the count, the sheet, Later until the list
+    changes, a notification only when updates come after none, nothing on
+    a metered connection (the fake NetworkManager's `Metered`), Update…
+    starts the action and counts again once it ends, and a command that
+    would run as root is refused."""
+    BAR = "victi-bar-HEADLESS-1"
+    runs = os.path.join(s.rt, "updates.runs")
+    out = os.path.join(s.rt, "updates.out")
+    code = os.path.join(s.rt, "updates.code")
+
+    def say(lines, exit_code=0):
+        with open(out, "w") as f:
+            f.write("".join(l + "\n" for l in lines))
+        with open(code, "w") as f:
+            f.write(str(exit_code))
+
+    def ran():
+        try:
+            with open(runs) as f:
+                return len(f.read().splitlines())
+        except OSError:
+            return 0
+
+    def notes():
+        """The notification cards that say updates are ready."""
+        def walk(nodes):
+            for n in nodes:
+                yield n
+                yield from walk(n.get("children", []))
+        return sum(1 for p in s.describe("victi-notifications") for n in walk(p.get("nodes", []))
+                   if n.get("name", "").startswith("card_hit") and "updates are ready" in n.get("label", ""))
+
+    three = ["linux 6.12.1.arch1-1 -> 6.12.2.arch1-1", "mesa 1:24.2.7-1 -> 1:24.3.0-1",
+             "firefox 132.0-1 -> 133.0-1"]
+    time.sleep(4)
+    check(ran() == 0, "nothing is counted while [updates] check is off")
+    check(s.get(BAR, "upd.shown") == "false", "and nothing shown")
+    say(three)
+    s.write_config("shell.toml", UPDATES_TOML.replace("check = false", "check = true"))
+    s.until(lambda: ran() >= 1, "a look once it is on", timeout=30)
+    s.until(lambda: num(s.get(BAR, "upd.count")) == 3 and s.get(BAR, "upd.shown") == "true", "the count in the bar")
+    s.until(lambda: s.zone(BAR, name="upd_hit") is not None, "the indicator in the status island")
+    time.sleep(2)
+    check(notes() == 0, "no notification for the first look ever")
+    open_sheet(s, BAR, "upd_hit", "upd")
+    s.until(lambda: s.zone(BAR, label="linux: 6.12.1.arch1-1 → 6.12.2.arch1-1") is not None, "the packages listed")
+    s.shot("updates-01-sheet")
+    s.dump("bar-updates-sheet", BAR)
+    audit(s, BAR, "the bar and its updates sheet")
+    press(s, BAR, label="Later")
+    s.until(lambda: s.get(BAR, "upd.shown") == "false", "Later hides it")
+    before = ran()
+    s.msg("updates", "check")
+    s.until(lambda: ran() > before, "counted again")
+    time.sleep(1)
+    check(s.get(BAR, "upd.shown") == "false", "the same list stays put off")
+    say(three + ["glibc 2.40-1 -> 2.40-2"])
+    s.msg("updates", "check")
+    s.until(lambda: num(s.get(BAR, "upd.count")) == 4 and s.get(BAR, "upd.shown") == "true", "a new list shows again")
+    check(True, "Later hides the count until the list changes")
+    say([], 2)
+    s.msg("updates", "check")
+    s.until(lambda: num(s.get(BAR, "upd.count")) == 0 and s.get(BAR, "upd.shown") == "false", "none: nothing shown")
+    say(three[:2])
+    s.msg("updates", "check")
+    s.until(lambda: num(s.get(BAR, "upd.count")) == 2, "two again")
+    s.until(lambda: notes() == 1, "a notification once updates come after none", timeout=20)
+    s.shot("updates-02-notification")
+    say(three)
+    s.msg("updates", "check")
+    s.until(lambda: num(s.get(BAR, "upd.count")) == 3, "three")
+    time.sleep(2)
+    check(notes() == 1, "no second notification for more of them")
+    # A metered connection: not counted, and said so.
+    s.fake_call(*FAKE_NM, "Set", "metered", "true")
+    before = ran()
+    s.msg("updates", "check")
+    s.until(lambda: "the connection is metered" in s.msg("updates", "status"), "held back on a metered connection")
+    check(ran() == before, "nothing is counted on a metered connection")
+    s.fake_call(*FAKE_NM, "Set", "metered", "false")
+    s.msg("updates", "check")
+    s.until(lambda: ran() > before, "counted once it is not metered")
+    before = ran()
+    open_sheet(s, BAR, "upd_hit", "upd")
+    press(s, BAR, label="Update…")
+    s.until(lambda: s.ran("fake-update") != [], "the action started")
+    check(s.ran("fake-update")[0] == "-- sudo pacman -Syu", f"with its words ({s.ran('fake-update')})")
+    s.until(lambda: ran() > before, "counted again once it ended")
+    check(True, "Update… starts the action, and the count is taken again when it ends")
+    before = ran()
+    s.write_config("shell.toml", UPDATES_TOML.replace("check = false", "check = true")
+                   .replace(f'command = ["{s.rt}/upd-bin/fake-checkupdates"]', 'command = ["sudo", "checkupdates"]'))
+    time.sleep(1)
+    s.msg("updates", "check")
+    s.until(lambda: "as root" in s.msg("updates", "status"), "a root command refused")
+    check(ran() == before, "a command that would run as root is not run")
 
 
 # ── the night light ─────────────────────────────────────────────
@@ -3579,7 +4509,7 @@ def features_gallery(s, name):
     # The on-screen display, held still for the picture.
     s.say(OSD, "fact hold_ms 60000")
     s.msg("osd", "volume", "up")
-    s.until(lambda: s.layer(OSD) is not None, "the on-screen display")
+    s.until(lambda: osd_shown(s), "the on-screen display")
     time.sleep(0.8)
     s.settle()
     s.shot(f"{name}-osd-volume")
@@ -3587,7 +4517,7 @@ def features_gallery(s, name):
     time.sleep(0.6)
     s.settle()
     s.shot(f"{name}-osd-layout")
-    s.say(OSD, "fact hold_ms 1600", "fact shown false")
+    s.say(OSD, "fact hold_ms 1600", "emit hide_now")
     s.msg("osd", "volume", "down")
     # The session menu, and a restart held back.
     s.msg("session")
@@ -3822,13 +4752,13 @@ def lock_keys(s):
     s.write_config("limen.toml", LIMEN_TOML)
     s.until(lambda: kbd().get("layouts") == ["English (US)"], "metator to say one layout")
     s.until(lambda: kbd().get("caps_lock") is False, "metator to say Caps Lock is off")
-    s.until(lambda: s.layer(OSD) is None, "no on-screen display", timeout=8)
+    s.until(lambda: not osd_shown(s), "no on-screen display", timeout=8)
     check(s.get(BAR, "kbd.caps") == "false" and s.zone(BAR, name="caps_hit") is None
           and s.zone(BAR, name="kbd_hit") is None, "one layout and Caps Lock off: nothing of the keyboard in the bar")
     s.say(OSD, "fact hold_ms 60000")
     s.key("Caps_Lock")
     s.until(lambda: kbd().get("caps_lock") is True, "metator to say Caps Lock is on")
-    s.until(lambda: s.layer(OSD) is not None and text_of(s, OSD, "osd.label") == "Caps Lock"
+    s.until(lambda: osd_shown(s) and text_of(s, OSD, "osd.label") == "Caps Lock"
             and text_of(s, OSD, "osd.value") == "On", "the display to say Caps Lock is on")
     s.until(lambda: s.get(BAR, "kbd.caps") == "true" and s.zone(BAR, name="caps_hit") is not None,
             "the bar's Caps Lock sign")
@@ -3840,8 +4770,8 @@ def lock_keys(s):
     s.settle()
     s.shot("caps-01-on")
     audit(s, BAR, "the bar with the Caps Lock sign")
-    s.say(OSD, "fact hold_ms 1600", "fact shown false")
-    s.until(lambda: s.layer(OSD) is None, "the display to go", timeout=8)
+    s.say(OSD, "fact hold_ms 1600", "emit hide_now")
+    s.until(lambda: not osd_shown(s), "the display to go", timeout=8)
     # Two layouts: the label and the sign together; the layout is pressed as
     # before. (A new keymap may start with Caps Lock off: the bar follows
     # what metator says, and it is pressed on again.)
@@ -3855,14 +4785,14 @@ def lock_keys(s):
     label = s.zone(BAR, name="kbd_hit").get("label")
     check(label == "Keyboard layout: English (US), Caps Lock on",
           f"two layouts and Caps Lock on: the layout's button, its name saying Caps Lock ({label!r})")
-    s.say(OSD, "fact hold_ms 1600", "fact shown false")
-    s.until(lambda: s.layer(OSD) is None, "the display to go", timeout=8)
+    s.say(OSD, "fact hold_ms 1600", "emit hide_now")
+    s.until(lambda: not osd_shown(s), "the display to go", timeout=8)
     s.settle()
     s.shot("caps-02-two-layouts")
     s.say(OSD, "fact hold_ms 60000")
     s.key("Caps_Lock")
     s.until(lambda: kbd().get("caps_lock") is False, "metator to say Caps Lock is off")
-    s.until(lambda: s.layer(OSD) is not None and text_of(s, OSD, "osd.label") == "Caps Lock"
+    s.until(lambda: osd_shown(s) and text_of(s, OSD, "osd.label") == "Caps Lock"
             and text_of(s, OSD, "osd.value") == "Off", "the display to say Caps Lock is off")
     s.until(lambda: s.get(BAR, "kbd.caps") == "false", "the sign to go")
     check(True, "Caps Lock off: the display says so, the sign goes")
@@ -3875,12 +4805,12 @@ def lock_keys(s):
     check(s.get(BAR, "kbd.caps") == "false", f"Num Lock {want.lower()}: the display says so, the bar shows no sign")
     s.key("Num_Lock")
     s.until(lambda: kbd().get("num_lock") is num, "Num Lock back")
-    s.say(OSD, "fact hold_ms 1600", "fact shown false")
-    s.until(lambda: s.layer(OSD) is None, "the display to go", timeout=8)
+    s.say(OSD, "fact hold_ms 1600", "emit hide_now")
+    s.until(lambda: not osd_shown(s), "the display to go", timeout=8)
     # metator started again with Caps Lock on: its first word is no change.
     s.key("Caps_Lock")
     s.until(lambda: kbd().get("caps_lock") is True and s.get(BAR, "kbd.caps") == "true", "Caps Lock on again")
-    s.until(lambda: s.layer(OSD) is None, "the display to go", timeout=8)
+    s.until(lambda: not osd_shown(s), "the display to go", timeout=8)
     old = [(n, p) for n, p in s.procs if n == "metator"]
     for n, p in old:
         p.terminate()
@@ -3894,7 +4824,7 @@ def lock_keys(s):
     s.until(lambda: kbd().get("caps_lock") is True, "the new metator to say Caps Lock is on")
     s.until(lambda: s.get(BAR, "kbd.caps") == "true", "the sign back")
     time.sleep(1.5)
-    check(s.layer(OSD) is None, "a metator started again says Caps Lock is on: the bar shows it, the display does not")
+    check(not osd_shown(s), "a metator started again says Caps Lock is on: the bar shows it, the display does not")
     s.key("Caps_Lock")
     s.until(lambda: s.get(BAR, "kbd.caps") == "false", "Caps Lock off at the end")
     s.write_config("limen.toml", LIMEN_TOML)
@@ -3952,9 +4882,9 @@ def hosted(s):
     check(r.strip().startswith("ok logic"), f"a deliberate failure of the on-screen display's logic ({r.strip()})")
     s.until(lambda: gen_of(s, "osd") not in (None, osd_gen), "the display started again")
     s.msg("osd", "volume", "down")
-    s.until(lambda: s.layer(OSD) is not None and text_of(s, OSD, "osd.value") == "55%", "the display working again")
+    s.until(lambda: osd_shown(s) and text_of(s, OSD, "osd.value") == "55%", "the display working again")
     check(True, "a scene whose logic fails is started again alone and works")
-    s.until(lambda: s.layer(OSD) is None, "it to go", timeout=8)
+    s.until(lambda: not osd_shown(s), "it to go", timeout=8)
 
     # The main host dies: the supervisor starts it again and adds every scene again.
     os.kill(main, signal.SIGKILL)
@@ -4028,7 +4958,7 @@ def measure(s):
     n, rss, vram = shell_memory(s)
     print(f"MEASURE at rest: {n} scaena processes, {rss} MB resident" + (f", {vram} MiB video" if vram is not None else ""), flush=True)
     s.msg("osd", "volume", "up")
-    s.until(lambda: s.layer(OSD) is not None, "the display")
+    s.until(lambda: osd_shown(s), "the display")
     s.msg("launcher", "open")
     s.keyboard_on("victi-launcher", "the launcher")
     s.key("Escape")
@@ -4082,6 +5012,290 @@ def threads_of(s):
     return out
 
 
+POLKIT = "victi-polkit"
+
+
+def keyring_prompter(s):
+    """When GNOME Keyring has to ask (a keyring that does not exist yet, a
+    password that is not the login's), gcr's prompter does, a GTK program
+    started on demand on the session bus: on the test's private bus a
+    keyring daemon with no login keyring is asked to store a secret, and
+    the prompter's window must come up in the session, take the keys, and
+    go with Escape. Skipped, saying why, without gnome-keyring, secret-tool
+    or gcr's prompter."""
+    prompter = next((p for p in ("/usr/lib/gcr-prompter", "/usr/libexec/gcr-prompter") if os.path.exists(p)), None)
+    if not (shutil.which("gnome-keyring-daemon") and shutil.which("secret-tool") and prompter):
+        print("  SKIPPED the keyring's prompter: gnome-keyring, secret-tool or gcr-prompter is not installed", flush=True)
+        return
+    # The bus starts the prompter with its own environment: tell it the display.
+    subprocess.run(["dbus-update-activation-environment", "WAYLAND_DISPLAY=e2e", f"XDG_RUNTIME_DIR={s.rt}",
+                    f"XDG_DATA_HOME={s.env['XDG_DATA_HOME']}"], env=s.env, capture_output=True, timeout=10)
+    s.spawn("gnome-keyring", ["gnome-keyring-daemon", "--start", "--foreground", "--components=secrets"])
+    s.until(lambda: os.path.exists(os.path.join(s.rt, "keyring", "control")), "the keyring daemon")
+    wid = lambda w: w.get("id", w.get("identifier"))
+    before = {wid(w) for w in s.windows()}
+    asker = subprocess.Popen(["secret-tool", "store", "--label=VictiDE e2e", "victi-e2e", "prompt"], env=s.env,
+                             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
+    asker.stdin.write("not a real secret")
+    asker.stdin.close()
+    s.procs.append(("secret-tool", asker))
+    new = lambda: [w for w in s.windows() if wid(w) not in before and w.get("visible")]
+    s.until(lambda: new(), "gcr's prompter to open a window", timeout=30)
+    w = new()[0]
+    s.settle()
+    s.shot("keyring-01-prompter")
+    check(True, f"GNOME Keyring asks through gcr's prompter: a window of the session ({w.get('app_id')!r}, {w.get('title')!r})")
+    s.key("Escape")
+    s.until(lambda: not new(), "the prompter to go on Escape", timeout=15)
+    check(True, "Escape answers it: the window goes")
+    try:
+        asker.wait(10)
+    except subprocess.TimeoutExpired:
+        asker.kill()
+
+
+def field_picture(s, tag):
+    """The polkit dialog's field as it is on the screen now (but for its
+    first few pixels, where the caret blinks), grey: the only way to see
+    whether it holds something, since nothing tells its text."""
+    from PIL import Image
+    s.settle()
+    z = s.zone(POLKIT, label="Password")
+    rect = s.layer(POLKIT)["rect"]
+    x, y, w, h = z["box"]
+    path = s.shot(f"polkit-field-{tag}")
+    with Image.open(path) as im:
+        return im.convert("L").crop((int(rect[0] + x + 14), int(rect[1] + y + 3),
+                                     int(rect[0] + x + min(w, 200)), int(rect[1] + y + h - 3)))
+
+
+def field_empty(s, empty, tag):
+    """Whether the field looks as it did empty (its placeholder, no dots)."""
+    from PIL import ImageChops
+    now = field_picture(s, tag)
+    diff = ImageChops.difference(now, empty)
+    return sum(diff.getdata()) / max(1, diff.width * diff.height) < 4
+
+
+def polkit_result(s, cookie):
+    """What the agent answered polkit's BeginAuthentication for COOKIE: `ok`,
+    an error's name, or None while it is pending."""
+    for line in reversed(s.polkit_lines):
+        if line.startswith(f"result {cookie} "):
+            return line.split(" ", 2)[2]
+    return None
+
+
+def registrations(s):
+    return [l for l in s.polkit_lines if l.startswith("registered ")]
+
+
+def polkit(s):
+    """The polkit dialog (polkit/), against fake_polkit.py on the test's
+    private system bus: the shell registers as the agent of its session; a
+    request shows the dialog with the message, the action and the user, the
+    keyboard on its field; a wrong answer is said and asked again, with the
+    field emptied; the right one completes the request; Escape and polkit's
+    own cancel complete it as cancelled; two requests come one after the
+    other, the second counted; nothing is shown while the session is locked
+    (a request waits, and one open when it locks is hidden and emptied), and
+    everything comes back at the unlock; Caps Lock is said; another agent
+    holding the session leaves the shell passive, said once, until it goes;
+    `[polkit] agent = false` takes the shell's agent off the bus and back.
+    Throughout, what is typed is in no log, no state, nothing told."""
+    import pwd
+    me = pwd.getpwuid(os.getuid()).pw_name
+    uid = os.getuid()
+    pw = s.polkit_password
+    wrong = "wrong" + "".join(reversed(pw))[:10]
+    partial = "partial" + pw[4:9]
+    CANCELLED = "org.freedesktop.PolicyKit1.Error.Cancelled"
+
+    s.until(lambda: any(l.split()[2] == "e2e" for l in registrations(s)), "the shell to register as the agent", timeout=60)
+    check(True, "the shell registered as the authentication agent of its session (e2e)")
+    s.until(lambda: "polkit agent: the session's authentication agent" in s.msg("status"), "msg status to say it is the agent")
+    check(s.layer(POLKIT) is None, "no dialog without a request")
+
+    # ── a request, a wrong answer, the right one ────────────────
+    msg1 = "Authentication is needed to mount Test Disk"
+    s.polkit_order(f"begin c1 {uid} org.victi.test.mount {msg1}")
+    s.keyboard_on(POLKIT, "the dialog, with the keyboard")
+    s.until(lambda: s.says(POLKIT, msg1) and s.says(POLKIT, "org.victi.test.mount") and s.says(POLKIT, me),
+            "the dialog to say the message, the action and whose password")
+    s.until(lambda: s.says(POLKIT, "Password:"), "PAM's prompt")
+    check(True, f"a request shows the dialog with its message, its action and the user ({me}), the keyboard on it")
+    audit(s, POLKIT, "the dialog")
+    s.settle()
+    s.shot("polkit-01-asking")
+    empty = field_picture(s, "empty")
+    watcher = subprocess.Popen([s.scaena, "--say", POLKIT, "watch", "0", "answer", "reply"], env=s.env,
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    time.sleep(0.3)
+    s.type(wrong)
+    time.sleep(0.5)
+    told = json.dumps(s.describe(POLKIT)) + json.dumps(s.state())
+    check(wrong not in told, "what is typed is in neither what the dialog tells (describe, AT-SPI's source) nor limen's state")
+    check(s.get(POLKIT, "answer") == "(hidden)" and s.say(POLKIT, f'wait answer == "{wrong}" 1s').startswith("?"),
+          "the field's text to no peer of the socket: `get answer` says (hidden), `wait` will not compare it")
+    check(not field_empty(s, empty, "typed"), "what was typed shows in the field (as dots)")
+    # Copied from the field (all of it selected, then each key that copies or
+    # cuts): the clipboard keeps what it had.
+    s.wl("wl-copy", data=b"before the dialog")
+    s.until(lambda: s.wl("wl-paste", "--no-newline") == b"before the dialog", "the clipboard set")
+    for keys in (("LeftCtrl", "a"), ("LeftCtrl", "c"), ("LeftCtrl", "x")):
+        s.chord(*keys)
+    time.sleep(0.8)
+    check(s.wl("wl-paste", "--no-newline") == b"before the dialog" and not field_empty(s, empty, "after-copy"),
+          "Ctrl+C and Ctrl+X in the field: nothing reaches the clipboard, the field keeps its text")
+    s.key("Return")
+    s.until(lambda: f"helper c1 {me} wrong" in s.polkit_lines, "polkit's helper to get a wrong answer")
+    s.until(lambda: s.says(POLKIT, "That was not the password"), "the dialog to say it was wrong")
+    s.until(lambda: field_empty(s, empty, "wrong"), "the field emptied")
+    s.settle()
+    s.shot("polkit-02-wrong")
+    check(polkit_result(s, "c1") is None and s.layer(POLKIT) is not None,
+          "a wrong answer: said, the field emptied, asked again, the request still open")
+    s.type(pw)
+    s.key("Return")
+    s.until(lambda: polkit_result(s, "c1") is not None, "the request to end")
+    check(polkit_result(s, "c1") == "ok" and f"helper c1 {me} right" in s.polkit_lines, "the right answer: granted")
+    s.until(lambda: s.layer(POLKIT) is None, "the dialog to go")
+    watcher.terminate()
+    watched = watcher.communicate(timeout=5)[0]
+    check(wrong not in watched and pw not in watched,
+          f"`watch` on the field says no letter of it ({len(watched.splitlines())} lines, e.g. {watched.splitlines()[:1]})")
+
+    # ── cancelled: Escape, and polkit's own ─────────────────────
+    s.polkit_order(f"begin c2 {uid} org.victi.test.mount {msg1}")
+    s.keyboard_on(POLKIT, "the dialog again")
+    s.until(lambda: s.says(POLKIT, "Password:"), "PAM's prompt")
+    check(field_empty(s, empty, "c2"), "after the request granted, the next one opens with an empty field")
+    s.type(partial)
+    s.key("Escape")
+    s.until(lambda: polkit_result(s, "c2") is not None, "the request to end")
+    check(polkit_result(s, "c2") == CANCELLED, "Escape: polkit is told the request was cancelled")
+    s.until(lambda: s.layer(POLKIT) is None, "the dialog to go")
+    s.polkit_order(f"begin c3 {uid} org.victi.test.mount {msg1}")
+    s.keyboard_on(POLKIT, "the dialog again")
+    s.until(lambda: s.says(POLKIT, "Password:"), "PAM's prompt")
+    check(field_empty(s, empty, "c3"), "after Escape, the next request opens with an empty field")
+    s.polkit_order("cancel c3")
+    s.until(lambda: polkit_result(s, "c3") is not None and s.layer(POLKIT) is None, "polkit's cancel to close it")
+    check(polkit_result(s, "c3") == CANCELLED, "polkit gives up on a request (CancelAuthentication): the dialog goes")
+
+    # ── two requests: one at a time, counted ────────────────────
+    msg4, msg5 = "Authentication is needed to change the system time", "Authentication is needed to run a program as root"
+    s.polkit_order(f"begin c4 {uid} org.victi.test.time {msg4}")
+    s.polkit_order(f"begin c5 {uid} org.victi.test.exec {msg5}")
+    s.keyboard_on(POLKIT, "the dialog")
+    s.until(lambda: s.says(POLKIT, msg4) and s.says(POLKIT, "Password:"), "the first request")
+    check(not s.says(POLKIT, msg5) and not s.says(POLKIT, "Request 2"), "two requests: the first alone, not counted yet")
+    s.type(pw)
+    s.key("Return")
+    s.until(lambda: polkit_result(s, "c4") == "ok", "the first granted")
+    s.until(lambda: s.says(POLKIT, msg5) and s.says(POLKIT, "Request 2") and s.says(POLKIT, "Password:"), "the second, counted")
+    check(polkit_result(s, "c5") is None and field_empty(s, empty, "c5"),
+          "then the second, with its own message, \"Request 2\", the field empty")
+    s.settle()
+    s.shot("polkit-03-second")
+    s.type(pw)
+    s.key("Return")
+    s.until(lambda: polkit_result(s, "c5") == "ok" and s.layer(POLKIT) is None, "the second granted and the dialog gone")
+    check(True, "both granted, one after the other")
+
+    # ── locked: nothing shown, the request waits ────────────────
+    s.msg("session", "locked")
+    s.polkit_order(f"begin c6 {uid} org.victi.test.mount {msg1}")
+    s.until(lambda: "a request waits for the session to be unlocked" in s.msg("status"), "the request held by the lock")
+    time.sleep(1.5)
+    check(s.layer(POLKIT) is None and polkit_result(s, "c6") is None,
+          "a request while the session is locked: nothing shown, the request waits")
+    s.msg("session", "unlocked")
+    s.keyboard_on(POLKIT, "the dialog after the unlock")
+    s.until(lambda: s.says(POLKIT, msg1) and s.says(POLKIT, "Password:"), "the waiting request")
+    s.type(pw)
+    s.key("Return")
+    s.until(lambda: polkit_result(s, "c6") == "ok", "the waiting request granted")
+    check(True, "unlocked: the request that waited is shown and granted")
+    s.until(lambda: s.layer(POLKIT) is None, "the dialog to go")
+    s.polkit_order(f"begin c7 {uid} org.victi.test.mount {msg1}")
+    s.keyboard_on(POLKIT, "the dialog")
+    s.until(lambda: s.says(POLKIT, "Password:"), "PAM's prompt")
+    s.type(partial)
+    s.msg("session", "locked")
+    s.until(lambda: s.layer(POLKIT) is None, "the dialog to hide")
+    check(polkit_result(s, "c7") is None, "the session locks with the dialog open: hidden, the request kept")
+    s.msg("session", "unlocked")
+    s.keyboard_on(POLKIT, "the dialog after the unlock")
+    check(field_empty(s, empty, "c7"), "back after the unlock with its field emptied")
+    s.type(pw)
+    s.key("Return")
+    s.until(lambda: polkit_result(s, "c7") == "ok", "the request granted after the unlock")
+    check(True, "unlocked: asked again from an empty field, granted")
+    s.until(lambda: s.layer(POLKIT) is None, "the dialog to go")
+
+    # ── Caps Lock ───────────────────────────────────────────────
+    s.polkit_order(f"begin c8 {uid} org.victi.test.mount {msg1}")
+    s.keyboard_on(POLKIT, "the dialog")
+    s.key("Caps_Lock")
+    s.until(lambda: s.says(POLKIT, "Caps Lock is on"), "the dialog to say Caps Lock is on")
+    s.settle()
+    s.shot("polkit-04-caps")
+    s.key("Caps_Lock")
+    s.until(lambda: not s.says(POLKIT, "Caps Lock is on"), "Caps Lock off")
+    check(True, "Caps Lock on and off: said under the field")
+    s.key("Escape")
+    s.until(lambda: polkit_result(s, "c8") == CANCELLED, "cancelled")
+
+    # ── another agent holds the session ─────────────────────────
+    s.polkit_order("taken 1")
+    s.polkit_order("restart")
+    s.until(lambda: any(l.startswith("refused ") for l in s.polkit_lines), "polkit to refuse the shell (another agent)")
+    s.until(lambda: "not the session's agent" in s.msg("status"), "msg status to say it is passive")
+    time.sleep(7)
+    refused = sum(1 for l in s.polkit_lines if l.startswith("refused "))
+    with open(os.path.join(s.out, "shell.log"), errors="replace") as f:
+        said = f.read().count("another agent is, and I will ask again")
+    check(refused >= 2 and said == 1,
+          f"another agent holds the session: the shell stays passive, asks again ({refused} times), says so once ({said})")
+    n = len(registrations(s))
+    s.polkit_order("taken 0")
+    s.until(lambda: len(registrations(s)) > n, "the shell to take the session once it is free", timeout=90)
+    s.until(lambda: "polkit agent: the session's authentication agent" in s.msg("status"), "msg status to say it is the agent")
+    check(True, "the other agent gone: the shell is the agent again")
+
+    # ── [polkit] agent = false ──────────────────────────────────
+    s.write_config("shell.toml", SHELL_TOML + "[polkit]\nagent = false\n")
+    s.until(lambda: any(l.startswith("agent-gone ") for l in s.polkit_lines), "the agent to leave the bus")
+    s.until(lambda: "polkit agent: off" in s.msg("status"), "msg status to say it is off")
+    check(True, "[polkit] agent = false: the shell's agent leaves the bus (its host started again)")
+    n = len(registrations(s))
+    s.write_config("shell.toml", SHELL_TOML)
+    s.until(lambda: len(registrations(s)) > n, "the agent back", timeout=60)
+    check(True, "turned on again: registered again")
+
+    # ── GNOME Keyring's own prompt, under VictiDE ──────────────
+    keyring_prompter(s)
+
+    # ── the password nowhere ────────────────────────────────────
+    found = []
+    for root in (s.out, s.rt):
+        for d, _, files in os.walk(root):
+            for name in files:
+                path = os.path.join(d, name)
+                try:
+                    if not os.path.isfile(path) or os.path.islink(path):
+                        continue
+                    with open(path, "rb") as f:
+                        data = f.read()
+                except OSError:
+                    continue
+                for word in (pw, wrong, partial):
+                    if word.encode() in data:
+                        found.append(f"{path}: {word == pw and 'the password' or 'a typed word'}")
+    check(not found, f"what was typed is in no log and no file of the session (debug level), searched {s.out} and {s.rt}: {found}")
+
+
 def idle(s, seconds):
     """Wake-ups of every process (and its busiest threads) with nothing to do."""
     s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=90)
@@ -4113,6 +5327,296 @@ def idle(s, seconds):
         print(f"IDLE   the shell (supervisor and its scenes): {shell_total:.1f} wake-ups/s, "
               f"{shell_own:.1f} without the card driver's threads", flush=True)
 
+# ── the desktop widgets ──────────────────────────────────────────
+
+WIDGETS1 = "victi-widgets-HEADLESS-1"
+
+
+def widget_items(s):
+    """`msg widgets list`: one dict a widget."""
+    out = s.msg("widgets", "list")
+    return [json.loads(l) for l in out.splitlines() if l.strip()]
+
+
+def widget_item(s, wid):
+    return next((i for i in widget_items(s) if i["id"] == wid), None)
+
+
+def widget_box(s, scene, label):
+    """A zone's box on the screen (the surface covers its output from its corner)."""
+    z = s.zone(scene, label=label)
+    if z is None:
+        return None
+    layer = s.layer(scene) or {}
+    rect = layer.get("rect") or [0, 0, 0, 0]
+    b = z["box"]
+    return [b[0] + rect[0], b[1] + rect[1], b[2], b[3]]
+
+
+def scene_threads(s, name, thread):
+    """Context switches so far of one thread name in the processes whose
+    `--answer-as` is `name` (a scene in a process of its own)."""
+    total = None
+    for (pid, pname), tasks in threads_of(s).items():
+        if pname == f"scaena {name}":
+            total = (total or 0) + sum(n for (tid, t), n in tasks.items() if t == thread)
+    return total
+
+
+def scene_wakes(s, name, seconds):
+    """Every thread's wake-ups of a scene's own process in that time."""
+    def count():
+        for (pid, pname), tasks in threads_of(s).items():
+            if pname == f"scaena {name}":
+                return {t: n for (tid, t), n in tasks.items()}
+        return None
+    a = count()
+    time.sleep(seconds)
+    b = count()
+    if a is None or b is None:
+        return None
+    return {t: b.get(t, 0) - a.get(t, 0) for t in b}
+
+
+def widgets(s):
+    """The desktop widgets: nothing on the desktop and nothing running by
+    default; `msg widgets add` putting a clock on the output named, on the
+    bottom layer under the windows, saved in shell.toml with the output's
+    make and model; the edit mode over the windows; a drag that moves it,
+    landing on the grid, saved, and kept across a supervisor killed and
+    started again; a full-screen window closing the surface and stopping
+    the clock's seconds (the scene's wake-ups counted, the scene in a
+    process of its own); the weather asking nothing of the internet until
+    shell.toml allows it; a second output with a layout of its own, which
+    comes back on another connector; pictures of a desktop with several."""
+    # A stand-in for curl that says it was run: nothing may run it unasked.
+    curl = os.path.join(s.rt, "bin", "curl")
+    with open(curl, "w") as f:
+        f.write(f"#!/bin/sh\necho \"$@\" >> {s.rt}/curl.ran\n"
+                "case \"$*\" in *api.open-meteo.com/v1/forecast*) echo '{\"current\":{\"temperature_2m\":21.4,"
+                "\"apparent_temperature\":20.2,\"weather_code\":2,\"wind_speed_10m\":9}}' ;; *) exit 7 ;; esac\n")
+    os.chmod(curl, 0o755)
+
+    s.wm_action("focus-workspace", "8")
+    s.until(lambda: not any(w["visible"] for w in s.windows()), "an empty workspace")
+    check(widget_items(s) == [], "no widgets by default")
+    check(not any(n.startswith("victi-widgets") for n in s.mapped_layers()), "no widget surface by default")
+    check("widgets:" not in s.msg("status"), "nothing runs for the widgets on an empty desktop")
+    s.settle()
+    base = host_wakes(s, 10)
+    print(f"WAKES  no widgets: the scene host's threads {sum(base.values()) if base else None} in 10 s", flush=True)
+
+    # A clock, on the output named.
+    wid = s.msg("widgets", "add", "clock", "HEADLESS-1")
+    check(wid == "clock-1", f"`msg widgets add` answers the new widget's id ({wid!r})")
+    s.until(lambda: s.layer(WIDGETS1) is not None, "the widgets' surface on HEADLESS-1", timeout=60)
+    layer = s.layer(WIDGETS1)
+    check(layer["layer"] == "bottom" and layer["output"] == "HEADLESS-1",
+          f"on the bottom layer of HEADLESS-1, under the windows ({layer['layer']}, {layer['output']})")
+    check(layer["keyboard_interactivity"] == "none", f"it does not take the keyboard ({layer['keyboard_interactivity']})")
+    s.until(lambda: s.zone(WIDGETS1, label="Clock") is not None, "the clock's plate", timeout=30)
+    s.settle()
+    one = host_wakes(s, 10)
+    print(f"WAKES  a clock in minutes: the scene host's threads {sum(one.values()) if one else None} in 10 s, "
+          f"its clock thread {one.get('clock') if one else None}", flush=True)
+    check(one is not None and one.get("clock", 0) <= 1, f"a clock in minutes does not wake every second ({one and one.get('clock')})")
+    item = widget_item(s, "clock-1")
+    check(item["output"] == "VictiDE limen headless" and item["on"] == "HEADLESS-1",
+          f"saved under the output's make and model, on HEADLESS-1 now ({item})")
+    with open(os.path.join(s.config, "shell.toml")) as f:
+        toml = f.read()
+    check('[[widgets.item]]\nid = "clock-1"\ntype = "clock"' in toml, "written into shell.toml as [[widgets.item]]")
+    check(toml.startswith("version = 1\n[bar]"), "the rest of shell.toml kept as it was")
+    box = widget_box(s, WIDGETS1, "Clock")
+    check(box is not None and box[0] == item["x"] and box[1] == item["y"],
+          f"drawn where it is saved ({box}, {item['x']}, {item['y']})")
+    # It takes no room from the windows: a window opened now fills the output's usable area.
+    s.window("victi-wid-win", "30506f")
+    win = next(w for w in s.windows() if w["app_id"] == "victi-wid-win")
+    shot = s.shot("widgets-under-a-window")
+    check(win["visible"], "a window opens over the widgets")
+    s.wm_action("close-window")
+    s.until(lambda: not any(w["app_id"] == "victi-wid-win" for w in s.windows()), "the window closed")
+
+    # The edit mode: over the windows, the gallery, a drag.
+    s.msg("widgets", "edit")
+    s.until(lambda: (s.layer(WIDGETS1) or {}).get("layer") == "top", "the edit mode raises the widgets over the windows")
+    s.until(lambda: s.zone(WIDGETS1, label="Add Calendar") is not None, "the gallery")
+    s.settle()
+    s.shot("widgets-edit-mode")
+    grab = widget_box(s, WIDGETS1, "Move Clock")
+    x0, y0 = grab[0] + grab[2] / 2, grab[1] + grab[3] / 2
+    dx, dy = 251, 133
+    s.pointer(x0, y0)
+    time.sleep(0.2)
+    s.debug(f"button {BTN_LEFT} press")
+    time.sleep(0.1)
+    for i in range(1, 16):
+        s.pointer(x0 + dx * i / 15, y0 + dy * i / 15)
+        time.sleep(0.03)
+    time.sleep(0.3)
+    s.debug(f"button {BTN_LEFT} release")
+    want = (round((item["x"] + dx) / 8) * 8, round((item["y"] + dy) / 8) * 8)
+    s.until(lambda: (widget_item(s, "clock-1")["x"], widget_item(s, "clock-1")["y"]) == want,
+            f"the drag lands on the grid at {want}")
+    s.settle()
+    box = widget_box(s, WIDGETS1, "Move Clock")
+    check(box is not None and (box[0], box[1]) == want, f"drawn where it landed ({box})")
+    # Escape ends the edit mode.
+    s.key("Escape")
+    s.until(lambda: (s.layer(WIDGETS1) or {}).get("layer") == "bottom", "Escape: back under the windows")
+
+    # A supervisor killed and started again: the clock where it was left.
+    argv = next(p.args for n, p in s.procs if n == "shell")
+    for n, p in [(n, p) for n, p in s.procs if n == "shell"]:
+        p.kill()
+        p.wait(10)
+    s.procs = [("shell-widgets-killed" if n == "shell" else n, p) for n, p in s.procs]
+    os.replace(os.path.join(s.out, "shell.log"), os.path.join(s.out, "shell-widgets-killed.log"))
+    s.spawn("shell", argv)
+    s.until(lambda: widget_box(s, WIDGETS1, "Clock") is not None, "the clock back after the supervisor's restart", timeout=60)
+    box = widget_box(s, WIDGETS1, "Clock")
+    check((box[0], box[1]) == want, f"in the same place after a restart ({box}, {want})")
+
+    # Several, for the pictures and the rest.
+    for kind in ("calendar", "system", "analog", "media", "notifications", "volume", "network", "moon", "weather"):
+        s.msg("widgets", "add", kind, "HEADLESS-1")
+    s.msg("widgets", "set", "analog-1", "seconds", "on")
+    s.until(lambda: s.zone(WIDGETS1, label="Weather") is not None and s.zone(WIDGETS1, label="Analog clock") is not None,
+            "the widgets added", timeout=60)
+    time.sleep(3)
+    s.settle()
+    s.shot("widgets-desktop-dark")
+    check(s.ran("curl") == [], f"the weather asks nothing of the internet while it is not allowed ({s.ran('curl')})")
+    s.write_config("victi.toml", "version = 1\n[appearance]\nscheme = \"light\"\n")
+    time.sleep(2)
+    s.settle()
+    s.shot("widgets-desktop-light")
+    s.write_config("victi.toml", "version = 1\n")
+    time.sleep(1)
+
+    # The weather, allowed: asked of Open-Meteo, https only, 10 s at most.
+    with open(os.path.join(s.config, "shell.toml")) as f:
+        toml = f.read()
+    s.write_config("shell.toml", toml + '\n[widgets.weather]\nenabled = true\nlocation = "52.52, 13.41"\n')
+    s.until(lambda: s.get(WIDGETS1, "wx.temp") == "21°", "the weather shown once allowed", timeout=30)
+    asked = s.ran("curl")
+    check(len(asked) == 1 and "--max-time 10" in asked[0] and "--proto =https" in asked[0]
+          and "latitude=52.5200&longitude=13.4100" in asked[0], f"asked once, of Open-Meteo, for that place ({asked})")
+    check(s.get(WIDGETS1, "wx.sky") == "Partly cloudy" and s.get(WIDGETS1, "wx.more") == "feels 20° · wind 9 km/h",
+          "the sky and the rest read from the answer")
+    s.settle()
+    s.shot("widgets-desktop-weather")
+
+    # A full-screen window: the surface closes, the seconds stop.
+    s.msg("widgets", "set", "clock-1", "seconds", "on")
+    s.until(lambda: s.get(WIDGETS1, "sec") not in ("", "-1"), "the seconds shown")
+    s.settle()
+    shown = host_wakes(s, 6)
+    print(f"WAKES  shown: the host's clock thread {shown.get('clock') if shown else None} in 6 s, "
+          f"all its threads {sum(shown.values()) if shown else None}", flush=True)
+    check(shown is not None and shown.get("clock", 0) >= 5,
+          f"shown with its seconds, the clock's thread wakes every second ({shown and shown.get('clock')} in 6 s)")
+    s.window("victi-wid-full", "101010")
+    s.wm_action("toggle-fullscreen")
+    s.until(lambda: s.get(WIDGETS1, "wid.covered") == "true", "told a full-screen window covers the output")
+    s.until(lambda: s.layer(WIDGETS1) is None, "the widgets' surface closed under the full-screen window")
+    # (A second already on its way when it closed is still told.)
+    time.sleep(1.5)
+    before = s.get(WIDGETS1, "sec")
+    covered = host_wakes(s, 6)
+    after = s.get(WIDGETS1, "sec")
+    check(before == after, f"no seconds told while covered ({before} → {after})")
+    print(f"WAKES  covered: the host's clock thread {covered.get('clock') if covered else None} in 6 s, "
+          f"all its threads {sum(covered.values()) if covered else None}", flush=True)
+    check(covered is not None and covered.get("clock", 0) <= 1,
+          f"the clock's thread sleeps while the widgets are covered ({covered and covered.get('clock')} wake-ups in 6 s)")
+    s.wm_action("toggle-fullscreen")
+    s.until(lambda: s.layer(WIDGETS1) is not None, "back when the window leaves full screen")
+    s.until(lambda: s.get(WIDGETS1, "sec") != after, "the seconds again")
+    s.wm_action("close-window")
+    s.until(lambda: not any(w["app_id"] == "victi-wid-full" for w in s.windows()), "the full-screen window closed")
+
+    # A second output, with a layout of its own; it comes back on another connector.
+    s.debug("output-add 1280x720+1280+0:make=Acme:model=Panel")
+    s.until(lambda: len(s.state()["outputs"]) == 2, "a second output")
+    second = next(o["name"] for o in s.state()["outputs"] if o["name"] != "HEADLESS-1")
+    w2 = f"victi-widgets-{second}"
+    check(s.layer(w2) is None, "no widgets on an output that has none")
+    nid = s.msg("widgets", "add", "note", second)
+    s.until(lambda: s.zone(w2, label="Note") is not None, "a note on the second output", timeout=60)
+    item = widget_item(s, nid)
+    check(item["output"] == "Acme Panel" and item["on"] == second, f"saved under its make and model ({item})")
+    check(s.zone(w2, label="Clock") is None and s.zone(WIDGETS1, label="Note") is None,
+          "each output shows its own widgets")
+    s.debug(f"output-remove {second}")
+    s.until(lambda: len(s.state()["outputs"]) == 1, "the second output unplugged")
+    check(widget_item(s, nid)["on"] is None, "its note kept while it is away")
+    s.debug("output-add 1280x720+1280+0:make=Acme:model=Panel:name=DP-7")
+    s.until(lambda: s.zone("victi-widgets-DP-7", label="Note") is not None,
+            "the same monitor on another connector: its note back", timeout=60)
+    s.debug("output-remove DP-7")
+    s.until(lambda: len(s.state()["outputs"]) == 1, "the monitor unplugged again")
+
+    # Off: every widget hidden, the layout kept.
+    s.msg("widgets", "off")
+    s.until(lambda: s.layer(WIDGETS1) is None, "[widgets] enabled = false hides them")
+    check(len(widget_items(s)) == 11, f"and keeps them ({len(widget_items(s))})")
+    s.msg("widgets", "on")
+    s.until(lambda: s.layer(WIDGETS1) is not None, "back on", timeout=60)
+
+    # The rest of the widgets, for a second picture; a note written in.
+    for i in widget_items(s):
+        if i["on"] == "HEADLESS-1" and i["id"] != "clock-1":
+            s.msg("widgets", "remove", i["id"])
+    for kind in ("monitor", "disks", "processes", "workspaces", "keyboard", "nightlight", "note"):
+        s.msg("widgets", "add", kind, "HEADLESS-1")
+    s.until(lambda: s.zone(WIDGETS1, label="Write in the note") is not None
+            and s.zone(WIDGETS1, label="Top processes") is not None, "the rest of the widgets", timeout=60)
+    note = next(i["id"] for i in widget_items(s) if i["type"] == "note" and i["on"] == "HEADLESS-1")
+    box = widget_box(s, WIDGETS1, "Write in the note")
+    s.click(box[0] + box[2] / 2, box[1] + box[3] / 2)
+    s.until(lambda: (s.layer(WIDGETS1) or {}).get("focused") is True, "a note takes the keyboard while it is written in")
+    s.type("hello")
+    s.key("Return")
+    kept = os.path.join(s.rt, "data", "scaena", "widgets", f"note-{note}.txt")
+    s.until(lambda: os.path.exists(kept) and open(kept).read() == "hello", f"the note kept in {kept}")
+    s.until(lambda: (s.layer(WIDGETS1) or {}).get("keyboard_interactivity") == "none", "and lets the keyboard go")
+    time.sleep(8)
+    s.settle()
+    s.shot("widgets-desktop-more")
+    # And the last of them.
+    for i in widget_items(s):
+        if i["on"] == "HEADLESS-1" and i["type"] in ("monitor", "disks", "processes", "workspaces", "note"):
+            s.msg("widgets", "remove", i["id"])
+    for kind in ("visualizer", "shortcuts", "devices", "battery", "netspeed"):
+        s.msg("widgets", "add", kind, "HEADLESS-1")
+    s.until(lambda: s.zone(WIDGETS1, label="Network speed") is not None, "the last of the widgets", timeout=60)
+    time.sleep(4)
+    s.settle()
+    s.shot("widgets-desktop-rest")
+    check(True, "the desktop widgets")
+
+
+def host_wakes(s, seconds):
+    """Wake-ups of the main scene host's threads in that time, by thread
+    name (the host runs the bar, the dock, the wallpaper and the widgets;
+    a service's provider is a thread of its own: `clock` for the clock's
+    minutes and seconds)."""
+    def count():
+        for (pid, name), tasks in threads_of(s).items():
+            if name.startswith("scaena victi-host.") and "private" not in name:
+                out = {}
+                for (tid, t), n in tasks.items():
+                    out[t] = out.get(t, 0) + n
+                return out
+        return None
+    a = count()
+    time.sleep(seconds)
+    b = count()
+    if a is None or b is None:
+        return None
+    return {t: b.get(t, 0) - a.get(t, 0) for t in b}
 
 # ── the player ──────────────────────────────────────────────────
 
@@ -4451,6 +5955,50 @@ def main():
             s.start()
             print("night light:", flush=True)
             night_light(s)
+        elif "--polkit" in sys.argv:
+            # At the debug level too: the password must not reach even the
+            # most talkative log.
+            os.environ["VICTI_SHELL_LOG"] = "debug"
+            s.env["VICTI_SHELL_LOG"] = "debug"
+            s.start(polkit=True)
+            print("polkit:", flush=True)
+            polkit(s)
+        elif "--widgets" in sys.argv:
+            s.start()
+            print("desktop widgets:", flush=True)
+            widgets(s)
+        elif "--glass-dim" in sys.argv:
+            s.start()
+            print("glass dim:", flush=True)
+            glass_dim(s)
+        elif "--status" in sys.argv:
+            s.start(fakes=("nm", "bluez", "ppd"))
+            print("status sheets:", flush=True)
+            status_sheets(s)
+        elif "--netagent" in sys.argv:
+            s.start(fakes=("nm", "bluez"))
+            print("network dialog:", flush=True)
+            netagent(s)
+        elif "--updates" in sys.argv:
+            global UPDATES_TOML
+            UPDATES_TOML = UPDATES_TOML_TEMPLATE.replace("RT", s.rt)
+            bin_dir = os.path.join(s.rt, "upd-bin")
+            os.makedirs(bin_dir, exist_ok=True)
+            with open(os.path.join(bin_dir, "fake-checkupdates"), "w") as f:
+                f.write(f"#!/bin/sh\necho run >> {s.rt}/updates.runs\ncat {s.rt}/updates.out 2>/dev/null\n"
+                        f"exit $(cat {s.rt}/updates.code 2>/dev/null || echo 2)\n")
+            with open(os.path.join(bin_dir, "fake-update"), "w") as f:
+                f.write(f"#!/bin/sh\necho \"$@\" >> {s.rt}/fake-update.ran\nsleep 1\n")
+            for name in ("fake-checkupdates", "fake-update"):
+                os.chmod(os.path.join(bin_dir, name), 0o755)
+            s.env["VICTI_UPDATES_SETTLE"] = "0"
+            s.start(shell_toml=UPDATES_TOML, fakes=("nm",))
+            print("updates:", flush=True)
+            updates(s)
+        elif "--contrast" in sys.argv:
+            s.start()
+            print("text on glass:", flush=True)
+            glass_contrast(s)
         else:
             s.start()
             print("checks:", flush=True)

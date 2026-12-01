@@ -2,9 +2,9 @@
 //
 // Data: the time, from bar.luau (logic/clock.luau), written with the format
 // of [bar.clock] (`clock.format`, strftime) and, with `clock.show_date`, the
-// date after it. A press (or Enter on its stop) opens the month view under
-// it: the month's name, the days in a grid that starts on Monday, today on
-// the accent colour; the chevrons (or Up and Down) page the months, the
+// date after it, in the centre island. A press (or Enter on its stop) hangs
+// the month view under it as a sheet: the month's name, the days in a grid
+// that starts on Monday, today lit; the chevrons (or Up and Down) page the months, the
 // month's name goes back to today's. Escape, or the clock again, closes it.
 
 part Clock {
@@ -23,6 +23,23 @@ part Clock {
     event cal_step ->           // (-1 or 1): the month before or after
     event cal_reset ->          // back to today's month
 
+    // The plate first: what is on (lit glass) and the hover veil go under
+    // the module's glyphs and words.
+    group {
+        move: mx[2], item_y
+        show: vis[2]
+        Plate(m_clock.width, item_h, clock_hit.hover, clock_hit.pressed, if(cal_open, 1, 0))
+        FocusRing(m_clock.width, item_h, radius_button, if(ring_at == 11, 1, 0))
+        zone box clock_hit {
+            from: 0, 0
+            size: m_clock.width, item_h
+            corner: radius_button
+            cursor: pointer
+            role: button
+            label: "Clock, {clock_text}. Calendar"
+            checked: cal_open
+        }
+    }
     row m_clock {
         at: mx[2], cy
         anchor: left middle
@@ -30,103 +47,15 @@ part Clock {
         gap: space_2
         align: center
         space bar_item_pad - space_2
-        text clock_text { size: size_body; weight: weight_medium; color: fg; family: font }
-        text date_text { size: size_body; weight: weight_regular; color: fg_2; family: font; show: clock.show_date }
+        text clock_text { tabular: true; size: size_body; weight: weight_medium; color: fg; family: font }
+        text date_text { tabular: true; size: size_body; weight: weight_regular; color: fg_2; family: font; show: clock.show_date }
         space bar_item_pad - space_2
-    }
-    group {
-        move: mx[2], item_y
-        show: vis[2]
-        Plate(m_clock.width, item_h, clock_hit.hover, clock_hit.pressed, if(cal_open, 0.6, 0))
-        FocusRing(m_clock.width, item_h, radius_md, if(ring_at == 11, 1, 0))
-        zone box clock_hit {
-            from: 0, 0
-            size: m_clock.width, item_h
-            corner: radius_md
-            cursor: pointer
-            role: button
-            label: "Clock, {clock_text}. Calendar"
-            checked: cal_open
-        }
     }
     on press clock_hit { toggle cal_open }
     on change cal_open while cal_open { emit cal_reset }
     on key Up while cal_open { emit cal_step(-1) }
     on key Down while cal_open { emit cal_step(1) }
 
-    // ── the calendar ─────────────────────────────────────────────
-    let cal_cell = round(calendar_cell * ui)
-    let cal_pad = space_4
-    let cal_head = round(40 * ui)
-    let cal_wd_h = round(24 * ui)
-    let cal_foot = round(36 * ui)
-    let cal_w = 7 * cal_cell + 2 * cal_pad
-    let cal_h = cal_pad + cal_head + cal_wd_h + 6 * cal_cell + cal_foot + cal_pad - space_2
-    let cal_x = clamp(mx[2] + m_clock.width / 2 - cal_w / 2, space_2, W - cal_w - space_2)
-    // Comes in from the bar: a short slide and a fade, a cut with reduced motion.
-    prop cal_t = 0 ~motion_base
-    follow cal_t = if(cal_open, 1, 0)
-    let cal_in = if(still, if(cal_open, 1, 0), cal_t)
-
-    popup calendar {
-        at: cal_x - pop_m, if(top_edge, pop_y, -cal_h - pop_m - popup_gap)
-        size: cal_w + 2 * pop_m, cal_h + 2 * pop_m
-        open: cal_open
-        group {
-            move: pop_m, pop_m + (1 - cal_in) * if(top_edge, -6, 6)
-            opacity: cal_in
-            PopupGlass(cal_w, cal_h, radius_lg)
-            // The month as a whole, for assistive technology: the days are
-            // only drawn (nothing in them is pressed), and are read as the
-            // texts drawn here. Declared first, so the buttons stay on top.
-            zone box cal_region { from: 0, 0; size: cal_w, cal_h; role: region; label: "Calendar, {cal.title}" }
-
-            // The month, and the way to the others.
-            text cal.title { at: cal_pad + space_1, cal_pad + cal_head / 2; anchor: left center; size: size_title; weight: weight_strong; color: fg; family: font }
-            zone box cal_title_hit { from: cal_pad, cal_pad + 4; size: cal_w - 2 * cal_pad - 2 * cal_head, cal_head - 8; corner: radius_md
-                                     cursor: pointer; role: button; label: "Back to this month" }
-            group {
-                move: cal_w - cal_pad - 2 * cal_head + 8, cal_pad + 4
-                IconButton(cal_head - 20, cal_step, -1, name: "Previous month", pad: 6) {
-                    IconChevron(cal_head - 20, fg_2, -1)
-                }
-            }
-            group {
-                move: cal_w - cal_pad - cal_head + 4, cal_pad + 4
-                IconButton(cal_head - 20, cal_step, 1, name: "Next month", pad: 6) {
-                    IconChevron(cal_head - 20, fg_2, 1)
-                }
-            }
-
-            // Weekday initials.
-            repeat d in 0..7 {
-                text cal.wd.$d { at: cal_pad + d * cal_cell + cal_cell / 2, cal_pad + cal_head + cal_wd_h / 2; anchor: center
-                                 size: size_caption; weight: weight_medium; color: fg_3; family: font }
-            }
-
-            // The days.
-            for day in days {
-                group {
-                    move: cal_pad + mod(day.index, 7) * cal_cell, cal_pad + cal_head + cal_wd_h + floor(day.index / 7) * cal_cell
-                    // In high contrast every text is full strength, so the
-                    // days of the months around are left out instead of faint.
-                    show: not (day.out and contrast_on)
-                    box { at: cal_cell / 2, cal_cell / 2; size: cal_cell - 4, cal_cell - 4; corner: radius_md; color: accent
-                          opacity: if(day.today, 1, 0) }
-                    text number(day.n) { at: cal_cell / 2, cal_cell / 2; anchor: center; size: size_small
-                                         weight: if(day.today, weight_strong, weight_regular)
-                                         color: if(day.today, on_accent, if(day.out, fg_3, fg)); family: font
-                                         opacity: if(day.out and not contrast_on, 70%, 100%) }
-                }
-            }
-
-            // Today, written out.
-            group {
-                move: cal_pad, cal_h - cal_pad - cal_foot + space_2
-                Separator(cal_w - 2 * cal_pad)
-            }
-            text cal.today { at: cal_pad + space_1, cal_h - cal_pad - cal_foot / 2 + space_1 + 2; anchor: left center; size: size_small; color: fg_2; family: font }
-        }
-    }
-    on press cal_title_hit { emit cal_reset }
+    // The calendar's sheet is drawn in calendar.scn, above the rest of the
+    // bar; its size and where it hangs are worked out in bar.scn.
 }

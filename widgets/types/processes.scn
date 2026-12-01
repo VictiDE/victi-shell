@@ -1,0 +1,24 @@
+// What takes the processor (scaena's `system.processes`, its own permission,
+// every 3 s while shown): the busiest names first, their processes added up,
+// `count` of them (o1). Sizes M, L.
+part ProcessesWidget {
+    model procws max 2 { id: text; title: text; slot: number; x: number; y: number; w: number; h: number; sz: number; size: text; sizes: number; o1: number; o2: number }
+    for c in procws {
+        Frame(c) {
+            group { move: 16, 14; Heading("Processes", c.w - 32) { } }
+            column {
+                at: 16, 40
+                gap: 4
+                for p in procs {
+                    group {
+                        size: c.w - 32, 22
+                        show: p.index < c.o1 and p.index < floor((c.h - 48) / 26)
+                        text "{p.name}" { at: 0, 11; anchor: left center; size: size_small; color: fg; family: font; width: c.w - 170; lines: 1 }
+                        text "{p.memory, 0} MiB" { at: c.w - 112, 11; anchor: right center; size: size_small; color: fg_3; family: font }
+                        text "{p.cpu * 100, 1} %" { tabular: true; at: c.w - 32, 11; anchor: right center; size: size_small; color: fg_2; family: font }
+                    }
+                }
+            }
+        }
+    }
+}

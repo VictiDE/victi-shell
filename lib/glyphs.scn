@@ -1,239 +1,149 @@
-// glyphs: more of the shell's own glyphs, for the on-screen display, the
+// glyphs: more of the shell's glyphs, for the on-screen display, the
 // session menu, the screenshot tool, the clipboard history and the dock.
 //
-// The same rules as lib/icons.scn: each is drawn in its own `s` × `s` box
-// from its top left corner, on a 16-unit grid (`k` is one unit), with
-// strokes of about 1.5 units, in the colour `tone`, so they take the text
-// colour exactly, stay sharp at any size and look the same everywhere.
+// The same rules as lib/icons.scn (whose `PhGlyph` and `ph_line` these use):
+// Phosphor Light by name, and the one that shows a value (the sun's rays,
+// for the backlight) drawn in Phosphor's thin line; each in its own `s` × `s`
+// box from its top left corner, in the colour `tone`.
 //
 //     IconSun(icon_md * ui, fg, level: 0.6)
 
 language 0.9
+import "icons.scn"
 
 library Glyphs {
-    // The backlight: a disc and rays; fewer rays lit at a low level.
+    // The backlight (Phosphor's sun): a ring and eight rays; fewer rays lit
+    // at a low level.
     component IconSun(s: number, tone: color, level: number = 1) {
         size: s, s
         let k = s / 16
-        ellipse { at: 8 * k, 8 * k; radius: 2.9 * k; color: tone }
+        let lw = max(ph_line * k, 1)
+        ellipse { at: 8 * k, 8 * k; radius: 3 * k; stroke: lw; color: tone }
         repeat r in 0..8 {
-            let a = r * 45
+            let a = r * 45 - 90
             line { from: 8 * k + cos(a) * 5.2 * k, 8 * k + sin(a) * 5.2 * k
-                   to: 8 * k + cos(a) * 7.2 * k, 8 * k + sin(a) * 7.2 * k
-                   width: 1.5 * k; color: tone; opacity: if(level * 8 > r - 0.5, 1, 0.3) }
+                   to: 8 * k + cos(a) * 6.9 * k, 8 * k + sin(a) * 6.9 * k
+                   width: lw; color: tone; opacity: if(level * 8 > r - 0.5, 1, 0.3) }
         }
     }
 
-    // A microphone; struck through when muted.
+    // A microphone (microphone); struck through when muted (microphone-slash).
     component IconMic(s: number, tone: color, muted: bool = false) {
         size: s, s
-        let k = s / 16
-        box { from: 5.6 * k, 1.2 * k; size: 4.8 * k, 8.4 * k; corner: 2.4 * k; color: tone }
-        arc { at: 8 * k, 6.8 * k; radius: 4.6 * k; span: 160deg; width: 1.4 * k; rotate: 180deg; color: tone }
-        line { from: 8 * k, 11.4 * k; to: 8 * k, 14.2 * k; width: 1.4 * k; color: tone }
-        line { from: 5.2 * k, 14.4 * k; to: 10.8 * k, 14.4 * k; width: 1.4 * k; color: tone }
-        line { from: 2.2 * k, 2.2 * k; to: 13.8 * k, 13.8 * k; width: 1.6 * k; color: tone; opacity: if(muted, 1, 0) }
+        text if(muted, "", "") { at: s / 2, s / 2; anchor: center; size: s; color: tone; family: "Phosphor-Light" }
     }
 
-    // A keyboard: a rounded slab with keys and a space bar.
+    // A keyboard (keyboard).
     component IconKeyboard(s: number, tone: color) {
         size: s, s
-        let k = s / 16
-        box { from: 0.9 * k, 3.4 * k; size: 14.2 * k, 9.2 * k; corner: 2 * k; stroke: 1.4 * k; color: tone }
-        repeat c in 0..4 {
-            box { from: (3.2 + c * 2.7) * k, 5.6 * k; size: 1.5 * k, 1.5 * k; corner: 0.4 * k; color: tone }
-        }
-        box { from: 4.6 * k, 9.2 * k; size: 6.8 * k, 1.4 * k; corner: 0.5 * k; color: tone }
+        PhGlyph("", s, tone)
     }
 
-    // Caps Lock: an arrow up over a bar.
+    // Caps Lock: an arrow up on a line (arrow-fat-line-up).
     component IconCapsLock(s: number, tone: color) {
         size: s, s
-        let k = s / 16
-        path { at: 0, 0; stroke: 1.5 * k; color: tone
-               move 8 * k, 1.8 * k; line 13.2 * k, 7.4 * k; line 10.2 * k, 7.4 * k; line 10.2 * k, 10.6 * k
-               line 5.8 * k, 10.6 * k; line 5.8 * k, 7.4 * k; line 2.8 * k, 7.4 * k; line 8 * k, 1.8 * k }
-        box { from: 5.4 * k, 12.6 * k; size: 5.2 * k, 1.6 * k; corner: 0.5 * k; color: tone }
+        PhGlyph("", s, tone)
     }
 
-    // Num Lock: a digit in a key.
+    // Num Lock: a one in a square (number-square-one).
     component IconNumLock(s: number, tone: color) {
         size: s, s
-        let k = s / 16
-        box { from: 2 * k, 2 * k; size: 12 * k, 12 * k; corner: 2.4 * k; stroke: 1.4 * k; color: tone }
-        path { at: 0, 0; stroke: 1.5 * k; color: tone
-               move 6.4 * k, 6.2 * k; line 8.6 * k, 4.8 * k; line 8.6 * k, 11.4 * k }
-        line { from: 6.4 * k, 11.4 * k; to: 10.6 * k, 11.4 * k; width: 1.5 * k; color: tone }
+        PhGlyph("", s, tone)
     }
 
-    // A padlock.
+    // Lock: a padlock (lock).
     component IconLock(s: number, tone: color) {
         size: s, s
-        let k = s / 16
-        arc { at: 8 * k, 7 * k; radius: 3.3 * k; span: 180deg; width: 1.6 * k; color: tone }
-        line { from: 4.7 * k, 7 * k; to: 4.7 * k, 8 * k; width: 1.6 * k; color: tone }
-        line { from: 11.3 * k, 7 * k; to: 11.3 * k, 8 * k; width: 1.6 * k; color: tone }
-        box { from: 2.8 * k, 7.6 * k; size: 10.4 * k, 7.2 * k; corner: 1.8 * k; color: tone }
+        PhGlyph("", s, tone)
     }
 
-    // Leaving: a door frame and an arrow out of it.
+    // Log out: an arrow out of a door (sign-out).
     component IconLogout(s: number, tone: color) {
         size: s, s
-        let k = s / 16
-        path { at: 0, 0; stroke: 1.5 * k; color: tone
-               move 7.2 * k, 2 * k; line 3 * k, 2 * k; line 3 * k, 14 * k; line 7.2 * k, 14 * k }
-        line { from: 6.6 * k, 8 * k; to: 14.2 * k, 8 * k; width: 1.5 * k; color: tone }
-        path { at: 0, 0; stroke: 1.5 * k; color: tone
-               move 11.2 * k, 5 * k; line 14.2 * k, 8 * k; line 11.2 * k, 11 * k }
+        PhGlyph("", s, tone)
     }
 
-    // Sleep: a crescent moon.
+    // Suspend: a moon (moon).
     component IconMoon(s: number, tone: color) {
         size: s, s
-        let k = s / 16
-        path { at: 0, 0; color: tone
-               move 10.2 * k, 1.8 * k
-               curve 13.6 * k, 9.4 * k via 15 * k, 5 * k
-               curve 6.6 * k, 14.4 * k via 11.8 * k, 14.6 * k
-               curve 1.8 * k, 8 * k via 2 * k, 13.2 * k
-               curve 7.4 * k, 9.6 * k via 4.6 * k, 10.4 * k
-               curve 10.2 * k, 1.8 * k via 11.6 * k, 6.8 * k
-               close }
+        PhGlyph("", s, tone)
     }
 
-    // Hibernate: a moon over a line, the machine put away whole.
+    // Hibernate: a snowflake (the session kept cold, on disk) (snowflake).
     component IconHibernate(s: number, tone: color) {
         size: s, s
-        let k = s / 16
-        path { at: 0, 0; color: tone
-               move 9.2 * k, 1.4 * k
-               curve 12 * k, 7.6 * k via 13.2 * k, 3.8 * k
-               curve 5.4 * k, 11.4 * k via 10 * k, 11.6 * k
-               curve 2 * k, 6.4 * k via 2.2 * k, 10.4 * k
-               curve 6.6 * k, 7.6 * k via 4.4 * k, 8.2 * k
-               curve 9.2 * k, 1.4 * k via 10.2 * k, 5.4 * k
-               close }
-        line { from: 2.6 * k, 14 * k; to: 13.4 * k, 14 * k; width: 1.5 * k; color: tone }
+        PhGlyph("", s, tone)
     }
 
-    // Restart: a circle with an arrowhead.
+    // Restart: a turning arrow (arrow-counter-clockwise).
     component IconRestart(s: number, tone: color) {
         size: s, s
-        let k = s / 16
-        arc { at: 8 * k, 8.4 * k; radius: 5.4 * k; span: 290deg; width: 1.5 * k; rotate: 35deg; color: tone }
-        path { at: 0, 0; color: tone
-               move 11.6 * k, 1.4 * k; line 13.8 * k, 5.6 * k; line 9.2 * k, 5.8 * k; close }
+        PhGlyph("", s, tone)
     }
 
-    // Power: the standard symbol, a broken circle and a line.
+    // Power off (power).
     component IconPower(s: number, tone: color) {
         size: s, s
-        let k = s / 16
-        arc { at: 8 * k, 8.8 * k; radius: 5.4 * k; span: 290deg; width: 1.6 * k; rotate: 180deg; color: tone }
-        line { from: 8 * k, 1.6 * k; to: 8 * k, 8 * k; width: 1.6 * k; color: tone }
+        PhGlyph("", s, tone)
     }
 
-    // Settings: a cog, eight teeth round a ring.
+    // Settings: a gear (gear-six).
     component IconGear(s: number, tone: color) {
         size: s, s
-        let k = s / 16
-        arc { at: 8 * k, 8 * k; radius: 4.2 * k; span: 360deg; width: 2.2 * k; color: tone }
-        repeat r in 0..8 {
-            let a = r * 45 + 22.5
-            line { from: 8 * k + cos(a) * 4.8 * k, 8 * k + sin(a) * 4.8 * k
-                   to: 8 * k + cos(a) * 7.2 * k, 8 * k + sin(a) * 7.2 * k
-                   width: 2.4 * k; color: tone }
-        }
+        PhGlyph("", s, tone)
     }
 
-    // A rectangle dragged out: four corners.
+    // A region of the screen (selection).
     component IconRegion(s: number, tone: color) {
         size: s, s
-        let k = s / 16
-        path { at: 0, 0; stroke: 1.5 * k; color: tone; move 2 * k, 5.6 * k; line 2 * k, 2 * k; line 5.6 * k, 2 * k }
-        path { at: 0, 0; stroke: 1.5 * k; color: tone; move 10.4 * k, 2 * k; line 14 * k, 2 * k; line 14 * k, 5.6 * k }
-        path { at: 0, 0; stroke: 1.5 * k; color: tone; move 14 * k, 10.4 * k; line 14 * k, 14 * k; line 10.4 * k, 14 * k }
-        path { at: 0, 0; stroke: 1.5 * k; color: tone; move 5.6 * k, 14 * k; line 2 * k, 14 * k; line 2 * k, 10.4 * k }
-        box { from: 5.6 * k, 5.6 * k; size: 4.8 * k, 4.8 * k; corner: 0.8 * k; color: tone; opacity: 0.45 }
+        PhGlyph("", s, tone)
     }
 
-    // The applications: a grid of three by three squares (the dock's
-    // button that opens the launcher).
+    // The applications: a grid of dots (dots-nine).
     component IconApps(s: number, tone: color) {
         size: s, s
-        let k = s / 16
-        repeat r in 0..3 {
-            repeat c in 0..3 {
-                box { from: (1.8 + c * 4.6) * k, (1.8 + r * 4.6) * k; size: 3.2 * k, 3.2 * k; corner: 0.9 * k; color: tone }
-            }
-        }
+        PhGlyph("", s, tone)
     }
 
-    // A window: a frame with its title strip.
+    // A window (app-window).
     component IconWindow(s: number, tone: color) {
         size: s, s
-        let k = s / 16
-        box { from: 1.4 * k, 2.4 * k; size: 13.2 * k, 11.2 * k; corner: 2 * k; stroke: 1.4 * k; color: tone }
-        box { from: 1.4 * k, 2.4 * k; size: 13.2 * k, 3.4 * k; corner: 2 * k; color: tone }
+        PhGlyph("", s, tone)
     }
 
-    // A display: a screen on a stand.
+    // A whole display (monitor).
     component IconDisplay(s: number, tone: color) {
         size: s, s
-        let k = s / 16
-        box { from: 1.2 * k, 2 * k; size: 13.6 * k, 9.2 * k; corner: 1.6 * k; stroke: 1.4 * k; color: tone }
-        line { from: 8 * k, 11.2 * k; to: 8 * k, 13.6 * k; width: 1.4 * k; color: tone }
-        line { from: 4.8 * k, 14 * k; to: 11.2 * k, 14 * k; width: 1.5 * k; color: tone }
+        PhGlyph("", s, tone)
     }
 
-    // The clipboard: a board with its clip.
+    // The clipboard (clipboard-text).
     component IconClipboard(s: number, tone: color) {
         size: s, s
-        let k = s / 16
-        box { from: 2.6 * k, 2.6 * k; size: 10.8 * k, 12.2 * k; corner: 1.8 * k; stroke: 1.4 * k; color: tone }
-        box { from: 5.4 * k, 1.2 * k; size: 5.2 * k, 3 * k; corner: 1 * k; color: tone }
-        line { from: 5.4 * k, 8 * k; to: 10.6 * k, 8 * k; width: 1.3 * k; color: tone; opacity: 0.7 }
-        line { from: 5.4 * k, 11 * k; to: 9 * k, 11 * k; width: 1.3 * k; color: tone; opacity: 0.7 }
+        PhGlyph("", s, tone)
     }
 
-    // A picture: a frame, a hill and a sun.
+    // A picture (image).
     component IconPicture(s: number, tone: color) {
         size: s, s
-        let k = s / 16
-        box { from: 1.4 * k, 2.4 * k; size: 13.2 * k, 11.2 * k; corner: 1.8 * k; stroke: 1.4 * k; color: tone }
-        ellipse { at: 5.4 * k, 6.2 * k; radius: 1.4 * k; color: tone }
-        path { at: 0, 0; color: tone
-               move 2.6 * k, 12.4 * k; line 6.6 * k, 8.6 * k; line 9 * k, 10.6 * k; line 11 * k, 8.8 * k; line 13.4 * k, 11.2 * k
-               line 13.4 * k, 12.4 * k; close }
+        PhGlyph("", s, tone)
     }
 
-    // A text: lines of different lengths.
+    // Text (text-t).
     component IconText(s: number, tone: color) {
         size: s, s
-        let k = s / 16
-        line { from: 2.4 * k, 4 * k; to: 13.6 * k, 4 * k; width: 1.5 * k; color: tone }
-        line { from: 2.4 * k, 8 * k; to: 13.6 * k, 8 * k; width: 1.5 * k; color: tone }
-        line { from: 2.4 * k, 12 * k; to: 9.4 * k, 12 * k; width: 1.5 * k; color: tone }
+        PhGlyph("", s, tone)
     }
 
-    // A camera: what the screenshot notification and tool show.
+    // A camera (camera).
     component IconCamera(s: number, tone: color) {
         size: s, s
-        let k = s / 16
-        box { from: 1.2 * k, 4.2 * k; size: 13.6 * k, 9.6 * k; corner: 2 * k; stroke: 1.4 * k; color: tone }
-        box { from: 5.2 * k, 2.2 * k; size: 5.6 * k, 2.6 * k; corner: 0.8 * k; color: tone }
-        ellipse { at: 8 * k, 9 * k; radius: 2.6 * k; stroke: 1.4 * k; color: tone }
+        PhGlyph("", s, tone)
     }
 
-    // A bin, to remove.
+    // Remove: a bin (trash).
     component IconTrash(s: number, tone: color) {
         size: s, s
-        let k = s / 16
-        line { from: 2.4 * k, 4.2 * k; to: 13.6 * k, 4.2 * k; width: 1.5 * k; color: tone }
-        box { from: 6 * k, 1.8 * k; size: 4 * k, 2.4 * k; corner: 0.8 * k; stroke: 1.3 * k; color: tone }
-        path { at: 0, 0; stroke: 1.5 * k; color: tone
-               move 3.8 * k, 4.6 * k; line 4.6 * k, 14 * k; line 11.4 * k, 14 * k; line 12.2 * k, 4.6 * k }
-        line { from: 6.6 * k, 7 * k; to: 6.8 * k, 11.6 * k; width: 1.2 * k; color: tone }
-        line { from: 9.4 * k, 7 * k; to: 9.2 * k, 11.6 * k; width: 1.2 * k; color: tone }
+        PhGlyph("", s, tone)
     }
 }

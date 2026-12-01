@@ -1,0 +1,49 @@
+// The month: its days in weeks from Monday (o1) or Sunday, today lit, the
+// days of the months either side faint. Small: today's date large. Sizes S, L.
+// The grid is the logic's (widgets.luau), made again when the day changes.
+part CalendarWidget {
+    model calendars max 3 { id: text; title: text; slot: number; x: number; y: number; w: number; h: number; sz: number; size: text; sizes: number; o1: number; o2: number }
+    // The month's grid from Monday (cal1) and from Sunday (cal0), the weekdays'
+    // initials in each order, the month's name and today's weekday.
+    model cal1 max 42 { day: number; inm: bool; today: bool }
+    model cal0 max 42 { day: number; inm: bool; today: bool }
+    model hd1 max 7 { t: text }
+    model hd0 max 7 { t: text }
+    text cal.month = ""
+    text cal.weekday = ""
+    for c in calendars {
+        Frame(c) {
+            let cw = (c.w - 32) / 7
+            let ch = (c.h - 96) / 6
+            // Small: the day, large.
+            group {
+                show: c.sz == 0
+                text "{cal.weekday}" { at: c.w / 2, 40; anchor: center; size: size_small; weight: weight_medium; color: accent; family: font }
+                text "{now.day}" { tabular: true; at: c.w / 2, c.h / 2 + 6; anchor: center; size: 56 * clamp(ui, 0.85, 1.2); weight: weight_light; color: fg; family: font }
+                text "{cal.month}" { at: c.w / 2, c.h - 30; anchor: center; size: size_small; color: fg_2; family: font }
+            }
+            group {
+                show: c.sz > 0
+                text "{cal.month}" { at: 16, 30; anchor: left center; size: size_body; weight: weight_medium; color: fg; family: font }
+                for d in hd1 { text "{d.t}" { at: 16 + d.index * cw + cw / 2, 62; anchor: center; size: size_caption; color: fg_3; family: font; show: c.o1 > 0.5 } }
+                for d in hd0 { text "{d.t}" { at: 16 + d.index * cw + cw / 2, 62; anchor: center; size: size_caption; color: fg_3; family: font; show: c.o1 <= 0.5 } }
+                for d in cal1 {
+                    let dx = 16 + mod(d.index, 7) * cw
+                    let dy = 80 + floor(d.index / 7) * ch
+                    box { from: dx + 3, dy + 2; size: cw - 6, ch - 4; corner: radius_md; color: accent; opacity: if(d.today and c.o1 > 0.5, 28%, 0%) }
+                    box { from: dx + 3, dy + 2; size: cw - 6, ch - 4; corner: radius_md; stroke: 1; color: accent; opacity: if(d.today and c.o1 > 0.5, 90%, 0%) }
+                    text "{d.day}" { tabular: true; at: dx + cw / 2, dy + ch / 2; anchor: center; size: size_small; color: if(d.inm, fg, fg_3); family: font
+                                     weight: if(d.today, weight_strong, weight_regular); show: c.o1 > 0.5 }
+                }
+                for d in cal0 {
+                    let ex = 16 + mod(d.index, 7) * cw
+                    let ey = 80 + floor(d.index / 7) * ch
+                    box { from: ex + 3, ey + 2; size: cw - 6, ch - 4; corner: radius_md; color: accent; opacity: if(d.today and c.o1 <= 0.5, 28%, 0%) }
+                    box { from: ex + 3, ey + 2; size: cw - 6, ch - 4; corner: radius_md; stroke: 1; color: accent; opacity: if(d.today and c.o1 <= 0.5, 90%, 0%) }
+                    text "{d.day}" { tabular: true; at: ex + cw / 2, ey + ch / 2; anchor: center; size: size_small; color: if(d.inm, fg, fg_3); family: font
+                                     weight: if(d.today, weight_strong, weight_regular); show: c.o1 <= 0.5 }
+                }
+            }
+        }
+    }
+}

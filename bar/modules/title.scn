@@ -1,5 +1,6 @@
-// The focused window: its application and its title, cut short with an
-// ellipsis to the room the bar has beside the centre (`title_room`).
+// The focused window: its application and its title, in an island of its
+// own, cut short with an ellipsis to the room the bar has beside the centre
+// (`title_room`).
 //
 // Data: metator's `focus`, through the supervisor and bar.luau, shown on the
 // bar of the monitor that has the focused window. Without metator, or with
@@ -16,16 +17,17 @@ part Title {
         show: vis[1]
         gap: space_2
         align: center
-        space space_1
+        space space_2
         text wm.app_id { size: size_small; weight: weight_strong; color: fg_2; family: font; measure: title_app }
         text wm.title {
             size: size_body
             weight: weight_regular
             color: fg
             family: font
-            width: max(title_room - title_app.width - space_2 - space_1, 8)
+            width: max(title_room - title_app.width - 3 * space_2, 8)
             tight: true
             lines: 1
         }
+        space space_2
     }
 }

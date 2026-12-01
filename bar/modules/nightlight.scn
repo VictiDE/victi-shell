@@ -1,5 +1,5 @@
-// The night light's switch: a crescent moon, filled in the accent colour
-// while the screen is warmed, an outline while it is not. A press (or Enter
+// The night light's switch: a moon, and while the screen is warmed the
+// moon with its stars in the accent colour, on lit glass. A press (or Enter
 // on its stop) turns it on or off for the moment (until the next scheduled
 // change of [night_light]); the tooltip says what it is doing and until when.
 //
@@ -15,6 +15,16 @@ part NightLight {
     text nl.tip = "Night light"
     event night_press ->
 
+    // The plate first: what is on (lit glass) and the hover veil go under
+    // the module's glyphs and words.
+    group {
+        move: mx[11], item_y
+        show: vis[11]
+        Plate(m_night.width, item_h, night_hit.hover, night_hit.pressed, if(nl.on, 1, 0))
+        FocusRing(m_night.width, item_h, radius_button, if(ring_at == 25, 1, 0))
+        zone box night_hit { from: 0, 0; size: m_night.width, item_h; corner: radius_button; cursor: pointer; role: toggle
+                             checked: nl.on; label: "{nl.tip}" }
+    }
     row m_night {
         at: mx[11], cy
         anchor: left middle
@@ -26,14 +36,6 @@ part NightLight {
                 IconNightLight(icon_s, if(nl.on, accent, fg_2), nl.on)
             }
         }
-    }
-    group {
-        move: mx[11], item_y
-        show: vis[11]
-        Plate(m_night.width, item_h, night_hit.hover, night_hit.pressed)
-        FocusRing(m_night.width, item_h, radius_md, if(ring_at == 25, 1, 0))
-        zone box night_hit { from: 0, 0; size: m_night.width, item_h; corner: radius_md; cursor: pointer; role: toggle
-                             checked: nl.on; label: "{nl.tip}" }
     }
     on press night_hit { tip_open = false; emit night_press }
     on hover night_hit for 500ms { tip_text = nl.tip; tip_x = mx[11] + m_night.width / 2; tip_open = true }

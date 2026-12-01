@@ -1,0 +1,5 @@
+// Bluetooth's devices, for their batteries.
+part BluetoothData {
+    model btdev max 12 { name: text; connected: bool; battery: number }
+    service bluetooth as bt { present: bool; powered: bool; devices: btdev }
+}

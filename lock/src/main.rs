@@ -16,12 +16,21 @@ mod control;
 mod keys;
 mod logind;
 mod pam;
+// The wallpaper the session published for the login screen and the lock:
+// the greeter's file, so one format and one set of checks.
+#[path = "../../greeter/src/published.rs"]
+#[allow(dead_code)]
+mod published;
 mod scene;
 mod secret;
+// The same file in every VictiDE part: never reformatted here (see its head).
+#[rustfmt::skip]
+mod sockpath;
 mod sleep;
 mod state;
 mod theme;
 mod triggers;
+mod wallpaper;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;

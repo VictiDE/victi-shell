@@ -1,0 +1,25 @@
+// Bluetooth devices that say their battery, while they are connected: a row
+// each, its level as a meter. Sizes M, L.
+part DevicesWidget {
+    model devicess max 2 { id: text; title: text; slot: number; x: number; y: number; w: number; h: number; sz: number; size: text; sizes: number; o1: number; o2: number }
+    for c in devicess {
+        Frame(c) {
+            group { move: 16, 14; Heading("Devices", c.w - 32) { } }
+            column {
+                at: 16, 44
+                gap: 10
+                for d in btdev {
+                    group {
+                        size: c.w - 32, 34
+                        show: d.connected and d.battery >= 0
+                        text "{d.name}" { at: 0, 8; anchor: left center; size: size_small; color: fg; family: font; width: c.w - 100; lines: 1 }
+                        text "{round(d.battery)} %" { tabular: true; at: c.w - 32, 8; anchor: right center; size: size_small; color: fg_2; family: font }
+                        group { move: 0, 24; Meter(c.w - 32, d.battery / 100) { } }
+                    }
+                }
+            }
+            text "No device says its battery" { at: c.w / 2, c.h / 2 + 10; anchor: center; size: size_small; color: fg_3; family: font
+                                                 show: btdev.count == 0 or not bt.powered }
+        }
+    }
+}

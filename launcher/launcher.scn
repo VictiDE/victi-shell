@@ -85,7 +85,7 @@ scene Launcher {
     let m = space_6                 // room for the shadow
     let pw = round(min(launcher_width * max(ui, 1), surf_w - 2 * m))
     let px = (surf_w - pw) / 2
-    let field_h = round(58 * ui)
+    let field_h = round((launcher_field_h + 2 * space_2) * ui)
     let row_h = round(52 * ui)
     let foot_h = round(38 * ui)
     let pad = space_2
@@ -113,10 +113,20 @@ scene Launcher {
 
         group {
             move: px, m
-            PanelGlass(pw, ph_now, radius_xl)
+            LauncherGlass(pw, ph_now, radius_panel)
         }
 
         // ── the field ────────────────────────────────────────────
+        // The earlier design's search field: its own plate of glass, radius 12, at the
+        // top of the panel.
+        group {
+            move: px + space_2, m + space_2
+            box { from: 0, 0; size: pw - 2 * space_2, field_h - 2 * space_2; corner: radius_tile; color: fg
+                  opacity: if(contrast_on, 0%, 6%) }
+            box { from: 0.5, 0.5; size: pw - 2 * space_2 - 1, field_h - 2 * space_2 - 1; corner: radius_tile; stroke: border_w; color: edge
+                  opacity: edge_alpha_glass }
+        }
+
         group {
             move: px + space_5, m + (field_h - icon_md * ui) / 2
             IconSearch(icon_md * ui, fg_2)
@@ -132,9 +142,8 @@ scene Launcher {
             selection: accent
             label: "Search applications"
         }
-        text "{matched} found" { at: px + pw - space_5, m + field_h / 2; anchor: right center; size: size_caption; color: fg_3; family: font
+        text "{matched} found" { tabular: true; at: px + pw - space_5, m + field_h / 2; anchor: right center; size: size_caption; color: fg_3; family: font
                                  show: searching and matched > 0 }
-        box { from: px, m + field_h; size: pw, border_w; color: edge; opacity: edge_alpha }
 
         // ── the hits ─────────────────────────────────────────────
         // Their room, for the wheel (before the rows: their own zones take
@@ -151,9 +160,8 @@ scene Launcher {
                     prop lit = 0 ~motion_fast
                     follow lit = if(on, 1, 0)
                     let l = if(still, if(on, 1, 0), lit)
-                    Plate(pw - 2 * pad, row_h, row_hit.hover * (1 - l), row_hit.pressed, l)
-                    // The chosen one's marker.
-                    box { from: 3, row_h * 0.28; size: 3, row_h * 0.44; corner: 1; color: if(contrast_on, on_accent, accent); opacity: l }
+                    // The chosen one is lit glass.
+                    Plate(pw - 2 * pad, row_h, row_hit.hover * (1 - l), row_hit.pressed, l, radius_inner)
                     group {
                         move: space_4, (row_h - icon_lg * ui) / 2
                         show: h.has_icon
@@ -163,15 +171,15 @@ scene Launcher {
                     group {
                         move: space_4, (row_h - icon_lg * ui) / 2
                         show: not h.has_icon
-                        box { from: 0, 0; size: icon_lg * ui, icon_lg * ui; corner: radius_md; color: fg; opacity: 12% }
+                        box { from: 0, 0; size: icon_lg * ui, icon_lg * ui; corner: radius_button; color: fg; opacity: 12% }
                     }
                     column {
                         at: space_4 + icon_lg * ui + space_3, row_h / 2
                         anchor: left middle
                         gap: 1
-                        text h.name { size: size_body; weight: weight_medium; color: if(contrast_on and on, on_accent, fg); family: font
+                        text h.name { size: size_body; weight: weight_medium; color: fg; family: font
                                       width: pw - 2 * pad - icon_lg * ui - 2 * space_4 - space_3 - 80 * ui; lines: 1 }
-                        text h.detail { size: size_small; color: if(contrast_on and on, on_accent, fg_3); family: font
+                        text h.detail { size: size_small; color: fg_3; family: font
                                         width: pw - 2 * pad - icon_lg * ui - 2 * space_4 - space_3 - 80 * ui; lines: 1 }
                     }
                     // Enter opens the chosen one; a terminal entry says where it goes.
@@ -181,10 +189,10 @@ scene Launcher {
                         gap: space_2
                         align: center
                         opacity: l
-                        text "Terminal" { size: size_caption; color: if(contrast_on, on_accent, fg_3); family: font; show: h.terminal }
-                        text "Open ↵" { size: size_caption; weight: weight_medium; color: if(contrast_on, on_accent, fg_2); family: font }
+                        text "Terminal" { size: size_caption; color: fg_3; family: font; show: h.terminal }
+                        text "Open ↵" { size: size_caption; weight: weight_medium; color: fg_2; family: font }
                     }
-                    zone box row_hit { from: 0, 0; size: pw - 2 * pad, row_h; corner: radius_md; cursor: pointer; role: item; label: h.name; selected: on }
+                    zone box row_hit { from: 0, 0; size: pw - 2 * pad, row_h; corner: radius_inner; cursor: pointer; role: item; label: h.name; selected: on }
                     on enter row_hit { sel = h.index }
                     on press row_hit { emit launch(h.index) }
                 }
@@ -203,7 +211,7 @@ scene Launcher {
             Hint("↵", "open")
             Hint("esc", "close")
         }
-        text "{total} applications" { at: px + pw - space_5, m + ph_now - foot_h / 2; anchor: right center; size: size_caption; color: fg_3; family: font }
+        text "{total} applications" { tabular: true; at: px + pw - space_5, m + ph_now - foot_h / 2; anchor: right center; size: size_caption; color: fg_3; family: font }
     }
 
     // A key and what it does.

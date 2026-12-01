@@ -645,8 +645,8 @@ fn real_pam_says_no_and_a_dead_lock_stays_locked() {
 }
 
 /// The shared settings reach the lock: light scheme, high contrast (a white
-/// backdrop without the light, an opaque card), a bigger font (a bigger
-/// card), reduced motion.
+/// backdrop without the light, an opaque field), a bigger font (a bigger
+/// field), reduced motion.
 #[test]
 fn settings_reach_the_lock() {
     let Some(session) = Session::start("settings") else {
@@ -673,12 +673,14 @@ fn settings_reach_the_lock() {
         "the high-contrast backdrop is not white"
     );
     assert_eq!(picture.pixel(1270, 710), [255, 255, 255]);
-    // The card (opaque, white in the light scheme) is wider than at 11 pt:
-    // 360 * 16 / 11 = 524 px, centred.
-    let border = |x: u32| picture.pixel(x, 400) != [255, 255, 255];
+    // No card: the password field (opaque, white in the light scheme, with
+    // a full-strength border) is wider than at 11 pt: 312 * 16 / 11 = 454 px,
+    // centred, below the middle.
+    let edge = 640 - 454 / 2;
+    let border = |x: u32| (360..560).any(|y| picture.pixel(x, y) != [255, 255, 255]);
     assert!(
-        border(640 - 524 / 2) || border(640 - 524 / 2 + 1),
-        "no card edge where a 16 pt card has one"
+        border(edge - 1) || border(edge) || border(edge + 1),
+        "no field edge where a 16 pt field has one"
     );
     assert!(
         picture.count(|p| p[0] > 120 && p[1] < 30 && p[2] < 30) > 100,

@@ -65,6 +65,8 @@ use crate::{
 /// What the program was asked to do.
 pub struct Settings {
     pub scene: PathBuf,
+    /// Where the people's wallpapers come from.
+    pub walls: crate::wallpaper::Sources,
     /// The system's appearance (`victi.toml`), before the login screen's changes.
     pub base: victi_config::Appearance,
     pub host: String,
@@ -72,6 +74,9 @@ pub struct Settings {
     /// How long to keep the last frame after greetd said yes, waiting for
     /// the compositor to go away.
     pub linger: Duration,
+    /// No backdrop shader, no glass (`--plain-backdrop`, `--no-glass`).
+    pub plain_backdrop: bool,
+    pub no_glass: bool,
 }
 
 /// How the greeter ended.
@@ -252,7 +257,18 @@ impl Client {
     ) -> Result<Ended, String> {
         let appearance = theme::apply(&settings.base, &greeter.access());
         let scene = match GreeterScene::open(&self.wl.host, &settings.scene, &appearance) {
-            Ok(s) => Some(s),
+            Ok(mut s) => {
+                s.fact("plain_backdrop", if settings.plain_backdrop { "true" } else { "false" });
+                s.fact("no_glass", if settings.no_glass { "true" } else { "false" });
+                if settings.plain_backdrop || settings.no_glass {
+                    println!(
+                        "trial: {}{}",
+                        if settings.plain_backdrop { "plain backdrop " } else { "" },
+                        if settings.no_glass { "no glass" } else { "" }
+                    );
+                }
+                Some(s)
+            }
             Err(e) => {
                 // A login screen that cannot draw its scene still takes the
                 // keys, on plain surfaces: someone who knows their way can
@@ -281,6 +297,7 @@ impl Client {
             pointer_on: None,
             appearance,
             keyboard_unsaid: true,
+            walls: crate::wallpaper::Walls::new(settings.walls.clone()),
         };
         let result = self.lead(&mut screen, settings, greeter, first, link, logind);
         if !matches!(result, Ok(Ended::Started)) {
@@ -733,6 +750,8 @@ struct Screen {
     /// The scene has not been told which of its sheets has the keyboard
     /// since that changed or a sheet was attached.
     keyboard_unsaid: bool,
+    /// The people's wallpapers, each read once.
+    walls: crate::wallpaper::Walls,
 }
 
 /// Where the card goes on a monitor of `size`, for the font size: centred
@@ -1048,11 +1067,16 @@ impl Screen {
             date: clock::date(),
             host: settings.host.clone(),
             large_text: theme::resolved(&settings.base, &greeter.access()).large_text == Some(true),
+            wall: crate::wallpaper::Shown::default(),
         };
         let form = self.form.unwrap_or(0);
         let Some(scene) = &mut self.scene else { return };
         scene.fact("form", &form.to_string());
         let shown = greeter.shown(now);
+        let around = Around {
+            wall: self.walls.of(shown.wall_uid),
+            ..around
+        };
         scene.set_focus(crate::scene::focused_zone(&shown));
         scene.send(crate::scene::values(&shown, &around));
     }

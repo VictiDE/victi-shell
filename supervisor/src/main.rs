@@ -23,20 +23,35 @@ mod flatpak;
 mod group;
 mod log;
 mod lyrics;
+mod memory;
 mod metator;
+mod netagent;
 mod nightlight;
 mod notify;
 mod picture;
 mod plan;
 mod policy;
+mod polkit;
 mod power;
+// What the session publishes for the login screen and the lock: the
+// greeter's file, so the writer and the readers share one format and one
+// set of checks.
+#[path = "../../greeter/src/published.rs"]
+#[allow(dead_code)]
+mod published;
 mod quit;
 mod rundir;
+// The same file in every VictiDE part: never reformatted here (see its head).
+#[rustfmt::skip]
+mod sockpath;
 mod say;
 mod scenefile;
 mod screenshot;
 mod shell;
+mod updates;
 mod wallpaper;
+mod weather;
+mod widgets;
 mod wl;
 mod x11;
 
@@ -72,6 +87,15 @@ const HELP: &str = "victi-shell [options]
   -h, --help        this text
   --version         the version
 
+victi-shell terminal [--] [COMMAND...]
+  Opens the default terminal, running COMMAND in it when given: the first
+  terminal xdg-terminals.list names (~/.config/victi-xdg-terminals.list,
+  ~/.config/xdg-terminals.list, /etc/xdg/..., as the xdg-terminal-exec
+  specification reads them; Settings, Default apps, writes it), else foot,
+  else another installed terminal. metator's Super+Return runs it, and the
+  launcher's and the dock's entries that run in a terminal unless
+  [launcher] terminal names one.
+
 victi-shell msg COMPONENT EVENT [VALUE]
   Tells the running shell something. For a key binding in metator.toml:
   spawn = [\"victi-shell\", \"msg\", \"launcher\", \"toggle\"].
@@ -106,6 +130,8 @@ victi-shell msg COMPONENT EVENT [VALUE]
   player [toggle|open|close]        the full-screen player (what plays now)
   player toggle|open OUTPUT         the player, on that output
   settings [PAGE]                   victi-settings, on that page (keyboard, bar, …)
+  updates [status|check|later|run] the pending updates: count them now, put them off,
+                                    or open the terminal that installs them
   night-light [on|off|toggle|status]
                                     the night light now: on until the next morning
                                     of [night_light], off until the next evening
@@ -113,6 +139,10 @@ victi-shell msg COMPONENT EVENT [VALUE]
   dock pin|unpin ID · move ID PLACE [dock] pinned of shell.toml (ID: a desktop file id)
   dock autostart ID [on|off]        start it with the session (~/.config/autostart)
   dock quit APP_ID [DESKTOP_ID]     close its windows; once gone, end what is left
+  widgets [toggle|edit|done]        the desktop widgets' edit mode, on every output
+  widgets add TYPE [OUTPUT]         a widget (clock, calendar, media, system…) there
+  widgets remove|size ID · move ID X Y · set ID KEY VALUE · list · on|off
+                                    [[widgets.item]] of shell.toml, edited
   NAME EVENT [NUMBER]               emit EVENT to that group's scenes
   status                            what runs";
 
@@ -128,6 +158,8 @@ struct Cli {
 enum Parsed {
     Run(Cli),
     Msg(Vec<String>),
+    /// `terminal [--] [COMMAND...]`: the command (empty: none).
+    Terminal(Vec<String>),
     Help,
     Version,
 }
@@ -135,6 +167,11 @@ enum Parsed {
 fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
     if args.first().is_some_and(|a| a == "msg") {
         return Ok(Parsed::Msg(args[1..].to_vec()));
+    }
+    if args.first().is_some_and(|a| a == "terminal") {
+        let rest = &args[1..];
+        let command = rest.strip_prefix(&["--".to_owned()]).unwrap_or(rest);
+        return Ok(Parsed::Terminal(command.to_vec()));
     }
     let mut cli = Cli {
         scenes: None,
@@ -218,6 +255,9 @@ fn watch_settings<T: victi_config::ConfigFile>(
 }
 
 fn run(cli: Cli) -> ExitCode {
+    // Before any thread: malloc's arenas and thresholds bounded, so what a
+    // large output's wallpaper took goes back (found in a soak run; memory.rs).
+    memory::bound();
     // Programs installed with Flatpak or Snap are in the docks and the
     // launcher (scaena's `apps`, its icons, the dock's own look-ups) even
     // when the session was not started from a login shell that named their
@@ -317,6 +357,12 @@ fn run(cli: Cli) -> ExitCode {
     shell.set_shell_config(shell_config_now(dir.as_deref()));
     // The outputs (for the wallpaper) and the clipboard's history.
     shell.start_wayland();
+    // A shell started again while the session is locked keeps its polkit dialog hidden.
+    shell.learn_lock();
+    // nm-applet or blueman-applet, if they run, keep the network dialog's roles.
+    shell.watch_agents();
+    // The pending updates, when [updates] check is on.
+    shell.start_updates();
 
     // metator.
     {
@@ -410,6 +456,26 @@ fn absolute_paths(mut words: Vec<String>) -> Vec<String> {
     words
 }
 
+/// `victi-shell terminal`: becomes the default terminal (the process is
+/// replaced, so the activation token metator or scaena gave it, and its
+/// session, are the terminal's).
+fn terminal(command: &[String]) -> ExitCode {
+    use std::os::unix::process::CommandExt;
+    use victi_config::xdg::{Applications, Dirs, Locale, terminals};
+    let dirs = Dirs::from_env();
+    let apps = Applications::load(&dirs, &Locale::from_env());
+    let Some(t) = terminals::resolve(&dirs, &apps) else {
+        eprintln!(
+            "victi-shell: no terminal is installed (no desktop entry in the TerminalEmulator category); choose one in Settings, Default apps, or name one in xdg-terminals.list"
+        );
+        return ExitCode::FAILURE;
+    };
+    let words = t.command(command);
+    let err = std::process::Command::new(&words[0]).args(&words[1..]).exec();
+    eprintln!("victi-shell: cannot run the terminal {} ({}): {err}", t.id, words[0]);
+    ExitCode::FAILURE
+}
+
 fn main() -> ExitCode {
     match parse_args(std::env::args().skip(1).collect()) {
         Ok(Parsed::Run(cli)) => run(cli),
@@ -425,6 +491,7 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Ok(Parsed::Terminal(command)) => terminal(&command),
         Ok(Parsed::Help) => {
             println!("{HELP}");
             ExitCode::SUCCESS
@@ -502,6 +569,19 @@ mod tests {
     }
 
     #[test]
+    fn terminal_takes_the_command_after_it() {
+        assert_eq!(parse_args(args(&["terminal"])), Ok(Parsed::Terminal(vec![])));
+        assert_eq!(
+            parse_args(args(&["terminal", "--", "btop", "-x"])),
+            Ok(Parsed::Terminal(args(&["btop", "-x"])))
+        );
+        assert_eq!(
+            parse_args(args(&["terminal", "htop"])),
+            Ok(Parsed::Terminal(args(&["htop"])))
+        );
+    }
+
+    #[test]
     fn msg_takes_the_rest_as_words() {
         assert_eq!(
             parse_args(args(&["msg", "launcher", "toggle"])),
@@ -556,6 +636,10 @@ mod tests {
         assert_eq!(config.player, own.player);
         assert_eq!(config.night_light, own.night_light);
         assert_eq!(config.shell, own.shell);
+        assert_eq!(config.polkit, own.polkit);
+        assert_eq!(config.network, own.network);
+        assert_eq!(config.bluetooth, own.bluetooth);
+        assert_eq!(config.updates, own.updates);
         for table in [
             "[wallpaper]",
             "[osd]",
@@ -565,6 +649,10 @@ mod tests {
             "[player]",
             "[night_light]",
             "[shell]",
+            "[polkit]",
+            "[network]",
+            "[bluetooth]",
+            "[updates]",
         ] {
             assert!(source.contains(&format!("\n{table}\n")), "{table}");
         }

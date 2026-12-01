@@ -4,10 +4,12 @@
 // gap, a type size or a spring is always named here. Colours are not here:
 // they follow the scheme and accent facts and live in lib/theme.scn.
 //
-// The visual design language is not decided yet, so the set is small and
-// neutral on purpose: rounded rectangles (no capsules, no fully round ends)
-// and critically damped motion with no bounce. Every value can change in this
-// one file.
+// The design language is the earlier design's glass, taken over by design, not by code
+//: rounded rectangles with fixed small
+// radii (no capsules), floating bar islands, state as lit glass, and
+// critically damped motion with no bounce. The earlier design's sizes are taken as they
+// are; its type is taken as ratios on the user's own size (11 pt by default).
+// Every value can change in this one file.
 //
 //     import "../lib/tokens.scn"
 //
@@ -22,7 +24,17 @@ library Tokens {
     let radius_none = 0
     let radius_sm   = 4     // small controls, focus rings of small things
     let radius_md   = 8     // buttons, list rows, title strips
-    let radius_lg   = 12    // window frames, cards, panels
+    let radius_lg   = 12    // window frames, cards, tiles, the launcher's field
+    // The earlier design's radii.
+    let radius_panel  = 20  // panels, popups, notification cards, the dock, dialogs
+    let radius_inner  = 10  // cards inside a panel
+    let radius_tile   = 12  // tiles, chips, fields (the same as radius_lg)
+    let radius_island = 10  // every bar island, the on-screen display's pill
+    let radius_button = 9   // buttons, rows, a lit piece inside an island
+    let radius_switch = 8   // a switch's track
+    let radius_knob   = 6   // a switch's bead
+    let radius_meter  = 3   // a level's track and fill
+    let radius_mark   = 3   // a workspace's mark
 
     // ── spacing, on a 4 px grid ──────────────────────────────────
     let space_1 = 4
@@ -30,14 +42,18 @@ library Tokens {
     let space_3 = 12
     let space_4 = 16
     let space_6 = 24
+    let space_pad = 10      // inside an island or a card, left and right
 
     // ── type ─────────────────────────────────────────────────────
     // The base size is the user's font size (a fact, in points). These are the
     // factors on it, and the scale from points to pixels.
     let pt           = 1.3333   // one point in logical pixels, at 96 dpi
-    let type_small   = 0.875
+    // The earlier design's compact sizes (11 / 12 / 15 / 22 px) as ratios of its body.
+    let type_small   = 0.917
     let type_body    = 1
-    let type_title   = 1.125
+    let type_large   = 1.25
+    let type_title   = 1.125    // kept for its uses: a card's or a panel's title
+    let type_headline = 1.833
     let type_display = 5        // the lock screen's clock
     let type_lead    = 1.5      // a line under a display size (the date)
     let weight_light   = 300
@@ -49,8 +65,18 @@ library Tokens {
     let opacity_muted    = 60%
     let opacity_disabled = 38%
 
+    // ── the desktop widgets (the earlier design's grid) ────
+    let widget_cell   = 72  // a cell of the desktop's grid
+    let widget_gap    = 16  // between two cells, and between two widgets
+    let radius_widget = 25  // a widget's plate (a panel's radius × 1.25)
+
     // ── component sizes ──────────────────────────────────────────
-    let bar_height        = 40   // also written out in bar/bar.scn's surface, which takes no names
+    // The bar: floating islands, `island_h` tall (shell.toml `[bar] height`),
+    // `island_gap` from the screen's edge and from each other; the room it
+    // reserves is the island and a gap on either side.
+    let island_h          = 30
+    let island_gap        = 8
+    let bar_height        = 46   // island_h + 2 * island_gap: also written out in bar/bar.scn's surface reserve, which takes no names
     let frame_border      = 1.5   // width of the line round a window frame
     let frame_title_height = 24   // the thin strip with the title
     let focus_ring_width  = 2
@@ -60,17 +86,31 @@ library Tokens {
 
     // ── motion ───────────────────────────────────────────────────
     // Springs with damping = 2 * sqrt(stiffness): critically damped, they
-    // arrive without overshooting. Nothing here bounces.
-    spring motion_fast = 400, 40       // hover, press, focus
-    spring motion_base = 150, 24.5     // state changes, things moving a short way
+    // arrive without overshooting. Nothing here bounces. The earlier design's two
+    // springs, shared with its compositor: `snappy` (about 220 ms to settle)
+    // and `smooth` (about 270 ms).
+    spring motion_snappy = 900, 60
+    spring motion_smooth = 600, 49
+    spring motion_fast = 900, 60       // hover, press, focus: motion_snappy
+    spring motion_base = 600, 49       // state changes, things moving a short way: motion_smooth
     spring motion_slow = 64, 16        // large things, panels
+    // The earlier design's durations as springs that arrive in that time (99 % of the
+    // way, critically damped: what `~150ms` is): fast 150, standard 240,
+    // emphasized 380 ms. A scene may also write `~240ms` itself.
+    spring dur_fast = 1960, 88.5
+    spring dur_std  = 765, 55.3
+    spring dur_emph = 305, 34.9
+    // Lit glass (lib/controls.scn, LitGlass): the light turning on fades in
+    // over `dur_emph`; the one sweep crosses in about a second.
+    let press_scale = 0.97     // a pressed control
+    let meter_step  = 0.04     // a level change smaller than this is not animated
 
     // ── added for the bar, notifications and the launcher ────────
     // Everything below is on the same 4 px grid and the same type scale.
     let space_half = 2
     let space_5    = 20
     let space_8    = 32
-    let radius_xl  = 16    // the launcher's panel: the largest surface the shell draws
+    let radius_xl  = 16    // (before the earlier design's radii) the largest radius; new work uses radius_panel
 
     // More steps of the type scale (factors on the user's size).
     let type_caption = 0.8     // weekday initials, key hints, time stamps
@@ -81,25 +121,33 @@ library Tokens {
     let icon_md = 20
     let icon_lg = 32
 
-    // Veils laid over glass to show state, as a share of the text colour.
-    let veil_hover    = 8%
-    let veil_press    = 14%
-    let veil_selected = 18%    // of the accent colour
+    // Veils laid over glass to show state, as a share of the text colour
+    // (the earlier design: 6 % under the pointer, 10 % pressed). A selection is lit glass.
+    let veil_hover    = 6%
+    let veil_press    = 10%
+    let veil_selected = 18%    // of the accent colour: only where lit glass cannot go
     let line_alpha    = 10%    // separators and hairlines
 
     // The bar's insides. Its height comes from shell.toml (`fact bar_h`).
     let bar_edge_pad  = 8      // from the screen edge to the first item
     let bar_gap       = 4      // between two items of one side
     let bar_item_pad  = 8      // inside an item's plate, left and right
-    let popup_gap     = 6      // between the bar and a popup it opens
+    let popup_gap     = 6      // between an island and a sheet it opens
 
     // Cards and panels.
     let note_width     = 360   // a notification card
     let launcher_width = 640
     let calendar_cell  = 34
+    let launcher_field_h = 48  // the launcher's search field
+    let osd_width      = 270   // the on-screen display's pill: nine islands
+    // Controls.
+    let meter_h  = 6           // a level's track
+    let switch_w = 38
+    let switch_h = 22
+    let switch_bead = 16
 
-    // The one spring that may overshoot a little: the workspace indicator,
-    // which should feel like it was thrown and caught. Damping ratio 0.68.
-    // Reduced motion turns it, like every other, into a cut.
-    spring motion_lively = 340, 25
+    // Once the one spring that overshot (the workspace indicator). Nothing
+    // bounces now: the name stays for scenes outside this repository that
+    // may still name it, and is motion_smooth.
+    spring motion_lively = 600, 49
 }

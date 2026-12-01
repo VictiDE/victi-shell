@@ -28,6 +28,26 @@ library Materials {
 
     let glass_tint = if(scheme == light, glass_light_tint, glass_dark_tint)
     let glass_solid = if(scheme == light, solid_light, solid_dark)
+    // Whether the compositor draws the glass (limen's materials), and how
+    // much of it: scaena's built-in `materials.version`, the version of
+    // `limen_materials_v1` it bound (0 where none is: another compositor,
+    // PLEAMAR_NO_MATERIALS). From 3 limen draws `dim:` and `lift:` itself
+    // (older ones get them as a veil in the tint); from 4 it melts a body's
+    // shapes into one glass (its groups), which the bar's drops need
+    // (lib/glass.scn says what hangs on each).
+    let materials_on = materials.version > 0.5
+    let groups_on = materials.version > 3.5
+
+    // How much each glass blurs what is behind it: the earlier design's strengths. Its
+    // compositor's full blur (dual Kawase, three passes at offset 3) is
+    // about a Gaussian of σ 16 px, its bar's (amount 0.75) about σ 12, and
+    // its launcher's (0.2: one pass at offset 1.8) about σ 2.5: estimates
+    // from the passes' spread, set by eye on limen. On limen `frost:` past
+    // 100 % asks for more blur (σ 8 px × frost); scaena's own lens and
+    // other compositors' blur stop at 100 %.
+    let frost_glass   = 200%   // sheets, cards, panels, the dock: the earlier design's full blur
+    let frost_island  = 150%   // the bar's islands (and lit pieces)
+    let frost_clear   = 30%    // the launcher: nearly clear glass
 
     // The glass of the top bar: a calm, fairly clear strip.
     component BarGlass(w: number, h: number, radius: number = 0) {
@@ -50,16 +70,42 @@ library Materials {
     // rim of light on the dark backdrop without lifting the card's inside.
     // It was 0 while scaena's output stepped in the faint tail of a highlight
     // over dark; the output is dithered now (scaena victi/runtime.md).
+    // Where limen draws materials it is tinted as a sheet (62 %) and takes
+    // limen's dim (dark) or lift (light) of 60 %, as lib/glass.scn's sheets
+    // do: its words read at 4.5:1 or better whatever picture the backdrop
+    // blurs (tests/e2e/run.py --contrast, "login card"); 50 % elsewhere.
     component CardGlass(w: number, h: number, radius: number = 0) {
         size: w, h
         body {
             color: mix(glass_tint, glass_solid, high_contrast)
             glass: 100% - 100% * high_contrast
             frost: 100%
-            tint: 50%
+            tint: if(materials_on, 62%, 50%)
+            dim: if(materials_on and scheme == dark, 60%, 0%)
+            lift: if(materials_on and scheme == light, 60%, 0%)
             refraction: 15%
             dispersion: 0%
             highlight: 35%
+            box { from: 0, 0; size: w, h; corner: radius }
+        }
+    }
+
+    // The glass of a field over a backdrop of the scene's own (the lock's and
+    // the login screen's password field): the earlier design's lock glass, lightly tinted
+    // and dimmed where limen dims (dark: 40 % at a dim of 60 %), frosted,
+    // with a hairline of the text colour at 12 %; opaque in high contrast.
+    component FieldGlass(w: number, h: number, radius: number = 12) {
+        size: w, h
+        body {
+            color: mix(glass_tint, glass_solid, high_contrast)
+            glass: 100% - 100% * high_contrast
+            frost: frost_glass
+            tint: if(scheme == light, 70%, if(materials_on, 40%, 60%))
+            dim: if(scheme == dark and materials_on, 60%, 0%)
+            refraction: 40%
+            dispersion: 0%
+            highlight: 45%
+            border: if(high_contrast, 2, 1), if(high_contrast, if(scheme == light, #000000, #ffffff), fade(if(scheme == light, #000000, #ffffff), 12%))
             box { from: 0, 0; size: w, h; corner: radius }
         }
     }

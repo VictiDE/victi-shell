@@ -1,0 +1,72 @@
+// What plays: while something plays, its title (and artist) in the clock's
+// island, before the time, as the earlier design's centre island shows the track; on the
+// right if the clock is off. The note in the accent, the words in a fixed
+// width, scrolling slowly when they are longer (still, and cut, with reduced
+// motion). Only while something plays: a pause made here keeps it, so the
+// next press plays again; a pause made elsewhere, or the player gone, takes
+// it away.
+//
+// A press (or Enter on its stop) plays or pauses (scaena's `media`,
+// `media.toggle`); the right button opens the full-screen player on this
+// monitor (the request "player toggle", which the supervisor carries out),
+// only where the player is installed (`player.ok`, from the supervisor):
+// elsewhere it does nothing.
+//
+// Data: bar.luau (logic/media.luau) sets `np.on`, `np.playing`, `np.line`
+// and `np.state` from the `media` service.
+
+part NowPlaying {
+    fact player.ok = false          // the supervisor's: the player is installed
+    fact np.on = false              // shown
+    fact np.playing = false
+    text np.line = ""               // "Title — Artist"
+    text np.state = ""              // "playing" or "paused", for assistive technology
+    event np_press ->
+    event np_player ->
+    event np_restart                // the words changed: they scroll from their start
+
+    let np_w = round(150 * ui)      // the words' fixed width
+    let np_gap = round(40 * ui)     // between the end of the words and their start again
+    let np_s = icon_s
+    let np_long = np_words.width > np_w
+    // Scrolling, 28 px a second, only while it plays and the words are longer.
+    prop np_roll = 0
+    spin np_roll by if(np_long and np.playing and vis[12] and not still, 28, 0)
+    on np_restart { np_roll: 0 ~0ms }
+    let np_off = if(np_long and not still, mod(np_roll, np_words.width + np_gap), 0)
+
+    // The plate first: the hover veil goes under the glyph and the words.
+    group {
+        move: mx[12], item_y
+        show: vis[12]
+        Plate(m_media.width, item_h, np_hit.hover, np_hit.pressed)
+        FocusRing(m_media.width, item_h, radius_button, if(ring_at == 26, 1, 0))
+        zone box np_hit { from: 0, 0; size: m_media.width, item_h; corner: radius_button; cursor: pointer; role: button
+                          label: "Now playing: {np.line}. Play or pause"; value: "{np.state}" }
+    }
+    row m_media {
+        at: mx[12], cy
+        anchor: left middle
+        show: vis[12]
+        gap: space_2
+        align: center
+        space bar_item_pad - space_2
+        group {
+            size: np_s, np_s
+            PhGlyph("", np_s, if(np.playing, if(contrast_on, fg, accent), fg))
+        }
+        group {
+            size: np_w, item_h
+            clip box { from: 0, 0; size: np_w, item_h }
+            text np.line { at: -np_off, item_h / 2; anchor: left center; size: size_body; color: if(np.playing, fg, fg_2); family: font; measure: np_words }
+            text np.line { at: np_words.width + np_gap - np_off, item_h / 2; anchor: left center; size: size_body; color: if(np.playing, fg, fg_2)
+                           family: font; show: np_long and not still }
+        }
+        space bar_item_pad - space_2
+    }
+    measure np_words
+    on press np_hit { emit np_press }
+    on press right np_hit { tip_open = false; emit np_player }
+    on hover np_hit for 500ms { tip_text = np.line; tip_x = mx[12] + m_media.width / 2; tip_open = true }
+    on leave np_hit { tip_open = false }
+}

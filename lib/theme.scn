@@ -34,6 +34,16 @@ part Theme {
     let still = reduced_motion or motion.reduced
 
     let accent = rgb(accent_r, accent_g, accent_b)
+    // The earlier design's second hue: the accent's hue turned
+    // −100°, at saturation 0.72 and lightness 0.74 (dark) or 0.42 (light),
+    // for data pairs (a meter's fill runs from one to the other) and the
+    // dock's focused mark.
+    let accent_2 = hsl(mod(hue(accent) - 100, 360), 0.72, if(scheme == light, 0.42, 0.74))
+    // The light under lit glass (the earlier design's `Tint._deep`): the accent with its
+    // lightness capped (0.62 dark, 0.55 light) and its saturation kept at
+    // least 0.6, so a pastel accent still reads as colour; a grey stays grey.
+    let accent_s = saturation(accent)
+    let glow = hsl(hue(accent), if(accent_s < 0.08, accent_s, max(accent_s, 0.6)), min(lightness(accent), if(scheme == light, 0.55, 0.62)))
     // Text colour. High contrast goes to pure black or white.
     let ink = mix(if(scheme == light, #1b1e22, #eef0f3), if(scheme == light, #000000, #ffffff), high_contrast)
     // Sizes of text in pixels, from the user's size.
@@ -55,9 +65,17 @@ part Theme {
     let solid_plate = if(contrast.high > 0.5, rgb(contrast.fill.r, contrast.fill.g, contrast.fill.b), if(scheme == light, #ffffff, #000000))
 
     // Text: strong, secondary, tertiary. In high contrast all three are full strength.
+    // Each reads at 4.5:1 or better on every glass it is written on, in both
+    // schemes, over a black and over a white window (tests/e2e/run.py
+    // `--contrast`, its table in OUT/contrast.txt): the clear glass of
+    // limen's dim and lift leaves less room than the opaque tints did, so
+    // the tertiary is only a step under the secondary now (it read 2.35:1
+    // on the light launcher over a black window as #7c848e), and the
+    // secondary a step stronger than it was, to stay above it. The tertiary
+    // is not written on the bar's islands (their glass is the clearest).
     let fg   = if(contrast_on, if(on_dark, #ffffff, #000000), if(scheme == light, #16191d, #f1f3f6))
-    let fg_2 = if(contrast_on, if(on_dark, #ffffff, #000000), if(scheme == light, #4e5661, #b2b9c3))
-    let fg_3 = if(contrast_on, if(on_dark, #ffffff, #000000), if(scheme == light, #7c848e, #7d8590))
+    let fg_2 = if(contrast_on, if(on_dark, #ffffff, #000000), if(scheme == light, #3e4651, #c2c9d3))
+    let fg_3 = if(contrast_on, if(on_dark, #ffffff, #000000), if(scheme == light, #4a525c, #b4bcc7))
     // Hairlines and borders: faint over glass, solid in high contrast.
     let edge = if(contrast_on, fg, if(scheme == light, #000000, #ffffff))
     let edge_alpha = if(contrast_on, 100%, line_alpha)
@@ -66,6 +84,9 @@ part Theme {
     // takes no opacity): close to the glass in each scheme, solid in high contrast.
     let edge_line = if(contrast_on, fg, if(scheme == light, #c9ced6, #3b4048))
     // Text on the accent colour: dark on a light accent, white on a dark one.
+    // Retired from the shell's own pieces, where what is on is lit glass and
+    // its text keeps `fg`; kept for high contrast's solid selection and for
+    // scenes outside this repository.
     let accent_luma = 0.2126 * accent_r + 0.7152 * accent_g + 0.0722 * accent_b
     let on_accent = if(accent_luma > 0.6, #101215, #ffffff)
     // State colours, tuned for each scheme.
@@ -77,4 +98,19 @@ part Theme {
     let ui = font_size / 11
     let size_caption = font_size * pt * type_caption
     let size_heading = font_size * pt * type_heading
+    let size_large = font_size * pt * type_large
+    let size_headline = font_size * pt * type_headline
+
+    // ── the earlier design's colour roles ──────────────
+    // The text colours above keep VictiDE's values, a little stronger than
+    // the earlier design's (#e6e8eb / #1b1d21), so text on glass reads at least as well
+    // as it did. These are the roles it adds: the backdrop, and the three
+    // levels of surface a fill is made of.
+    let is_light = scheme == light
+    let bg        = if(is_light, #f4f5f7, #0e0f11)
+    let surface_0 = if(is_light, #ffffff, #1b1d21)
+    let surface_1 = if(is_light, #eef0f3, #24272c)
+    let surface_2 = if(is_light, #e3e6ea, #2e3238)
+    // The hairline round a piece of glass: the text colour at 8 %.
+    let edge_alpha_glass = if(contrast_on, 100%, 8%)
 }

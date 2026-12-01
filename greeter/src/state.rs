@@ -206,6 +206,9 @@ pub fn wait_after(failures: u32) -> Duration {
     (FIRST_WAIT * 2u32.pow(doublings)).min(LONGEST_WAIT)
 }
 
+/// Where Escape (and the card's back button) goes from a login: the list.
+pub const BACK: &str = "other users";
+
 /// How many rows of the list show at once.
 pub const ROWS: usize = 5;
 /// How many PAM messages show at once (the last ones).
@@ -347,6 +350,9 @@ pub struct Shown {
     pub session_name: String,
     pub can: [bool; 3],
     pub failures: u32,
+    /// Whose wallpaper the backdrop shows: the person last picked (at the
+    /// start, who logged in last), if they are listed.
+    pub wall_uid: Option<u32>,
 }
 
 pub struct Greeter {
@@ -372,6 +378,8 @@ pub struct Greeter {
     can: [bool; 3],
     layouts: bool,
     lost: Option<String>,
+    /// The listed person last picked, whose wallpaper is shown.
+    wall_user: Option<usize>,
 }
 
 impl Greeter {
@@ -411,6 +419,7 @@ impl Greeter {
             can: [false; 3],
             layouts: false,
             lost: None,
+            wall_user: None,
         };
         g.session = g.default_session(None);
         let last = g
@@ -517,6 +526,9 @@ impl Greeter {
         self.focus = Focus::Main;
         self.field.clear();
         self.session = self.default_session(Some(&login));
+        if user.is_some() {
+            self.wall_user = user;
+        }
         self.attempt += 1;
         self.view = View::Auth(Auth {
             login: login.clone(),
@@ -1255,6 +1267,7 @@ impl Greeter {
             session_name: session_name.clone(),
             can: self.can,
             failures: self.failures,
+            wall_uid: self.wall_user.and_then(|i| self.users.get(i)).and_then(|u| u.uid),
         };
         match &self.view {
             View::List => {}
@@ -1315,10 +1328,10 @@ impl Greeter {
                 s.tone = tone;
                 s.hint = match (a.stage, &a.prompt) {
                     (Stage::Starting | Stage::Started, _) => String::new(),
-                    (_, Some(p)) if p.secret => "Enter logs in · Escape goes back".into(),
-                    (_, Some(_)) => "Enter answers · Escape goes back".into(),
-                    (_, None) if self.pending.is_none() && !self.live => "Enter tries again · Escape goes back".into(),
-                    (_, None) => "Escape goes back".into(),
+                    (_, Some(p)) if p.secret => format!("Enter logs in · Escape: {BACK}"),
+                    (_, Some(_)) => format!("Enter answers · Escape: {BACK}"),
+                    (_, None) if self.pending.is_none() && !self.live => format!("Enter tries again · Escape: {BACK}"),
+                    (_, None) => format!("Escape: {BACK}"),
                 };
             }
         }
@@ -1363,6 +1376,7 @@ mod tests {
             initials: users::initials(name),
             face: None,
             hue: 1,
+            uid: None,
         }
     }
 
@@ -1499,6 +1513,52 @@ mod tests {
         let (mut g, _) = greeter(Memory::default());
         g.key(Key::Enter, now);
         assert_eq!(g.shown(now).session_name, "VictiDE");
+    }
+
+    /// The usual way: started again, the last person's question is there
+    /// with their last session; Escape (or the back button) goes to the list
+    /// with them selected, from where another person or, on the bar,
+    /// another session is chosen. The backdrop shows the wallpaper of the
+    /// person last picked.
+    #[test]
+    fn the_last_login_comes_back_and_the_list_is_one_escape_away() {
+        let now = Instant::now();
+        let mut users = people();
+        for (i, u) in users.iter_mut().enumerate() {
+            u.uid = Some(1000 + i as u32);
+        }
+        let mut memory = Memory::default();
+        memory.started("bob", "plasma");
+        let (mut g, actions) = Greeter::new(users, places(), Wrappers::default(), memory);
+        assert_eq!(orders(&actions), ["create bob"]);
+        reply(&mut g, secret("Password:"), now);
+        let s = g.shown(now);
+        assert_eq!((s.view, s.phase, s.who.login.as_str()), ("auth", "prompt", "bob"));
+        assert_eq!(s.session_name, "Plasma");
+        assert_eq!(s.wall_uid, Some(1001));
+        assert_eq!(s.hint, "Enter logs in · Escape: other users");
+        // Something typed: the first Escape clears it, the second goes back.
+        typed(&mut g, "abc", now);
+        assert!(g.key(Key::Escape, now).is_empty());
+        assert_eq!(g.shown(now).dots, 0);
+        assert_eq!(orders(&g.key(Key::Escape, now)), ["cancel"]);
+        let s = g.shown(now);
+        assert_eq!((s.view, s.row_sel), ("list", 1));
+        assert_eq!(s.wall_uid, Some(1001), "the wallpaper stays until another is picked");
+        reply(&mut g, R::Success, now);
+        g.key(Key::Down, now);
+        assert_eq!(orders(&g.key(Key::Enter, now)), ["create carol"]);
+        let s = g.shown(now);
+        assert_eq!(s.wall_uid, Some(1002));
+        assert_eq!(s.session_name, "VictiDE", "carol has no session of her own yet");
+        // Someone typed in has no wallpaper of their own: the last one stays.
+        g.ui(Ui::Back, now);
+        reply(&mut g, R::Success, now);
+        g.key(Key::End, now);
+        g.key(Key::Enter, now);
+        typed(&mut g, "zed", now);
+        g.key(Key::Enter, now);
+        assert_eq!(g.shown(now).wall_uid, Some(1002));
     }
 
     #[test]
@@ -1669,7 +1729,7 @@ mod tests {
         assert_eq!(reply(&mut g, R::Success, now), Vec::<String>::new());
         let s = g.shown(now);
         assert_eq!(s.phase, "idle");
-        assert_eq!(s.hint, "Enter tries again · Escape goes back");
+        assert_eq!(s.hint, "Enter tries again · Escape: other users");
         assert_eq!(s.notes, [(true, "The account is locked".to_owned())]);
         assert_eq!(orders(&g.key(Key::Enter, now)), ["create alice"]);
         // A greetd error is said, and waits too.

@@ -1,12 +1,17 @@
 //! Which scene processes should run, from the settings and the outputs: one
 //! bar per output that gets one, the notifications, the launcher, the
 //! built-in features (a wallpaper per output, the on-screen display, the
-//! session menu, the screenshot tool, the clipboard history, the player), and the extra
-//! components of `[components]`. Pure, so it is tested on its own.
+//! session menu, the screenshot tool, the clipboard history, the player, the polkit
+//! dialog, the network and Bluetooth dialog), and the extra components of
+//! `[components]`. Pure, so it is
+//! tested on its own.
 //!
 //! The built-in features run unless their own table of shell.toml says
 //! `enabled = false` (`[osd]`, `[wallpaper]`, `[session]`, `[screenshot]`,
-//! `[clipboard]`, `[player]`). `[components]` is for extra scenes only.
+//! `[clipboard]`, `[player]`; the polkit dialog: `[polkit] agent = false`; the network
+//! and Bluetooth dialog: `[network] agent` and `[bluetooth] agent`, both
+//! false).
+//! `[components]` is for extra scenes only.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -27,12 +32,20 @@ pub enum Kind {
     /// The desktop's picture on one output (or, with no window manager to
     /// name them, on the one the compositor chooses).
     Wallpaper(Option<String>),
+    /// The desktop widgets of one output (`widgets/`): only where there are
+    /// some, or while the edit mode is on.
+    Widgets(String),
     Osd,
     SessionMenu,
     Screenshot,
     Clipboard,
     /// The full-screen player.
     Player,
+    /// The polkit dialog: the session's authentication agent (polkit/).
+    Polkit,
+    /// The network and Bluetooth dialog: NetworkManager's secret agent and
+    /// BlueZ's default pairing agent (netagent/).
+    NetAgent,
     Component(String),
     /// A `scaena host` that runs scenes (its role: `victi-host`; each start
     /// of it answers to a name of its own, `group::host_name`).
@@ -41,13 +54,15 @@ pub enum Kind {
 
 /// The built-in features: their name (the shell.toml table), their scene, the
 /// name they answer to.
-pub const BUILTIN: [(&str, &str, &str); 6] = [
+pub const BUILTIN: [(&str, &str, &str); 8] = [
     ("wallpaper", "wallpaper/wallpaper.scn", "victi-wallpaper"),
     ("osd", "osd/osd.scn", "victi-osd"),
     ("session", "session/session.scn", "victi-session-menu"),
     ("screenshot", "screenshot/screenshot.scn", "victi-screenshot"),
     ("clipboard", "clipboard/clipboard.scn", "victi-clipboard"),
     ("player", "player/player.scn", "victi-player"),
+    ("polkit", "polkit/polkit.scn", "victi-polkit"),
+    ("netagent", "netagent/netagent.scn", "victi-netagent"),
 ];
 
 /// Whether a built-in feature runs (its table says `enabled`), and its scene.
@@ -60,6 +75,8 @@ pub fn builtin_scene(config: &ShellConfig, name: &str, scenes: &Path) -> Option<
         "screenshot" => config.screenshot.enabled,
         "clipboard" => config.clipboard.enabled,
         "player" => config.player.enabled,
+        "polkit" => config.polkit.agent,
+        "netagent" => config.network.agent || config.bluetooth.agent,
         _ => return None,
     };
     enabled.then(|| scenes.join(scene))
@@ -98,7 +115,11 @@ impl Planned {
             return vec!["host".into()];
         }
         let mut args: Vec<OsString> = vec!["--scene".into(), self.scene.clone().into()];
-        if let Kind::Bar(Some(output)) | Kind::Wallpaper(Some(output)) | Kind::Dock(Some(output)) = &self.kind {
+        if let Kind::Bar(Some(output))
+        | Kind::Wallpaper(Some(output))
+        | Kind::Dock(Some(output))
+        | Kind::Widgets(output) = &self.kind
+        {
             args.push("--screen".into());
             args.push(output.into());
         }
@@ -140,9 +161,16 @@ pub fn shell_words(words: &[String]) -> String {
         .join(" ")
 }
 
+/// What opens the default terminal for an entry that runs in one, before
+/// the entry's own command (found on the session's `PATH`, as metator's
+/// Super+Return finds it).
+pub const DEFAULT_TERMINAL: [&str; 3] = ["victi-shell", "terminal", "--"];
+
 /// The host of the scenes that act on the session or show what is
 /// sensitive (the session menu, the screenshot tool with its frozen screen,
-/// the clipboard's contents), and take nothing from other programs.
+/// the clipboard's contents, the polkit dialog, the network and Bluetooth
+/// dialog and the passwords typed into them), and take nothing from other
+/// programs.
 pub const PRIVATE_HOST: &str = "victi-host-private";
 /// The host of everything else: the bars, the notifications, the launcher,
 /// the wallpapers, the on-screen display, the player (it shows what other
@@ -174,7 +202,7 @@ pub fn hosting(config: &ShellConfig, env: Option<&str>) -> Hosting {
 /// Which host a scene goes in.
 pub fn host_of(kind: &Kind) -> &'static str {
     match kind {
-        Kind::SessionMenu | Kind::Screenshot | Kind::Clipboard => PRIVATE_HOST,
+        Kind::SessionMenu | Kind::Screenshot | Kind::Clipboard | Kind::Polkit | Kind::NetAgent => PRIVATE_HOST,
         _ => HOST,
     }
 }
@@ -209,6 +237,19 @@ pub fn with_hosts(planned: Vec<Planned>, hosting: Hosting) -> Vec<Planned> {
         .collect();
     out.extend(scenes);
     out
+}
+
+/// One output's desktop widgets, from `scene` (a prepared copy with the
+/// parts its widgets need, `widgets::prepare`).
+pub fn widgets(output: &str, scene: PathBuf) -> Planned {
+    Planned {
+        key: format!("widgets:{output}"),
+        kind: Kind::Widgets(output.to_owned()),
+        say_name: format!("victi-widgets-{}", tidy(output)),
+        scene,
+        host: None,
+        terminal: None,
+    }
 }
 
 /// An output name as part of a socket name: letters, digits, `-`, `_` and `.`.
@@ -353,6 +394,8 @@ pub fn plan_with_dock(
         ("screenshot", Kind::Screenshot),
         ("clipboard", Kind::Clipboard),
         ("player", Kind::Player),
+        ("polkit", Kind::Polkit),
+        ("netagent", Kind::NetAgent),
     ] {
         if let Some(scene) = builtin_scene(config, name, scenes) {
             let say_name = BUILTIN
@@ -385,12 +428,20 @@ pub fn plan_with_dock(
         });
     }
     // The launcher and the docks start desktop entries; one that runs in a
-    // terminal opens in `[launcher] terminal`.
+    // terminal opens in `[launcher] terminal`, or, without one, in the
+    // default terminal (xdg-terminals.list), which `victi-shell terminal`
+    // finds when the entry is started (so a terminal chosen in Settings is
+    // used at once).
+    let terminal = if config.launcher.terminal.is_empty() {
+        DEFAULT_TERMINAL.iter().map(|w| (*w).to_owned()).collect()
+    } else {
+        config.launcher.terminal.clone()
+    };
     for l in out
         .iter_mut()
         .filter(|p| p.kind == Kind::Launcher || matches!(p.kind, Kind::Dock(_)))
     {
-        l.terminal = Some(shell_words(&config.launcher.terminal));
+        l.terminal = Some(shell_words(&terminal));
     }
     out
 }
@@ -424,7 +475,9 @@ mod tests {
                 "session",
                 "screenshot",
                 "clipboard",
-                "player"
+                "player",
+                "polkit",
+                "netagent"
             ]
         );
         assert_eq!(p[0].say_name, "victi-bar");
@@ -460,13 +513,25 @@ mod tests {
         c.clipboard.enabled = false;
         c.dock.enabled = false;
         c.player.enabled = false;
+        c.polkit.agent = false;
+        c.network.agent = false;
+        c.bluetooth.agent = false;
         let p = plan(&c, None, Path::new("/s"), Path::new("/b.scn"));
         assert_eq!(keys(&p), ["notifications"]);
     }
 
     #[test]
     fn each_built_in_feature_is_turned_off_by_its_own_table() {
-        let all = ["wallpaper", "osd", "session", "screenshot", "clipboard", "player"];
+        let all = [
+            "wallpaper",
+            "osd",
+            "session",
+            "screenshot",
+            "clipboard",
+            "player",
+            "polkit",
+            "netagent",
+        ];
         for off in all {
             let mut c = ShellConfig::default();
             match off {
@@ -474,8 +539,13 @@ mod tests {
                 "osd" => c.osd.enabled = false,
                 "session" => c.session.enabled = false,
                 "screenshot" => c.screenshot.enabled = false,
-                "clipboard" => c.clipboard.enabled = false,
-                _ => c.player.enabled = false,
+                "polkit" => c.polkit.agent = false,
+                "netagent" => {
+                    c.network.agent = false;
+                    c.bluetooth.agent = false;
+                }
+                "player" => c.player.enabled = false,
+                _ => c.clipboard.enabled = false,
             }
             let p = plan(&c, None, Path::new("/s"), Path::new("/b.scn"));
             for name in all {
@@ -628,6 +698,14 @@ mod tests {
         assert_eq!(host("screenshot").as_deref(), Some(PRIVATE_HOST));
         assert_eq!(host("clipboard").as_deref(), Some(PRIVATE_HOST));
         assert_eq!(host("player").as_deref(), Some(HOST));
+        // The polkit dialog holds what is typed into it: with the session
+        // menu, never beside a scene that takes input from other programs.
+        assert_eq!(host("polkit").as_deref(), Some(PRIVATE_HOST));
+        let dialog = p.iter().find(|p| p.key == "polkit").unwrap();
+        assert_eq!(
+            (dialog.say_name.as_str(), dialog.scene.as_path()),
+            ("victi-polkit", Path::new("/s/polkit/polkit.scn"))
+        );
         // A scene's signature names its host, so moving it is a change.
         let bar = p.iter().find(|p| p.key == "bar:DP-1").unwrap();
         assert_eq!(bar.signature_args()[0], "@victi-host");
@@ -670,6 +748,74 @@ mod tests {
             "{args:?}"
         );
         assert_eq!(shell_words(&["it's".into()]), "'it'\\''s'");
+        // Not set: the default terminal, found when the entry is started.
+        let p = plan(&ShellConfig::default(), None, Path::new("/s"), Path::new("/b.scn"));
+        for planned in p
+            .iter()
+            .filter(|p| p.kind == Kind::Launcher || matches!(p.kind, Kind::Dock(_)))
+        {
+            assert_eq!(
+                planned.terminal.as_deref(),
+                Some("victi-shell terminal --"),
+                "{planned:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_network_dialog_runs_while_either_agent_is_on() {
+        for (network, bluetooth, runs) in [
+            (true, true, true),
+            (true, false, true),
+            (false, true, true),
+            (false, false, false),
+        ] {
+            let mut c = ShellConfig::default();
+            c.network.agent = network;
+            c.bluetooth.agent = bluetooth;
+            let p = plan(&c, None, Path::new("/s"), Path::new("/b.scn"));
+            assert_eq!(
+                p.iter().any(|p| p.kind == Kind::NetAgent),
+                runs,
+                "{network} {bluetooth}"
+            );
+        }
+        let p = with_hosts(
+            plan(&ShellConfig::default(), None, Path::new("/s"), Path::new("/b.scn")),
+            Hosting::Hosts,
+        );
+        let dialog = p.iter().find(|p| p.key == "netagent").unwrap();
+        // It holds passwords as they are typed: in the private host.
+        assert_eq!(dialog.host.as_deref(), Some(PRIVATE_HOST));
+        assert_eq!(
+            (dialog.say_name.as_str(), dialog.scene.as_path()),
+            ("victi-netagent", Path::new("/s/netagent/netagent.scn"))
+        );
+    }
+
+    /// scaena draws a frame-time graph under a scene started without
+    /// `--no-hud`; no part of the shell shows it.
+    #[test]
+    fn no_scene_shows_the_frame_graph() {
+        let outputs = ["DP-1".to_owned(), "HDMI-A-1".to_owned()];
+        let mut c = ShellConfig::default();
+        c.components.insert(
+            "mine".parse().unwrap(),
+            victi_config::ComponentConfig {
+                enabled: true,
+                scene: "mine.scn".into(),
+            },
+        );
+        let p = with_hosts(
+            plan(&c, Some(&outputs), Path::new("/s"), Path::new("/b.scn")),
+            Hosting::Hosts,
+        );
+        for planned in p.iter().filter(|p| !matches!(p.kind, Kind::Host(_))) {
+            assert!(planned.args().iter().any(|a| a == "--no-hud"), "{planned:?}");
+        }
+        for planned in plan(&c, Some(&outputs), Path::new("/s"), Path::new("/b.scn")) {
+            assert!(planned.args().iter().any(|a| a == "--no-hud"), "{planned:?}");
+        }
     }
 
     #[test]

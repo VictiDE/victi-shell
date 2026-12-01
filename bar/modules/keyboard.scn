@@ -17,6 +17,24 @@ part Keyboard {
     text kbd.name = ""
     event kbd_press ->
 
+    // The plate first: what is on (lit glass) and the hover veil go under
+    // the module's glyphs and words.
+    group {
+        move: mx[10], item_y
+        show: vis[10]
+        Plate(m_keyboard.width, item_h, kbd_hit.hover, kbd_hit.pressed)
+        FocusRing(m_keyboard.width, item_h, radius_button, if(ring_at == 24, 1, 0))
+        group {
+            show: kbd.many
+            zone box kbd_hit { from: 0, 0; size: m_keyboard.width, item_h; corner: radius_button; cursor: pointer; role: button
+                               label: pick(kbd.caps, "Keyboard layout: {kbd.name}", "Keyboard layout: {kbd.name}, Caps Lock on") }
+        }
+        // With one layout there is nothing to press: the sign only says so.
+        group {
+            show: kbd.caps and not kbd.many
+            zone box caps_hit { from: 0, 0; size: m_keyboard.width, item_h; corner: radius_button; role: region; label: "Caps Lock on" }
+        }
+    }
     row m_keyboard {
         at: mx[10], cy
         anchor: left middle
@@ -29,22 +47,6 @@ part Keyboard {
         space bar_item_pad - space_1
     }
 
-    group {
-        move: mx[10], item_y
-        show: vis[10]
-        Plate(m_keyboard.width, item_h, kbd_hit.hover, kbd_hit.pressed)
-        FocusRing(m_keyboard.width, item_h, radius_md, if(ring_at == 24, 1, 0))
-        group {
-            show: kbd.many
-            zone box kbd_hit { from: 0, 0; size: m_keyboard.width, item_h; corner: radius_md; cursor: pointer; role: button
-                               label: pick(kbd.caps, "Keyboard layout: {kbd.name}", "Keyboard layout: {kbd.name}, Caps Lock on") }
-        }
-        // With one layout there is nothing to press: the sign only says so.
-        group {
-            show: kbd.caps and not kbd.many
-            zone box caps_hit { from: 0, 0; size: m_keyboard.width, item_h; corner: radius_md; role: region; label: "Caps Lock on" }
-        }
-    }
     on press kbd_hit { tip_open = false; emit kbd_press }
     on hover kbd_hit for 500ms { tip_text = kbd.name; tip_x = mx[10] + m_keyboard.width / 2; tip_open = true }
     on leave kbd_hit { tip_open = false }

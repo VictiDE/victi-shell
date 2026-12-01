@@ -1,19 +1,27 @@
-// The login screen, as `victi-greeter` shows it (greeter/src/scene.rs).
+// The login screen, as `victi-greeter` shows it (greeter/src/scene.rs), in
+// the lock's layout (the earlier design's open one): over the blurred picture of the
+// person last picked, a large clock, the date, and down the middle the
+// avatar in its rim of lit glass, the name and the glass field; the list of
+// people ("Other users") on a pane of glass of its own.
 //
 // victi-greeter owns the keyboard, the conversation with greetd and every
 // answer typed; this scene only draws what it is told. Like the lock's, it
 // is one plane, shown on three surfaces per monitor, bottom to top:
 //
 //   - the monitor's layer surface shows the backdrop of monitor k at
-//     (k * 32768, 0), as big as the monitor: a quiet gradient with soft
-//     lights (backdrop.wgsl), black or white in high contrast;
-//   - a subsurface over its middle shows the card of monitor k at
-//     (k * 32768 + 16384, 0), as big as the card: glass (CardGlass, drawn by
-//     limen over the backdrop below it) holding the list of users, or the
-//     login of one: the picture, the name, what PAM said, the question and
-//     the field, a message line and the hints;
+//     (k * 32768, 0), as big as the monitor: the wallpaper of the person
+//     last picked, blurred, under a veil that keeps the clock readable, and
+//     on the form's monitor the clock, cut out of glass that bends it, else a quiet
+//     gradient with soft lights (backdrop.wgsl); black or white in high
+//     contrast;
+//   - a subsurface over its middle shows the middle column of monitor k at
+//     (k * 32768 + 16384, 0), `cw` × `ch`: the list of users on a pane of
+//     glass (CardGlass, drawn by limen over the backdrop below it), or the
+//     login of one with no pane: the avatar, the name, what PAM said, the
+//     question and the glass field (FieldGlass), a message line and the
+//     hints;
 //   - a subsurface as big as the monitor, over the card, shows monitor k's
-//     chrome at (k * 32768 + 8192, 0): the clock, the date, the bar at the
+//     chrome at (k * 32768 + 8192, 0): the date, the bar at the
 //     bottom (session, keyboard layout, accessibility; suspend, restart,
 //     power off) and its menus, which so open over the card when they meet
 //     it (a large font on a small monitor). Its input region is its zones.
@@ -47,6 +55,12 @@
 //   sessions session, s.S.name (texts) s.S.x11, S = 0..7; text session_name
 //   can_suspend can_reboot can_poweroff large_text
 //   text clock_text, date_text, host_name
+//   wall.kind        none | picture | color: the wallpaper of the person last
+//                    picked, as their session published it (none: the
+//                    backdrop below); text wall.file (a copy only the greeter
+//                    can write, or one of VictiDE's own), wall.r/g/b (the
+//                    colour, or what is round a contained picture),
+//                    wall.contain
 //
 // What it says back, for a pointer (each does what the key would):
 // pick(R), field_press, back, bar(B) (0 session, 1 layout, 2 access,
@@ -64,6 +78,7 @@ import "../lib/materials.scn"
 import "../lib/controls.scn"
 import "../lib/icons.scn"
 import "../lib/system-icons.scn"
+import "../lib/lockface.scn"
 
 scene Greeter {
     // Its size is the caller's: each surface is attached with its own.
@@ -144,6 +159,18 @@ scene Greeter {
     text clock_text = "--:--"
     text date_text = ""
     text host_name = ""
+    // For a trial on a machine whose graphics driver complains: the
+    // backdrop's shader, or the card's glass, left out (victi-greeter
+    // --plain-backdrop, --no-glass; README "A GPU fault").
+    fact plain_backdrop = false
+    fact no_glass = false
+    fact wall.kind: none | picture | color = none
+    text wall.file = ""
+    fact wall.r = 0
+    fact wall.g = 0
+    fact wall.b = 0
+    fact wall.contain = false
+    image wall.pic = from wall.file, 0, 0
 
     event pick
     event field_press
@@ -173,6 +200,10 @@ scene Greeter {
     prop err = 0 ~motion_base
     follow err = if(wrong, 1, 0)
     let err_now = if(still, if(wrong, 1, 0), err)
+    // The field turns to lit glass as a secret answer fills (up to eight).
+    prop fill_t = 0 ~motion_smooth
+    follow fill_t = if(secret, min(dots, 8) / 8, 0)
+    let fill_now = if(still, if(secret, min(dots, 8) / 8, 0), fill_t) * (1 - err_now) * if(no_glass, 0, 1)
     prop sel_y = 0 ~motion_fast
     follow sel_y = row_sel
     let sel_now = if(still, row_sel, sel_y)
@@ -217,13 +248,30 @@ scene Greeter {
         group {
             move: k * 32768, 0
             show: ow.$k > 0
+            // The gradient: with no wallpaper, and under a picture while it loads.
             shader backdrop {
                 at: 0, 0
                 size: ow.$k, oh.$k
                 values: if(scheme == light, 1, 0), 1
                 colors: light_a, light_b
-                show: not contrast_on
+                show: not contrast_on and wall.kind != color and not plain_backdrop
             }
+            box { from: 0, 0; size: ow.$k, oh.$k; color: if(scheme == light, #c9ced8, #0b0d12)
+                  show: not contrast_on and wall.kind != color and plain_backdrop }
+            // The person's wallpaper: a colour, a picture (round a contained
+            // one, its background), and a veil of the scheme's own over it.
+            box { from: 0, 0; size: ow.$k, oh.$k; color: rgb(wall.r, wall.g, wall.b)
+                  show: not contrast_on and (wall.kind == color or (wall.kind == picture and wall.contain)) }
+            // Blurred, as the lock's is (the earlier design's), unless the backdrop is
+            // to be plain.
+            group {
+                show: not contrast_on and wall.kind == picture
+                blur: if(plain_backdrop, 0, 28)
+                image wall.pic { at: 0, 0; size: ow.$k, oh.$k; fit: cover; show: not wall.contain }
+                image wall.pic { at: 0, 0; size: ow.$k, oh.$k; fit: contain; show: wall.contain }
+            }
+            box { from: 0, 0; size: ow.$k, oh.$k; color: if(scheme == light, #ffffff, #000000)
+                  opacity: if(scheme == light, 30%, 34%); show: not contrast_on and wall.kind != none }
             box { from: 0, 0; size: ow.$k, oh.$k; color: hc_back; show: contrast_on }
         }
     }
@@ -256,23 +304,19 @@ scene Greeter {
         let date_bottom = fo_cy - space_6 * u
         let date_h = size_body * type_lead * 1.25
         let clock_room = date_bottom - date_h - space_2 * u - space_3 * u
-        let clock_px = min(size_body * type_display, clock_room / 1.2)
-        text clock_text {
-            at: fo_w / 2, date_bottom - date_h - space_2 * u
-            anchor: center bottom
-            size: max(clock_px, 1)
-            weight: weight_light
-            color: fg
-            family: font
-            show: clock_px > size_body * 1.6
-        }
-        text date_text {
+        // The earlier design's: 17 % of the monitor's height, cut out of glass
+        // (lib/lockface.scn).
+        let clock_px = min(round(fo_h * 0.17), clock_room / 1.05)
+        // (The clock itself is drawn on the backdrop's surface, below: its
+        // glass bends the picture that surface draws.)
+        text date_text { tabular: true
             at: fo_w / 2, date_bottom
             anchor: center bottom
-            size: size_body * type_lead
+            size: size_large * 1.15
+            weight: weight_strong
             color: fg
             family: font
-            opacity: if(contrast_on, 100%, 82%)
+            opacity: if(contrast_on, 100%, 88%)
             show: date_bottom > date_h + space_2 * u
         }
 
@@ -458,6 +502,14 @@ scene Greeter {
         }
     }
 
+    // The clock, on the form's monitor's backdrop: glass cut in the shape
+    // of its digits bends the picture drawn under it on the same surface.
+    group {
+        move: form * 32768, 0
+        show: fo_w > 0 and clock_px > size_body * 1.6
+        LitClock(clock_text, fo_w / 2, date_bottom - date_h - space_2 * u, max(clock_px, 1), materials_on and not no_glass)
+    }
+
     // ── the card, on the form's monitor ──────────────────────────
     let in_list = view == list
     let in_login = view != list
@@ -466,9 +518,15 @@ scene Greeter {
     group {
         move: form * 32768 + 16384, 0
         show: cw > 0
-        CardGlass(cw, ch, radius_lg)
-        box { from: 0, 0; size: cw, ch; corner: radius_lg; stroke: border_w; color: fg
-              opacity: if(contrast_on, 100%, 16%) }
+        // The list on its pane of glass (a plate with --no-glass); one
+        // login with none: the backdrop shows round it.
+        group {
+            show: in_list
+            group { show: not no_glass; CardGlass(cw, ch, radius_panel) }
+            box { from: 0, 0; size: cw, ch; corner: radius_panel; color: plate; show: no_glass }
+            box { from: 0, 0; size: cw, ch; corner: radius_panel; stroke: border_w; color: fg
+                  opacity: if(contrast_on, 100%, 16%) }
+        }
 
         // ── the list ──
         group {
@@ -524,40 +582,42 @@ scene Greeter {
         // ── one login: the picture, the name, what PAM says, the field ──
         group {
             show: in_login
-            // Back to the list.
+            // Back to the list (Escape does the same): a chevron and its
+            // words, so the way to another person or session is in sight.
+            measure back_m
+            let back_w = 26 * u + back_m.width + space_2 * u
             group {
                 move: space_3 * u, space_3 * u
                 show: phase != starting and phase != started
-                Plate(28 * u, 28 * u, back_btn.hover, back_btn.pressed)
+                Plate(back_w, 28 * u, back_btn.hover, back_btn.pressed)
                 group { move: 6 * u, 6 * u; IconChevron(16 * u, fg_2, -1) }
-                zone box back_btn { from: 0, 0; size: 28 * u, 28 * u; corner: radius_md; cursor: pointer; role: button; label: "Back" }
+                text if(view == other, "Back", "Other users") {
+                    at: 24 * u, 14 * u; anchor: left center; size: size_small; weight: weight_medium
+                    color: fg_2; family: font; measure: back_m }
+                zone box back_btn { from: 0, 0; size: back_w, 28 * u; corner: radius_md; cursor: pointer; role: button
+                                    label: if(view == other, "Back", "Other users") }
                 on press back_btn { emit back }
             }
-            // The picture, the initials, or a person (someone typed in).
+            // The picture or the initials in a rim of lit glass (the lock's
+            // avatar), or a person (someone typed in).
             group {
                 show: view == auth
-                ellipse { at: cw / 2, big_y; radius: big
-                          color: if(contrast_on, solid_plate, pick(who.hue, #4f6fb0, #6b5fae, #3f8a86, #a0603f, #8a4f78, #5f7f3f, #3f6f9f, #9a7a3a))
-                          show: not who.has_face }
-                text who.initials { at: cw / 2, big_y; anchor: center; size: size_title * 1.9; weight: weight_medium
-                                    color: if(contrast_on, fg, #ffffff); family: font; show: not who.has_face }
-                group {
-                    clip ellipse { at: cw / 2, big_y; radius: big }
-                    image who.pic { at: cw / 2 - big, big_y - big; size: 2 * big, 2 * big; fit: cover; show: who.has_face }
-                }
+                move: cw / 2 - big, big_y - big
+                Avatar(2 * big, who.initials, who.pic, who.has_face,
+                       pick(who.hue, #4f6fb0, #6b5fae, #3f8a86, #a0603f, #8a4f78, #5f7f3f, #3f6f9f, #9a7a3a), 100%, #ffffff)
             }
             group {
                 show: view == other
-                ellipse { at: cw / 2, big_y; radius: big; color: fg; opacity: if(contrast_on, 0%, 10%) }
-                group { move: cw / 2 - 18 * u, big_y - 18 * u; IconPerson(36 * u, fg) }
+                move: cw / 2 - big, big_y - big
+                Avatar(2 * big, "", who.pic, false)
+                group { move: big - 18 * u, big - 18 * u; IconPerson(36 * u, fg) }
             }
-            ellipse { at: cw / 2, big_y; radius: big; stroke: border_w; color: fg; opacity: if(contrast_on, 100%, 18%) }
             text if(view == other, "Other user", who.name) {
                 at: cw / 2, name_y; anchor: center top; width: fw; lines: 1; align: center
                 size: size_title; weight: weight_strong; color: fg; family: font }
             text who.login {
                 at: cw / 2, name_y + size_title * 1.45; anchor: center top; width: fw; lines: 1; align: center
-                size: size_small; color: fg_3; family: font; show: view == auth and not who.same }
+                size: size_small; color: fg_2; family: font; show: view == auth and not who.same }
 
             // What PAM said, the newest last, just above the question.
             repeat i in 0..3 {
@@ -577,12 +637,19 @@ scene Greeter {
                               size: size_small; weight: weight_medium; color: fg_2; family: font }
                 zone box field_zone { from: pad, fy; size: fw, fh; role: region; label: "{prompt}"; agent: no }
                 on press field_zone { emit field_press }
-                box { from: pad, fy; size: fw, fh; corner: radius_md; color: fg; opacity: if(contrast_on, 0%, 6%) }
-                box { from: pad, fy; size: fw, fh; corner: radius_md; stroke: border_w; color: fg; opacity: if(contrast_on, 100%, 0%) }
+                // Glass (a plate with --no-glass), lit as a secret answer
+                // fills, as the lock's.
+                group {
+                    move: pad, fy
+                    group { show: not no_glass; FieldGlass(fw, fh, radius_tile) }
+                    box { from: 0, 0; size: fw, fh; corner: radius_tile; color: plate; show: no_glass }
+                    LitGlass(fw, fh, radius_tile, fill_now)
+                }
+                box { from: pad, fy; size: fw, fh; corner: radius_tile; stroke: border_w; color: fg; opacity: if(contrast_on, 100%, 0%) }
                 box {
                     from: pad - focus_ring_gap, fy - focus_ring_gap
                     size: fw + 2 * focus_ring_gap, fh + 2 * focus_ring_gap
-                    corner: radius_md + focus_ring_gap
+                    corner: radius_tile + focus_ring_gap
                     stroke: focus_ring_width
                     color: mix(if(contrast_on, fg, accent), danger, err_now)
                     opacity: max(field_ring, err_now)
@@ -621,8 +688,10 @@ scene Greeter {
         text "Caps Lock is on" {
             at: cw / 2, hint_y; anchor: center bottom; size: size_small; weight: weight_medium
             color: tone_warning; family: font; show: caps and field and secret }
+        // Over the open backdrop (no pane under a login), the secondary
+        // colour: the tertiary read at 3.7:1 there.
         text hint {
             at: cw / 2, hint_y; anchor: center bottom; width: fw; lines: 1; align: center
-            size: size_small; color: fg_3; family: font; show: not (caps and field and secret) }
+            size: size_small; color: if(in_list, fg_3, fg_2); family: font; show: not (caps and field and secret) }
     }
 }

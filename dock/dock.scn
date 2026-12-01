@@ -50,7 +50,7 @@
 // height, the room kept with `hide = "never"` and the size the icons are
 // loaded at (the largest they are drawn at, so a magnified icon is never an
 // enlarged one) into the lines marked @dock-…; the numbers here are those of
-// the defaults, 48 px and 1.6 (supervisor/src/scenefile.rs, `dock_sizes`).
+// the defaults, 44 px and 1.4 (supervisor/src/scenefile.rs, `dock_sizes`).
 //
 // Keyboard: `victi-shell msg dock focus` (the event `kb_enter`) gives the
 // dock the keyboard: Left and Right move the ring, Enter or Space presses,
@@ -85,10 +85,10 @@ import "../lib/glyphs.scn"
 
 scene Dock {
     surface {
-        size: full, 117                         // @dock-height
+        size: full, 100                         // @dock-height
         anchor: bottom
         level: top
-        reserve: 76 while dock.hide == never    // @dock-reserve
+        reserve: 70 while dock.hide == never    // @dock-reserve
         // While one is carried too, for Escape.
         keyboard: exclusive while kb or lifted
     }
@@ -98,8 +98,8 @@ scene Dock {
     include "../lib/theme.scn"
 
     // ── what the supervisor says ─────────────────────────────────
-    fact dock.icon = 48
-    fact dock.mag = 1.6
+    fact dock.icon = 44
+    fact dock.mag = 1.4
     fact dock.hide: under_windows | always | never = under_windows
     fact dock.launcher = true
     text dock.pinned = "[]"
@@ -122,7 +122,7 @@ scene Dock {
     // is told. `key` is the program's own number, the same in every order
     // (-2 for the launcher's button and the hairline); `movable`, that it
     // can be carried (kept, or running with a desktop entry to keep).
-    model items max 48 { kind: number; name: text; say: text; icon: image 77, 77; has_icon: bool; n: number; focused: bool; pinned: bool; key: number = -2; movable: bool }   // @dock-icon
+    model items max 48 { kind: number; name: text; say: text; icon: image 62, 62; has_icon: bool; n: number; focused: bool; pinned: bool; key: number = -2; movable: bool }   // @dock-icon
     event item_press ->             // (i)
     event item_middle ->            // (i)
     event item_menu ->              // (i)
@@ -325,6 +325,21 @@ scene Dock {
     // pointer at the edge again brings it up once the overlay has gone).
     on change dock.overlay while dock.overlay { summoned = false }
 
+    // The mark under a running program, centred at (cx, cy): the earlier design's.
+    // `s` is the icon's size; `on` 0 to 1.
+    component DockMark(cx: number, cy: number, s: number, focused: bool, on: number) {
+        size: 0, 0
+        let mw = round(s * if(focused, 0.4, 0.18))
+        let mh = max(2, round(2 * ui))
+        box { from: cx - mw / 2, cy - mh / 2; size: mw, mh; corner: mh / 2; color: if(contrast_on, fg, fg_2)
+              opacity: on * if(focused and not contrast_on, 0, if(contrast_on, 100%, 80%)) }
+        body {
+            gradient: cx - mw / 2, 0 to cx + mw / 2, 0, accent, accent_2
+            opacity: on * if(focused and not contrast_on, 1, 0)
+            box { from: cx - mw / 2, cy - mh / 2; size: mw, mh; corner: mh / 2 }
+        }
+    }
+
     // An item's face: the launcher's button, or a program's icon from the
     // icon theme (without one, a window on a plate).
     component DockFace(r: record, sz: number) {
@@ -348,7 +363,7 @@ scene Dock {
         show: up > 0.005 and n > 0
         group {
             move: strip_left, strip_top
-            DockGlass(strip_w, strip_h, min(radius_xl, round(strip_h * 0.3)))
+            DockGlass(strip_w, strip_h, min(radius_panel, round(strip_h / 2)))
         }
         for it in items {
             group {
@@ -407,21 +422,15 @@ scene Dock {
                         emit item_drop(di * 100 + t_live)
                     }
                 }
-                // Its windows on this monitor: a dot each, up to four, the
-                // focused program's in the accent.
-                let nd = min(it.n, 4)
-                let dd = dot * (0.75 + 0.25 * z)
-                let row_w = nd * dd + max(nd - 1, 0) * dd * 0.8
-                repeat d in 0..4 {
-                    box { at: x0 + iw / 2 - row_w / 2 + dd / 2 + d * dd * 1.8, strip_bottom - (pad + dot) / 2
-                          size: dd, dd; corner: dd / 2
-                          color: if(it.focused, if(contrast_on, fg, accent), fg_2)
-                          opacity: if(d < nd and not is_sep and not away, if(it.focused, 100%, 75%), 0) }
-                }
+                // Running here: the earlier design's mark under it, 2 px, a fifth of an
+                // icon wide; the focused program's 0.4 of an icon, from the
+                // accent to the second hue.
+                DockMark(x0 + iw / 2, strip_bottom - (pad + dot) / 2, s, it.focused,
+                         if(it.n > 0 and not is_sep and not away, 1, 0))
             }
         }
         // The carried one, over the others: a little larger, with a shadow,
-        // its dots following it along the strip. Let go far above the strip,
+        // its mark following it along the strip. Let go far above the strip,
         // it fades a little: it will go back.
         for it in items {
             group {
@@ -440,14 +449,7 @@ scene Dock {
                     }
                     DockFace(it, gsz)
                 }
-                let nd = min(it.n, 4)
-                let row_w = nd * dot + max(nd - 1, 0) * dot * 0.8
-                repeat d in 0..4 {
-                    box { at: gcx - row_w / 2 + dot / 2 + d * dot * 1.8, strip_bottom - (pad + dot) / 2
-                          size: dot, dot; corner: dot / 2
-                          color: if(it.focused, if(contrast_on, fg, accent), fg_2)
-                          opacity: if(d < nd, if(it.focused, 100%, 75%), 0) * (1 - lt * 0.5) }
-                }
+                DockMark(gcx, strip_bottom - (pad + dot) / 2, s, it.focused, if(it.n > 0, 1, 0) * (1 - lt * 0.5))
             }
         }
     }
@@ -567,11 +569,11 @@ scene Dock {
                move 1 * ui, 0; line 4 * ui, 3 * ui; line 10 * ui, -4 * ui }
         // Options ▸: the submenu's arrow, pointing the way it opens.
         IconSubmenu(width - space_3 - 8 * ui, rh / 2, if(r.children > 0, 1, 0) * if(r.enabled, 100%, opacity_disabled), if(sub_right, 1, -1)) { }
-        FocusRing(width, rh, radius_md, focus * (1 - r.separator))
+        FocusRing(width, rh, radius_button, focus * (1 - r.separator))
         // A separator row is inactive and says nothing: a separator to
         // assistive technology. `checked` -1 is no check item; `expanded`
         // -1 opens nothing.
-        zone box rowhit { from: 0, 0; size: width, rh; corner: radius_md; cursor: pointer; role: item
+        zone box rowhit { from: 0, 0; size: width, rh; corner: radius_button; cursor: pointer; role: item
                           label: r.label
                           checked: r.checked
                           expanded: if(r.children > 0, if(sub_open, 1, 0), -1)
@@ -587,7 +589,7 @@ scene Dock {
         open: menu_open
         group {
             move: pop_m, pop_m
-            PopupGlass(menu_w, menu_h, radius_lg)
+            PopupGlass(menu_w, menu_h, radius_panel)
             zone box menu_box { from: 0, 0; size: menu_w, menu_h; role: menu; label: "Menu of {menu_name}" }
             column {
                 at: space_2, space_2
@@ -600,7 +602,7 @@ scene Dock {
             open: sub_shown
             group {
                 move: pop_m, pop_m
-                PopupGlass(sub_w, sub_h, radius_lg)
+                PopupGlass(sub_w, sub_h, radius_panel)
                 zone box sub_box { from: 0, 0; size: sub_w, sub_h; role: menu; label: "Options" }
                 column {
                     at: space_2, space_2

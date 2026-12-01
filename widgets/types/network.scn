@@ -1,0 +1,19 @@
+// The network: Wi-Fi with its strength, wired, or offline, and its name.
+// Sizes S, M.
+part NetworkWidget {
+    model networks max 2 { id: text; title: text; slot: number; x: number; y: number; w: number; h: number; sz: number; size: text; sizes: number; o1: number; o2: number }
+    for c in networks {
+        Frame(c) {
+            group { move: c.w / 2 - 24, 30
+                group { show: net.online and net.kind == wifi; IconWifi(48, fg, net.strength) { } }
+                group { show: net.online and net.kind == wired; IconWired(48, fg) { } }
+                group { show: not net.online; IconOffline(48, fg_2) { } }
+            }
+            text "{net.name}" { at: c.w / 2, 108; anchor: center; size: size_body; weight: weight_medium; color: fg; family: font
+                                width: c.w - 24; lines: 1; align: center; show: net.online }
+            text "Offline" { at: c.w / 2, 108; anchor: center; size: size_body; color: fg_2; family: font; show: not net.online }
+            text "{round(net.strength)} %" { tabular: true; at: c.w / 2, 132; anchor: center; size: size_small; color: fg_2; family: font
+                                              show: net.online and net.kind == wifi }
+        }
+    }
+}

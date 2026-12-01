@@ -72,18 +72,32 @@ fn shell_socket() -> Option<PathBuf> {
 }
 
 /// Tells the shell the session is locked (`session locked`: it forgets the
-/// clipboard history). On a thread of its own and with short timeouts, so
-/// a shell that is missing or slow never holds the lock up; whatever goes
-/// wrong is left at that.
+/// clipboard history, and its polkit dialog keeps out of sight). On a thread
+/// of its own and with short timeouts, so a shell that is missing or slow
+/// never holds the lock up; whatever goes wrong is left at that.
 pub fn tell_shell_locked() -> Option<std::thread::JoinHandle<()>> {
+    tell_shell("session locked\n")
+}
+
+/// Tells the shell the session was unlocked (`session unlocked`: its polkit
+/// dialog may show again what waited while it was locked). The same way as
+/// [`tell_shell_locked`]; only an unlock says it, never a lock that was
+/// refused or lost (the session stays as locked as it was).
+pub fn tell_shell_unlocked() -> Option<std::thread::JoinHandle<()>> {
+    tell_shell("session unlocked\n")
+}
+
+fn tell_shell(line: &'static str) -> Option<std::thread::JoinHandle<()>> {
     let path = shell_socket()?;
     std::thread::Builder::new()
         .name("tell-shell".into())
         .spawn(move || {
-            let Ok(mut s) = UnixStream::connect(&path) else { return };
+            let Ok(mut s) = crate::sockpath::connect(&path) else {
+                return;
+            };
             let _ = s.set_write_timeout(Some(Duration::from_millis(500)));
             let _ = s.set_read_timeout(Some(Duration::from_millis(500)));
-            if s.write_all(b"session locked\n").is_ok() {
+            if s.write_all(line.as_bytes()).is_ok() {
                 let mut reply = String::new();
                 let _ = BufReader::new(s).read_line(&mut reply);
             }
@@ -165,14 +179,15 @@ impl Control {
     pub fn bind(path: &Path) -> Result<Control, String> {
         let busy = || format!("another victi-lock is listening at {}", path.display());
         let owner = own(path)?.ok_or_else(busy)?;
-        let listener = match UnixListener::bind(path) {
+        // However long the runtime directory (`sockpath`).
+        let listener = match crate::sockpath::bind(path) {
             Ok(l) => l,
             Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-                if UnixStream::connect(path).is_ok() {
+                if crate::sockpath::connect(path).is_ok() {
                     return Err(busy());
                 }
                 let _ = std::fs::remove_file(path);
-                UnixListener::bind(path).map_err(|e| format!("{}: {e}", path.display()))?
+                crate::sockpath::bind(path).map_err(|e| format!("{}: {e}", path.display()))?
             }
             Err(e) => return Err(format!("{}: {e}", path.display())),
         };
@@ -265,7 +280,7 @@ pub enum Asked {
 
 /// Asks the daemon at `path` to lock, waiting at most `wait` for its answer.
 pub fn ask(path: &Path, wait: Duration) -> Asked {
-    let stream = match UnixStream::connect(path) {
+    let stream = match crate::sockpath::connect(path) {
         Ok(s) => s,
         Err(e)
             if matches!(
@@ -335,7 +350,7 @@ mod tests {
     }
 
     #[test]
-    fn the_shell_is_told_when_the_session_locks() {
+    fn the_shell_is_told_when_the_session_locks_and_unlocks() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("shell.sock");
         let listener = UnixListener::bind(&path).unwrap();
@@ -347,6 +362,14 @@ mod tests {
         let mut line = String::new();
         BufReader::new(stream).read_line(&mut line).unwrap();
         assert_eq!(line, "session locked\n");
+        writeln!(w, "ok").unwrap();
+        told.join().unwrap();
+        let told = tell_shell_unlocked().expect("a socket to tell");
+        let (stream, _) = listener.accept().unwrap();
+        let mut w = stream.try_clone().unwrap();
+        let mut line = String::new();
+        BufReader::new(stream).read_line(&mut line).unwrap();
+        assert_eq!(line, "session unlocked\n");
         writeln!(w, "ok").unwrap();
         told.join().unwrap();
         // With nobody there it gives up quietly.
@@ -367,6 +390,36 @@ mod tests {
     #[test]
     fn a_lock_order_is_taken_and_answered() {
         let (_dir, path) = socket();
+        let mut control = Control::bind(&path).unwrap();
+        let client = std::thread::spawn({
+            let path = path.clone();
+            move || ask(&path, Duration::from_secs(5))
+        });
+        let mut got = Vec::new();
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while got.is_empty() && std::time::Instant::now() < end {
+            got = control.accept();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(got.len(), 1);
+        answer(&got[0], "locked");
+        assert_eq!(client.join().unwrap(), Asked::Answer("locked".into()));
+    }
+
+    /// The daemon's socket in a runtime directory of 200 characters, past
+    /// the 107 bytes a socket address holds: listened on, and a plain
+    /// `victi-lock` reaches it (`sockpath`). Before, the daemon could not
+    /// bind it and no key could lock the session through it.
+    #[test]
+    fn a_lock_order_reaches_a_daemon_in_a_long_runtime_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut long = dir.path().to_path_buf();
+        while long.as_os_str().len() < 200 {
+            long.push("a-rather-long-runtime-directory");
+        }
+        std::fs::create_dir_all(&long).unwrap();
+        let path = long.join("victi-lock-wayland-1.sock");
+        assert!(path.as_os_str().len() > crate::sockpath::MAX_PATH);
         let mut control = Control::bind(&path).unwrap();
         let client = std::thread::spawn({
             let path = path.clone();

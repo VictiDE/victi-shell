@@ -6,11 +6,18 @@
 --
 --   { "workspaces": [ { "n": 1, "active": true, "occupied": true, "urgent": false }, … ],
 --     "focus": { "title": "~", "app_id": "foot" } or null,   -- only if it is on this monitor
---     "mode": "tiling" | "stacking" }
+--     "mode": "scrolling" | "tiling" | "stacking" }
 --
 -- and sets `wm.present` while metator answers. Requests go back as
 -- "SEQ wm ACTION ARGS…" in `shell.req`; the supervisor sends them to
 -- metator as `action ACTION ARGS…`, after giving this monitor the focus.
+
+-- Each mode in words, and where a press (toggle-mode, Super+Space) goes.
+local MODE_TIPS = {
+    scrolling = "Scrolling. Click for tiling",
+    tiling = "Tiling. Click for stacking",
+    stacking = "Stacking. Click for scrolling",
+}
 
 return function(shell)
     local list = {}
@@ -44,8 +51,10 @@ return function(shell)
             text["wm.title"] = ""
             fact["wm.has_focus"] = false
         end
-        if state.mode == "stacking" or state.mode == "tiling" then
+        local tip = MODE_TIPS[state.mode]
+        if tip ~= nil then
             fact["wm.mode"] = state.mode
+            text["wm.mode_tip"] = tip
         end
     end
 

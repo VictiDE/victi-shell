@@ -22,25 +22,31 @@
 //! | `osd volume up\|down\|mute` · `osd mic mute` · `osd brightness up\|down` | change it and show it (key bindings) |
 //! | `osd layout NAME` · `osd caps on\|off` · `osd num on\|off` | show a keyboard change |
 //! | `session [toggle\|open\|close]` · `session lock\|logout\|suspend\|hibernate\|reboot\|poweroff` | the session menu (where the launcher opens); an action asks first |
-//! | `session locked` | the screen lock says it locked (the clipboard history is cleared) |
+//! | `session locked` | the screen lock says it locked (the clipboard history is cleared; the polkit dialog shows nothing until the unlock) |
+//! | `session unlocked` | the screen lock says it unlocked (the polkit dialog shows what waited) |
 //! | `screenshot [region\|window\|output]` | a screenshot: pick a region or a window (shown first on the output the pointer is on), or the whole output the pointer is on now (where the launcher opens) |
 //! | `clipboard [toggle\|open\|close]` · `clipboard clear` | the clipboard history (where the launcher opens) |
 //! | `player [toggle\|open\|close]` | the full-screen player (where the launcher opens), kept on that output while open |
 //! | `player toggle\|open OUTPUT` | the player, on that output (a bar's now-playing element) |
 //! | `settings [PAGE]` | starts `victi-settings` (on that page) |
+//! | `updates [status\|check\|later\|run]` | the pending updates (`[updates]`, see updates.rs): how many and when they were counted; count them now (even with `check` off); put off the ones there are ("Later"); start `action` ("Update…") |
 //! | `night-light [on\|off\|toggle\|status]` | the night light, for the moment: on until the next `to` of `[night_light]`, off until the next `from` (with `schedule = "manual"` or the light off in shell.toml, until it is edited); says the state after it (see nightlight.rs) |
 //! | `dock focus` | the keyboard to the dock of the focused output |
 //! | `dock pin ID [PLACE]` · `unpin ID` · `move ID PLACE` | `[dock] pinned` of shell.toml, edited |
 //! | `dock autostart ID [on\|off]` | the program started with the session (`~/.config/autostart`), or not; without on or off, which |
 //! | `dock quit APP_ID [DESKTOP_ID]` | its windows asked to close; once they have gone, its processes still there sent SIGTERM |
+//! | `widgets [toggle]` · `widgets edit` · `widgets done` | the desktop widgets' edit mode, on every output (see widgets.rs) |
+//! | `widgets add TYPE [OUTPUT]` | a widget of that type on that output (else where the pointer is), at the first free place; answers its id |
+//! | `widgets remove ID` · `widgets move ID X Y` · `widgets size ID [s\|m\|l\|xl]` · `widgets set ID KEY VALUE` | a widget of `[[widgets.item]]` removed, moved (it lands as a drop does), sized (the next size without one), an option set |
+//! | `widgets list` · `widgets on\|off` | the widgets as JSON, with the output each is on now; `[widgets] enabled` |
 //! | `NAME EVENT [NUMBER]` | `emit EVENT [NUMBER]` to that group's scenes (`bar`, `notifications`, `launcher`, a component) |
 //! | `status` | the groups, their pids; a host's restarts after a protocol error and the errors of each scene, if any |
+//! | `memory [trim]` | the supervisor's own malloc counts (in use, free, mapped, the arenas' total, how many arenas); with `trim`, after giving its free pages back |
 //!
 //! A word with a space in it travels in double quotes (`\"` and `\\` inside),
 //! so a path to a picture can have spaces.
 
 use std::io::{self, BufRead, BufReader, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -157,18 +163,51 @@ pub enum Order {
     /// else the focused one, else the primary one).
     Summon(Target, Vec<String>),
     Status,
+    /// `memory [trim]`: malloc's counts of the supervisor's own (after
+    /// giving its free pages back, with `trim`).
+    Memory(bool),
     Wallpaper(Wallpaper),
     Screenshot(ShotMode),
     /// Lock at once; any other action opens the menu on it, which asks first.
     Session(Power),
     /// The lock says the session is locked (`session locked`).
     SessionLocked,
+    /// The lock says the session was unlocked (`session unlocked`).
+    SessionUnlocked,
     ClipboardClear,
     /// `victi-settings`, on a page if one is named.
     Settings(Option<String>),
     Dock(DockOrder),
     /// `night-light on|off|toggle|status`.
     NightLight(crate::wl::gamma::Order),
+    /// `updates status|check|later|run`.
+    Updates(UpdatesOrder),
+    Widgets(WidgetsOrder),
+}
+
+/// What `victi-shell msg updates …` asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdatesOrder {
+    Status,
+    Check,
+    Later,
+    Run,
+}
+
+/// What `victi-shell msg widgets …` asks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WidgetsOrder {
+    /// The edit mode: on, off, or the other way (`None`).
+    Edit(Option<bool>),
+    /// A new widget of a type, on an output (else the one the pointer is on).
+    Add(String, Option<String>),
+    Remove(String),
+    Move(String, i64, i64),
+    /// The next size, or the one named.
+    Size(String, Option<String>),
+    Set(String, String, String),
+    List,
+    Enabled(bool),
 }
 
 /// What `victi-shell msg dock …` asks besides events.
@@ -207,6 +246,8 @@ pub fn parse(words: &[&str]) -> Result<Order, String> {
     let summon = |t: Target, l: &str| Ok(Order::Summon(t, vec![l.to_owned()]));
     match words {
         ["status"] => Ok(Order::Status),
+        ["memory"] => Ok(Order::Memory(false)),
+        ["memory", "trim"] => Ok(Order::Memory(true)),
         ["launcher", e @ ("toggle" | "open")] => summon(Target::Launcher, &format!("emit {e}")),
         ["launcher", "close"] => say(Target::Launcher, "emit close"),
         ["launcher", e @ ("toggle" | "open"), output] => Ok(Order::Say(Target::Launcher, here_lines(Some(output), e))),
@@ -282,6 +323,7 @@ pub fn parse(words: &[&str]) -> Result<Order, String> {
         ["session", "open"] => summon(Target::SessionMenu, "emit open"),
         ["session", "close"] => say(Target::SessionMenu, "emit close"),
         ["session", "locked"] => Ok(Order::SessionLocked),
+        ["session", "unlocked"] => Ok(Order::SessionUnlocked),
         ["session", action] if Power::parse(action).is_some() => {
             Ok(Order::Session(Power::parse(action).expect("checked")))
         }
@@ -334,6 +376,36 @@ pub fn parse(words: &[&str]) -> Result<Order, String> {
                 _ => return Err("night-light takes on, off, toggle or status".to_owned()),
             }))
         }
+        ["updates", rest @ ..] => Ok(Order::Updates(match rest {
+            [] | ["status"] => UpdatesOrder::Status,
+            ["check"] => UpdatesOrder::Check,
+            ["later"] => UpdatesOrder::Later,
+            ["run"] => UpdatesOrder::Run,
+            _ => return Err("updates takes status, check, later or run".to_owned()),
+        })),
+        ["widgets"] | ["widgets", "toggle"] => Ok(Order::Widgets(WidgetsOrder::Edit(None))),
+        ["widgets", "edit"] => Ok(Order::Widgets(WidgetsOrder::Edit(Some(true)))),
+        ["widgets", "done"] => Ok(Order::Widgets(WidgetsOrder::Edit(Some(false)))),
+        ["widgets", "add", kind, rest @ ..] if rest.len() <= 1 => Ok(Order::Widgets(WidgetsOrder::Add(
+            (*kind).to_owned(),
+            rest.first().map(|o| (*o).to_owned()),
+        ))),
+        ["widgets", "remove", id] => Ok(Order::Widgets(WidgetsOrder::Remove((*id).to_owned()))),
+        ["widgets", "move", id, x, y] => {
+            let n = |v: &str| v.parse::<i64>().map_err(|_| format!("'{v}' is not a place in pixels"));
+            Ok(Order::Widgets(WidgetsOrder::Move((*id).to_owned(), n(x)?, n(y)?)))
+        }
+        ["widgets", "size", id, rest @ ..] if rest.len() <= 1 => Ok(Order::Widgets(WidgetsOrder::Size(
+            (*id).to_owned(),
+            rest.first().map(|s| (*s).to_owned()),
+        ))),
+        ["widgets", "set", id, key, value @ ..] if !value.is_empty() => Ok(Order::Widgets(WidgetsOrder::Set(
+            (*id).to_owned(),
+            (*key).to_owned(),
+            value.join(" "),
+        ))),
+        ["widgets", "list"] => Ok(Order::Widgets(WidgetsOrder::List)),
+        ["widgets", v @ ("on" | "off")] => Ok(Order::Widgets(WidgetsOrder::Enabled(*v == "on"))),
         ["settings"] => Ok(Order::Settings(None)),
         ["settings", page] if !page.is_empty() => Ok(Order::Settings(Some((*page).to_owned()))),
         [name, event, rest @ ..] if rest.len() <= 1 => {
@@ -437,14 +509,15 @@ pub fn socket_path() -> Result<PathBuf, String> {
 /// by a supervisor that is gone is replaced; one that answers is not.
 pub fn listen(answer: impl Fn(&[&str]) -> Result<String, String> + Send + Sync + 'static) -> io::Result<PathBuf> {
     let path = socket_path().map_err(io::Error::other)?;
-    if UnixStream::connect(&path).is_ok() {
+    if crate::sockpath::connect(&path).is_ok() {
         return Err(io::Error::other(format!(
             "another victi-shell answers on {}",
             path.display()
         )));
     }
     let _ = std::fs::remove_file(&path);
-    let listener = UnixListener::bind(&path)?;
+    // However long the runtime directory (`sockpath`).
+    let listener = crate::sockpath::bind(&path)?;
     let answer = std::sync::Arc::new(answer);
     std::thread::Builder::new().name("control".into()).spawn(move || {
         for stream in listener.incoming().map_while(Result::ok) {
@@ -479,7 +552,7 @@ pub fn listen(answer: impl Fn(&[&str]) -> Result<String, String> + Send + Sync +
 pub fn send(words: &[String]) -> Result<String, String> {
     let path = socket_path()?;
     let mut stream =
-        UnixStream::connect(&path).map_err(|e| format!("no victi-shell answers on {}: {e}", path.display()))?;
+        crate::sockpath::connect(&path).map_err(|e| format!("no victi-shell answers on {}: {e}", path.display()))?;
     stream
         // A screenshot of the output answers once it is saved.
         .set_read_timeout(Some(Duration::from_secs(20)))
@@ -507,6 +580,39 @@ mod tests {
 
     fn summon(t: Target, l: &str) -> Result<Order, String> {
         Ok(Order::Summon(t, vec![l.to_owned()]))
+    }
+
+    #[test]
+    fn the_widgets_orders_are_read() {
+        let p = |l: &str| parse(&l.split(' ').collect::<Vec<_>>());
+        assert_eq!(p("widgets"), Ok(Order::Widgets(WidgetsOrder::Edit(None))));
+        assert_eq!(p("widgets edit"), Ok(Order::Widgets(WidgetsOrder::Edit(Some(true)))));
+        assert_eq!(p("widgets done"), Ok(Order::Widgets(WidgetsOrder::Edit(Some(false)))));
+        assert_eq!(
+            p("widgets add clock HEADLESS-2"),
+            Ok(Order::Widgets(WidgetsOrder::Add(
+                "clock".into(),
+                Some("HEADLESS-2".into())
+            )))
+        );
+        assert_eq!(
+            p("widgets move clock-1 200 -8"),
+            Ok(Order::Widgets(WidgetsOrder::Move("clock-1".into(), 200, -8)))
+        );
+        assert!(p("widgets move clock-1 a 8").is_err());
+        assert_eq!(
+            p("widgets size clock-1"),
+            Ok(Order::Widgets(WidgetsOrder::Size("clock-1".into(), None)))
+        );
+        assert_eq!(
+            p("widgets set s-1 apps foot firefox"),
+            Ok(Order::Widgets(WidgetsOrder::Set(
+                "s-1".into(),
+                "apps".into(),
+                "foot firefox".into()
+            )))
+        );
+        assert_eq!(p("widgets off"), Ok(Order::Widgets(WidgetsOrder::Enabled(false))));
     }
 
     #[test]
@@ -577,6 +683,8 @@ mod tests {
             summon(Target::Notifications, "emit centre_toggle")
         );
         assert_eq!(parse(&["status"]), Ok(Order::Status));
+        assert_eq!(parse(&["memory"]), Ok(Order::Memory(false)));
+        assert_eq!(parse(&["memory", "trim"]), Ok(Order::Memory(true)));
     }
 
     #[test]
@@ -663,6 +771,8 @@ mod tests {
         assert_eq!(parse(&["session"]), summon(Target::SessionMenu, "emit toggle"));
         assert_eq!(parse(&["session", "close"]), say(Target::SessionMenu, "emit close"));
         assert_eq!(parse(&["session", "restart"]), Ok(Order::Session(Power::Reboot)));
+        assert_eq!(parse(&["session", "locked"]), Ok(Order::SessionLocked));
+        assert_eq!(parse(&["session", "unlocked"]), Ok(Order::SessionUnlocked));
         assert_eq!(parse(&["screenshot"]), Ok(Order::Screenshot(ShotMode::Region)));
         assert_eq!(
             parse(&["screenshot", "output"]),
@@ -700,6 +810,11 @@ mod tests {
         assert!(parse(&["settings", "a", "b"]).is_err());
         {
             use crate::wl::gamma::Order as N;
+            assert_eq!(parse(&["updates"]), Ok(Order::Updates(UpdatesOrder::Status)));
+            assert_eq!(parse(&["updates", "check"]), Ok(Order::Updates(UpdatesOrder::Check)));
+            assert_eq!(parse(&["updates", "later"]), Ok(Order::Updates(UpdatesOrder::Later)));
+            assert_eq!(parse(&["updates", "run"]), Ok(Order::Updates(UpdatesOrder::Run)));
+            assert!(parse(&["updates", "install"]).is_err());
             assert_eq!(parse(&["night-light"]), Ok(Order::NightLight(N::Status)));
             assert_eq!(parse(&["night-light", "status"]), Ok(Order::NightLight(N::Status)));
             assert_eq!(parse(&["night-light", "on"]), Ok(Order::NightLight(N::On)));

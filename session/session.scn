@@ -160,9 +160,9 @@ scene SessionMenu {
     group {
         // A card stands alone: what is under it would show through its glass.
         opacity: seen * (1 - card)
-        text clock.time { at: W / 2, row_y - round(108 * ui); anchor: center; size: size_body * 3.2; weight: weight_light
+        text clock.time { tabular: true; at: W / 2, row_y - round(108 * ui); anchor: center; size: size_body * 3.2; weight: weight_light
                           color: fg; family: font }
-        text clock.date { at: W / 2, row_y - round(58 * ui); anchor: center; size: size_title; color: fg_2; family: font }
+        text clock.date { tabular: true; at: W / 2, row_y - round(58 * ui); anchor: center; size: size_title; color: fg_2; family: font }
     }
 
     // ── the tiles ────────────────────────────────────────────────
@@ -184,10 +184,10 @@ scene SessionMenu {
                     opacity: if(enabled[k] > 0.5, 1, opacity_disabled)
                     // A plate of the glass's own colour under each tile, so its
                     // words read over a bright window behind the scrim.
-                    box { from: 0, 0; size: tw, th; corner: radius_lg; color: glass_tint; opacity: if(contrast_on, 0%, 62%) }
-                    box { from: 0, 0; size: tw, th; corner: radius_lg; color: fg; opacity: if(contrast_on, 0%, 6%) * (1 - l) }
-                    Plate(tw, th, tile.hover * (1 - l) * enabled[k], tile.pressed, l, radius_lg)
-                    box { from: 0, 0; size: tw, th; corner: radius_lg; stroke: border_w; color: fg; opacity: if(contrast_on, 100%, 0%) * (1 - l) }
+                    box { from: 0, 0; size: tw, th; corner: radius_tile; color: glass_tint; opacity: if(contrast_on, 0%, 62%) }
+                    box { from: 0, 0; size: tw, th; corner: radius_tile; color: fg; opacity: if(contrast_on, 0%, 6%) * (1 - l) }
+                    Plate(tw, th, tile.hover * (1 - l) * enabled[k], tile.pressed, l, radius_tile)
+                    box { from: 0, 0; size: tw, th; corner: radius_tile; stroke: border_w; color: fg; opacity: if(contrast_on, 100%, 0%) * (1 - l) }
                     group {
                         move: (tw - round(32 * ui)) / 2, round(26 * ui)
                         let tone = if(contrast_on and on, fg, if(on, accent, fg))
@@ -204,7 +204,7 @@ scene SessionMenu {
                         color: fg; family: font }
                 }
                 FocusRing(tw, th, radius_lg, if(kb_used and on and stage == menu, 1, 0))
-                zone box tile { from: 0, 0; size: tw, th; corner: radius_lg; cursor: if(enabled[k] > 0.5, pointer, not_allowed)
+                zone box tile { from: 0, 0; size: tw, th; corner: radius_tile; cursor: if(enabled[k] > 0.5, pointer, not_allowed)
                                 role: button; label: pick(k, "Lock", "Log out", "Suspend", "Hibernate", "Restart", "Power off", "Settings")
                                 selected: on; active: enabled[k] > 0.5 and stage == menu }
                 on enter tile while enabled[k] > 0.5 and stage == menu { sel = k; kb_used = false }
@@ -240,14 +240,14 @@ scene SessionMenu {
         group {
             move: ccx, ccy
             // Opaque: glass here would show the windows through the scrim's frost.
-            CardPlate(cw, ch, radius_xl)
+            CardPlate(cw, ch, radius_panel)
             // The glyph, with the countdown round it while asking.
             let gs = round(48 * ui)
             group {
                 move: round(space_6 * ui), round(space_6 * ui)
-                box { from: 0, 0; size: gs, gs; corner: radius_lg; color: if(stage == failed, tone_danger, accent)
+                box { from: 0, 0; size: gs, gs; corner: radius_tile; color: if(stage == failed, tone_danger, accent)
                       opacity: if(contrast_on, 0%, 16%) }
-                box { from: 0, 0; size: gs, gs; corner: radius_lg; stroke: border_w; color: fg; opacity: if(contrast_on, 100%, 0%) }
+                box { from: 0, 0; size: gs, gs; corner: radius_tile; stroke: border_w; color: fg; opacity: if(contrast_on, 100%, 0%) }
                 arc { at: gs / 2, gs / 2; radius: gs / 2 + 5; span: ring * 360deg; rotate: ring * 180deg; width: 2.5
                       color: if(contrast_on, fg, accent); opacity: if(stage == confirm, 1, 0) }
                 group {

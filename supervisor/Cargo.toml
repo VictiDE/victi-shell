@@ -25,6 +25,11 @@ png = "0.18"
 # logind on the system bus (the session menu) and notifications on the
 # session bus (a screenshot's "Open" and "Copy path"); the same zbus as scaena's.
 zbus = "5"
+# zbus's thread pool for what blocks (connecting to a bus: logind at start,
+# for the polkit dialog's lock). 1.7 keeps its idle threads for good, each
+# waking twice a second to look for work; 1.6's end after half a second idle
+# (as scaena holds it). Not used directly but by tests/idle_threads.rs.
+blocking = "~1.6.2"
 
 # [dock] pinned written into shell.toml keeping the person's comments, as
 # victi-settings edits it (the same toml_edit).

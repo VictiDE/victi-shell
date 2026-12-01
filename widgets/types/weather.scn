@@ -1,0 +1,25 @@
+// The weather (Open-Meteo), only once it is turned on with a place written
+// in shell.toml (`[widgets.weather]`, Settings): until then it asks the
+// internet nothing and says how to turn it on. Sizes S, M.
+part WeatherWidget {
+    model weathers max 2 { id: text; title: text; slot: number; x: number; y: number; w: number; h: number; sz: number; size: text; sizes: number; o1: number; o2: number }
+    event wx_settings ->
+    for c in weathers {
+        Frame(c) {
+            repeat one in 0..1 { group {
+                show: not wx.allowed
+                text "Weather is off" { at: c.w / 2, c.h / 2 - 12; anchor: center; size: size_body; color: fg; family: font }
+                text "Turn it on in Settings" { at: c.w / 2, c.h / 2 + 14; anchor: center; size: size_small; color: accent; family: font }
+                zone box wxset { from: 0, 0; size: c.w, c.h; corner: radius_widget; cursor: pointer; role: link; label: "Weather settings" }
+                on press wxset { emit wx_settings }
+            } }
+            group {
+                show: wx.allowed
+                text "{wx.temp}" { tabular: true; at: 20, 54; anchor: left center; size: 40 * clamp(ui, 0.85, 1.2); weight: weight_light; color: fg; family: font }
+                text "{wx.sky}" { at: 20, 98; anchor: left center; size: size_small; color: fg_2; family: font; width: c.w - 40; lines: 1 }
+                text "{wx.place}" { at: 20, c.h - 24; anchor: left center; size: size_caption; color: fg_3; family: font; width: c.w - 40; lines: 1 }
+                text "{wx.more}" { tabular: true; at: c.w - 20, 54; anchor: right center; size: size_small; color: fg_2; family: font; show: c.sz > 0 }
+            }
+        }
+    }
+}

@@ -114,9 +114,9 @@ scene Clipboard {
         box { from: qx + if(searching, q_text.width + 1, 0), m + field_h / 2 - round(10 * ui); size: 1.5, round(20 * ui)
               color: if(contrast_on, fg, accent); opacity: if(shown, 1, 0) }
         measure q_text
-        text "{matched} of {clip.count}" { at: px + pw - space_5, m + field_h / 2; anchor: right center; size: size_caption; color: fg_3
+        text "{matched} of {clip.count}" { tabular: true; at: px + pw - space_5, m + field_h / 2; anchor: right center; size: size_caption; color: fg_3
                                             family: font; show: searching }
-        text "{clip.count} kept" { at: px + pw - space_5, m + field_h / 2; anchor: right center; size: size_caption; color: fg_3
+        text "{clip.count} kept" { tabular: true; at: px + pw - space_5, m + field_h / 2; anchor: right center; size: size_caption; color: fg_3
                                    family: font; show: not searching and not empty }
         zone box filter { from: px, m; size: pw, field_h; role: region; label: "Filter the clipboard history: {query}" }
         box { from: px, m + field_h; size: pw, border_w; color: edge; opacity: edge_alpha }
@@ -159,7 +159,7 @@ scene Clipboard {
                         gap: 2
                         text c.line { size: size_small; weight: weight_medium; color: if(contrast_on and on, on_accent, fg); family: font
                                       width: cwid; lines: 1 }
-                        text "{c.detail} · {c.when}" { size: size_caption; color: if(contrast_on and on, on_accent, fg_3); family: font
+                        text "{c.detail} · {c.when}" { tabular: true; size: size_caption; color: if(contrast_on and on, on_accent, fg_3); family: font
                                                        width: cwid; lines: 1 }
                     }
                     zone box row_hit { from: 0, 0; size: pw - 2 * pad, row_h; corner: radius_md; cursor: pointer; role: item

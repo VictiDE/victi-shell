@@ -18,6 +18,8 @@ pub fn theme_lines(a: &Appearance) -> Vec<String> {
     };
     // A scene's colour channels run from 0 to 1.
     let channel = |v: u8| format!("{:.4}", f64::from(v) / 255.0);
+    // The second hue and the light under lit glass are the scenes' own
+    // (lib/theme.scn works them out from the accent with colour maths).
     vec![
         format!("fact scheme {scheme}"),
         format!("fact accent_r {}", channel(a.accent.r)),
@@ -30,12 +32,19 @@ pub fn theme_lines(a: &Appearance) -> Vec<String> {
     ]
 }
 
-/// The bar's height: the configured one, or more when the font is large, so
-/// that text always fits (2.4 times the body text, rounded up to even).
+/// The bar's island height: the configured one (`[bar] height`), or more
+/// when the font is large, so that text always fits (twice the body text,
+/// rounded up to even: 30 px at 11 pt).
 pub fn bar_height(configured: u32, font_size: f64) -> u32 {
     let text_px = font_size * 4.0 / 3.0;
-    let needed = (text_px * 2.4 - 1e-6).ceil() as u32;
+    let needed = (text_px * 2.0 - 1e-6).ceil() as u32;
     configured.max(needed + needed % 2)
+}
+
+/// The room the bar keeps: its islands and a gap of 8 px on either side.
+pub const BAR_GAP: u32 = 8;
+pub fn bar_reserve(island: u32) -> u32 {
+    island + 2 * BAR_GAP
 }
 
 /// The bar's settings: its edge and height, where each module goes, the clock.
@@ -79,6 +88,21 @@ pub fn player_lines(p: &PlayerConfig) -> Vec<String> {
     vec![
         format!("fact player.lyrics {}", p.lyrics),
         format!("fact player.spectrum {}", p.spectrum),
+    ]
+}
+
+/// Where the on-screen display's pill hangs: under the bar's islands at the
+/// bar's edge (`osd.edge`, `osd.bar_h` the islands' height), or a gap from
+/// the top edge when there is no bar (`osd.bar` false).
+pub fn osd_bar_lines(bar: &BarConfig, island: u32) -> Vec<String> {
+    let edge = match bar.position {
+        BarPosition::Top => "top",
+        BarPosition::Bottom => "bottom",
+    };
+    vec![
+        format!("fact osd.edge {edge}"),
+        format!("fact osd.bar_h {island}"),
+        format!("fact osd.bar {}", bar.enabled),
     ]
 }
 
@@ -187,6 +211,21 @@ mod tests {
     }
 
     #[test]
+    fn the_osd_hangs_under_the_bar() {
+        let mut bar = BarConfig::default();
+        assert_eq!(
+            osd_bar_lines(&bar, 30),
+            ["fact osd.edge top", "fact osd.bar_h 30", "fact osd.bar true"]
+        );
+        bar.position = BarPosition::Bottom;
+        bar.enabled = false;
+        assert_eq!(
+            osd_bar_lines(&bar, 44),
+            ["fact osd.edge bottom", "fact osd.bar_h 44", "fact osd.bar false"]
+        );
+    }
+
+    #[test]
     fn the_osd_is_told_how_long_to_stay() {
         assert_eq!(osd_lines(&OsdConfig::default()), ["fact hold_ms 1600"]);
         let o = OsdConfig {
@@ -254,11 +293,13 @@ mod tests {
 
     #[test]
     fn the_bar_grows_with_a_large_font() {
+        assert_eq!(bar_height(30, 11.0), 30);
         assert_eq!(bar_height(40, 11.0), 40);
-        assert_eq!(bar_height(24, 11.0), 36);
-        assert_eq!(bar_height(40, 20.0), 64);
+        assert_eq!(bar_height(24, 11.0), 30);
+        assert_eq!(bar_height(30, 20.0), 54);
         assert_eq!(bar_height(80, 20.0), 80);
-        assert_eq!(bar_height(40, 16.0) % 2, 0);
+        assert_eq!(bar_height(30, 16.0) % 2, 0);
+        assert_eq!(bar_reserve(30), 46);
     }
 
     #[test]
@@ -267,8 +308,8 @@ mod tests {
         assert_eq!(
             dock_lines(&d),
             [
-                "fact dock.icon 48",
-                "fact dock.mag 1.6",
+                "fact dock.icon 44",
+                "fact dock.mag 1.4",
                 "fact dock.hide under_windows",
                 "fact dock.launcher true",
                 "text dock.pinned []"

@@ -1,14 +1,18 @@
 // controls: the shell's small interactive pieces, shared by the bar, its
-// popups, the notification cards and the launcher.
+// sheets, the notification cards, the launcher and the session menu.
 //
 // Every piece is drawn from its own top left corner and says its size, so it
 // goes in a `row`, a `column` or a `group`. Colours are the theme's
-// (lib/theme.scn: `fg`, `fg_2`, `accent`, `contrast_on`…) and sizes the
-// tokens' (lib/tokens.scn), scaled by `ui` with the font size. State is
-// shown the same way everywhere:
+// (lib/theme.scn: `fg`, `fg_2`, `accent`, `glow`, `contrast_on`…) and sizes
+// the tokens' (lib/tokens.scn), scaled by `ui` with the font size. State is
+// shown the same way everywhere, as the earlier design's glass does it:
 //
-//   hover      a veil of the text colour (veil_hover), pressed a stronger one
-//   selected   a veil of the accent colour; solid accent in high contrast
+//   hover      a veil of the text colour (veil_hover, 6 %), pressed 10 %
+//   on         lit glass (LitGlass): the piece turns lighter and frostier, a
+//              soft light of the accent's colour under it, a bright rim, and
+//              one sweep of light across it as it turns on; its text keeps
+//              `fg` (never text on the accent). High contrast: a
+//              full-strength outline instead.
 //   focus      a ring in the accent colour (the text colour in high
 //              contrast), outside the item, the same on every control
 //
@@ -17,21 +21,169 @@
 language 0.9
 
 library Controls {
-    // The veil behind an item: hover, press and selection, each 0 to 1. In
-    // high contrast a selection is a full-strength outline, so the text on
-    // it keeps its colour.
-    component Plate(w: number, h: number, hover: number = 0, press: number = 0, selected: number = 0, radius: number = radius_md) {
+    // How lit glass is made (LitGlass). limen draws each glass from what is
+    // behind the surface, not from the glass under it, so a lit piece is its
+    // own frosted glass as tinted as a sheet (over a white window it would
+    // otherwise be white under white text), and the earlier design's white frost is laid
+    // over it as a gradient of white with alpha.
+    //
+    // The earlier design's alphas are blended by Qt in sRGB; limen blends in linear
+    // light, where the same alpha of white lights a dark glass far more. So
+    // each is the one that gives the same colour over the glass it lies on
+    // (a dark glass about #262626, a light one about #e6e6e6): the frost
+    // 20 % → 10 % is 6 % → 2.5 % over dark, 55 % → 30 % is 50 % → 27 % over
+    // light, and the glow's 65 % (45 % light) at its core, × 0.6, is 21 %
+    // (36 % light).
+    let lit_tint = 96%
+    let lit_lift = if(scheme == light, 40%, 4%)
+    let lit_rim = if(scheme == light, 0%, 14%)
+    let lit_frost_top = if(scheme == light, 50%, 6%)
+    let lit_frost_bottom = if(scheme == light, 27%, 2.5%)
+    let lit_glow_core = if(scheme == light, 36%, 21%)
+    // A lit piece is frosted as the bar's islands are (lib/glass.scn).
+    let frost_lit = 150%
+
+    // The light under a lit piece `w` × `h` (corners `radius`): the earlier design's
+    // (Tint.qml), a radial gradient of `glow` squashed to an ellipse round
+    // the piece, reaching 12 px past its sides and 18 px past its bottom
+    // (less on a small piece), dropped 4 px, its stops at α × 0.6, 0.6, 0.3,
+    // 0.1 and 0, drawn only outside the piece (the path's second stroke is a
+    // hole: the glass shows through it, not the light). `strength` 0 to 1;
+    // `drift` (0 to 1) moves it 16 % of the width toward the far side and
+    // makes it a quarter stronger.
+    component GlowUnder(w: number, h: number, radius: number, strength: number, drift: number = 0) {
         size: w, h
-        box { from: 0, 0; size: w, h; corner: radius; color: accent
-              opacity: selected * if(contrast_on, 0%, veil_selected) }
-        box { from: 1, 1; size: w - 2, h - 2; corner: radius - 1; stroke: 2; color: fg
-              opacity: selected * if(contrast_on, 100%, 0%) }
+        let gs = clamp(h / 36, 0.3, 1)
+        let gx = 12 * gs
+        let gb = 18 * gs
+        let gdy = 4 * gs
+        let grx = w / 2 + gx
+        let gry = h / 2 - gdy + gb
+        let gm = gx + w * 0.16
+        let gt = gb - 2 * gdy
+        // Shape y × gk is the piece's y: the circle of the gradient, drawn
+        // squashed, is the ellipse. Where the piece's bottom edge falls on
+        // the gradient is 7/16 of the way out on every piece from 11 to 36
+        // px tall (the earlier design works it out: it is that, or near it): the first
+        // stops are written for it, at 44 %, 61 % and 80 %.
+        let gk = gry / max(1, grx)
+        let ga = lit_glow_core / 0.6 * strength * (1 + 0.25 * drift)
+        let r = min(radius, min(w / 2, h / 2))
+        let pw = w + 2 * gm
+        let ph = (h + gt + gb) / gk
+        let it = gt / gk
+        let ih = h / gk
+        let ry = r / gk
+        let gcx = w / 2 + w * 0.16 * drift + gm
+        let gcy = (h / 2 + gdy + gt) / gk
+        group {
+            show: strength > 0.004
+            move: -gm, -gt
+            scale: 1, gk
+            body {
+                gradient: radial gcx, gcy radius grx, fade(glow, ga * 0.6), fade(glow, ga * 0.6) 44%, fade(glow, ga * 0.3) 61%, fade(glow, ga * 0.1) 80%, fade(glow, 0)
+                path {
+                    move 0, 0; line pw, 0; line pw, ph; line 0, ph; line 0, 0
+                    move gm + r, it; line gm + w - r, it; curve gm + w, it + ry via gm + w, it
+                    line gm + w, it + ih - ry; curve gm + w - r, it + ih via gm + w, it + ih
+                    line gm + r, it + ih; curve gm, it + ih - ry via gm, it + ih
+                    line gm, it + ry; curve gm + r, it via gm, it
+                    close
+                }
+            }
+        }
+    }
+
+    // Lit glass: a piece that is on (`on` 0 to 1). The earlier design's recipe
+    // from what scaena and limen have:
+    //   - the glow: GlowUnder, in `glow` (the accent, lightness capped);
+    //   - the piece: a small glass of its own, the glass's colour a little
+    //     toward white (`lit_lift`), which limen frosts, with a thin rim of
+    //     light inside its edge (`rim:`);
+    //   - the frost: a white gradient over it, from the top down;
+    //   - a 1 px light along its top;
+    //   - drift: the rim's highlight leans toward the pointer (`shine:
+    //     pointer`) and the glow toward the far side while hovered; one sweep
+    //     of light crosses it when it turns on. None of it moves under
+    //     reduced motion (`still`).
+    // `hover` 0 to 1 makes the glow a quarter stronger.
+    component LitGlass(w: number, h: number, radius: number = radius_button, on: number = 1, hover: number = 0) {
+        size: w, h
+        let lit = on * (1 - contrast_on)
+        // The sweep's place across the piece, 0 to 1: once, when it turns on.
+        prop lit_sweep = 1 ~1000ms
+        let turned_on = on > 0.5
+        on change turned_on while turned_on and not still { lit_sweep: 0 ~0ms; lit_sweep: 1 after 16ms }
+        group {
+            show: lit > 0.004
+            GlowUnder(w, h, radius, lit, if(still, 0, hover))
+            // Two bodies, the same but for where the light comes from: the
+            // pointer while things may move, the top left while they may not.
+            body {
+                show: not still
+                color: mix(if(scheme == light, #f1f3f6, #14171b), #ffffff, lit_lift)
+                glass: 100%
+                frost: frost_lit
+                tint: lit_tint
+                refraction: 0%
+                dispersion: 0%
+                highlight: 90%
+                shine: pointer
+                rim: lit_rim
+                opacity: lit
+                box { from: 0, 0; size: w, h; corner: radius }
+            }
+            body {
+                show: still
+                color: mix(if(scheme == light, #f1f3f6, #14171b), #ffffff, lit_lift)
+                glass: 100%
+                frost: frost_lit
+                tint: lit_tint
+                refraction: 0%
+                dispersion: 0%
+                highlight: 90%
+                rim: lit_rim
+                opacity: lit
+                box { from: 0, 0; size: w, h; corner: radius }
+            }
+            // The frost, lighter at the top.
+            body {
+                gradient: 0, 0 to 0, h, fade(#ffffff, lit_frost_top), fade(#ffffff, lit_frost_bottom)
+                opacity: lit
+                box { from: 0, 0; size: w, h; corner: radius }
+            }
+            // The light along the top, thinning out before the corners;
+            // none on a round piece, which has no flat top to catch it.
+            box { from: radius * 0.7, 0.5; size: max(w - radius * 1.4, 0), 1; corner: 0.5; color: #ffffff
+                  opacity: lit * if(scheme == light, 100%, 55%) * clamp((w - 2 * radius) / 8, 0, 1) }
+            // In light: the rim in the glow's colour, as the earlier design's.
+            box { from: 0.5, 0.5; size: w - 1, h - 1; corner: max(radius - 0.5, 0); stroke: 1; color: glow
+                  opacity: lit * if(scheme == light, 55%, 0%) }
+            // The sweep: a slanted band of light that crosses once.
+            group {
+                show: lit_sweep > 0.002 and lit_sweep < 0.998 and not still
+                clip box { from: 0, 0; size: w, h; corner: radius }
+                box { at: -0.25 * w + lit_sweep * 1.5 * w, h / 2; size: max(w * 0.22, h * 0.8), h * 3; rotate: 18deg
+                      color: #ffffff; opacity: lit * if(scheme == light, 45%, 6%) * sin(180 * lit_sweep) }
+            }
+        }
+        // High contrast: a full-strength outline, so what is on it keeps its colour.
+        box { from: 1, 1; size: w - 2, h - 2; corner: max(radius - 1, 0); stroke: 2; color: fg
+              opacity: on * contrast_on }
+    }
+
+    // The veil behind an item: hover, press and selection, each 0 to 1. A
+    // selection is lit glass (LitGlass); in high contrast a full-strength
+    // outline, so the text on it keeps its colour.
+    component Plate(w: number, h: number, hover: number = 0, press: number = 0, selected: number = 0, radius: number = radius_button) {
+        size: w, h
+        LitGlass(w, h, radius, selected, hover)
         box { from: 0, 0; size: w, h; corner: radius; color: fg
-              opacity: hover * if(contrast_on, 18%, veil_hover) + press * (veil_press - veil_hover) }
+              opacity: hover * if(contrast_on, 18%, veil_hover) * (1 - selected) + press * (veil_press - veil_hover) }
     }
 
     // The keyboard focus ring round a `w` × `h` item, `on` 0 to 1.
-    component FocusRing(w: number, h: number, radius: number = radius_md, on: number = 1) {
+    component FocusRing(w: number, h: number, radius: number = radius_button, on: number = 1) {
         size: w, h
         box {
             at: w / 2, h / 2
@@ -44,24 +196,26 @@ library Controls {
     }
 
     // A push button with a word on it, `press(value)` when pressed. `primary`
-    // fills it with the accent colour; the others are a veil.
+    // is lit glass, with the accent's light under it; the others are a veil.
+    // The text is `fg` on both.
     component Button(label: text, press: event, value: number = 0, primary: bool = false, focus: number = 0) {
         size: btn.width, btn.height
-        box { from: 0, 0; size: btn.width, btn.height; corner: radius_md
-              color: if(primary, accent, fg)
-              opacity: if(primary, 100% - 12% * hit.pressed, if(contrast_on, 0%, 9%) + 7% * hit.hover + 7% * hit.pressed) }
-        box { from: 0, 0; size: btn.width, btn.height; corner: radius_md; stroke: border_w; color: fg
+        LitGlass(btn.width, btn.height, radius_button, if(primary, 1, 0), hit.hover)
+        box { from: 0, 0; size: btn.width, btn.height; corner: radius_button
+              color: fg
+              opacity: if(primary, 0%, if(contrast_on, 0%, 9%)) + veil_hover * hit.hover + (veil_press - veil_hover) * hit.pressed }
+        box { from: 0, 0; size: btn.width, btn.height; corner: radius_button; stroke: border_w; color: fg
               opacity: if(contrast_on and not primary, 100%, 0%) }
         row btn {
             at: 0, 0
             padding: space_1 * ui + 2
             align: center
             space space_1 * ui
-            text label { size: size_small; weight: weight_medium; color: if(primary, on_accent, fg); family: font }
+            text label { size: size_small; weight: weight_medium; color: fg; family: font }
             space space_1 * ui
         }
-        FocusRing(btn.width, btn.height, radius_md, focus) { }
-        zone box hit { from: 0, 0; size: btn.width, btn.height; corner: radius_md; cursor: pointer; role: button; label: label }
+        FocusRing(btn.width, btn.height, radius_button, focus) { }
+        zone box hit { from: 0, 0; size: btn.width, btn.height; corner: radius_button; cursor: pointer; role: button; label: label }
         on press hit { emit press(value) }
     }
 
@@ -71,8 +225,8 @@ library Controls {
         size: s + 2 * pad, s + 2 * pad
         Plate(s + 2 * pad, s + 2 * pad, hit.hover, hit.pressed) { }
         children { move: pad, pad }
-        FocusRing(s + 2 * pad, s + 2 * pad, radius_md, focus) { }
-        zone box hit { from: 0, 0; size: s + 2 * pad, s + 2 * pad; corner: radius_md; cursor: pointer; role: button; label: name }
+        FocusRing(s + 2 * pad, s + 2 * pad, radius_button, focus) { }
+        zone box hit { from: 0, 0; size: s + 2 * pad, s + 2 * pad; corner: radius_button; cursor: pointer; role: button; label: name }
         on press hit { emit press(value) }
     }
 
@@ -90,11 +244,11 @@ library Controls {
         path { at: space_3, rh / 2; stroke: 1.6 * ui; color: accent; opacity: if(r.checked > 0.5, 1, 0) * (1 - r.separator)
                move 1 * ui, 0; line 4 * ui, 3 * ui; line 10 * ui, -4 * ui }
         IconSubmenu(width - space_3 - 8 * ui, rh / 2, if(r.children > 0, 1, 0) * if(r.enabled, 100%, opacity_disabled)) { }
-        FocusRing(width, rh, radius_md, focus * (1 - r.separator)) { }
+        FocusRing(width, rh, radius_button, focus * (1 - r.separator)) { }
         // In a `role: menu` zone: a menu item, a check item while `checked`
         // is not negative, a separator (inactive, saying nothing); `selected`
         // where the keys are. A submenu is entered in place: not expandable.
-        zone box hit { from: 0, 0; size: width, rh; corner: radius_md; cursor: pointer; role: item; label: pick(r.separator, r.label, "")
+        zone box hit { from: 0, 0; size: width, rh; corner: radius_button; cursor: pointer; role: item; label: pick(r.separator, r.label, "")
                        checked: r.checked; expanded: -1; selected: focus > 0.5
                        active: r.enabled and not r.separator }
         on press hit { emit chosen(r.index) }
@@ -108,31 +262,67 @@ library Controls {
                move -2.5 * ui * dir, -4.5 * ui; line 3 * ui * dir, 0; line -2.5 * ui * dir, 4.5 * ui; close }
     }
 
-    // A count in a small plate (unread notifications).
+    // A count in a small plate (unread notifications): a frosted plate with
+    // a rim of the accent, the number in the text colour (no text on the
+    // accent).
     component Badge(n: number) {
         size: max(14 * ui, badge_text.width + 8 * ui), 14 * ui
-        box { from: 0, 0; size: max(14 * ui, badge_text.width + 8 * ui), 14 * ui; corner: 4 * ui; color: accent }
-        text "{n}" { at: max(14 * ui, badge_text.width + 8 * ui) / 2, 7 * ui; anchor: center; size: size_caption * 0.9
-                     weight: weight_strong; color: on_accent; family: font; measure: badge_text }
+        box { from: 0, 0; size: max(14 * ui, badge_text.width + 8 * ui), 14 * ui; corner: radius_meter + 1; color: fg
+              opacity: if(contrast_on, 0%, 16%) }
+        box { from: 0.5, 0.5; size: max(14 * ui, badge_text.width + 8 * ui) - 1, 14 * ui - 1; corner: radius_meter + 0.5; stroke: 1
+              color: if(contrast_on, fg, accent) }
+        text "{n}" { tabular: true; at: max(14 * ui, badge_text.width + 8 * ui) / 2, 7 * ui; anchor: center; size: size_caption * 0.9
+                     weight: weight_strong; color: fg; family: font; measure: badge_text }
         measure badge_text
     }
 
-    // A switch: a track with a knob that slides to the accent side when on.
-    // Rounded rectangles, like everything else; `press(value)` when pressed.
+    // A switch: the earlier design's glass switch. A 38 × 22 track (radius 8) that
+    // fills with the accent when on, and a white bead (radius 6) with a
+    // 1 px shadow that slides on `motion_smooth` and stretches a little
+    // while it is held; `press(value)` when pressed.
     component Switch(on: bool, press: event, value: number = 0, name: text = "", focus: number = 0) {
-        let tw = round(34 * ui)
-        let th = round(20 * ui)
-        let kn = th - 6
+        let tw = round(switch_w * ui)
+        let th = round(switch_h * ui)
+        let kn = round(switch_bead * ui)
+        let inset = (th - kn) / 2
         size: tw, th
-        prop knob = 0 ~motion_fast
+        prop knob = 0 ~motion_smooth
         follow knob = if(on, 1, 0)
+        prop held = 0 ~motion_snappy
+        follow held = if(hit.pressed > 0.5, 1, 0)
         let k = if(still, if(on, 1, 0), knob)
-        box { from: 0, 0; size: tw, th; corner: radius_sm + 2; color: mix(fg, accent, k)
-              opacity: if(contrast_on, 100%, mix(22%, 100%, k)) }
-        box { from: 3 + k * (tw - th), 3; size: kn, kn; corner: radius_sm; color: if(contrast_on, if(on, on_accent, solid_plate), if(on, on_accent, #ffffff)) }
-        FocusRing(tw, th, radius_sm + 2, focus)
-        zone box hit { from: 0, 0; size: tw, th; corner: radius_sm + 2; cursor: pointer; role: toggle; label: name; checked: on }
+        let stretch = if(still, 0, held) * 0.3 * kn
+        box { from: 0, 0; size: tw, th; corner: radius_switch; color: mix(fg, accent, k)
+              opacity: if(contrast_on, 100%, mix(16%, 85%, k)) }
+        box { from: 0.5, 0.5; size: tw - 1, th - 1; corner: radius_switch - 0.5; stroke: 1; color: fg
+              opacity: if(contrast_on, 0%, 14% * (1 - k)) }
+        // The bead's shadow, then the bead.
+        box { from: inset + k * (tw - 2 * inset - kn - stretch), inset + 1; size: kn + stretch, kn; corner: radius_knob; color: #000000
+              opacity: if(contrast_on, 0%, if(scheme == light, 14%, 30%)) }
+        box { from: inset + k * (tw - 2 * inset - kn - stretch), inset; size: kn + stretch, kn; corner: radius_knob
+              color: if(contrast_on, if(on, on_accent, solid_plate), #ffffff) }
+        FocusRing(tw, th, radius_switch, focus)
+        zone box hit { from: 0, 0; size: tw, th; corner: radius_switch; cursor: pointer; role: toggle; label: name; checked: on }
         on press hit { emit press(value) }
+    }
+
+    // A level: the earlier design's meter. A 6 px track (radius 3) of faint glass and a
+    // fill that runs from the accent to the second hue (`level` 0 to 1);
+    // `quiet` (muted) takes the fill down to the tertiary text colour.
+    // High contrast: a solid fill in the text colour over an outlined track.
+    component GlassMeter(w: number, h: number, level: number, quiet: bool = false) {
+        size: w, h
+        let fw = max(w * clamp(level, 0, 1), h)
+        box { from: 0, 0; size: w, h; corner: min(radius_meter, h / 2); color: fg; opacity: if(contrast_on, 0%, 9%) }
+        box { from: 0.5, 0.5; size: w - 1, h - 1; corner: min(radius_meter, h / 2); stroke: 1; color: fg
+              opacity: if(contrast_on, 100%, 8%) }
+        body {
+            gradient: 0, 0 to w, 0, mix(accent, fg_3, if(quiet or contrast_on, 1, 0)), mix(accent_2, fg_3, if(quiet or contrast_on, 1, 0))
+            opacity: if(level > 0.001, if(contrast_on, 0, 1), 0)
+            box { from: 0, 0; size: fw, h; corner: min(radius_meter, h / 2) }
+        }
+        box { from: 0, 0; size: fw, h; corner: min(radius_meter, h / 2); color: fg
+              opacity: if(level > 0.001 and contrast_on, 1, 0) }
     }
 
     // A hairline across `w`.
