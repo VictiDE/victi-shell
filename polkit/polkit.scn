@@ -116,15 +116,15 @@ scene Polkit {
     let err = if(still, if(refused, 1, 0), err_t)
 
     ScrimGlass(W, H, seen)
-    // The whole output takes the pointer while it is shown (declared first,
-    // so the card's own zones win): nothing under the scrim is pressed by
-    // mistake, and a press beside the card does nothing.
-    zone box backdrop { from: 0, 0; size: W, H; role: region; label: "Authentication dialog"; active: visible }
+    // No zone over the whole output: the card's words are told to
+    // assistive technology as they are (a zone's label would stand for all
+    // it holds). The keyboard stays here while it is shown (exclusive), so a
+    // press beside the card cannot take it away.
 
     // ── the card ─────────────────────────────────────────────────
     // As tall as what it says: measured below (`words`), then the field and
     // the buttons.
-    let ch = pad + max(gs, words.height) + space_5 + fh + space_2 + round(20 * ui) + space_4 + bh + pad
+    let ch = pad + max(gs, words.height) + space_5 + space_2 + fh + space_2 + round(20 * ui) + space_4 + bh + pad
     let ccx = (W - cw) / 2
     let ccy = (H - ch) / 2
     group {
@@ -168,7 +168,7 @@ scene Polkit {
         }
 
         // ── the field ────────────────────────────────────────────
-        let fy = pad + max(gs, words.height) + space_5
+        let fy = pad + max(gs, words.height) + space_5 + space_2
         text auth.prompt { at: pad, fy - space_2; anchor: left bottom; size: size_caption; color: fg_3; family: font; width: inner / 2; lines: 1 }
         box { from: pad, fy; size: inner, fh; corner: radius_md; color: fg; opacity: if(contrast_on, 0%, 7%) }
         box { from: pad, fy; size: inner, fh; corner: radius_md; stroke: border_w; color: fg; opacity: if(contrast_on, 100%, 0%) }
