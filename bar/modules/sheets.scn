@@ -1,0 +1,40 @@
+// What the four status sheets share (netsheet.scn, btsheet.scn,
+// powersheet.scn, updsheet.scn): their size, their rows' height, the
+// keyboard in them, and the events their rows send to the logic
+// (logic/sheets.luau). Each is drawn on the sheet that drops out of its
+// module's island (bar.scn says where it hangs and how far out it is),
+// like the calendar, over the rest of the bar.
+//
+// Every row that can be pressed has a number in its sheet (`k`): a press,
+// or Enter on it, is `sheet_press(k)`; Up and Down move the keyboard's ring
+// from one to the next the logic says is there (`sk`), Left and Right
+// change a row of choices (the power profiles). The numbers: 0 the
+// sheet's switch (or its first button), 1 to 6 its list, 8 airplane mode,
+// 9 its settings, 10 to 12 the three profiles. Their sizes are worked out
+// in bar.scn (`ss_*`, `net_h`…), before where the sheet hangs.
+
+part Sheets {
+    fact sk = -1                    // the row the keyboard is on
+    fact sk_on = false              // its ring is shown (a key was used, or the bar had the keyboard)
+    event sheet_press ->            // (k)
+    event sheet_move ->             // (-1 or 1)
+    event sheet_side ->             // (-1 or 1)
+    event sheet_opened ->
+
+    // Whether each one's optional lines are there (the logic's facts).
+    fact net.err = false
+    text net.say = ""
+    fact bt.err = false
+    text bt.say = ""
+
+    // The keyboard in a sheet (the bar has it while one is open).
+    on change sheet { sk_on = kb }
+    on change sheet while sheet_on { emit sheet_opened }
+    on key Down while sheet_on { sk_on = true; emit sheet_move(1) }
+    on key Up while sheet_on { sk_on = true; emit sheet_move(-1) }
+    on key Tab while sheet_on { sk_on = true; emit sheet_move(1) }
+    on key Right while sheet_on { sk_on = true; emit sheet_side(1) }
+    on key Left while sheet_on { sk_on = true; emit sheet_side(-1) }
+    on key Return while sheet_on and sk >= 0 { emit sheet_press(sk) }
+    on key space while sheet_on and sk >= 0 { emit sheet_press(sk) }
+}

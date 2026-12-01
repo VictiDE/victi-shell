@@ -1,0 +1,74 @@
+// The power sheet, out of the battery's island: the battery's state when
+// there is one; the power profile as a row of three (power saver,
+// balanced, performance; one the machine does not offer is dimmed and
+// takes no press), with why performance is held back and which program
+// holds a profile; and Power settings…, which opens Settings on its Lock &
+// power page. Without power-profiles-daemon the row is not there at all.
+
+part PowerSheet {
+    let seg_w = (ss_in - 2 * space_1) / 3
+    let seg_h = pw_seg_h
+    group {
+        show: dk == pwr and d_on
+        clip box { from: if(drop_mode, d_sx, tx), if(drop_mode, d_sy, sep_y); size: if(drop_mode, d_w, tw), if(drop_mode, d_h, th) }
+        group {
+            move: c_x, c_y
+            opacity: c_op
+            zone box pw_sheet { from: 0, 0; size: ss_w, pwr_h; role: region; label: "The power sheet{? : {pw.note}}"; active: sheet == pwr }
+
+            // The battery.
+            group {
+                show: battery.present
+                move: ss_pad, ss_pad
+                group { move: space_1, (ss_row - ss_g) / 2; IconBattery(ss_g, fg, battery.percent, battery.charging, tone_danger) }
+                text "Battery {battery.percent} %" { tabular: true; at: space_1 + ss_g + space_2, ss_row / 2; anchor: left center; size: size_small
+                                                      weight: weight_medium; color: fg; family: font }
+                text if(battery.charging, "Charging", "On battery") { at: ss_in - space_1, ss_row / 2; anchor: right center; size: size_caption
+                                                                     color: fg_2; family: font }
+            }
+
+            // The profiles.
+            let py0 = ss_pad + if(battery.present, ss_row, 0)
+            group {
+                show: pp.present
+                text "Power mode" { at: ss_pad + space_1, py0 + ss_head / 2; anchor: left center; size: size_body; weight: weight_strong
+                                    color: fg; family: font }
+                zone box pw_row { from: ss_pad, py0 + ss_head; size: ss_in, seg_h; role: list; label: "Power mode"; agent: no }
+                repeat i in 0..3 {
+                    let there = if(i == 0, pp.saver, if(i == 2, pp.performance, true))
+                    let on = pp.active == i
+                    group {
+                        move: ss_pad + i * (seg_w + space_1), py0 + ss_head
+                        opacity: if(there, 100%, opacity_disabled)
+                        Plate(seg_w, seg_h, pw_seg.$i.hover * there, pw_seg.$i.pressed * there, if(on, 1, 0))
+                        FocusRing(seg_w, seg_h, radius_button, if(sk_on and sk == 10 + i, 1, 0))
+                        // The glyph above its word, as a row of three tiles.
+                        group { move: (seg_w - round(20 * ui)) / 2, round(8 * ui); IconProfile(round(20 * ui), if(on, fg, fg_2), i) }
+                        text pick(i, "Power saver", "Balanced", "Performance") { at: seg_w / 2, seg_h - round(13 * ui); anchor: center
+                                                                                 size: size_caption; weight: if(on, weight_medium, weight_regular)
+                                                                                 color: fg; family: font; width: seg_w - 4; lines: 1; align: center }
+                        zone box pw_seg.$i { from: 0, 0; size: seg_w, seg_h; corner: radius_button; cursor: pointer; role: toggle
+                                             checked: on; active: there
+                                             label: pick(i, "Power saver", "Balanced", "Performance") }
+                        on press pw_seg.$i { emit sheet_press(10 + i) }
+                    }
+                }
+                text pw.note { at: ss_pad + space_1, py0 + ss_head + seg_h + space_2; anchor: left top; size: size_caption; color: fg_2
+                               family: font; width: ss_in - space_2; lines: 2; show: pw.notes > 0 }
+            }
+
+            let p_sy0 = py0 + if(pp.present, ss_head + seg_h + space_2 + pw.notes * pw_note_h, 0) + ss_sep
+            group { move: ss_pad, p_sy0 - ss_sep / 2 - 0.5; Separator(ss_in) }
+            group {
+                move: ss_pad, p_sy0
+                Plate(ss_in, ss_link - 2, pw_link.hover, pw_link.pressed)
+                FocusRing(ss_in, ss_link - 2, radius_button, if(sk_on and sk == 9, 1, 0))
+                text "Power settings…" { at: space_2, (ss_link - 2) / 2; anchor: left center; size: size_small; color: fg; family: font }
+                group { move: ss_in - space_2 - ss_g, (ss_link - 2 - ss_g) / 2; IconChevron(ss_g, fg_2, 1) }
+                zone box pw_link { from: 0, 0; size: ss_in, ss_link - 2; corner: radius_button; cursor: pointer; role: button
+                                   label: "Power settings" }
+                on press pw_link { emit sheet_press(9) }
+            }
+        }
+    }
+}

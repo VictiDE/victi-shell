@@ -24,6 +24,7 @@ require("logic/wm")(shell)
 require("logic/tray")(shell)
 require("logic/status")(shell)
 require("logic/media")(shell)
+require("logic/sheets")(shell)
 
 on("bell_press", function()
     request("notifications", "centre")

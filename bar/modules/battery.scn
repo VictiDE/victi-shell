@@ -1,22 +1,43 @@
-// The battery: its charge as a glyph and a number, the fill in the danger
-// colour below 15 % when not charging, a bolt while charging.
+// The battery and the power profile: the battery's charge as a glyph and a
+// number, the fill in the danger colour below 15 % when not charging, a
+// bolt while charging; on a machine without a battery but with
+// power-profiles-daemon, the active profile's glyph (a leaf, scales, a
+// gauge). A press (or Enter on its stop) drops the power sheet
+// (powersheet.scn): the battery's state, the three profiles, Power
+// settings….
 //
 // Data: scaena's `battery` service (/sys/class/power_supply, told of changes
-// by the kernel). A machine without a battery says `present = false`, and
-// the module takes no room.
+// by the kernel) and its `power` service (power-profiles-daemon). A machine
+// with neither takes no room.
 
 part Battery {
     service battery { present: bool = false; percent: number; charging: bool }
+    model pp_offered max 3 { name: text }
+    model pp_holds max 4 { profile: text; reason: text; app: text }
+    service power as pp {
+        present: bool
+        active: number = -1
+        saver: bool
+        performance: bool
+        held: bool
+        holds: pp_holds
+        profiles: pp_offered
+    }
     text battery.tip = ""
+    // What the power sheet says under the profiles (logic/sheets.luau):
+    // why performance is held back, who holds a profile.
+    text pw.note = ""
+    fact pw.notes = 0
+    measure bat_pct
 
-    // The plate first: what is on (lit glass) and the hover veil go under
-    // the module's glyphs and words.
     group {
         move: mx[4], item_y
         show: vis[4]
-        Plate(m_battery.width, item_h, bat_hit.hover, 0)
-        zone box bat_hit { from: 0, 0; size: m_battery.width, item_h; corner: radius_button; role: region
-                           label: "Battery {battery.percent} percent{? {battery.tip}}" }
+        Plate(m_battery.width, item_h, bat_hit.hover, bat_hit.pressed, if(sheet == pwr, 1, 0))
+        FocusRing(m_battery.width, item_h, radius_button, if(ring_at == 29, 1, 0))
+        zone box bat_hit { from: 0, 0; size: m_battery.width, item_h; corner: radius_button; cursor: pointer; role: button
+                           checked: sheet == pwr
+                           label: if(battery.present, "Battery {battery.percent} percent{? {battery.tip}}. Power", "Power") }
     }
     row m_battery {
         at: mx[4], cy
@@ -25,10 +46,24 @@ part Battery {
         gap: space_1 + 2
         align: center
         space bar_item_pad - space_1 - 2
-        IconBattery(icon_s, fg, battery.percent, battery.charging, tone_danger)
-        text "{battery.percent}%" { tabular: true; size: size_small; weight: weight_medium; color: if(battery.percent < 15 and not battery.charging, tone_danger, fg); family: font }
+        group {
+            size: icon_s, icon_s
+            group { show: battery.present; IconBattery(icon_s, fg, battery.percent, battery.charging, tone_danger) }
+            group { show: not battery.present; IconProfile(icon_s, fg, pp.active) }
+        }
+        // The percentage takes room only with a battery.
+        group {
+            size: if(battery.present, bat_pct.width, 0), item_h
+            show: battery.present
+            text "{battery.percent}%" { tabular: true; at: 0, item_h / 2; anchor: left center; size: size_small; weight: weight_medium
+                                         color: if(battery.percent < 15 and not battery.charging, tone_danger, fg); family: font; measure: bat_pct }
+        }
         space bar_item_pad - space_1 - 2
     }
-    on hover bat_hit for 500ms { tip_text = battery.tip; tip_x = mx[4] + m_battery.width / 2; tip_open = true }
+    on press bat_hit while sheet == pwr { sheet = none }
+    on press bat_hit while sheet != pwr { sheet = pwr }
+    on hover bat_hit for 500ms while battery.present and sheet != pwr { tip_text = battery.tip; tip_x = mx[4] + m_battery.width / 2; tip_open = true }
     on leave bat_hit { tip_open = false }
+    on activate(v) while v == 29 and sheet == pwr { sheet = none }
+    on activate(v) while v == 29 and sheet != pwr { sheet = pwr }
 }

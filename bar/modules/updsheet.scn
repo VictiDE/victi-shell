@@ -1,0 +1,48 @@
+// The updates' sheet, out of the status island: how many, when they were
+// counted, the packages (name and the new version; the first eight, and
+// how many more; assistive technology is told the installed one too), "Update…" (the supervisor starts
+// `[updates] action`: by default the default terminal with
+// `sudo pacman -Syu`, where the password is typed) and "Later" (the
+// indicator goes until the list changes).
+
+part UpdSheet {
+    group {
+        show: dk == upd and d_on
+        clip box { from: if(drop_mode, d_sx, tx), if(drop_mode, d_sy, sep_y); size: if(drop_mode, d_w, tw), if(drop_mode, d_h, th) }
+        group {
+            move: c_x, c_y
+            opacity: c_op
+            zone box upd_sheet { from: 0, 0; size: ss_w, upd_h; role: region; label: "The updates' sheet{? : {upd.note}}"; active: sheet == upd }
+
+            text if(upd.count == 1, "1 update", "{upd.count} updates") { tabular: true; at: ss_pad + space_1, ss_pad + ss_head / 2 - 6 * ui
+                                                                        anchor: left center; size: size_body; weight: weight_strong
+                                                                        color: fg; family: font }
+            text upd.note { at: ss_pad + space_1, ss_pad + ss_head / 2 + 9 * ui; anchor: left center; size: size_caption; color: fg_2
+                            family: font; width: ss_in - space_2; lines: 1 }
+            let u_ly0 = ss_pad + ss_head
+            for u in upd_rows {
+                group {
+                    move: ss_pad, u_ly0 + u.index * ss_small
+                    text u.name { at: space_1, ss_small / 2; anchor: left center; size: size_small; color: fg; family: font
+                                  width: ss_in / 2 - space_1; lines: 1 }
+                    // The new version (the one installed is in what it tells).
+                    text u.to { tabular: true; at: ss_in - space_1, ss_small / 2; anchor: right center; size: size_caption
+                                               color: fg_2; family: font; width: ss_in / 2 - space_1; lines: 1; align: right }
+                    // For assistive technology: a row a package (nothing is pressed).
+                    zone box upd_row { from: 0, 0; size: ss_in, ss_small; role: item; label: "{u.name}: {u.from} → {u.to}" }
+                }
+            }
+            text "and {upd.more} more" { tabular: true; at: ss_pad + space_1, u_ly0 + upd_rows.count * ss_small + ss_small / 2; anchor: left center
+                                         size: size_caption; color: fg_2; family: font; show: upd.more > 0 }
+
+            row {
+                at: ss_w - ss_pad, upd_h - ss_pad
+                anchor: right bottom
+                gap: space_2
+                align: center
+                Button("Later", sheet_press, 1, false, if(sk_on and sk == 1, 1, 0))
+                Button("Update…", sheet_press, 0, true, if(sk_on and sk == 0, 1, 0))
+            }
+        }
+    }
+}

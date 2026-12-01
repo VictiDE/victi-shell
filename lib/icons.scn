@@ -163,4 +163,52 @@ library Icons {
         size: s, s
         PhGlyph("", s, tone)
     }
+
+    // Bluetooth's rune (bluetooth); with its arcs while a device is
+    // connected (bluetooth-connected), struck through while it is off
+    // (bluetooth-slash).
+    component IconBluetooth(s: number, tone: color, connected: bool = false, off: bool = false) {
+        size: s, s
+        text pick(if(off, 0, if(connected, 1, 2)), "", "", "") { at: s / 2, s / 2; anchor: center; size: s; color: tone; family: "Phosphor-Light" }
+    }
+
+    // Airplane mode (airplane).
+    component IconAirplane(s: number, tone: color) {
+        size: s, s
+        PhGlyph("", s, tone)
+    }
+
+    // A power profile by its place in a row (0 power saver: leaf, 1 balanced:
+    // scales, 2 performance: gauge).
+    component IconProfile(s: number, tone: color, which: number = 1) {
+        size: s, s
+        text pick(clamp(round(which), 0, 2), "", "", "") { at: s / 2, s / 2; anchor: center; size: s; color: tone; family: "Phosphor-Light" }
+    }
+
+    // Pending updates (arrow-circle-down).
+    component IconUpdates(s: number, tone: color) {
+        size: s, s
+        PhGlyph("", s, tone)
+    }
+
+    // A secured network (lock-simple), a small padlock.
+    component IconSecure(s: number, tone: color) {
+        size: s, s
+        PhGlyph("", s, tone)
+    }
+
+    // A tick (check).
+    component IconCheck(s: number, tone: color) {
+        size: s, s
+        PhGlyph("", s, tone)
+    }
+
+    // A Bluetooth device by its kind, a number the logic gives from what
+    // scaena's `bluetooth` service says (`kind`): 0 other (Bluetooth's
+    // rune), 1 headphones or a headset, 2 a speaker, 3 a keyboard, 4 a
+    // mouse or a tablet, 5 a gamepad, 6 a phone, 7 a computer, 8 a watch.
+    component IconDevice(s: number, tone: color, which: number = 0) {
+        size: s, s
+        text pick(clamp(round(which), 0, 8), "", "", "", "", "", "", "", "", "") { at: s / 2, s / 2; anchor: center; size: s; color: tone; family: "Phosphor-Light" }
+    }
 }

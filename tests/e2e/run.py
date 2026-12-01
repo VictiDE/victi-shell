@@ -26,6 +26,16 @@ driven through limen's debug socket like a person would, and photographed.
                                        only the check that light words on
                                        a lightly tinted glass with `dim`
                                        read over a white window
+    tests/e2e/run.py OUTDIR --status   only the bar's network, Bluetooth and
+                                       power sheets, against scaena's fake
+                                       NetworkManager, BlueZ and
+                                       power-profiles-daemon on the test's
+                                       private system bus
+    tests/e2e/run.py OUTDIR --netagent only the network and Bluetooth dialog
+                                       kept by the supervisor, against the
+                                       same fakes
+    tests/e2e/run.py OUTDIR --updates  only the pending updates, with a fake
+                                       check command
     tests/e2e/run.py OUTDIR --contrast only the text colours on every glass
                                        over a black and a white window,
                                        in both schemes (fg_3 at 4.5:1 or
@@ -113,6 +123,16 @@ modules_right = ["tray", "network", "volume", "battery"]
 show_date = true
 [notifications]
 timeout_ms = 60000
+"""
+
+# `--updates`: SHELL_TOML with [updates] (RT: the test's runtime directory,
+# where the fake check command and the stand-in terminal are).
+UPDATES_TOML = None
+UPDATES_TOML_TEMPLATE = SHELL_TOML + """[updates]
+check = false
+interval = 1
+command = ["RT/upd-bin/fake-checkupdates"]
+action = ["RT/upd-bin/fake-update", "--", "sudo", "pacman", "-Syu"]
 """
 
 # limen's own settings: one keyboard layout to begin with (not the build
@@ -258,7 +278,7 @@ class Session:
 
     # ── starting and stopping ───────────────────────────────────
 
-    def start(self, victi_toml="", shell_toml=SHELL_TOML, polkit=False):
+    def start(self, victi_toml="", shell_toml=SHELL_TOML, polkit=False, fakes=()):
         self.write_config("shell.toml", shell_toml)
         self.write_config("metator.toml", METATOR_TOML)
         self.write_config("limen.toml", LIMEN_TOML)
@@ -291,6 +311,8 @@ class Session:
         self.until(lambda: "ready" in self.logind_lines, "the fake logind")
         if polkit:
             self.start_polkit()
+        for what in fakes:
+            self.start_fake(what)
         # Stand-ins for the programs the shell runs: the lock and xdg-open
         # say they were run; a sleeping process plays the session launcher
         # that logging out ends.
@@ -354,6 +376,32 @@ class Session:
                 log.flush()
         threading.Thread(target=read, daemon=True).start()
         self.until(lambda: "ready" in self.polkit_lines, "the fake polkit")
+
+    def start_fake(self, what):
+        """One of scaena's fakes on the private system bus (its
+        tests/fakes/netbt.py): `nm` (NetworkManager), `bluez`, `ppd`
+        (power-profiles-daemon). Before the shell, which picks
+        NetworkManager over the kernel when it starts. Steered through
+        `fake_call`."""
+        script = os.path.join(ROOT, "scaena", "tests", "fakes", "netbt.py")
+        p = subprocess.Popen([sys.executable, "-I", script, what, self.env["DBUS_SYSTEM_BUS_ADDRESS"]],
+                             env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=open(os.path.join(self.out, f"fake-{what}.log"), "w"), text=True)
+        self.procs.append((f"fake-{what}", p))
+        line = p.stdout.readline().strip()
+        if line != "ready":
+            raise Failure(f"the fake {what} did not start ({line!r})")
+        return p
+
+    def fake_call(self, name, iface, method, *args, sig=None):
+        """A method of a fake's steering (`/org/pleamar/Fake`), through
+        gdbus on the private system bus: its answer as text."""
+        cmd = ["gdbus", "call", "--address", self.env["DBUS_SYSTEM_BUS_ADDRESS"], "--dest", name,
+               "--object-path", "/org/pleamar/Fake", "--method", f"{iface}.{method}", *[str(a) for a in args]]
+        r = subprocess.run(cmd, env=self.env, capture_output=True, text=True, timeout=10)
+        if r.returncode != 0:
+            raise Failure(f"{name} {method}: {r.stderr.strip()}")
+        return r.stdout.strip()
 
     def polkit_order(self, line):
         self.polkit.stdin.write(line + "\n")
@@ -3807,6 +3855,339 @@ def glass_contrast(s):
     check(fg_3_uses() == [], f"fg_3 on no island of the bar: {fg_3_uses()}")
 
 
+# ── the network's, Bluetooth's and the power's sheets ───────────
+
+FAKE_NM = ("org.freedesktop.NetworkManager", "org.pleamar.FakeNM")
+FAKE_BT = ("org.bluez", "org.pleamar.FakeBluez")
+FAKE_PPD = ("org.freedesktop.UPower.PowerProfiles", "org.pleamar.FakePPD")
+NETAGENT = "victi-netagent"
+
+
+def num(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def fake_counts(s, fake):
+    """What a fake counted of each call (its `Counts`), as a dict."""
+    import re
+    out = s.fake_call(fake[0], fake[1], "Counts")
+    return {k: int(v) for k, v in re.findall(r"'([^']+)': (?:uint32 )?(\d+)", out)}
+
+
+def press(s, scene, label=None, name=None, what=None):
+    """Clicks a zone of a scene (a bar's surface is the whole output) once
+    it has come to rest."""
+    z = s.still_zone(scene, label=label, name=name)
+    if z is None:
+        raise Failure(f"no zone {label or name} in {scene}" + (f" ({what})" if what else ""))
+    s.click(*centre(z["box"]))
+    return z
+
+
+def open_sheet(s, bar, zone, which):
+    if s.get(bar, "sheet") != which:
+        press(s, bar, name=zone)
+    s.until(lambda: s.get(bar, "sheet") == which, f"the {which} sheet to open")
+    s.settle()
+
+
+def settings_stand_in(s):
+    s.stand_in("victi-settings", f'echo "$@" >> {s.rt}/victi-settings.ran')
+
+
+def status_sheets(s):
+    """The bar's status island against fake NetworkManager, BlueZ and
+    power-profiles-daemon on the test's private system bus (scaena's
+    tests/fakes/netbt.py): the network's sheet (a scan only while it is
+    open, a network joined in a click, Wi-Fi and airplane mode, Network
+    settings…), Bluetooth's (a paired device connected and disconnected,
+    the adapter off and on, Bluetooth settings…), the power's (a profile
+    chosen with the pointer and with the keys, why performance is held
+    back, Power settings…), and the power module gone with the daemon."""
+    BAR = "victi-bar-HEADLESS-1"
+    settings_stand_in(s)
+    s.until(lambda: s.zone(BAR, name="net_hit") is not None, "the network module")
+
+    # ── the network ─────────────────────────────────────────────
+    scans = fake_counts(s, FAKE_NM).get("RequestScan", 0)
+    open_sheet(s, BAR, "net_hit", "net")
+    s.until(lambda: fake_counts(s, FAKE_NM).get("RequestScan", 0) > scans, "a scan while the sheet is open")
+    s.until(lambda: s.says(BAR, "Home, secured") and s.says(BAR, "Cafe, open"), "the networks in range listed")
+    s.shot("status-01-network-sheet")
+    s.dump("bar-network-sheet", BAR)
+    audit(s, BAR, "the bar and its network sheet")
+    check(True, "the network's sheet lists the networks in range, scanned for while it is open")
+    press(s, BAR, label="Cafe, open")
+    s.until(lambda: s.says(BAR, "Cafe, connected"), "Cafe joined in a click", timeout=30)
+    check(True, "an open network is joined in a click")
+    press(s, BAR, label="Wi-Fi")
+    s.until(lambda: s.get(BAR, "net.wifi") == "false", "Wi-Fi off")
+    s.settle()
+    s.shot("status-02-wifi-off")
+    press(s, BAR, label="Wi-Fi")
+    s.until(lambda: s.get(BAR, "net.wifi") == "true", "Wi-Fi on again")
+    check(True, "the sheet's switch turns Wi-Fi off and on")
+    press(s, BAR, label="Airplane mode")
+    s.until(lambda: s.get(BAR, "net.airplane") == "true", "airplane mode on")
+    press(s, BAR, label="Airplane mode")
+    s.until(lambda: s.get(BAR, "net.airplane") == "false", "airplane mode off")
+    check(True, "airplane mode from the sheet")
+    press(s, BAR, label="Network settings")
+    s.until(lambda: "--page network" in s.ran("victi-settings"), "Settings on its Network page")
+    s.until(lambda: s.get(BAR, "sheet") == "none", "the sheet closed behind it")
+    check(True, "Network settings… opens Settings on the Network page")
+    # The scan lease ends with the sheet: none for a rescan's period.
+    scans = fake_counts(s, FAKE_NM).get("RequestScan", 0)
+    time.sleep(23)
+    check(fake_counts(s, FAKE_NM).get("RequestScan", 0) == scans,
+          "no scan once the sheet is closed (one every 20 s while open)")
+
+    # ── Bluetooth ───────────────────────────────────────────────
+    s.until(lambda: s.zone(BAR, name="bt_hit") is not None, "the Bluetooth module (the fake has an adapter)")
+    open_sheet(s, BAR, "bt_hit", "bt")
+    s.until(lambda: s.says(BAR, "Keys: connect") or s.says(BAR, "Keys, connected: disconnect"), "the paired device listed")
+    check(not s.says(BAR, "Buds"), "only paired devices are listed (Buds is nearby, not paired)")
+    s.shot("status-03-bluetooth-sheet")
+    s.dump("bar-bluetooth-sheet", BAR)
+    audit(s, BAR, "the bar and its Bluetooth sheet")
+    if s.says(BAR, "Keys: connect"):
+        press(s, BAR, label="Keys: connect")
+        s.until(lambda: s.says(BAR, "Keys, connected: disconnect"), "Keys connected")
+    press(s, BAR, label="Keys, connected: disconnect")
+    s.until(lambda: s.says(BAR, "Keys: connect"), "Keys disconnected")
+    check(True, "a paired device connects and disconnects from the sheet")
+    press(s, BAR, label="Bluetooth adapter")
+    s.until(lambda: s.get(BAR, "bt.powered") == "false", "the adapter off")
+    press(s, BAR, label="Bluetooth adapter")
+    s.until(lambda: s.get(BAR, "bt.powered") == "true", "the adapter on again")
+    check(True, "the sheet's switch turns the adapter off and on")
+    press(s, BAR, label="Bluetooth settings")
+    s.until(lambda: "--page bluetooth" in s.ran("victi-settings"), "Settings on its Bluetooth page")
+    check(True, "Bluetooth settings… opens Settings on the Bluetooth page")
+
+    # ── the power profile ───────────────────────────────────────
+    s.until(lambda: s.zone(BAR, name="bat_hit") is not None, "the power module (no battery here, the daemon is there)")
+    open_sheet(s, BAR, "bat_hit", "pwr")
+    press(s, BAR, label="Performance")
+    s.until(lambda: "performance" in s.fake_call(*FAKE_PPD, "Active"), "performance chosen")
+    s.until(lambda: num(s.get(BAR, "pp.active")) == 2, "the sheet told")
+    check(True, "a profile chosen with the pointer")
+    s.key("Left")
+    s.until(lambda: "balanced" in s.fake_call(*FAKE_PPD, "Active"), "Left: balanced")
+    check(True, "Left and Right choose the profile beside")
+    s.fake_call(*FAKE_PPD, "Degrade", "lap-detected")
+    s.until(lambda: "Performance is held back: the computer is on a lap" in s.get(BAR, "pw.note")
+            and s.says(BAR, "the computer is on a lap"), "why performance is held back")
+    s.settle()
+    s.shot("status-04-power-sheet")
+    s.dump("bar-power-sheet", BAR)
+    audit(s, BAR, "the bar and its power sheet")
+    check(True, "the sheet says why performance is held back")
+    s.key("Escape")
+    s.until(lambda: s.get(BAR, "sheet") == "none", "Escape to close the sheet")
+    open_sheet(s, BAR, "bat_hit", "pwr")
+    press(s, BAR, label="Power settings")
+    s.until(lambda: "--page power" in s.ran("victi-settings"), "Settings on its power page")
+    check(True, "Power settings… opens Settings on the Lock & power page")
+    # Light: the network's sheet once more.
+    s.write_config("victi.toml", 'version = 1\n[appearance]\nscheme = "light"\n')
+    s.until(lambda: s.get(BAR, "scheme") == "light", "the light scheme")
+    open_sheet(s, BAR, "net_hit", "net")
+    s.shot("status-05-network-sheet-light")
+    s.key("Escape")
+    s.write_config("victi.toml", "version = 1\n")
+    # Without the daemon (and with no battery) the module is not there.
+    for name, p in s.procs:
+        if name == "fake-ppd":
+            p.terminate()
+    s.until(lambda: s.get(BAR, "pp.present") == "false", "the daemon gone")
+    s.until(lambda: s.zone(BAR, name="bat_hit") is None, "no power module without the daemon")
+    check(True, "without power-profiles-daemon (and no battery) the power control is absent")
+
+
+# ── the network and Bluetooth dialog ────────────────────────────
+
+def own_name(s, name, bus):
+    """A program that owns `name` on a bus (nm-applet, blueman-applet as the
+    shell sees them), until it is stopped."""
+    code = ("import sys, dbus, dbus.mainloop.glib, dbus.service\n"
+            "from gi.repository import GLib\n"
+            "dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)\n"
+            "bus = dbus.bus.BusConnection(sys.argv[2])\n"
+            "held = dbus.service.BusName(sys.argv[1], bus, do_not_queue=True)\n"
+            "print('ready', flush=True)\n"
+            "GLib.MainLoop().run()\n")
+    p = subprocess.Popen([sys.executable, "-c", code, name, bus], env=s.env, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    s.procs.append((f"owner-{name}", p))
+    if p.stdout.readline().strip() != "ready":
+        raise Failure(f"could not own {name}")
+    return p
+
+
+def netagent(s):
+    """The network and Bluetooth dialog kept by the supervisor, against fake
+    NetworkManager and BlueZ: registered with both (msg status says so,
+    the fake lists the agent), a new secured network joined from the bar
+    with its password typed into the dialog, which opens on the pointer's
+    output and hides while the session is locked; passive while nm-applet
+    or blueman-applet holds the role (their names taken on the test's
+    session bus: the host started again, the agent gone from the fake) and
+    taking it back when they go; both roles turned off in shell.toml."""
+    BAR = "victi-bar-HEADLESS-1"
+    status = lambda: s.msg("status")
+    s.until(lambda: "network agent: NetworkManager's secret agent" in status(), "the NetworkManager agent", timeout=30)
+    s.until(lambda: "bluetooth agent: BlueZ's default pairing agent" in status(), "BlueZ's default agent", timeout=30)
+    check("netagent: running" in status(), "the dialog runs (in the private host)")
+    s.until(lambda: "':" in s.fake_call(*FAKE_NM, "Agents"), "the agent registered with NetworkManager")
+    check(True, "the shell is NetworkManager's secret agent and BlueZ's default agent")
+
+    # A new secured network, from the bar: NetworkManager asks the dialog.
+    open_sheet(s, BAR, "net_hit", "net")
+    s.until(lambda: s.says(BAR, "Home, secured"), "Home listed")
+    press(s, BAR, label="Home, secured")
+    s.until(lambda: s.layer(NETAGENT) is not None, "the dialog asking for Home's password")
+    s.keyboard_on(NETAGENT, "the dialog to take the keyboard")
+    check(s.on_output(NETAGENT) == "HEADLESS-1", f"on the pointer's output ({s.on_output(NETAGENT)})")
+    s.settle()
+    s.shot("netagent-01-asked")
+    # Locked: nothing is shown; unlocked: it is again.
+    s.msg("session", "locked")
+    s.until(lambda: s.layer(NETAGENT) is None, "the dialog hidden while locked")
+    check(True, "nothing is shown while the session is locked")
+    s.msg("session", "unlocked")
+    s.until(lambda: s.layer(NETAGENT) is not None, "the dialog back after the unlock")
+    s.keyboard_on(NETAGENT, "the keyboard back")
+    s.type("correct horse")
+    s.key("Return")
+    s.until(lambda: s.layer(NETAGENT) is None, "the dialog gone once answered")
+    s.until(lambda: s.says(BAR, "Home, connected"), "Home joined", timeout=40)
+    check(True, "a new secured network is joined with its password typed into the dialog")
+    s.key("Escape")
+
+    # nm-applet runs: the role is its; it goes: the shell's again.
+    session_bus = s.env["DBUS_SESSION_BUS_ADDRESS"]
+    applet = own_name(s, "org.freedesktop.network-manager-applet", session_bus)
+    s.until(lambda: "network agent: passive: nm-applet holds it" in status(), "passive while nm-applet runs", timeout=30)
+    s.until(lambda: "':" not in s.fake_call(*FAKE_NM, "Agents"), "the shell's agent gone from NetworkManager", timeout=30)
+    s.until(lambda: "bluetooth agent: BlueZ's default pairing agent" in status(), "Bluetooth still the shell's", timeout=30)
+    check(True, "while nm-applet runs the shell leaves it NetworkManager's questions")
+    applet.terminate()
+    s.until(lambda: "network agent: NetworkManager's secret agent" in status(), "the role back", timeout=30)
+    s.until(lambda: "':" in s.fake_call(*FAKE_NM, "Agents"), "registered again", timeout=30)
+    check(True, "and takes them back when it goes")
+    blueman = own_name(s, "org.blueman.Applet", session_bus)
+    s.until(lambda: "bluetooth agent: passive: blueman-applet holds it" in status(), "passive while blueman runs", timeout=30)
+    s.until(lambda: "network agent: NetworkManager's secret agent" in status(), "the network role kept", timeout=30)
+    blueman.terminate()
+    s.until(lambda: "bluetooth agent: BlueZ's default pairing agent" in status(), "Bluetooth back", timeout=30)
+    check(True, "the same for blueman-applet and BlueZ's default agent")
+
+    # Off in shell.toml: no dialog.
+    s.write_config("shell.toml", SHELL_TOML + "[network]\nagent = false\n[bluetooth]\nagent = false\n")
+    s.until(lambda: "network agent: off ([network] agent = false) · bluetooth agent: off ([bluetooth] agent = false)" in status(),
+            "both roles off", timeout=30)
+    s.until(lambda: "netagent:" not in status(), "the dialog stopped", timeout=30)
+    s.until(lambda: "':" not in s.fake_call(*FAKE_NM, "Agents"), "no agent left with NetworkManager", timeout=30)
+    check(True, "[network] agent = false and [bluetooth] agent = false: no dialog, no agent")
+
+
+# ── pending updates ─────────────────────────────────────────────
+
+def updates(s):
+    """`[updates]` with a fake check command (it prints what the test
+    says and counts its runs) and a stand-in for the terminal: nothing runs
+    while `check` is off; the count, the sheet, Later until the list
+    changes, a notification only when updates come after none, Update…
+    starts the action and counts again once it ends, and a command that
+    would run as root is refused."""
+    BAR = "victi-bar-HEADLESS-1"
+    runs = os.path.join(s.rt, "updates.runs")
+    out = os.path.join(s.rt, "updates.out")
+    code = os.path.join(s.rt, "updates.code")
+
+    def say(lines, exit_code=0):
+        with open(out, "w") as f:
+            f.write("".join(l + "\n" for l in lines))
+        with open(code, "w") as f:
+            f.write(str(exit_code))
+
+    def ran():
+        try:
+            with open(runs) as f:
+                return len(f.read().splitlines())
+        except OSError:
+            return 0
+
+    def notes():
+        """The notification cards that say updates are ready."""
+        def walk(nodes):
+            for n in nodes:
+                yield n
+                yield from walk(n.get("children", []))
+        return sum(1 for p in s.describe("victi-notifications") for n in walk(p.get("nodes", []))
+                   if n.get("name", "").startswith("card_hit") and "updates are ready" in n.get("label", ""))
+
+    three = ["linux 6.12.1.arch1-1 -> 6.12.2.arch1-1", "mesa 1:24.2.7-1 -> 1:24.3.0-1",
+             "firefox 132.0-1 -> 133.0-1"]
+    time.sleep(4)
+    check(ran() == 0, "nothing is counted while [updates] check is off")
+    check(s.get(BAR, "upd.shown") == "false", "and nothing shown")
+    say(three)
+    s.write_config("shell.toml", UPDATES_TOML.replace("check = false", "check = true"))
+    s.until(lambda: ran() >= 1, "a look once it is on", timeout=30)
+    s.until(lambda: num(s.get(BAR, "upd.count")) == 3 and s.get(BAR, "upd.shown") == "true", "the count in the bar")
+    s.until(lambda: s.zone(BAR, name="upd_hit") is not None, "the indicator in the status island")
+    time.sleep(2)
+    check(notes() == 0, "no notification for the first look ever")
+    open_sheet(s, BAR, "upd_hit", "upd")
+    s.until(lambda: s.zone(BAR, label="linux: 6.12.1.arch1-1 → 6.12.2.arch1-1") is not None, "the packages listed")
+    s.shot("updates-01-sheet")
+    s.dump("bar-updates-sheet", BAR)
+    audit(s, BAR, "the bar and its updates sheet")
+    press(s, BAR, label="Later")
+    s.until(lambda: s.get(BAR, "upd.shown") == "false", "Later hides it")
+    before = ran()
+    s.msg("updates", "check")
+    s.until(lambda: ran() > before, "counted again")
+    time.sleep(1)
+    check(s.get(BAR, "upd.shown") == "false", "the same list stays put off")
+    say(three + ["glibc 2.40-1 -> 2.40-2"])
+    s.msg("updates", "check")
+    s.until(lambda: num(s.get(BAR, "upd.count")) == 4 and s.get(BAR, "upd.shown") == "true", "a new list shows again")
+    check(True, "Later hides the count until the list changes")
+    say([], 2)
+    s.msg("updates", "check")
+    s.until(lambda: num(s.get(BAR, "upd.count")) == 0 and s.get(BAR, "upd.shown") == "false", "none: nothing shown")
+    say(three[:2])
+    s.msg("updates", "check")
+    s.until(lambda: num(s.get(BAR, "upd.count")) == 2, "two again")
+    s.until(lambda: notes() == 1, "a notification once updates come after none", timeout=20)
+    s.shot("updates-02-notification")
+    say(three)
+    s.msg("updates", "check")
+    s.until(lambda: num(s.get(BAR, "upd.count")) == 3, "three")
+    time.sleep(2)
+    check(notes() == 1, "no second notification for more of them")
+    before = ran()
+    open_sheet(s, BAR, "upd_hit", "upd")
+    press(s, BAR, label="Update…")
+    s.until(lambda: s.ran("fake-update") != [], "the action started")
+    check(s.ran("fake-update")[0] == "-- sudo pacman -Syu", f"with its words ({s.ran('fake-update')})")
+    s.until(lambda: ran() > before, "counted again once it ended")
+    check(True, "Update… starts the action, and the count is taken again when it ends")
+    before = ran()
+    s.write_config("shell.toml", UPDATES_TOML.replace("check = false", "check = true")
+                   .replace(f'command = ["{s.rt}/upd-bin/fake-checkupdates"]', 'command = ["sudo", "checkupdates"]'))
+    time.sleep(1)
+    s.msg("updates", "check")
+    s.until(lambda: "as root" in s.msg("updates", "status"), "a root command refused")
+    check(ran() == before, "a command that would run as root is not run")
+
+
 # ── the night light ─────────────────────────────────────────────
 
 def kelvin_factors(kelvin):
@@ -5246,6 +5627,30 @@ def main():
             s.start()
             print("glass dim:", flush=True)
             glass_dim(s)
+        elif "--status" in sys.argv:
+            s.start(fakes=("nm", "bluez", "ppd"))
+            print("status sheets:", flush=True)
+            status_sheets(s)
+        elif "--netagent" in sys.argv:
+            s.start(fakes=("nm", "bluez"))
+            print("network dialog:", flush=True)
+            netagent(s)
+        elif "--updates" in sys.argv:
+            global UPDATES_TOML
+            UPDATES_TOML = UPDATES_TOML_TEMPLATE.replace("RT", s.rt)
+            bin_dir = os.path.join(s.rt, "upd-bin")
+            os.makedirs(bin_dir, exist_ok=True)
+            with open(os.path.join(bin_dir, "fake-checkupdates"), "w") as f:
+                f.write(f"#!/bin/sh\necho run >> {s.rt}/updates.runs\ncat {s.rt}/updates.out 2>/dev/null\n"
+                        f"exit $(cat {s.rt}/updates.code 2>/dev/null || echo 2)\n")
+            with open(os.path.join(bin_dir, "fake-update"), "w") as f:
+                f.write(f"#!/bin/sh\necho \"$@\" >> {s.rt}/fake-update.ran\nsleep 1\n")
+            for name in ("fake-checkupdates", "fake-update"):
+                os.chmod(os.path.join(bin_dir, name), 0o755)
+            s.env["VICTI_UPDATES_SETTLE"] = "0"
+            s.start(shell_toml=UPDATES_TOML)
+            print("updates:", flush=True)
+            updates(s)
         elif "--contrast" in sys.argv:
             s.start()
             print("text on glass:", flush=True)
