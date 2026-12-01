@@ -46,7 +46,7 @@ library Glass {
     // The light caught on a glass's rim (drawn by scaena; limen's rim light
     // is white and from one direction).
     let highlight_island = 40%
-    let highlight_sheet  = 10%     // kept low: it lightens the glass under the words
+    let highlight_sheet  = if(scheme == light, 0%, 10%)     // kept low: it lightens the glass under the words
 
     // A bar island: the earlier design's floating piece, `radius_island` round, a hairline
     // of the text colour at 8 % round it.
