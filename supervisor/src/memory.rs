@@ -249,9 +249,6 @@ mod tests {
 </heap>
 <total type="fast" count="2" size="64"/>
 </malloc>"#;
-        assert_eq!(
-            super::arenas(xml),
-            vec![(0, 135168, 4160), (1, 33554432, 30000000)]
-        );
+        assert_eq!(super::arenas(xml), vec![(0, 135168, 4160), (1, 33554432, 30000000)]);
     }
 }
