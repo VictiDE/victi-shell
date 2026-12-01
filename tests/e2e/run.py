@@ -2687,6 +2687,8 @@ def keyboard(s):
           "a layout added is not a layout switched: the display does not show it")
     audit(s, BAR, "the bar with the layout")
     s.say(OSD, "fact hold_ms 60000")
+    # Pressed once its island is at rest (it sprang wider when the layout came).
+    kbd = s.still_zone(BAR, name="kbd_hit")
     s.click(*centre(kbd["box"]))
     s.until(lambda: s.metator_state()["keyboard"]["name"] == "Russian", "a click to switch to the next layout")
     s.until(lambda: text_of(s, BAR, "kbd.label") == "RU", "the bar to show RU")
