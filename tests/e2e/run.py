@@ -2370,7 +2370,7 @@ def dock_overlay_back(s):
 
 def bar_copies(s):
     """The copies of the bar's scene with its height written in
-    (`scenes-HEIGHT`) and of the tuned overlays (`scenes-tuned-STEP-COUNTDOWN`:
+    (`scenes-HEIGHT`) and of the tuned overlays (`scenes-tuned-STEP-COUNTDOWN-BANDS-SPECTRUM`:
     the on-screen display and the session menu), on two outputs, as
     `[bar] height` (the islands' height: the bar is 16 px taller),
     `[osd] step` and `[session] countdown` change five times a
@@ -2400,7 +2400,8 @@ def bar_copies(s):
         s.until(lambda: s.get(scene, "bar_h") == str(height)
                 and (s.layer(scene) or {}).get("exclusive_zone") == height + 16,
                 f"{scene} at the last height", timeout=60)
-    tuned = f"scenes-tuned-{step}-{countdown}"
+    # The player's [player] bands and spectrum are the copy's too (24, on).
+    tuned = f"scenes-tuned-{step}-{countdown}-24-s"
     s.until(lambda: s.msg("status").count(f"/scenes-{height}/bar/bar.scn") >= 2
             and f"/{tuned}/osd/osd.scn" in s.msg("status") and f"/{tuned}/session/session.scn" in s.msg("status"),
             "both bars and the tuned overlays started from the last copies", timeout=60)
