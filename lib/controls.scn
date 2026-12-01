@@ -152,9 +152,10 @@ library Controls {
                 opacity: lit
                 box { from: 0, 0; size: w, h; corner: radius }
             }
-            // The light along the top, thinning out before the corners.
+            // The light along the top, thinning out before the corners;
+            // none on a round piece, which has no flat top to catch it.
             box { from: radius * 0.7, 0.5; size: max(w - radius * 1.4, 0), 1; corner: 0.5; color: #ffffff
-                  opacity: lit * if(scheme == light, 100%, 55%) }
+                  opacity: lit * if(scheme == light, 100%, 55%) * clamp((w - 2 * radius) / 8, 0, 1) }
             // In light: the rim in the glow's colour, as the earlier design's.
             box { from: 0.5, 0.5; size: w - 1, h - 1; corner: max(radius - 0.5, 0); stroke: 1; color: glow
                   opacity: lit * if(scheme == light, 55%, 0%) }
