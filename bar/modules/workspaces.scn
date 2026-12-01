@@ -11,14 +11,17 @@
 // as wide and lit glass; the width travels to the next on motion_smooth,
 // without overshooting (a cut, with reduced motion). A press shows that
 // workspace; the wheel anywhere on the module goes to the one above or
-// below. After the marks, the mode (tiling or stacking): a press switches
-// it.
+// below. After the marks, the mode (scrolling, tiling or stacking: its
+// glyph, and on hover its name in words): a press goes to the next one, as
+// Super+Space does.
 
 part Workspaces {
     fact wm.present = false
     text wm.state = ""
     fact wm.has_focus = false
-    fact wm.mode: tiling | stacking = tiling
+    fact wm.mode: scrolling | tiling | stacking = scrolling
+    // The mode in words, and what a press does (wm.luau).
+    text wm.mode_tip = "Scrolling. Click for tiling"
     // metator's workspaces of this monitor, top to bottom: `n` its index (from 1).
     model ws max 10 { n: number; active: bool; occupied: bool; urgent: bool }
     // Which of them is shown, by its place in `ws` (from 0).
@@ -94,8 +97,13 @@ part Workspaces {
             Plate(item_h, item_h, mode_hit.hover, mode_hit.pressed)
             group {
                 move: (item_h - icon_s) / 2, (item_h - icon_s) / 2
+                show: wm.mode == scrolling
+                IconScrolling(icon_s, fg_2)
+            }
+            group {
+                move: (item_h - icon_s) / 2, (item_h - icon_s) / 2
                 show: wm.mode == tiling
-                IconColumns(icon_s, fg_2)
+                IconTiling(icon_s, fg_2)
             }
             group {
                 move: (item_h - icon_s) / 2, (item_h - icon_s) / 2
@@ -109,10 +117,12 @@ part Workspaces {
                 corner: radius_button
                 cursor: pointer
                 role: button
-                label: if(wm.mode == tiling, "Layout: tiling. Switch to stacking", "Layout: stacking. Switch to tiling")
+                label: "Window arrangement: {wm.mode_tip}"
             }
         }
     }
-    on press mode_hit { emit mode_toggle }
+    on press mode_hit { tip_open = false; emit mode_toggle }
+    on hover mode_hit for 500ms { tip_text = wm.mode_tip; tip_x = mx[0] + ws_cells_w + bar_gap + item_h / 2; tip_open = true }
+    on leave mode_hit { tip_open = false }
     on scroll ws_wheel { emit ws_scroll(wheel) }
 }

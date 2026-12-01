@@ -174,9 +174,10 @@ impl Default for WindowGeom {
 /// docs/architecture.md, "Maximize and fullscreen") as far as its state
 /// says:
 ///
-/// - tiling mode: the tiled windows in the layout's order, a maximized one
-///   above the other tiles (a list layout draws it above them), then the
-///   free ones (floating); stacking mode: every window is free;
+/// - scrolling and tiling mode: the tiled windows in the layout's order, a
+///   maximized one above the other tiles (a list layout draws it above
+///   them), then the free ones (floating); stacking mode (`mode` is
+///   `"stacking"`): every window is free;
 /// - the free ones in the order they last took focus (`focused_at`: metator
 ///   raises a free window it focuses), those never focused below them;
 /// - the ones kept on top above those;
@@ -853,6 +854,9 @@ mod tests {
                 .join(",")
             ))
         );
+        assert_eq!(bottom_up(&s), ["t2", "t1", "g3", "g2", "g1", "top"]);
+        // Scrolling mode tiles them the same way.
+        assert!(s.apply(r#"{"event":"mode","mode":"scrolling","layout":"columns"}"#));
         assert_eq!(bottom_up(&s), ["t2", "t1", "g3", "g2", "g1", "top"]);
         // Stacking mode: every window is free, the one focused last on top;
         // a fullscreen one with the focus covers the output above them all.

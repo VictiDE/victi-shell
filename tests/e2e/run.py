@@ -119,6 +119,8 @@ LIMEN_TOML = """version = 1
 layout = "us"
 """
 
+# mode = "tiling" without a tiling layout is what files before scrolling was
+# a mode of its own said for scrolling columns: it starts in scrolling.
 METATOR_TOML = """version = 1
 mode = "tiling"
 [columns]
@@ -746,13 +748,18 @@ def checks(s):
     s.until(lambda: s.metator_state()["outputs"][0]["workspaces"][0]["active"] is True, "back to workspace 1")
     check(True, "and back")
 
-    # The mode indicator.
-    mode = s.zone(BAR, name="mode_hit")
-    s.click(*centre(mode["box"]))
-    s.until(lambda: s.metator_state()["mode"] == "stacking", "stacking after a click on the mode")
-    s.click(*centre(mode["box"]))
-    s.until(lambda: s.metator_state()["mode"] == "tiling", "tiling again")
-    check(True, "the mode indicator switches tiling and stacking")
+    # The mode indicator: three modes, each its glyph and its name in words
+    # (the zone's label, the tooltip); a click goes to the next.
+    check(s.metator_state()["mode"] == "scrolling", "an older file's tiling with columns starts in scrolling")
+    for now, then in (("scrolling", "tiling"), ("tiling", "stacking"), ("stacking", "scrolling")):
+        s.until(lambda: s.get(BAR, "wm.mode") == now, f"the indicator says {now}")
+        mode = s.still_zone(BAR, name="mode_hit")
+        check(now.capitalize() in mode.get("label", ""), f"its name says {now} ({mode.get('label')})")
+        s.pointer(*centre(mode["box"]))
+        s.until(lambda: text_of(s, BAR, "tip_text").lower().startswith(now), f"the tooltip names {now}")
+        s.click(*centre(mode["box"]))
+        s.until(lambda: s.metator_state()["mode"] == then, f"{then} after a click on the mode")
+    check(True, "the mode indicator goes scrolling, tiling, stacking, scrolling, saying each in words")
 
     # The wheel over a workspace cell cycles the workspaces (the module's zone
     # is under the cells, and the cells do not swallow the wheel).
@@ -1907,7 +1914,7 @@ def dock(s):
     check(len([r for r in rows if r not in ("Options", "Show All Windows", "Quit")]) == len(wins),
           f"a row for each of its windows ({rows})")
     check(rows[-3:] == ["Options", "Show All Windows", "Quit"], f"then Options, Show All Windows, Quit ({rows})")
-    check("Minimize All Windows" not in rows, "no Minimize All Windows while tiling")
+    check("Minimize All Windows" not in rows, "no Minimize All Windows while scrolling")
     mo = menu_origin(s)
     menu_hover(s, "Options")
     s.until(lambda: menu_rows(s, which=("options",)), "the submenu on hover")
@@ -1980,8 +1987,15 @@ def dock(s):
     menu_click(s, "Remove from Dock")
     s.until(lambda: dock_item(s, "Dock C") is None, "Dock C gone from the dock")
     check("victi-dock-c" not in toml(), "a program not running, removed, leaves the dock at once")
-    # Minimize All Windows: stacking only.
-    s.wm_action("toggle-mode")
+    # Minimize All Windows: stacking only (not in tiling mode either).
+    s.wm_action("set-mode", "tiling")
+    s.until(lambda: s.metator_state()["mode"] == "tiling", "tiling")
+    s.until(lambda: '"mode":"tiling"' in s.get(DOCK, "dock.wm").replace(" ", ""), "the dock to know the mode")
+    open_menu(s, "Dock A")
+    check("Minimize All Windows" not in [r for r, _ in menu_rows(s)], "no Minimize All Windows while tiling")
+    s.key("Escape")
+    s.until(lambda: s.get(DOCK, "menu_open") == "false", "the menu closed")
+    s.wm_action("set-mode", "stacking")
     s.until(lambda: s.metator_state()["mode"] == "stacking", "stacking")
     open_menu(s, "Dock A")
     check("Minimize All Windows" in [r for r, _ in menu_rows(s)], "Minimize All Windows while stacking")
@@ -1991,8 +2005,8 @@ def dock(s):
     s.until(lambda: any(not w["minimized"] for w in windows_of(s, "victi-dock-a"))
             and s.metator_state()["focus"]["app_id"] == "victi-dock-a", "a press brings one back")
     check(True, "Minimize All Windows, and a press on the item brings it back")
-    s.wm_action("toggle-mode")
-    s.until(lambda: s.metator_state()["mode"] == "tiling", "tiling again")
+    s.wm_action("set-mode", "scrolling")
+    s.until(lambda: s.metator_state()["mode"] == "scrolling", "scrolling again")
 
     # Quit: a program that stays in the tray.
     BAR = "victi-bar-HEADLESS-1"

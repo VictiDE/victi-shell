@@ -130,7 +130,8 @@ end
 -- ── the items ────────────────────────────────────────────────────
 local pinned = {}
 local programs = {}
-local mode = "tiling"
+-- metator's mode: "scrolling", "tiling" or "stacking".
+local mode = "scrolling"
 local items = {} -- what each model record stands for
 
 -- Each program's own number (the model's `key`): the scene finds a carried
@@ -315,7 +316,7 @@ local function take_wm(raw)
         programs = {}
     else
         programs = v.programs or {}
-        mode = v.mode or "tiling"
+        mode = v.mode or "scrolling"
     end
     rebuild()
 end
@@ -476,6 +477,8 @@ local function build_menu()
         if (owner.n or 0) >= 2 then
             all[#all + 1] = { label = "Show All Windows", act = SHOW }
         end
+        -- Only where windows overlap: in scrolling and tiling mode every
+        -- window has its place, and minimizing them all only empties it.
         if mode == "stacking" then
             all[#all + 1] = { label = "Minimize All Windows", act = MINIMIZE }
         end
