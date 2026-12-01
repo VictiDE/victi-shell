@@ -12,6 +12,8 @@ driven through limen's debug socket like a person would, and photographed.
                                        overlay was shown once
                                        (VICTI_SHELL_HOST=off: a process each)
     tests/e2e/run.py OUTDIR --dock     only the dock's checks
+    tests/e2e/run.py OUTDIR --night-light
+                                       only the night light's checks
     tests/e2e/run.py OUTDIR --idle [SECONDS]
                                        only the wake-ups of every process at
                                        rest with victi-config's default
@@ -271,7 +273,11 @@ class Session:
         self.launcher = self.spawn("fake-launcher", ["sleep", "3600"])
         self.env["VICTI_SESSION_PID"] = str(self.launcher.pid)
 
-        limen_env = dict(self.env)
+        # The debug socket's test hooks, among them the headless backend's
+        # software gamma path (256-entry ramps applied to what an output
+        # "shows", `screenshot-displayed`; never to its frames), for the
+        # night light's checks.
+        limen_env = dict(self.env, LIMEN_TEST_HOOKS="1")
         self.spawn("limen", [self.limen, "--backend", "headless", "--socket", "e2e", "--wm-socket", "e2e-wm",
                              "--size", f"{SIZE[0]}x{SIZE[1]}", "--debug-socket", "e2e-debug",
                              "--config-dir", self.config], env=limen_env)
@@ -3062,6 +3068,202 @@ def clipboard(s):
                 pass
 
 
+# ── the night light ─────────────────────────────────────────────
+
+def kelvin_factors(kelvin):
+    """The red, green and blue factors of a temperature, as the supervisor
+    works them out (supervisor/src/nightlight.rs, `factors`)."""
+    import math
+
+    def raw(k):
+        t = k / 100.0
+        if t <= 66:
+            r = 255.0
+            g = 99.4708025861 * math.log(t) - 161.1195681661
+            b = 0.0 if t <= 19 else 138.5177312231 * math.log(t - 10) - 305.0447927307
+        else:
+            r = 329.698727446 * (t - 60) ** -0.1332047592
+            g = 288.1221695283 * (t - 60) ** -0.0755148492
+            b = 255.0
+        return [min(max(v, 0.0), 255.0) for v in (r, g, b)]
+    white, k = raw(6500), raw(max(1000, min(6500, kelvin)))
+    return [min(max(k[i] / white[i], 0.0), 1.0) for i in range(3)]
+
+
+NIGHT_SPOTS = [(100, 300), (640, 360), (1100, 500), (400, 600), (900, 200)]
+
+
+def night_shell(**keys):
+    """SHELL_TOML with the night light's switch in the bar, a white
+    wallpaper and `[night_light]` as given."""
+    body = SHELL_TOML.replace('modules_right = ["tray", "network", "volume", "battery"]',
+                              'modules_right = ["tray", "night_light", "network", "volume", "battery"]')
+    body += '[wallpaper]\nmode = "color"\ncolor = "#ffffff"\n[night_light]\n'
+    for k, v in keys.items():
+        body += f"{k} = {json.dumps(v)}\n"
+    return body
+
+
+def ramps_of(s):
+    """limen's gamma controls: output name to {size, ramp, ...}."""
+    return {g["output"]: g for g in s.state().get("gamma", [])}
+
+
+def tinted_as(s, output, kelvin, tag):
+    """What the output shows is its frame through the ramp of `kelvin`, at
+    every spot (each channel within 2 of the frame's value times its
+    factor), and the frame itself is the same as before: a capture is not
+    tinted. Returns a word on why not, or None."""
+    frame = os.path.join(s.out, f"night-{tag}-frame.png")
+    shown = os.path.join(s.out, f"night-{tag}-shown.png")
+    s.debug(f"screenshot {frame} {output}")
+    s.debug(f"screenshot-displayed {shown} {output}")
+    f = kelvin_factors(kelvin)
+    for x, y in NIGHT_SPOTS:
+        a, b = s.pixel(frame, x, y), s.pixel(shown, x, y)
+        want = [round(a[i] * f[i]) for i in range(3)]
+        if not all(abs(b[i] - want[i]) <= 2 for i in range(3)):
+            return f"at {x},{y} the frame is {a}, shown {b}, expected {want} for {kelvin} K"
+    return None
+
+
+def neutral(s, output, tag):
+    frame = os.path.join(s.out, f"night-{tag}-frame.png")
+    shown = os.path.join(s.out, f"night-{tag}-shown.png")
+    s.debug(f"screenshot {frame} {output}")
+    s.debug(f"screenshot-displayed {shown} {output}")
+    return all(s.pixel(frame, x, y) == s.pixel(shown, x, y) for x, y in NIGHT_SPOTS)
+
+
+def night_thread_wakes(s, seconds):
+    """How often the supervisor's night-light thread woke in that time."""
+    def count():
+        for (pid, name), tasks in threads_of(s).items():
+            if name == "victi-shell":
+                return sum(n for (tid, t), n in tasks.items() if t == "night-light")
+        return None
+    a = count()
+    time.sleep(seconds)
+    b = count()
+    return None if a is None or b is None else b - a
+
+
+def night_light(s):
+    """The night light: off by default (no control held), `[night_light]`
+    turning it on live, the ramps on each output matching the temperature
+    and reset when it goes off, an output plugged in later, the bar's
+    switch, `msg night-light`, an edit ending what was set by hand,
+    screenshots not tinted, no wake-ups while it holds, and the ramps gone
+    with a supervisor that is killed."""
+    BAR = "victi-bar-HEADLESS-1"
+    s.wm_action("focus-workspace", "9")
+    s.until(lambda: not any(w["visible"] for w in s.windows()), "an empty workspace")
+    s.until(lambda: "night light: off" in s.msg("night-light", "status"), "the night light off by default")
+    check(ramps_of(s) == {}, "off by default: no gamma control held")
+    status = s.msg("night-light", "status")
+    check("HEADLESS-1 (neutral, 256 entries)" in status,
+          f"the output was asked once whether it takes ramps, and let go ({status!r})")
+
+    # A white wallpaper first, its cross-fade over, so that the frames
+    # compared below are the same.
+    s.write_config("shell.toml", night_shell(enabled=False))
+    s.until(lambda: s.pixel(s.shot("night-white"), 640, 360) == (255, 255, 255), "the white wallpaper", timeout=30)
+    s.settle()
+    s.write_config("shell.toml", night_shell(enabled=True, schedule="manual", temperature=4000))
+    s.until(lambda: ramps_of(s).get("HEADLESS-1", {}).get("ramp") is True, "a ramp on the output", timeout=20)
+    s.until(lambda: "now 4000 K" in s.msg("night-light", "status"), "4000 K")
+    s.settle()
+    why = tinted_as(s, "HEADLESS-1", 4000, "on")
+    check(why is None, f"what the output shows is its frame through the ramp of 4000 K ({why})")
+    path = s.msg("screenshot", "output")
+    check(s.pixel(path, 640, 360) == (255, 255, 255),
+          f"a screenshot (ext-image-copy-capture) is not tinted: the white wallpaper stays {s.pixel(path, 640, 360)}")
+    s.msg("notifications", "clear")
+    s.until(lambda: s.zone(BAR, name="night_hit") is not None, "the bar's switch")
+    hit = s.zone(BAR, name="night_hit")
+    check(hit.get("checked") is True or "Night light on" in json.dumps(hit), f"the switch says it is on ({hit})")
+    wakes = night_thread_wakes(s, 5)
+    check(wakes is not None and wakes <= 1, f"holding a temperature, the night light does not wake ({wakes} in 5 s)")
+
+    # An output plugged in later gets the ramp too.
+    s.debug("output-add 1280x720+1280+0")
+    s.until(lambda: len(s.state()["outputs"]) == 2, "a second output")
+    second = next(o["name"] for o in s.state()["outputs"] if o["name"] != "HEADLESS-1")
+    s.until(lambda: ramps_of(s).get(second, {}).get("ramp") is True, "a ramp on the output plugged in", timeout=20)
+    s.until(lambda: s.layer(f"victi-wallpaper-{second}") is not None, "its wallpaper", timeout=60)
+    s.settle()
+    why = tinted_as(s, second, 4000, "plugged")
+    check(why is None, f"the output plugged in later shows its frame through the same ramp ({why})")
+
+    # An edit applies at once, on every output.
+    s.write_config("shell.toml", night_shell(enabled=True, schedule="manual", temperature=3000))
+    s.until(lambda: "now 3000 K" in s.msg("night-light", "status"), "3000 K after the edit")
+    s.settle()
+    for o in ("HEADLESS-1", second):
+        why = tinted_as(s, o, 3000, f"edit-{o}")
+        check(why is None, f"{o} at 3000 K after an edit of shell.toml ({why})")
+
+    # Off by hand: the controls go, the outputs show their frames as they are.
+    reply = s.msg("night-light", "off")
+    check("night light: off (by hand)" in reply, f"`msg night-light off` says so ({reply!r})")
+    s.until(lambda: ramps_of(s) == {}, "the controls let go")
+    s.settle()
+    for o in ("HEADLESS-1", second):
+        check(neutral(s, o, f"off-{o}"), f"{o} back to its own colours when the night light goes off")
+    # The bar's switch turns it on again, and off.
+    s.until(lambda: s.zone(BAR, name="night_hit") is not None, "the bar's switch")
+    origin = s.layer(BAR)["rect"][:2]
+    s.click(*centre(s.zone(BAR, name="night_hit")["box"], origin))
+    s.until(lambda: len([g for g in ramps_of(s).values() if g.get("ramp")]) == 2, "the bar's switch to turn it on, on both outputs")
+    check("night light: on (by hand)" in s.msg("night-light", "status"), "on by hand, from the bar")
+    s.click(*centre(s.zone(BAR, name="night_hit")["box"], origin))
+    s.until(lambda: ramps_of(s) == {}, "the bar's switch to turn it off")
+    reply = s.msg("night-light", "toggle")
+    check("night light: on" in reply and "now 3000 K" in reply and "HEADLESS-1 (3000 K, 256 entries)" in reply,
+          f"`msg night-light toggle` turns it on, and answers once the ramps are set ({reply!r})")
+    s.until(lambda: len(ramps_of(s)) == 2, "ramps again")
+    # An edit ends what was set by hand: enabled = false in the file.
+    s.write_config("shell.toml", night_shell(enabled=False, schedule="manual", temperature=3000))
+    s.until(lambda: ramps_of(s) == {}, "the edit (enabled = false) to win over the hand")
+    check("disabled in shell.toml" in s.msg("night-light", "status"), "the status says the file turned it off")
+
+    # On a schedule that began a minute or so ago with a five-minute fade:
+    # on its way down, between 6500 K and the night's 3000 K.
+    lt = time.localtime(time.time() - 60)
+    start = f"{lt.tm_hour:02d}:{lt.tm_min:02d}"
+    lt2 = time.localtime(time.time() + 6 * 3600)
+    end = f"{lt2.tm_hour:02d}:{lt2.tm_min:02d}"
+    s.write_config("shell.toml", night_shell(enabled=True, temperature=3000, schedule="times",
+                                             **{"from": start, "to": end}, transition=5))
+    s.until(lambda: "fading to 3000 K" in s.msg("night-light", "status"), "a fade on its way")
+    status = s.msg("night-light", "status")
+    now_k = int(status.split("now ")[1].split(" K")[0])
+    check(3000 < now_k < 6500 and f"until {end}" in status,
+          f"a schedule that began a minute ago: fading, at {now_k} K, until {end} ({status!r})")
+
+    # The supervisor killed: its connection, and so its ramps, go with it.
+    s.write_config("shell.toml", night_shell(enabled=True, schedule="manual", temperature=4000))
+    s.until(lambda: len([g for g in ramps_of(s).values() if g.get("ramp")]) == 2, "ramps on both outputs")
+    argv = next(p.args for n, p in s.procs if n == "shell")
+    for n, p in [(n, p) for n, p in s.procs if n == "shell"]:
+        p.kill()
+        p.wait(10)
+    s.procs = [("shell-killed-night" if n == "shell" else n, p) for n, p in s.procs]
+    os.replace(os.path.join(s.out, "shell.log"), os.path.join(s.out, "shell-killed-night.log"))
+    s.until(lambda: ramps_of(s) == {}, "the ramps gone with the supervisor", timeout=10)
+    check(neutral(s, "HEADLESS-1", "killed"), "a supervisor killed leaves every output in its own colours")
+    s.spawn("shell", argv)
+    s.until(lambda: len([g for g in ramps_of(s).values() if g.get("ramp")]) == 2,
+            "the next supervisor to set the ramps again from shell.toml", timeout=60)
+    s.until(lambda: s.zone(BAR, label="Workspace 1") is not None, "the bar back", timeout=60)
+
+    s.write_config("shell.toml", SHELL_TOML)
+    s.until(lambda: ramps_of(s) == {}, "the night light off again with the test's shell.toml")
+    s.debug(f"output-remove {second}")
+    s.until(lambda: len(s.state()["outputs"]) == 1, "the second output gone")
+    s.wm_action("focus-workspace", "1")
+
+
 def features(s):
     print("wallpaper:", flush=True)
     wallpaper(s)
@@ -3085,6 +3287,8 @@ def features(s):
     clipboard(s)
     print("dock:", flush=True)
     dock(s)
+    print("night light:", flush=True)
+    night_light(s)
     print("log out:", flush=True)
     logout(s)
 
@@ -3709,6 +3913,10 @@ def main():
             s.start()
             print("dock:", flush=True)
             dock(s)
+        elif "--night-light" in sys.argv:
+            s.start()
+            print("night light:", flush=True)
+            night_light(s)
         else:
             s.start()
             print("checks:", flush=True)
