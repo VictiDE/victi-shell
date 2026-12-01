@@ -4101,7 +4101,8 @@ def updates(s):
     """`[updates]` with a fake check command (it prints what the test
     says and counts its runs) and a stand-in for the terminal: nothing runs
     while `check` is off; the count, the sheet, Later until the list
-    changes, a notification only when updates come after none, Update…
+    changes, a notification only when updates come after none, nothing on
+    a metered connection (the fake NetworkManager's `Metered`), Update…
     starts the action and counts again once it ends, and a command that
     would run as root is refused."""
     BAR = "victi-bar-HEADLESS-1"
@@ -4172,6 +4173,15 @@ def updates(s):
     s.until(lambda: num(s.get(BAR, "upd.count")) == 3, "three")
     time.sleep(2)
     check(notes() == 1, "no second notification for more of them")
+    # A metered connection: not counted, and said so.
+    s.fake_call(*FAKE_NM, "Set", "metered", "true")
+    before = ran()
+    s.msg("updates", "check")
+    s.until(lambda: "the connection is metered" in s.msg("updates", "status"), "held back on a metered connection")
+    check(ran() == before, "nothing is counted on a metered connection")
+    s.fake_call(*FAKE_NM, "Set", "metered", "false")
+    s.msg("updates", "check")
+    s.until(lambda: ran() > before, "counted once it is not metered")
     before = ran()
     open_sheet(s, BAR, "upd_hit", "upd")
     press(s, BAR, label="Update…")
@@ -5648,7 +5658,7 @@ def main():
             for name in ("fake-checkupdates", "fake-update"):
                 os.chmod(os.path.join(bin_dir, name), 0o755)
             s.env["VICTI_UPDATES_SETTLE"] = "0"
-            s.start(shell_toml=UPDATES_TOML)
+            s.start(shell_toml=UPDATES_TOML, fakes=("nm",))
             print("updates:", flush=True)
             updates(s)
         elif "--contrast" in sys.argv:
