@@ -137,7 +137,7 @@ scene Widgets {
     let bg_dim = if(scheme == light, #d9dde3, #0b0d10)
     group {
         show: wid.editing
-        box { from: 0, 0; size: W, H; color: bg_dim; opacity: if(contrast_on, 100%, 72%) }
+        box { from: 0, 0; size: W, H; color: bg_dim; opacity: if(contrast_on, 100%, 86%) }
         repeat i in 0..48 {
             box { from: i * (widget_cell + widget_gap), 0; size: 1, H; color: fg; opacity: 6% }
         }
@@ -178,6 +178,12 @@ scene Widgets {
     include "gallery.scn"
 
     // ── the keyboard, in the edit mode ───────────────────────────
+    // A field that takes no key: focused as the edit mode begins, it has the
+    // surface ask for the keyboard (exclusively, while the edit mode lasts),
+    // as the launcher does when it is opened from a key.
+    text kb_catch = ""
+    input kb_catch { at: 4, 4; width: 2; size: 12; color: fg; opacity: 0; passive: true; label: "Edit mode"; show: wid.editing }
+    on change wid.editing while wid.editing { focus kb_catch }
     on key Escape while wid.editing { emit done }
     on key Tab while wid.editing { emit next_one }
     on key Left while wid.editing and sel >= 0 { emit nudge(0) }

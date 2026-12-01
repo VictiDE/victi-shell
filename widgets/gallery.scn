@@ -25,16 +25,15 @@ part Gallery {
                     size: 132, 44
                     Plate(124, 36, chip.hover, chip.pressed, 0, radius_md) { }
                     box { from: 0, 0; size: 124, 36; corner: radius_md; stroke: 1; color: fg; opacity: 14% }
-                    text "{g.title}" { at: 62, 18; anchor: center; size: size_small; color: fg; family: font; width: 116; lines: 1 }
+                    text "{g.title}" { at: 62, 18; anchor: center; size: size_small; color: fg; family: font; width: 116; lines: 1; align: center }
                     zone box chip { from: 0, 0; size: 124, 36; corner: radius_md; cursor: pointer; role: button; label: "Add {g.title}" }
                     on press chip { emit add(g.index) }
                 }
             }
         }
         group {
-            move: gw - 20 - done_b.width, 18
-            Button("Done", done) { }
+            move: gw - 108, 16
+            Button("Done", done, primary: true) { }
         }
     }
-    measure done_b
 }
