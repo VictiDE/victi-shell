@@ -111,6 +111,11 @@ scene Lock {
     let danger = mix(if(scheme == light, #b3261e, #ff8a80), if(scheme == light, #8c0000, #ff5c5c), high_contrast)
     let warn = mix(if(scheme == light, #8a5a00, #ffd27a), if(scheme == light, #5c3c00, #ffe08a), high_contrast)
 
+    // Secondary words (the field's placeholder, the hints): over the open
+    // backdrop of the light scheme 60 % of the text colour read at 2.3:1,
+    // so more there.
+    let muted = if(scheme == light, 80%, opacity_muted)
+
     // ── the error state, through a spring unless motion is reduced ──
     let wrong = phase == failed or phase == waiting
     prop err = 0 ~motion_base
@@ -230,7 +235,7 @@ scene Lock {
                     size: size_body
                     color: ink
                     family: font
-                    opacity: mix(opacity_muted, 100%, high_contrast)
+                    opacity: mix(muted, 100%, high_contrast)
                     show: dots == 0 and phase != checking
                 }
                 text layout_name {
@@ -239,7 +244,7 @@ scene Lock {
                     size: size_small
                     color: ink
                     family: font
-                    opacity: mix(opacity_muted, 100%, high_contrast)
+                    opacity: mix(muted, 100%, high_contrast)
                     show: layouts
                 }
             }
@@ -270,7 +275,7 @@ scene Lock {
                 size: size_small
                 color: ink
                 family: font
-                opacity: mix(opacity_muted, 100%, high_contrast)
+                opacity: mix(muted, 100%, high_contrast)
                 show: not caps
             }
         }

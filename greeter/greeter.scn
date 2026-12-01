@@ -609,7 +609,7 @@ scene Greeter {
                 size: size_title; weight: weight_strong; color: fg; family: font }
             text who.login {
                 at: cw / 2, name_y + size_title * 1.45; anchor: center top; width: fw; lines: 1; align: center
-                size: size_small; color: fg_3; family: font; show: view == auth and not who.same }
+                size: size_small; color: fg_2; family: font; show: view == auth and not who.same }
 
             // What PAM said, the newest last, just above the question.
             repeat i in 0..3 {
@@ -680,8 +680,10 @@ scene Greeter {
         text "Caps Lock is on" {
             at: cw / 2, hint_y; anchor: center bottom; size: size_small; weight: weight_medium
             color: tone_warning; family: font; show: caps and field and secret }
+        // Over the open backdrop (no pane under a login), the secondary
+        // colour: the tertiary read at 3.7:1 there.
         text hint {
             at: cw / 2, hint_y; anchor: center bottom; width: fw; lines: 1; align: center
-            size: size_small; color: fg_3; family: font; show: not (caps and field and secret) }
+            size: size_small; color: if(in_list, fg_3, fg_2); family: font; show: not (caps and field and secret) }
     }
 }
