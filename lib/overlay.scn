@@ -3,8 +3,9 @@
 // menu's frosted backdrop and its tiles, the screenshot tool's bars, the
 // clipboard's panel, and the key hints they share.
 //
-// The same contract as lib/glass.scn: a scene asks for the name and never
-// writes glass properties itself; limen draws the glass (limen_materials_v1),
+// The same contract as lib/glass.scn (whose sheet's tint, dim and lift the
+// pill has): a scene asks for the name and never writes glass properties
+// itself; limen draws the glass (limen_materials_v1),
 // scaena the border and the shadow; high contrast (`contrast_on`) turns each
 // into an opaque plate with a full-strength border.
 //
@@ -17,18 +18,19 @@ import "materials.scn"
 library Overlay {
     // The on-screen display's pill: the earlier design's fallback, an island's glass
     // hanging under the bar's centre island, read at a glance over any
-    // window, so tinted as a sheet (lib/glass.scn: in the dark scheme 62 %
-    // at limen's dim of 60 %), with a short shadow (it reaches 16 px below).
-    // Where the bar can be seen the display drops out of its centre island
-    // instead (bar/bar.scn).
+    // window, so tinted as a sheet (lib/glass.scn: 62 % at limen's dim of
+    // 60 % in the dark scheme, at its lift of 60 % in the light one), with a
+    // short shadow (it reaches 16 px below). Where the bar can be seen the
+    // display drops out of its centre island instead (bar/bar.scn).
     component OsdGlass(w: number, h: number, radius: number = radius_island) {
         size: w, h
         body {
             color: mix(glass_tint, solid_plate, contrast_on)
             glass: 100% - 100% * contrast_on
             frost: frost_glass
-            tint: if(materials_on and scheme == dark, 62%, 95%)
+            tint: if(materials_on, 62%, 95%)
             dim: if(materials_on and scheme == dark, 60%, 0%)
+            lift: if(materials_on and scheme == light, 60%, 0%)
             refraction: 30%
             dispersion: 0%
             highlight: 30%
@@ -50,10 +52,12 @@ library Overlay {
             color: mix(if(scheme == light, #e6eaf0, #05070a), solid_plate, contrast_on)
             glass: 100% - 100% * contrast_on
             frost: frost_glass
-            // Dark, where limen dims: 70 % at a dim of 70 % (a white window
-            // comes out a dark grey, words read at better than 10:1).
-            tint: if(scheme == light, 88%, if(materials_on, 70%, 94%))
+            // Where limen dims or lifts: 70 % at a dim of 70 % (dark: a white
+            // window comes out a dark grey, words read at better than 10:1),
+            // or at a lift of 70 % (light: a black one comes out a light grey).
+            tint: if(materials_on, 70%, if(scheme == light, 88%, 94%))
             dim: if(scheme == dark and materials_on, 70%, 0%)
+            lift: if(scheme == light and materials_on, 70%, 0%)
             refraction: 0%
             dispersion: 0%
             highlight: 0%
