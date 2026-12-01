@@ -38,6 +38,7 @@
 //! | `widgets list` · `widgets on\|off` | the widgets as JSON, with the output each is on now; `[widgets] enabled` |
 //! | `NAME EVENT [NUMBER]` | `emit EVENT [NUMBER]` to that group's scenes (`bar`, `notifications`, `launcher`, a component) |
 //! | `status` | the groups, their pids; a host's restarts after a protocol error and the errors of each scene, if any |
+//! | `memory [trim]` | the supervisor's own malloc counts (in use, free, mapped, the arenas' total, how many arenas); with `trim`, after giving its free pages back |
 //!
 //! A word with a space in it travels in double quotes (`\"` and `\\` inside),
 //! so a path to a picture can have spaces.
@@ -159,6 +160,9 @@ pub enum Order {
     /// else the focused one, else the primary one).
     Summon(Target, Vec<String>),
     Status,
+    /// `memory [trim]`: malloc's counts of the supervisor's own (after
+    /// giving its free pages back, with `trim`).
+    Memory(bool),
     Wallpaper(Wallpaper),
     Screenshot(ShotMode),
     /// Lock at once; any other action opens the menu on it, which asks first.
@@ -228,6 +232,8 @@ pub fn parse(words: &[&str]) -> Result<Order, String> {
     let summon = |t: Target, l: &str| Ok(Order::Summon(t, vec![l.to_owned()]));
     match words {
         ["status"] => Ok(Order::Status),
+        ["memory"] => Ok(Order::Memory(false)),
+        ["memory", "trim"] => Ok(Order::Memory(true)),
         ["launcher", e @ ("toggle" | "open")] => summon(Target::Launcher, &format!("emit {e}")),
         ["launcher", "close"] => say(Target::Launcher, "emit close"),
         ["launcher", e @ ("toggle" | "open"), output] => Ok(Order::Say(Target::Launcher, here_lines(Some(output), e))),
@@ -650,6 +656,8 @@ mod tests {
             summon(Target::Notifications, "emit centre_toggle")
         );
         assert_eq!(parse(&["status"]), Ok(Order::Status));
+        assert_eq!(parse(&["memory"]), Ok(Order::Memory(false)));
+        assert_eq!(parse(&["memory", "trim"]), Ok(Order::Memory(true)));
     }
 
     #[test]
