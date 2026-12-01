@@ -992,6 +992,14 @@ impl Shell {
                         lists.insert(h.clone(), group::host_order(h, "list").ok());
                     }
                 }
+                // Each lock taken and let go here: the settings' guard
+                // must not live through the whole expression below.
+                let (lock_line, agent_on) = {
+                    let settings = self.settings.lock().unwrap();
+                    (lock_status(&settings.0.lock), settings.0.polkit.agent)
+                };
+                let locked = *self.locked.lock().unwrap();
+                let polkit_line = self.polkit.lock().unwrap().status(agent_on, locked);
                 Ok(seen
                     .into_iter()
                     .map(|(k, gave_up, pid, host, say_name, is_host)| {
@@ -1022,11 +1030,7 @@ impl Shell {
                         let faults = self.faults.status_words(&k, &say_name, is_host);
                         format!("{k}: {state}{}{faults}", pid.note())
                     })
-                    .chain([lock_status(&self.settings.lock().unwrap().0.lock)])
-                    .chain([self.polkit.lock().unwrap().status(
-                        self.settings.lock().unwrap().0.polkit.agent,
-                        *self.locked.lock().unwrap(),
-                    )])
+                    .chain([lock_line, polkit_line])
                     .collect::<Vec<_>>()
                     .join("\n"))
             }
