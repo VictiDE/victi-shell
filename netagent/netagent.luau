@@ -15,11 +15,6 @@ local function clear()
     text.code = ""
 end
 
-local function place()
-    -- Where the person is, as it opens; while shown it stays there.
-    text["netagent.where"] = text["out.current"]
-end
-
 -- This scene is BlueZ's default agent for as long as it runs: a device that
 -- pairs by itself, or wants a service, asks here.
 pcall(sys.call, "bluetooth.agent", true)
@@ -28,9 +23,6 @@ sys.watch("netagent", function(v)
     local id = if v.asking then v.id else 0
     if id ~= asked then
         clear()
-        if id ~= 0 and paired == 0 then
-            place()
-        end
         asked = id
         again = v.again == true
         if id ~= 0 then
@@ -51,9 +43,6 @@ sys.watch("bluetooth", function(v)
     end
     if id ~= paired then
         text.code = ""
-        if id ~= 0 and asked == 0 then
-            place()
-        end
         paired = id
         kind = v.pairing or "none"
         if id ~= 0 then

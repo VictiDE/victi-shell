@@ -6,7 +6,7 @@ It is scaena's `netagent` service (being NetworkManager's agent: `scaena/src/pla
 
 ## What it shows
 
-A card over a frosted scrim, on the overlay level of the output the pointer is on when it opens (`out.current`), with the keyboard while shown:
+A card over a frosted scrim, on the overlay level of the output the compositor gives it (the focused one; it names none itself, so it shows with or without a supervisor), with the keyboard while shown:
 
 - **A network's password.** "Wi-Fi network “Home”" (or "VPN “Office”", "Network “…”"), what is wanted, a hidden field (`secret: true`, `agent: no`): Connect (Enter) or Cancel (Escape). A wrong password: NetworkManager asks again (`REQUEST_NEW`), the card shakes, says "That did not work: the password may be wrong", and the field is empty. An enterprise network (802.1X): a user name above the password, filled with the one the connection has. A VPN: its plugin's own message ("Your token, please") when it sends one. "N more waiting" in the corner when other questions wait behind (one is shown at a time, in the order they came).
 - **Bluetooth.** "Pair with Buds?" and the six digits to compare (Pair, Cancel); the digits to type on the device; a field for a PIN or a passkey; "It shows no code" for a device that asks nothing; "Keys asks for a service: Audio (A2DP)" for a paired, untrusted device (Allow, Cancel).
@@ -29,7 +29,7 @@ Settings makes a new connection system-owned, unless polkit's rules let the user
 
 ## How it runs
 
-By hand, for now: `scaena --scene /usr/share/victi/scenes/netagent/netagent.scn` (or `scaena host`'s `add`). The supervisor's hook-up comes after the bar's restyle lands (the look work): it would run it as the polkit dialog is run, a built-in feature in the private host (`victi-host-private`), with `out.current` and `session.locked` from the supervisor; a `[network] agent = false` key in shell.toml would turn it off, as `[polkit] agent` does. Until then a request while the session is locked is shown at once (the scene hides only when told `session.locked`), and the card opens on the first output.
+By hand, for now: `scaena --scene /usr/share/victi/scenes/netagent/netagent.scn` (or `scaena host`'s `add`). The supervisor's hook-up comes after the bar's restyle lands (the look work): it would run it as the polkit dialog is run, a built-in feature in the private host (`victi-host-private`), with `session.locked` from the supervisor; a `[network] agent = false` key in shell.toml would turn it off, as `[polkit] agent` does. Until then a request while the session is locked is shown at once (the scene hides only when told `session.locked`).
 
 scaena keeps the agents registered for as long as the process lives: NetworkManager's again whenever NetworkManager comes back to the bus, BlueZ's default agent again whenever bluetoothd does.
 
