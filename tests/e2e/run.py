@@ -4118,6 +4118,45 @@ def threads_of(s):
 POLKIT = "victi-polkit"
 
 
+def keyring_prompter(s):
+    """When GNOME Keyring has to ask (a keyring that does not exist yet, a
+    password that is not the login's), gcr's prompter does, a GTK program
+    started on demand on the session bus: on the test's private bus a
+    keyring daemon with no login keyring is asked to store a secret, and
+    the prompter's window must come up in the session, take the keys, and
+    go with Escape. Skipped, saying why, without gnome-keyring, secret-tool
+    or gcr's prompter."""
+    prompter = next((p for p in ("/usr/lib/gcr-prompter", "/usr/libexec/gcr-prompter") if os.path.exists(p)), None)
+    if not (shutil.which("gnome-keyring-daemon") and shutil.which("secret-tool") and prompter):
+        print("  SKIPPED the keyring's prompter: gnome-keyring, secret-tool or gcr-prompter is not installed", flush=True)
+        return
+    # The bus starts the prompter with its own environment: tell it the display.
+    subprocess.run(["dbus-update-activation-environment", "WAYLAND_DISPLAY=e2e", f"XDG_RUNTIME_DIR={s.rt}",
+                    f"XDG_DATA_HOME={s.env['XDG_DATA_HOME']}"], env=s.env, capture_output=True, timeout=10)
+    s.spawn("gnome-keyring", ["gnome-keyring-daemon", "--start", "--foreground", "--components=secrets"])
+    s.until(lambda: os.path.exists(os.path.join(s.rt, "keyring", "control")), "the keyring daemon")
+    wid = lambda w: w.get("id", w.get("identifier"))
+    before = {wid(w) for w in s.windows()}
+    asker = subprocess.Popen(["secret-tool", "store", "--label=VictiDE e2e", "victi-e2e", "prompt"], env=s.env,
+                             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
+    asker.stdin.write("not a real secret")
+    asker.stdin.close()
+    s.procs.append(("secret-tool", asker))
+    new = lambda: [w for w in s.windows() if wid(w) not in before and w.get("visible")]
+    s.until(lambda: new(), "gcr's prompter to open a window", timeout=30)
+    w = new()[0]
+    s.settle()
+    s.shot("keyring-01-prompter")
+    check(True, f"GNOME Keyring asks through gcr's prompter: a window of the session ({w.get('app_id')!r}, {w.get('title')!r})")
+    s.key("Escape")
+    s.until(lambda: not new(), "the prompter to go on Escape", timeout=15)
+    check(True, "Escape answers it: the window goes")
+    try:
+        asker.wait(10)
+    except subprocess.TimeoutExpired:
+        asker.kill()
+
+
 def polkit_result(s, cookie):
     """What the agent answered polkit's BeginAuthentication for COOKIE: `ok`,
     an error's name, or None while it is pending."""
@@ -4303,6 +4342,9 @@ def polkit(s):
     s.write_config("shell.toml", SHELL_TOML)
     s.until(lambda: len(registrations(s)) > n, "the agent back", timeout=60)
     check(True, "turned on again: registered again")
+
+    # ── GNOME Keyring's own prompt, under VictiDE ──────────────
+    keyring_prompter(s)
 
     # ── the password nowhere ────────────────────────────────────
     found = []

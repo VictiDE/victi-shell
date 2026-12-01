@@ -91,8 +91,8 @@ scene Polkit {
     event focus_field               // the logic's: an answer is asked for
 
     let visible = shown and not session.locked
-    let wrong = auth.error == wrong
-    let checking = visible and not auth.asking and not wrong
+    let refused = auth.error == wrong
+    let checking = visible and not auth.asking and not refused
 
     // ── measures ─────────────────────────────────────────────────
     let W = screen.width
@@ -112,8 +112,8 @@ scene Polkit {
     follow jolt = 0
     on shake while not still { impulse jolt 520 }
     prop err_t = 0 ~motion_base
-    follow err_t = if(wrong, 1, 0)
-    let err = if(still, if(wrong, 1, 0), err_t)
+    follow err_t = if(refused, 1, 0)
+    let err = if(still, if(refused, 1, 0), err_t)
 
     ScrimGlass(W, H, seen)
     // The whole output takes the pointer while it is shown (declared first,
@@ -179,7 +179,7 @@ scene Polkit {
             corner: radius_md + focus_ring_gap + focus_ring_width / 2
             stroke: focus_ring_width
             color: mix(if(contrast_on, fg, accent), tone_danger, err)
-            opacity: if(auth.asking or wrong, 1, 0.35)
+            opacity: if(auth.asking or refused, 1, 0.35)
         }
         // An input's size is read once: it does not follow the font size.
         // Whoever sits there types it: an agent at the desktop is not let in
@@ -216,11 +216,11 @@ scene Polkit {
         // ── what happened, under the field ───────────────────────
         let ly = fy + fh + space_2 + round(10 * ui)
         text "That was not the password. Try again." { at: pad, ly; anchor: left center; size: size_small; weight: weight_medium
-                                                        color: tone_danger; family: font; show: wrong and not kbd.caps }
+                                                        color: tone_danger; family: font; show: refused and not kbd.caps }
         text "Checking…" { at: pad, ly; anchor: left center; size: size_small; color: fg_3; family: font
                             show: checking and auth.info == "" and not kbd.caps }
         text auth.info { at: pad, ly; anchor: left center; size: size_small; color: fg_2; family: font; width: inner; lines: 1
-                         show: not wrong and not kbd.caps }
+                         show: not refused and not kbd.caps }
         group {
             show: kbd.caps
             move: pad, ly - round(8 * ui)
