@@ -35,21 +35,44 @@ import "materials.scn"
 
 library Glass {
     // ── the tints, in one place ──────────────────────────────────
-    // TODO(limen, adaptive dim): the earlier design's fills are 10 % (an island),
-    // 62 % (a frosted sheet or card) and 22 % (the launcher, nearly clear).
-    // Each of these goes down to its the earlier design value once limen can dim what is
-    // under a glass, and text on it is measured again (the e2e gallery's
-    // contrast numbers).
-    let tint_island_dark  = 46%
+    // The earlier design's fills are 10 % to 22 % (an island), 62 % (a frosted sheet or
+    // card) and 22 % (the launcher, nearly clear), legible because its
+    // compositor dims what is under the glass. limen does that now (`dim`,
+    // materials version 3), and the first step takes it where it is
+    // measured (tests/e2e `--glass-dim`, and the shots of the look): the
+    // bar's islands and the sheets that hang from them, in the dark scheme,
+    // whose light words over a white window must still read at 4.5:1 or
+    // better. On a compositor without version 3, scaena folds the dim into
+    // the tint as a black veil: the glass is darker there, and the words
+    // read the same.
+    // TODO(limen, next steps): notification cards, the launcher's panel,
+    // the display's pill and the dock, measured the same way. The light
+    // scheme keeps its tints: a dim takes a white window down, under dark
+    // words, which is the wrong way for them.
+    //
+    // Where there are no materials at all (another compositor: scaena's own
+    // glass, or the compositor's blur under a veil), the lower tints are
+    // not legible over a white window (3.6:1 measured): there the old tints
+    // stay and nothing is dimmed. limen says it draws materials by telling
+    // its high-contrast fill (`contrast.fill.*`, 0 until a compositor has
+    // said it), which is what `materials_on` reads. On limen without
+    // version 3 the dim is a black veil in the tint that brings white to the
+    // same grey (scaena's materials.rs), so the words read there too.
+    // TODO(scaena): a built-in fact saying the compositor draws materials
+    // (and the tone) would replace this reading of the contrast fill.
+    let materials_on = contrast.fill.r + contrast.fill.g + contrast.fill.b > 0.001
+    let glass_dimmed = materials_on and scheme == dark
+    let tint_island_dark  = if(materials_on, 22%, 46%)
     let tint_island_light = 74%
     let tint_island = if(scheme == light, tint_island_light, tint_island_dark)
-    let tint_sheet = 95%       // a sheet that hangs from the bar: calendar, menus, tooltip
+    let tint_sheet = if(glass_dimmed, 62%, 95%)   // a sheet that hangs from the bar: calendar, menus, tooltip
     let tint_note  = 94%       // a notification card
     let tint_panel = 96%       // the launcher's panel and the notification centre
-    let tint_dock  = tint_island
-    // limen's adaptive dim under the glass (0: none).
-    let dim_island = 0
-    let dim_sheet  = 0
+    let tint_dock  = if(scheme == light, 74%, 46%)
+    // limen's adaptive dim under the glass: white seen through it is brought
+    // to a grey of 1 − dim (0: none).
+    let dim_island = if(glass_dimmed, 65%, 0%)
+    let dim_sheet  = if(glass_dimmed, 60%, 0%)
     // TODO(scaena, blur above σ 8): the earlier design's bar glass blurs about as much
     // as `frost: 75 %` of a full blur, and its launcher barely (20 %). scaena
     // asks limen for at most σ 8 px (frost 100 %) today.
