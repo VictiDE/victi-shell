@@ -416,6 +416,13 @@ impl Client {
         };
         let result = self.run(&mut screen, checker, triggers);
         triggers.ended(!matches!(result, Ok(Ended::Unlocked)));
+        // The shell's polkit dialog shows again what waited while locked
+        // (waited for below, so a `--lock-now` that exits next has said it).
+        let told = if matches!(result, Ok(Ended::Unlocked)) {
+            crate::control::tell_shell_unlocked()
+        } else {
+            None
+        };
         screen.teardown();
         let _ = self.sync();
         if let Some(scene) = screen.scene.take() {
@@ -429,6 +436,9 @@ impl Client {
             self.release_card();
         } else {
             self.release_at = Some(Instant::now() + settings.keep_warm);
+        }
+        if let Some(t) = told {
+            let _ = t.join();
         }
         result
     }
