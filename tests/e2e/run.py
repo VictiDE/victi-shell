@@ -938,8 +938,8 @@ def open_menu(s, start, scene=DOCK):
 
 
 def marks(s, path, label, scene=DOCK):
-    """The marks drawn under an item, as the widths of the bright runs along
-    their row (the wallpaper a plain dark colour, a mark the text colour or
+    """The marks drawn under an item, as the widths of the runs along their
+    row brighter than the glass around them (a mark is the text colour or
     the accent's gradient): the earlier design's one mark for a running program, a fifth
     of an icon wide, 0.4 of one for the focused program; none for one not
     running. The row is the middle of what lies below the icon, inside its
@@ -955,9 +955,12 @@ def marks(s, path, label, scene=DOCK):
         best = []
         for dy in (-1, 0, 1):
             runs, inside = [], 0
-            for x in range(int(ox + x0), int(ox + x0 + w)):
-                r, g, b = im.getpixel((x, int(y + dy)))
-                if max(r, g, b) > 110:
+            row = [max(im.getpixel((x, int(y + dy)))) for x in range(int(ox + x0), int(ox + x0 + w))]
+            # Brighter than the strip's glass there (which, over the light
+            # part of the wallpaper, is itself fairly bright).
+            base = sorted(row)[len(row) // 2]
+            for v in row:
+                if v > base + 30:
                     inside += 1
                     if inside == 2:
                         runs.append(2)
