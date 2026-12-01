@@ -73,10 +73,8 @@ library Glass {
     // to a grey of 1 − dim (0: none).
     let dim_island = if(glass_dimmed, 65%, 0%)
     let dim_sheet  = if(glass_dimmed, 60%, 0%)
-    // TODO(scaena, blur above σ 8): the earlier design's bar glass blurs about as much
-    // as `frost: 75 %` of a full blur, and its launcher barely (20 %). scaena
-    // asks limen for at most σ 8 px (frost 100 %) today.
-    let frost_glass = 100%
+    // How much each glass blurs: `frost_glass`, `frost_island` and
+    // `frost_clear`, in lib/materials.scn.
     // The light caught on a glass's rim (drawn by scaena; limen's rim light
     // is white and from one direction).
     let highlight_island = 40%
@@ -91,7 +89,7 @@ library Glass {
         body {
             color: mix(glass_tint, solid_plate, contrast_on)
             glass: 100% - 100% * contrast_on
-            frost: frost_glass
+            frost: frost_island
             tint: tint
             dim: dim
             refraction: 100%
@@ -109,7 +107,7 @@ library Glass {
         body {
             color: mix(glass_tint, solid_plate, contrast_on)
             glass: 100% - 100% * contrast_on
-            frost: frost_glass
+            frost: frost_island
             tint: tint_island
             dim: dim
             refraction: 40%

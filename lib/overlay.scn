@@ -26,7 +26,7 @@ library Overlay {
         body {
             color: mix(glass_tint, solid_plate, contrast_on)
             glass: 100% - 100% * contrast_on
-            frost: 100%
+            frost: frost_glass
             tint: 95%
             refraction: 30%
             dispersion: 0%
@@ -47,7 +47,7 @@ library Overlay {
         body {
             color: mix(if(scheme == light, #e6eaf0, #05070a), solid_plate, contrast_on)
             glass: 100% - 100% * contrast_on
-            frost: 100%
+            frost: frost_glass
             tint: if(scheme == light, 88%, 94%)
             refraction: 0%
             dispersion: 0%
@@ -64,7 +64,7 @@ library Overlay {
         body {
             color: mix(glass_tint, solid_plate, contrast_on)
             glass: 100% - 100% * contrast_on
-            frost: 100%
+            frost: frost_glass
             tint: 95%
             refraction: 22%
             dispersion: 0%

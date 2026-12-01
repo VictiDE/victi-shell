@@ -29,6 +29,17 @@ library Materials {
     let glass_tint = if(scheme == light, glass_light_tint, glass_dark_tint)
     let glass_solid = if(scheme == light, solid_light, solid_dark)
 
+    // How much each glass blurs what is behind it: the earlier design's strengths. Its
+    // compositor's full blur (dual Kawase, three passes at offset 3) is
+    // about a Gaussian of σ 16 px, its bar's (amount 0.75) about σ 12, and
+    // its launcher's (0.2: one pass at offset 1.8) about σ 2.5: estimates
+    // from the passes' spread, set by eye on limen. On limen `frost:` past
+    // 100 % asks for more blur (σ 8 px × frost); scaena's own lens and
+    // other compositors' blur stop at 100 %.
+    let frost_glass   = 200%   // sheets, cards, panels, the dock: the earlier design's full blur
+    let frost_island  = 150%   // the bar's islands (and lit pieces)
+    let frost_clear   = 30%    // the launcher: nearly clear glass
+
     // The glass of the top bar: a calm, fairly clear strip.
     component BarGlass(w: number, h: number, radius: number = 0) {
         size: w, h
