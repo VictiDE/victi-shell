@@ -3085,16 +3085,23 @@ def launcher_wheel(s):
     rows = sorted((z for z in _zones(s, L) if z.get("name", "").startswith("row_hit")),
                   key=lambda z: z["box"][1])
     pitch = rows[1]["box"][1] - rows[0]["box"][1]
+
+    def sel_comes_to(want, what):
+        try:
+            s.until(lambda: s.get(L, "sel") == want, what, timeout=5)
+        except Failure:
+            raise Failure(f"{what}: the choice is {s.get(L, 'sel')}, not {want} "
+                          f"(what came short of a row: {s.get(L, 'wheel_rest')})")
     s.pointer(rect[0] + area["box"][0] + area["box"][2] / 2, rect[1] + area["box"][1] + 8)
     time.sleep(0.3)
     s.until(lambda: s.get(L, "sel") == "0", "the first row chosen")
     s.debug("axis vertical 15")
-    s.until(lambda: s.get(L, "sel") == "1", "a wheel's notch down: the next row")
+    sel_comes_to("1", "a wheel's notch down: the next row")
     parts = int(2 * pitch // 4) + 1
     for _ in range(parts):
         s.debug("scroll 0 4")
     time.sleep(0.4)
-    s.until(lambda: s.get(L, "sel") == "3", f"{parts * 4} px of fingers in parts of 4 (two rows of {pitch:g} px): two rows")
+    sel_comes_to("3", f"{parts * 4} px of fingers in parts of 4 (two rows of {pitch:g} px): two rows")
     s.debug("scroll stop")
     for _ in range(int(0.8 * pitch // 4)):
         s.debug("scroll 0 -4")
@@ -3104,7 +3111,7 @@ def launcher_wheel(s):
     for _ in range(4):
         s.debug("axis vertical -3.75 v120 -30")
     time.sleep(0.4)
-    s.until(lambda: s.get(L, "sel") == "2", "four high-resolution quarters up (one notch): one row")
+    sel_comes_to("2", "four high-resolution quarters up (one notch): one row")
     check(s.get(L, "sel") == "2",
           "the launcher's choice moves a row a wheel's notch (four high-resolution quarters a row) "
           f"and a row for every {pitch:g} px of a touchpad's fingers")
