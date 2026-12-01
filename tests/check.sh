@@ -83,8 +83,8 @@ done
 # marked @player-spectrum (`with_player`). Its scene is checked as it is
 # above (with the spectrum); here also without it, as the supervisor runs it
 # then.
-n=$(grep -c '// @player-bands' player/player.scn)
-m=$(grep -c '// @player-spectrum' player/player.scn)
+n=$(grep -v '^[[:space:]]*//' player/player.scn | grep -c '// @player-bands')
+m=$(grep -v '^[[:space:]]*//' player/player.scn | grep -c '// @player-spectrum')
 if [ "$n" = 1 ] && [ "$m" = 2 ]; then
     echo "ok    player: one line carries @player-bands, two @player-spectrum"
 else

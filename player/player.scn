@@ -415,7 +415,7 @@ scene Player {
         opacity: back_in
         blur: round(40 * ui)
         saturation: 0.35
-        brightness: if(scheme == light, 1.05, 0.8)
+        brightness: if(scheme == light, 1.05, 0.72)
         group {
             z: if(art_front == 0, 1, 0)
             opacity: op_a
@@ -453,7 +453,7 @@ scene Player {
     group {
         show: not contrast_on
         opacity: back_in
-        box { from: 0, 0; size: W, H; color: bg_c; opacity: if(scheme == light, 0.6, 0.56) }
+        box { from: 0, 0; size: W, H; color: bg_c; opacity: if(scheme == light, 0.66, 0.64) }
         group {
             mask: 0, 0 to 0, H * 0.45
             box { from: 0, 0; size: W, H * 0.45; color: bg_c; opacity: 0.22 }
