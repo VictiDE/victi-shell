@@ -1,88 +1,92 @@
-// icons: the shell's own glyphs, drawn with the scene's shapes.
+// icons: the shell's glyphs.
 //
-// Status icons (sound, network, battery, notifications) and the few control
-// glyphs (search, close, chevrons, the window manager's modes) are drawn here
-// instead of taken from the icon theme, for three reasons: they take the text
-// colour exactly (symbolic theme icons only tint), they stay sharp at any size
-// and scale, and they look the same on every machine. Application icons
-// (launcher, tray, notifications) still come from the icon theme
-// (`image … = icon "name"`, or a model field of type `image`).
+// Most are Phosphor Light (MIT, lib/fonts/Phosphor-Light.ttf and its
+// licence; see THIRD-PARTY.md), the earlier design's icon set: line icons with no
+// circles behind them, drawn as text in the font's family by `PhGlyph`. The
+// glyphs that show a value as it changes —the speaker's level, the Wi-Fi's
+// strength, the battery's fill, the sun's rays (glyphs.scn)— are drawn with
+// the scene's shapes instead, in Phosphor's thin line (`ph_line`, the
+// weight of Phosphor Light: 12 of its 256 units), so they can move.
 //
-// Every icon is drawn in its own `s` × `s` box from its top left corner, on a
-// 16-unit grid (`k` is one unit), with strokes of about 1.5 units, in the
-// colour `tone`.
+// Why not the icon theme: they take the text colour exactly (symbolic theme
+// icons only tint), they stay sharp at any size and scale, and they look the
+// same on every machine. Application icons (launcher, tray, notifications)
+// still come from the icon theme (`image … = icon "name"`, or a model field
+// of type `image`).
+//
+// Every icon is drawn in its own `s` × `s` box from its top left corner, in
+// the colour `tone`. The names are the shell's own (IconBell, IconSearch…),
+// each mapped to one of Phosphor's below, so a scene never names a code
+// point.
 //
 //     IconSpeaker(icon_sm * ui, fg, level: 0.7, muted: false)
 
 language 0.9
 
 library Icons {
-    // The speaker: a body and up to two waves for the level; a cross when muted.
+    font file "fonts/Phosphor-Light.ttf"
+    // Phosphor Light's line, in sixteenths of an icon.
+    let ph_line = 0.75
+
+    // One glyph of Phosphor Light, centred in an `s` × `s` box (the font's
+    // glyphs fill its em square, so its size is the box's).
+    component PhGlyph(g: text, s: number, tone: color) {
+        size: s, s
+        text g { at: s / 2, s / 2; anchor: center; size: s; color: tone; family: "Phosphor-Light" }
+    }
+
+    // ── drawn: they show a value ─────────────────────────────────
+
+    // The speaker (Phosphor's speaker-high): its outline and up to two
+    // waves for the level, faint above it; a cross when muted.
     component IconSpeaker(s: number, tone: color, level: number = 1, muted: bool = false) {
         size: s, s
         let k = s / 16
+        let lw = max(ph_line * k, 1)
         path {
             at: 0, 0
+            stroke: lw
             color: tone
-            move 1.5 * k, 5.8 * k
-            line 4.6 * k, 5.8 * k
-            line 8.4 * k, 2.4 * k
-            line 8.4 * k, 13.6 * k
-            line 4.6 * k, 10.2 * k
-            line 1.5 * k, 10.2 * k
+            move 5 * k, 5.5 * k
+            line 9 * k, 2.4 * k
+            line 9 * k, 13.6 * k
+            line 5 * k, 10.5 * k
+            line 2 * k, 10.5 * k
+            line 2 * k, 5.5 * k
             close
         }
+        line { from: 5 * k, 5.5 * k; to: 5 * k, 10.5 * k; width: lw; color: tone }
         // The waves open to the right: an arc is drawn opening upwards, turned.
-        arc { at: 8.6 * k, 8 * k; radius: 3.1 * k; span: 84deg; width: 1.5 * k; rotate: 90deg; color: tone
+        arc { at: 9.2 * k, 8 * k; radius: 2.6 * k; span: 90deg; width: lw; rotate: 90deg; color: tone
               opacity: if(muted, 0, if(level > 0.02, 1, 0.3)) }
-        arc { at: 8.6 * k, 8 * k; radius: 6.1 * k; span: 80deg; width: 1.5 * k; rotate: 90deg; color: tone
+        arc { at: 9.2 * k, 8 * k; radius: 5.2 * k; span: 90deg; width: lw; rotate: 90deg; color: tone
               opacity: if(muted, 0, if(level > 0.5, 1, 0.3)) }
-        line { from: 11.2 * k, 5.6 * k; to: 15 * k, 10.4 * k; width: 1.6 * k; color: tone; opacity: if(muted, 1, 0) }
-        line { from: 15 * k, 5.6 * k; to: 11.2 * k, 10.4 * k; width: 1.6 * k; color: tone; opacity: if(muted, 1, 0) }
+        line { from: 11.2 * k, 6 * k; to: 15 * k, 10 * k; width: lw; color: tone; opacity: if(muted, 1, 0) }
+        line { from: 15 * k, 6 * k; to: 11.2 * k, 10 * k; width: lw; color: tone; opacity: if(muted, 1, 0) }
     }
 
-    // Wi-Fi: three arcs over a dot; the ones above the strength are faint.
+    // Wi-Fi (Phosphor's wifi-high): three arcs over a dot; the ones above
+    // the strength are faint.
     component IconWifi(s: number, tone: color, strength: number = 100) {
         size: s, s
         let k = s / 16
-        ellipse { at: 8 * k, 12.6 * k; radius: 1.45 * k; color: tone }
-        arc { at: 8 * k, 12.6 * k; radius: 4.2 * k; span: 92deg; width: 1.6 * k; color: tone; opacity: if(strength > 20, 1, 0.28) }
-        arc { at: 8 * k, 12.6 * k; radius: 7.4 * k; span: 92deg; width: 1.6 * k; color: tone; opacity: if(strength > 50, 1, 0.28) }
-        arc { at: 8 * k, 12.6 * k; radius: 10.6 * k; span: 92deg; width: 1.6 * k; color: tone; opacity: if(strength > 75, 1, 0.28) }
+        let lw = max(ph_line * k, 1)
+        ellipse { at: 8 * k, 12.4 * k; radius: 0.9 * k; color: tone }
+        arc { at: 8 * k, 12.4 * k; radius: 3.2 * k; span: 92deg; width: lw; color: tone; opacity: if(strength > 20, 1, 0.28) }
+        arc { at: 8 * k, 12.4 * k; radius: 6 * k; span: 92deg; width: lw; color: tone; opacity: if(strength > 50, 1, 0.28) }
+        arc { at: 8 * k, 12.4 * k; radius: 8.8 * k; span: 92deg; width: lw; color: tone; opacity: if(strength > 75, 1, 0.28) }
     }
 
-    // A wired connection: three linked nodes, the usual network glyph.
-    component IconWired(s: number, tone: color) {
-        size: s, s
-        let k = s / 16
-        box { from: 5.5 * k, 1.5 * k; size: 5 * k, 4 * k; corner: 1 * k; stroke: 1.4 * k; color: tone }
-        box { from: 1 * k, 10.5 * k; size: 5 * k, 4 * k; corner: 1 * k; stroke: 1.4 * k; color: tone }
-        box { from: 10 * k, 10.5 * k; size: 5 * k, 4 * k; corner: 1 * k; stroke: 1.4 * k; color: tone }
-        line { from: 8 * k, 5.5 * k; to: 8 * k, 8 * k; width: 1.4 * k; color: tone }
-        line { from: 3.5 * k, 8 * k; to: 12.5 * k, 8 * k; width: 1.4 * k; color: tone }
-        line { from: 3.5 * k, 8 * k; to: 3.5 * k, 10.5 * k; width: 1.4 * k; color: tone }
-        line { from: 12.5 * k, 8 * k; to: 12.5 * k, 10.5 * k; width: 1.4 * k; color: tone }
-    }
-
-    // No network: the Wi-Fi arcs, faint, struck through.
-    component IconOffline(s: number, tone: color) {
-        size: s, s
-        let k = s / 16
-        ellipse { at: 8 * k, 12.6 * k; radius: 1.45 * k; color: tone; opacity: 0.35 }
-        arc { at: 8 * k, 12.6 * k; radius: 4.2 * k; span: 92deg; width: 1.6 * k; color: tone; opacity: 0.35 }
-        arc { at: 8 * k, 12.6 * k; radius: 7.4 * k; span: 92deg; width: 1.6 * k; color: tone; opacity: 0.35 }
-        arc { at: 8 * k, 12.6 * k; radius: 10.6 * k; span: 92deg; width: 1.6 * k; color: tone; opacity: 0.35 }
-        line { from: 2.5 * k, 2.5 * k; to: 13.5 * k, 13.5 * k; width: 1.6 * k; color: tone }
-    }
-
-    // A battery lying down, filled to its charge; `low` colours the fill.
+    // A battery lying down (Phosphor's battery), filled to its charge; `low`
+    // colours the fill. Charging: a bolt over a fainter fill.
     component IconBattery(s: number, tone: color, percent: number = 100, charging: bool = false, low: color = tone) {
         size: s, s
         let k = s / 16
-        box { from: 1 * k, 4.2 * k; size: 12.6 * k, 7.6 * k; corner: 2 * k; stroke: 1.4 * k; color: tone }
-        box { from: 14 * k, 6.6 * k; size: 1.6 * k, 2.8 * k; corner: 0.6 * k; color: tone }
-        box { from: 2.8 * k, 6 * k; size: max(9 * k * clamp(percent, 0, 100) / 100, 0.01), 4 * k; corner: 0.8 * k
-              color: if(percent < 15 and not charging, low, tone); opacity: if(charging, 0.45, 1) }
+        let lw = max(ph_line * k, 1)
+        box { from: 1 * k, 4.2 * k; size: 12.4 * k, 7.6 * k; corner: 1.6 * k; stroke: lw; color: tone }
+        line { from: 15 * k, 6.6 * k; to: 15 * k, 9.4 * k; width: lw; color: tone }
+        box { from: 2.6 * k, 5.8 * k; size: max(9.2 * k * clamp(percent, 0, 100) / 100, 0.01), 4.4 * k; corner: 0.6 * k
+              color: if(percent < 15 and not charging, low, tone); opacity: if(charging, 0.4, 1) }
         path {
             at: 0, 0
             color: tone
@@ -97,109 +101,66 @@ library Icons {
         }
     }
 
-    // A bell; `quiet` strikes it through (do not disturb).
+    // ── Phosphor Light ───────────────────────────────────────────
+
+    // A wired connection (network).
+    component IconWired(s: number, tone: color) {
+        size: s, s
+        PhGlyph("", s, tone)
+    }
+
+    // No network (wifi-slash), a little fainter.
+    component IconOffline(s: number, tone: color) {
+        size: s, s
+        PhGlyph("", s, tone)
+    }
+
+    // A bell (bell); struck through for do not disturb (bell-slash).
     component IconBell(s: number, tone: color, quiet: bool = false) {
         size: s, s
-        let k = s / 16
-        path {
-            at: 0, 0
-            color: tone
-            move 3.2 * k, 11.4 * k
-            line 3.2 * k, 7.4 * k
-            curve 8 * k, 2.2 * k via 3.2 * k, 2.2 * k
-            curve 12.8 * k, 7.4 * k via 12.8 * k, 2.2 * k
-            line 12.8 * k, 11.4 * k
-            line 14.2 * k, 12.6 * k
-            line 1.8 * k, 12.6 * k
-            close
-        }
-        ellipse { at: 8 * k, 14.2 * k; radius: 1.4 * k; color: tone }
-        line { from: 2 * k, 2 * k; to: 14 * k, 14 * k; width: 1.6 * k; color: tone; opacity: if(quiet, 1, 0) }
+        text if(quiet, "", "") { at: s / 2, s / 2; anchor: center; size: s; color: tone; family: "Phosphor-Light" }
     }
 
-    // A magnifying glass.
+    // A magnifying glass (magnifying-glass).
     component IconSearch(s: number, tone: color) {
         size: s, s
-        let k = s / 16
-        ellipse { at: 6.8 * k, 6.8 * k; radius: 4.6 * k; stroke: 1.6 * k; color: tone }
-        line { from: 10.3 * k, 10.3 * k; to: 14.2 * k, 14.2 * k; width: 1.8 * k; color: tone }
+        PhGlyph("", s, tone)
     }
 
-    // A cross, to close or dismiss.
+    // A cross, to close or dismiss (x).
     component IconClose(s: number, tone: color) {
         size: s, s
-        let k = s / 16
-        line { from: 4 * k, 4 * k; to: 12 * k, 12 * k; width: 1.5 * k; color: tone }
-        line { from: 12 * k, 4 * k; to: 4 * k, 12 * k; width: 1.5 * k; color: tone }
+        PhGlyph("", s, tone)
     }
 
-    // A chevron: `dir` -1 points left, 1 right.
+    // A chevron (caret-left, caret-right): `dir` -1 points left, 1 right.
     component IconChevron(s: number, tone: color, dir: number = 1) {
         size: s, s
-        let k = s / 16
-        path {
-            at: 0, 0
-            stroke: 1.6 * k
-            color: tone
-            move (8 - 2.4 * dir) * k, 3.5 * k
-            line (8 + 2.4 * dir) * k, 8 * k
-            line (8 - 2.4 * dir) * k, 12.5 * k
-        }
+        text if(dir < 0, "", "") { at: s / 2, s / 2; anchor: center; size: s; color: tone; family: "Phosphor-Light" }
     }
 
-    // The tiling mode: windows in columns.
+    // The tiling mode: windows in columns (columns).
     component IconColumns(s: number, tone: color) {
         size: s, s
-        let k = s / 16
-        box { from: 1.8 * k, 2.8 * k; size: 5.4 * k, 10.4 * k; corner: 1.4 * k; stroke: 1.4 * k; color: tone }
-        box { from: 8.8 * k, 2.8 * k; size: 5.4 * k, 10.4 * k; corner: 1.4 * k; stroke: 1.4 * k; color: tone }
+        PhGlyph("", s, tone)
     }
 
-    // The stacking mode: windows over each other.
+    // The stacking mode: windows over each other (browsers).
     component IconStacked(s: number, tone: color) {
         size: s, s
-        let k = s / 16
-        box { from: 5.2 * k, 1.8 * k; size: 9 * k, 7.6 * k; corner: 1.4 * k; stroke: 1.4 * k; color: tone }
-        box { from: 1.8 * k, 6.6 * k; size: 9 * k, 7.6 * k; corner: 1.4 * k; color: tone }
+        PhGlyph("", s, tone)
     }
 
-    // The night light: the crescent of the session menu's Sleep
-    // (glyphs.scn, IconMoon), filled while it is on, its outline while off.
+    // The night light: a moon (moon) while off, the moon with its stars
+    // (moon-stars) while the screen is warmed.
     component IconNightLight(s: number, tone: color, on: bool = false) {
         size: s, s
-        let k = s / 16
-        path {
-            at: 0, 0
-            color: tone
-            opacity: if(on, 1, 0)
-            move 10.2 * k, 1.8 * k
-            curve 13.6 * k, 9.4 * k via 15 * k, 5 * k
-            curve 6.6 * k, 14.4 * k via 11.8 * k, 14.6 * k
-            curve 1.8 * k, 8 * k via 2 * k, 13.2 * k
-            curve 7.4 * k, 9.6 * k via 4.6 * k, 10.4 * k
-            curve 10.2 * k, 1.8 * k via 11.6 * k, 6.8 * k
-            close
-        }
-        path {
-            at: 0, 0
-            stroke: 1.3 * k
-            color: tone
-            opacity: if(on, 0, 1)
-            move 10.2 * k, 1.8 * k
-            curve 13.6 * k, 9.4 * k via 15 * k, 5 * k
-            curve 6.6 * k, 14.4 * k via 11.8 * k, 14.6 * k
-            curve 1.8 * k, 8 * k via 2 * k, 13.2 * k
-            curve 7.4 * k, 9.6 * k via 4.6 * k, 10.4 * k
-            curve 10.2 * k, 1.8 * k via 11.6 * k, 6.8 * k
-            close
-        }
+        text if(on, "", "") { at: s / 2, s / 2; anchor: center; size: s; color: tone; family: "Phosphor-Light" }
     }
 
-    // Something records or shares the screen.
+    // Something records or shares the screen (record).
     component IconRecord(s: number, tone: color) {
         size: s, s
-        let k = s / 16
-        ellipse { at: 8 * k, 8 * k; radius: 6 * k; stroke: 1.4 * k; color: tone }
-        ellipse { at: 8 * k, 8 * k; radius: 3.4 * k; color: tone }
+        PhGlyph("", s, tone)
     }
 }
