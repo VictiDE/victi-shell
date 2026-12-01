@@ -4297,6 +4297,8 @@ def widgets(s):
     s.wm_action("toggle-fullscreen")
     s.until(lambda: s.get(WIDGETS1, "wid.covered") == "true", "told a full-screen window covers the output")
     s.until(lambda: s.layer(WIDGETS1) is None, "the widgets' surface closed under the full-screen window")
+    # (A second already on its way when it closed is still told.)
+    time.sleep(1.5)
     before = s.get(WIDGETS1, "sec")
     covered = host_wakes(s, 6)
     after = s.get(WIDGETS1, "sec")
