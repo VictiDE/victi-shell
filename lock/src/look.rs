@@ -88,7 +88,7 @@ mod tests {
             std::fs::read_to_string(repo.join("lock/lock.scn")).unwrap()
         );
         let scene = pleamar::embed::Scene::load(
-            &t.path().join("lock/lock.scn"),
+            t.path().join("lock/lock.scn"),
             pleamar::embed::Options {
                 reduced_motion: true,
                 hot_reload: false,

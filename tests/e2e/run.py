@@ -12,6 +12,7 @@ driven through limen's debug socket like a person would, and photographed.
                                        overlay was shown once
                                        (VICTI_SHELL_HOST=off: a process each)
     tests/e2e/run.py OUTDIR --dock     only the dock's checks
+    tests/e2e/run.py OUTDIR --looks    looks: Victi Classic applied live, reverted, one turned back
     tests/e2e/run.py OUTDIR --night-light
                                        only the night light's checks
     tests/e2e/run.py OUTDIR --player   only the full-screen player's checks,
@@ -6324,6 +6325,110 @@ def player(s):
     b.quit()
 
 
+# ── looks (victi-session's docs/looks.md) ────────────────────────
+
+def shell_wakeups(s, seconds):
+    """The shell's wake-ups a second at rest (supervisor and scene hosts,
+    without the card driver's threads), as `idle` counts them."""
+    a, t0 = threads_of(s), time.time()
+    time.sleep(seconds)
+    b, dt = threads_of(s), time.time() - t0
+    total = 0.0
+    for key in b:
+        if key[1] in ("limen", "metator", "dbus-daemon", "pipewire", "wireplumber", "pipewire-pulse", "python3", "sleep"):
+            continue
+        before = a.get(key, {})
+        total += sum((n - before.get(t, n)) / dt for (tid, name), n in b[key].items()
+                     if not name.startswith(DRIVER_THREADS))
+    return total
+
+
+def look_status(s):
+    return json.loads(s.msg("look", "status"))
+
+
+def looks(s):
+    """Victi Classic applied live: the bar's room and corner change as its
+    tokens say, the dialogs stay VictiDE's in its colours, nothing wakes
+    more at rest; reverted; a look whose bar keeps failing turned back."""
+    BAR = "victi-bar-HEADLESS-1"
+    s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=90)
+    st = look_status(s)
+    check(st["id"] == "victi" and st["state"] == "applied", f"VictiDE's own look at the start ({st})")
+    ids = [l["id"] for l in json.loads(s.msg("look", "list"))]
+    check("victi" in ids and "victi-classic" in ids, f"the two shipped looks are listed ({ids})")
+    bar = s.bar_layer()
+    check(bar["exclusive_zone"] == 46, f"the islands keep 46 px ({bar['exclusive_zone']})")
+    s.until(lambda: s.layer(WALL) is not None, "the wallpaper")
+    s.pointer(SIZE[0] // 2, SIZE[1] // 2)
+    time.sleep(3)
+    s.settle()
+    before = s.shot("looks-victi")
+    corner0, below0 = s.pixel(before, 3, 3), s.pixel(before, 3, 60)
+    wake0 = shell_wakeups(s, 10)
+
+    out = s.msg("look", "apply", "victi-classic")
+    check(out == "ok", f"msg look apply victi-classic ({out})")
+    st = look_status(s)
+    check(st["id"] == "victi-classic" and st["state"] in ("trial", "applied"), f"Victi Classic on trial ({st})")
+    with open(os.path.join(s.config, "victi.toml")) as f:
+        check('id = "victi-classic"' in f.read(), "victi.toml names the look")
+    s.until(lambda: (s.bar_layer() or {}).get("exclusive_zone") == 38,
+            "the bar to keep 38 px: its 30 px islands and Classic's 4 px gaps", timeout=60)
+    s.until(lambda: "starting" not in s.msg("status"), "every scene running again", timeout=90)
+    s.until(lambda: look_status(s)["state"] == "applied", "the trial to end", timeout=90)
+    tree = look_status(s)["tree"]
+    with open(os.path.join(tree, "lib", "tokens.scn")) as f:
+        tokens = f.read()
+    check("let bar_strip         = 1" in tokens and "let radius_island = 4" in tokens,
+          "the look's tree has Classic's tokens")
+    # The polkit and network dialogs are VictiDE's own scenes, from the tree (its colours).
+    status = s.msg("status")
+    for part, file in (("polkit", "polkit/polkit.scn"), ("netagent", "netagent/netagent.scn")):
+        line = next((l for l in status.splitlines() if l.startswith(part + ":")), "")
+        if not line:
+            continue
+        with open(os.path.join(REPO, file)) as f:
+            own = f.read()
+        with open(os.path.join(tree, file)) as f:
+            check(f.read() == own, f"the {part} dialog is VictiDE's own scene, unchanged")
+    s.pointer(SIZE[0] // 2 + 7, SIZE[1] // 2)
+    time.sleep(3)
+    s.settle()
+    after = s.shot("looks-classic")
+    corner1, below1 = s.pixel(after, 3, 3), s.pixel(after, 3, 60)
+    check(corner1 != corner0, f"Classic's strip of glass covers the bar's corner ({corner0} → {corner1})")
+    check(max(abs(a - b) for a, b in zip(below0, below1)) <= 6,
+          f"below the bar the wallpaper is as it was ({below0} → {below1})")
+    wake1 = shell_wakeups(s, 10)
+    check(wake1 <= wake0 * 1.5 + 1.0, f"the shell at rest wakes as often with the look ({wake0:.1f}/s → {wake1:.1f}/s)")
+
+    out = s.msg("look", "revert")
+    check(out == "ok", f"msg look revert ({out})")
+    s.until(lambda: (s.bar_layer() or {}).get("exclusive_zone") == 46, "the islands back, keeping 46 px", timeout=60)
+    s.until(lambda: look_status(s)["state"] == "applied", "VictiDE's own look applied again", timeout=90)
+    check(look_status(s)["id"] == "victi", "reverted to VictiDE's own look")
+
+    # A look whose bar keeps failing in its first minute is turned back,
+    # and the person is told why (the host's fault injection stands in for a
+    # bar that crashes).
+    s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=90)
+    check(s.msg("look", "apply", "victi-classic") == "ok", "Victi Classic applied again")
+    s.until(lambda: (s.bar_layer() or {}).get("exclusive_zone") == 38, "Classic's bar", timeout=60)
+    for _ in range(4):
+        s.until(lambda: gen_of(s, "bar:HEADLESS-1") is not None, "the bar running", timeout=30)
+        s.say(BAR, "fault render")
+        time.sleep(1.5)
+    s.until(lambda: look_status(s)["state"] == "turned-back", "the look to be turned back", timeout=60)
+    st = look_status(s)
+    check(st["id"] == "victi" and "kept stopping" in (st.get("reason") or ""), f"turned back to VictiDE's own, saying why ({st})")
+    with open(os.path.join(s.config, "victi.toml")) as f:
+        check('id = "victi"' in f.read(), "victi.toml names VictiDE's own look again")
+    s.until(lambda: s.layer("victi-notifications") is not None, "a notification saying the look was turned back")
+    s.until(lambda: (s.bar_layer() or {}).get("exclusive_zone") == 46, "the islands back", timeout=60)
+    print("looks: passed", flush=True)
+
+
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
@@ -6410,6 +6515,13 @@ def main():
             s.start(shell_toml=UPDATES_TOML, fakes=("nm",))
             print("updates:", flush=True)
             updates(s)
+        elif "--looks" in sys.argv:
+            # The trial is shortened: three times this, a minute by default.
+            s.env["VICTI_LOOK_TRIAL"] = "10"
+            s.env["VICTI_LOOKS_SYSTEM"] = os.path.join(REPO, "looks")
+            s.start()
+            print("looks:", flush=True)
+            looks(s)
         elif "--contrast" in sys.argv:
             s.start()
             print("text on glass:", flush=True)

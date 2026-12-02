@@ -266,6 +266,7 @@ pub fn parse(words: &[&str]) -> Result<Order, String> {
         ["look", "list"] => Ok(Order::Look(LookOrder::List)),
         ["look", "revert"] => Ok(Order::Look(LookOrder::Revert)),
         ["look", "apply", id] => Ok(Order::Look(LookOrder::Apply((*id).to_owned()))),
+        ["look", ..] => Err("look: status, list, revert or apply ID".into()),
         ["memory", "trim"] => Ok(Order::Memory(true)),
         ["launcher", e @ ("toggle" | "open")] => summon(Target::Launcher, &format!("emit {e}")),
         ["launcher", "close"] => say(Target::Launcher, "emit close"),
