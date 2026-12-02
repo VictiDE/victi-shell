@@ -797,7 +797,12 @@ def checks(s):
     # it reserves 46 px all the same (30 px islands and a gap either side).
     check(bar["exclusive_zone"] == 46 and round(bar["rect"][3]) == SIZE[1],
           f"the bar is a top layer over the whole output that reserves 46 px (30 px islands and their gaps) ({bar['rect']}, {bar['exclusive_zone']})")
+    # start() waits for the bar alone. The wallpaper and the dock are scenes
+    # of their own that map in their own time (on an idle machine within
+    # some 40 ms of the bar's clock, later under load): each is waited for,
+    # then nothing else may be there.
     s.until(lambda: s.layer(WALL) is not None, "the wallpaper")
+    s.until(lambda: s.layer(DOCK) is not None, "the dock")
     names = s.mapped_layers()
     check(sorted(names) == AT_REST, f"nothing but the bar, the dock and the wallpaper is mapped while closed ({names})")
 
@@ -1169,11 +1174,42 @@ def menu_click(s, label, scene=DOCK):
 
 
 def menu_hover(s, label, scene=DOCK):
-    """The pointer on a row of the menu (Options: its submenu opens)."""
+    """The pointer on a row of the menu (Options: its submenu opens).
+    Returns where it was put."""
     z = menu_zone(s, label, scene)
     if z is None:
         raise Failure(f"no row '{label}' in the dock's menu: {[r for r, _ in menu_rows(s, scene)]}")
-    s.pointer(*centre(z["box"], menu_origin(s, scene, z["_part"])))
+    at = centre(z["box"], menu_origin(s, scene, z["_part"]))
+    s.pointer(*at)
+    return at
+
+
+def dock_told(s, fact, value, what, scene=DOCK):
+    """Waits for the dock's scene to say `value` for `fact` after a settings
+    file changed; a timeout says what it says, what the supervisor runs and
+    which copies of the dock's scene there are."""
+    try:
+        s.until(lambda: s.get(scene, fact) == value, what)
+    except Failure as e:
+        status = [l for l in s.msg("status").splitlines() if "dock" in l]
+        copies = sorted(os.path.relpath(os.path.join(d, n), s.rt) for d, dirs, _ in os.walk(s.rt)
+                        for n in dirs if n.startswith("scenes-dock"))
+        raise Failure(f"{e}: {fact} is {s.get(scene, fact)!r}; status {status}; the dock's copies {copies}")
+
+
+def hover_until(s, label, ok, what, scene=DOCK):
+    """The pointer rests on a row of the menu until `ok` holds (Options: its
+    submenu open). A timeout says where the row was when the pointer came,
+    where it is now and what the scene made of it."""
+    at = menu_hover(s, label, scene)
+    try:
+        s.until(ok, what)
+    except Failure as e:
+        z = menu_zone(s, label, scene)
+        now = centre(z["box"], menu_origin(s, scene, z["_part"])) if z else None
+        facts = {n: s.get(scene, n) for n in ("menu_open", "menu_hot", "opt_idx", "sub_kb", "sub_shown", "menu_px", "menu_py")}
+        raise Failure(f"{e}: the pointer put at {at} on '{label}', the row now at {now}; limen's pointer "
+                      f"{s.state().get('pointer')}; the dock's {facts}; rows {menu_rows(s, scene)}")
 
 
 def open_menu(s, start, scene=DOCK):
@@ -1706,8 +1742,7 @@ def dock_menus(s):
     open_menu(s, "Dock A")
     check(s.state()["keyboard"].get("popup") is True,
           "the menu holds its popup grab (the keys) after its window rows came: it was not made again")
-    menu_hover(s, "Options")
-    s.until(shown, "the submenu on a rest on Options")
+    hover_until(s, "Options", shown, "the submenu on a rest on Options")
     s.until(lambda: menu_zone(s, "Open at Login") is not None, "its rows")
     check(menu_zone(s, "Open at Login")["_part"] == "options", "the submenu is a popup of its own")
     mo, so = menu_origin(s), menu_origin(s, part="options")
@@ -1732,8 +1767,7 @@ def dock_menus(s):
     check(is_open(), "…and the menu stays")
     # The keys on a menu opened with the pointer: Escape closes the submenu,
     # then the menu.
-    menu_hover(s, "Options")
-    s.until(shown, "the submenu again")
+    hover_until(s, "Options", shown, "the submenu again")
     s.key("Escape")
     try:
         s.until(lambda: not shown(), "Escape to close the submenu", timeout=5)
@@ -1748,8 +1782,7 @@ def dock_menus(s):
     check(True, "Escape closes the submenu, then the menu (opened with the pointer)")
     # A press outside closes both.
     open_menu(s, "Dock A")
-    menu_hover(s, "Options")
-    s.until(shown, "the submenu")
+    hover_until(s, "Options", shown, "the submenu")
     s.click(W // 2, 200)
     s.until(lambda: not is_open() and not shown(), "a press outside to close the menu and its submenu")
     check(True, "a press outside closes the menu and its submenu")
@@ -1794,8 +1827,7 @@ def dock_menus(s):
     dock2 = f"victi-dock-{second}"
     s.until(lambda: dock_labels(s, dock2)[:2] == ["Applications", "Dock A"], "its dock", timeout=60)
     open_menu(s, "Dock A", dock2)
-    menu_hover(s, "Options", dock2)
-    s.until(lambda: s.get(dock2, "sub_shown") == "true", "the submenu there")
+    hover_until(s, "Options", lambda: s.get(dock2, "sub_shown") == "true", "the submenu there", dock2)
     mo2, so2 = menu_origin(s, dock2), menu_origin(s, dock2, "options")
     rm2 = menu_zone(s, "Remove from Dock", dock2)
     main2 = s.zone(dock2, label="Menu of Dock A", part="menu")
@@ -1848,8 +1880,7 @@ def dock_menus(s):
             opt = next(n for n in tree if n["name"] == "Options")
             check(opt["role"] == "menu item" and "expandable" in opt["states"] and "expanded" not in opt["states"],
                   f"…Options expandable, closed ({opt})")
-            menu_hover(s, "Options")
-            s.until(shown, "the submenu")
+            hover_until(s, "Options", shown, "the submenu")
             s.until(lambda: "expanded" in next(n for n in atspi_menu(s, "Menu of Dock A") if n["name"] == "Options")["states"],
                     "Options told expanded", timeout=30)
             # The submenu's own surface is told a moment after its row says
@@ -2004,8 +2035,7 @@ def dock(s):
     check(rows[-3:] == ["Options", "Show All Windows", "Quit"], f"then Options, Show All Windows, Quit ({rows})")
     check("Minimize All Windows" not in rows, "no Minimize All Windows while scrolling")
     mo = menu_origin(s)
-    menu_hover(s, "Options")
-    s.until(lambda: menu_rows(s, which=("options",)), "the submenu on hover")
+    hover_until(s, "Options", lambda: menu_rows(s, which=("options",)), "the submenu on hover")
     sub = menu_zone(s, "Remove from Dock")
     main = s.zone(DOCK, label="Menu of Dock A", part="menu")
     so = menu_origin(s, part="options")
@@ -2047,16 +2077,14 @@ def dock(s):
     check(True, "Show All Windows opens the overview of the program's windows; Return goes to one")
     # Remove from Dock / Keep in Dock: [dock] pinned of shell.toml.
     open_menu(s, "Dock B")
-    menu_hover(s, "Options")
-    s.until(lambda: menu_zone(s, "Remove from Dock") is not None, "the submenu")
+    hover_until(s, "Options", lambda: menu_zone(s, "Remove from Dock") is not None, "the submenu")
     menu_click(s, "Remove from Dock")
     toml = lambda: open(os.path.join(s.config, "shell.toml")).read()
     s.until(lambda: "victi-dock-b" not in toml(), "Dock B taken out of shell.toml")
     s.until(lambda: [l.split(",")[0] for l, _ in dock_items(s)][-1] == "Dock B", "Dock B among the running, after the hairline")
     check("hide = \"never\"" in toml(), "the rest of the file kept")
     open_menu(s, "Dock B")
-    menu_hover(s, "Options")
-    s.until(lambda: menu_zone(s, "Keep in Dock") is not None, "Keep in Dock for a running program not kept")
+    hover_until(s, "Options", lambda: menu_zone(s, "Keep in Dock") is not None, "Keep in Dock for a running program not kept")
     menu_click(s, "Keep in Dock")
     s.until(lambda: "victi-dock-b" in toml(), "Dock B kept again")
     check(True, "Remove from Dock and Keep in Dock write [dock] pinned")
@@ -2070,8 +2098,7 @@ def dock(s):
     s.wm_action("close-window", windows_of(s, "victi-dock-c")[0]["id"])
     s.until(lambda: "running" not in dock_item(s, "Dock C")[0], "Dock C not running again")
     open_menu(s, "Dock C")
-    menu_hover(s, "Options")
-    s.until(lambda: menu_zone(s, "Remove from Dock") is not None, "the submenu")
+    hover_until(s, "Options", lambda: menu_zone(s, "Remove from Dock") is not None, "the submenu")
     menu_click(s, "Remove from Dock")
     s.until(lambda: dock_item(s, "Dock C") is None, "Dock C gone from the dock")
     check("victi-dock-c" not in toml(), "a program not running, removed, leaves the dock at once")
@@ -2215,10 +2242,10 @@ def dock(s):
     unmagnified("reduced motion")
     s.write_config("victi.toml", "version = 1\n")
     s.write_config("shell.toml", never + "magnification = 1.0\n")
-    s.until(lambda: s.get(DOCK, "dock.mag") == "1", "magnification 1 told")
+    dock_told(s, "dock.mag", "1", "magnification 1 told")
     unmagnified("magnification = 1.0")
     s.write_config("shell.toml", never)
-    s.until(lambda: s.get(DOCK, "dock.mag") == str(DOCK_MAG), "magnification back")
+    dock_told(s, "dock.mag", str(DOCK_MAG), "magnification back")
     # The light look.
     s.write_config("victi.toml", "version = 1\n[appearance]\nscheme = \"light\"\n")
     s.msg("wallpaper", "default")
