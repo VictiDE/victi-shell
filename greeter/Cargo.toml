@@ -1,6 +1,6 @@
 [package]
 name = "victi-greeter"
-version = "0.1.0"
+version = "0.3.0-dev"
 edition = "2024"
 description = "The VictiDE login screen: a greetd greeter drawn with scaena, and the wrapper that runs it on limen"
 license = "GPL-3.0-only"

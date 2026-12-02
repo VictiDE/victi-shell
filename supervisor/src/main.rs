@@ -45,6 +45,9 @@ mod rundir;
 // The same file in every VictiDE part: never reformatted here (see its head).
 #[rustfmt::skip]
 mod sockpath;
+// The same file in every VictiDE program: never reformatted here (see its head).
+#[rustfmt::skip]
+mod victi_version;
 mod say;
 mod scenefile;
 mod screenshot;
@@ -500,7 +503,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Ok(Parsed::Version) => {
-            println!("victi-shell {}", env!("CARGO_PKG_VERSION"));
+            println!("{}", victi_version::line("victi-shell"));
             ExitCode::SUCCESS
         }
         Err(e) => {

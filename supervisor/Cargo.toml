@@ -1,6 +1,6 @@
 [package]
 name = "victi-shell"
-version = "0.1.0"
+version = "0.3.0-dev"
 edition = "2024"
 description = "The VictiDE shell supervisor: runs the shell's scaena processes, keeps them themed and fed, and bridges metator"
 license = "GPL-3.0-only"
