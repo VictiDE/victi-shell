@@ -133,8 +133,19 @@ impl Shell {
         let look = vlook::find(id)?;
         let state_path = looks::State::path();
         let state = state_path.as_deref().map(looks::State::load).unwrap_or_default();
-        let level = looks::scaena_level(&self.paths.scaena);
-        let hash = looks::gate(&look, level, &Self::approvals())?;
+        // VictiDE's own look (nothing in it) needs no check: it is the
+        // installed scenes as they are.
+        let hash = if look.is_plain() {
+            None
+        } else {
+            let level = look
+                .manifest
+                .requires
+                .language
+                .as_ref()
+                .and_then(|_| looks::scaena_level(&self.paths.scaena));
+            looks::gate(&look, level, &Self::approvals())?
+        };
         if from == From::File
             && let Some(h) = &hash
             && let Some(why) = state.failed_reason(id, &look.manifest.look.version, h)

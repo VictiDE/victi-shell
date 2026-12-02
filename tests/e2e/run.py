@@ -6338,7 +6338,7 @@ def shell_wakeups(s, seconds):
         if key[1] in ("limen", "metator", "dbus-daemon", "pipewire", "wireplumber", "pipewire-pulse", "python3", "sleep"):
             continue
         before = a.get(key, {})
-        total += sum((n - before.get(t, n)) / dt for (tid, name), n in b[key].items()
+        total += sum((n - before.get((tid, name), n)) / dt for (tid, name), n in b[key].items()
                      if not name.startswith(DRIVER_THREADS))
     return total
 
