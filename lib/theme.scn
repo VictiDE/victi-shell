@@ -15,6 +15,13 @@
 //   reduced_motion  with it set, nothing animates
 //   high_contrast   opaque materials and stronger text
 //   text font       the font family ("" is the system's sans)
+//   palette_*       the window frames' palette (metator sets these on its
+//                   own scenes: victi.toml [theme.palette], or what a shell
+//                   pushed with metator's set-palette): for each colour
+//                   NAME (surface, text, border_active, border_inactive,
+//                   accent, accent2, urgent) palette_NAME_set and its
+//                   channels palette_NAME_r/g/b from 0 to 1. A colour not
+//                   set keeps the scheme's (pal_* below).
 //
 // A scene that includes this part also imports lib/tokens.scn first.
 
@@ -27,6 +34,35 @@ part Theme {
     fact reduced_motion = false
     fact high_contrast = false
     text font = "Inter"
+
+    fact palette_surface_set = false
+    fact palette_surface_r = 0
+    fact palette_surface_g = 0
+    fact palette_surface_b = 0
+    fact palette_text_set = false
+    fact palette_text_r = 0
+    fact palette_text_g = 0
+    fact palette_text_b = 0
+    fact palette_border_active_set = false
+    fact palette_border_active_r = 0
+    fact palette_border_active_g = 0
+    fact palette_border_active_b = 0
+    fact palette_border_inactive_set = false
+    fact palette_border_inactive_r = 0
+    fact palette_border_inactive_g = 0
+    fact palette_border_inactive_b = 0
+    fact palette_accent_set = false
+    fact palette_accent_r = 0
+    fact palette_accent_g = 0
+    fact palette_accent_b = 0
+    fact palette_accent2_set = false
+    fact palette_accent2_r = 0
+    fact palette_accent2_g = 0
+    fact palette_accent2_b = 0
+    fact palette_urgent_set = false
+    fact palette_urgent_r = 0
+    fact palette_urgent_g = 0
+    fact palette_urgent_b = 0
 
     // Nothing may animate while this holds: either the shell's own setting, or
     // what the desktop says (`motion.reduced`, which scaena also honours on its own
@@ -113,4 +149,14 @@ part Theme {
     let surface_2 = if(is_light, #e3e6ea, #2e3238)
     // The hairline round a piece of glass: the text colour at 8 %.
     let edge_alpha_glass = if(contrast_on, 100%, 8%)
+
+    // ── the window frames' palette ────────────────────────────────
+    // Each colour as pushed, or what the frames had before a palette.
+    let pal_surface = if(palette_surface_set, rgb(palette_surface_r, palette_surface_g, palette_surface_b), if(scheme == light, #f1f3f6, #14171b))
+    let pal_text = if(palette_text_set, rgb(palette_text_r, palette_text_g, palette_text_b), ink)
+    let pal_border_active = if(palette_border_active_set, rgb(palette_border_active_r, palette_border_active_g, palette_border_active_b), accent)
+    let pal_border_inactive = if(palette_border_inactive_set, rgb(palette_border_inactive_r, palette_border_inactive_g, palette_border_inactive_b), ink)
+    let pal_accent = if(palette_accent_set, rgb(palette_accent_r, palette_accent_g, palette_accent_b), accent)
+    let pal_accent_2 = if(palette_accent2_set, rgb(palette_accent2_r, palette_accent2_g, palette_accent2_b), pal_accent)
+    let pal_urgent = if(palette_urgent_set, rgb(palette_urgent_r, palette_urgent_g, palette_urgent_b), tone_warning)
 }

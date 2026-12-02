@@ -116,7 +116,8 @@ library Materials {
     component FrameGlass(w: number, h: number, radius: number = 0, lift: number = 0) {
         size: w, h
         body {
-            color: mix(glass_tint, glass_solid, high_contrast)
+            // The frames' palette's surface (lib/theme.scn), else the tint.
+            color: mix(if(palette_surface_set, pal_surface, glass_tint), glass_solid, high_contrast)
             glass: 100% - 100% * high_contrast
             frost: 100%
             tint: 55%
