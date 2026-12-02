@@ -916,6 +916,22 @@ def checks(s):
     check(out.strip() == "retry", f"the action reaches the sender ({out.strip()!r})")
     s.until(lambda: s.layer("victi-notifications") is None, "the popup to go once acted on")
 
+    # A critical card stays until dismissed, and nothing counts down for it:
+    # the notifications' logic sleeps. Its timers' step (every 250 ms) ran
+    # for as long as any card showed: four wake-ups a second for a card
+    # left on the screen (found in a soak run).
+    subprocess.run(["notify-send", "-a", "Power", "-u", "critical", "Battery low", "Plug in soon"],
+                   env=s.env, timeout=10)
+    s.until(lambda: s.layer("victi-notifications") is not None, "the critical popup")
+    s.pointer(SIZE[0] // 2, SIZE[1] // 2)
+    time.sleep(1.5)
+    woke = host_wakes(s, 5) or {}
+    logic = sum(n for t, n in woke.items() if t.startswith("logic\u00b7victi-no"))
+    check(logic <= 2, f"a critical card shown: the notifications' logic asleep ({logic} wake-ups in 5 s)")
+    check(s.layer("victi-notifications") is not None, "the critical card still shown")
+    s.msg("notifications", "clear")
+    s.until(lambda: s.layer("victi-notifications") is None, "the critical popup to go when cleared")
+
     # Do not disturb: a new one goes to the centre only, and the bell counts it.
     s.msg("notifications", "dnd", "on")
     s.until(lambda: s.get(BAR, "notif.dnd") == "true", "the bars to know do not disturb")

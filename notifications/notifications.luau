@@ -15,10 +15,13 @@ local shown = {} -- ids popped up now, newest first
 local leaving = {} -- id → true while a card leaves
 local hovered = false
 local resume = nil
--- The timers run only while a popup shows: idle, the logic sleeps (a tick
--- every 250 ms for nothing kept the shell awake).
+-- The timers run only while a popup counts down: idle, the logic sleeps (a
+-- tick every 250 ms for nothing kept the shell awake). Not
+-- while the pointer holds the stack, and not for cards that stay until
+-- dismissed (critical ones, or a timeout of 0): a critical card left on the
+-- screen ticked four times a second for as long as it stayed.
 local tick -- the timers' step, below
-local ticking = nil -- its `every` while a popup shows
+local ticking = nil -- its `every` while a popup counts down
 local aging = nil -- the cards' "now" → "1 min", while a card shows (below)
 
 
@@ -80,6 +83,31 @@ end
 
 local fresh_id = nil
 
+-- Whether a card shown counts down now.
+local function counting()
+    if hovered then
+        return false
+    end
+    for _, id in ipairs(shown) do
+        local k = known[id]
+        if k and not k.sticky and not leaving[id] then
+            return true
+        end
+    end
+    return false
+end
+
+-- Starts or stops the timers' step as `counting` says.
+local function retick()
+    local want = counting()
+    if want and not ticking then
+        ticking = every(TICK, tick)
+    elseif not want and ticking then
+        cancel(ticking)
+        ticking = nil
+    end
+end
+
 local function bottom()
     return fact.corner == "bottom_left" or fact.corner == "bottom_right"
 end
@@ -115,12 +143,7 @@ function publish()
     end
     model.all = all
     fact["notif.count"] = waiting
-    if #shown > 0 and not ticking then
-        ticking = every(TICK, tick)
-    elseif #shown == 0 and ticking then
-        cancel(ticking)
-        ticking = nil
-    end
+    retick()
     -- "now" becomes "1 min": the times are kept true while a card shows
     -- them (a popup, or the centre open); with none shown, no timer wakes
     -- the logic, and the centre's times are made anew as it opens.
@@ -267,6 +290,7 @@ tick = function()
     for _, id in ipairs(due) do
         pop_down(id, false)
     end
+    retick()
 end
 
 -- The primary monitor changed: popups shown follow it.
@@ -279,6 +303,7 @@ on("pops_hover", function(v)
             cancel(resume)
             resume = nil
         end
+        retick()
     else
         -- Moving from one card to the next leaves one and enters the other:
         -- wait a moment before the timers run again.
@@ -288,6 +313,7 @@ on("pops_hover", function(v)
         resume = after(300, function()
             hovered = false
             resume = nil
+            retick()
         end)
     end
 end)
