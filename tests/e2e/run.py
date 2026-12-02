@@ -31,6 +31,12 @@ driven through limen's debug socket like a person would, and photographed.
                                        only the check that light words on
                                        a lightly tinted glass with `dim`
                                        read over a white window
+    tests/e2e/run.py OUTDIR --materials
+                                       only the check that glass drawn by a
+                                       scene's own shaders (materials,
+                                       limen_materials_v1 version 5) is
+                                       drawn by limen: a ripple, a halftone,
+                                       grainy frost (tests/e2e/materials.scn)
     tests/e2e/run.py OUTDIR --status   only the bar's network, Bluetooth and
                                        power sheets, against scaena's fake
                                        NetworkManager, BlueZ and
@@ -4104,6 +4110,75 @@ def glass_dim(s):
     check("the compositor draws the backdrop's tone" in log, "limen draws the backdrop's tone (version 3)")
 
 
+def picture_box(path, box):
+    """The relative luminances of a box (x0, y0, x1, y1) of a picture."""
+    from PIL import Image
+    with Image.open(path) as im:
+        crop = im.convert("RGB").crop(box)
+        return [relative_luminance(crop.getpixel((i, j)))
+                for j in range(crop.height) for i in range(crop.width)]
+
+
+def materials(s):
+    """Materials on limen (limen_materials_v1 version 5): three glasses of
+    tests/e2e/materials.scn drawn by limen with the scene's own shaders,
+    over a grey window. limen answers each `ready` (scaena prints it); the
+    halftone shows black ink and white paper where the window is a flat
+    grey; the grain spreads that grey into lighter and darker grains; the
+    ripple, animated, keeps changing while it is on screen, and follows the
+    pointer. Every number is measured on limen's screenshot."""
+    app = "victi-e2e-grey"
+    s.window(app, "808080")
+    rect = windows_of(s, app)[0]["rect"]
+    s.spawn("materials", [s.scaena, "--scene", os.path.join(HERE, "materials.scn"), "--no-hud"])
+    s.until(lambda: s.layer("materials") is not None, "the materials scene")
+    log_path = os.path.join(s.out, "materials.log")
+
+    def answers():
+        with open(log_path) as f:
+            log = f.read()
+        return log.count("the compositor draws the material"), log
+
+    s.until(lambda: answers()[0] >= 3, "limen's answers to the three materials")
+    _, log = answers()
+    check("does not draw the material" not in log, "limen drew every material")
+    x, y = (round(v) for v in s.layer("materials")["rect"][:2])
+    check(rect[0] <= x + 10 and rect[1] <= y + 15 and rect[0] + rect[2] >= x + 550 and rect[1] + rect[3] >= y + 185,
+          f"the grey window ({rect}) lies under the three glasses (the surface at {x}, {y})")
+    time.sleep(1.0)
+    first = s.shot("materials")
+    # Inside each glass, away from its rim: 40 to 130 of its 170.
+    def inside(left):
+        return (x + left + 40, y + 55, x + left + 130, y + 145)
+    halftone = picture_box(first, inside(195))
+    grain = picture_box(first, inside(380))
+    print(f"  halftone: {min(halftone):.3f} to {max(halftone):.3f}; "
+          f"grain: {min(grain):.3f} to {max(grain):.3f}", flush=True)
+    check(min(halftone) < 0.05 and max(halftone) > 0.5,
+          "the halftone prints black ink and white paper from a flat grey")
+    check(max(grain) - min(grain) > 0.05, "the grain spreads the grey into grains")
+    # The ripple is animated: limen draws it again and again, unasked.
+    # (A few shots a fraction of a wavelength apart: one whole wavelength
+    # later the rings would be back where they were.)
+    rippled = picture_box(first, inside(10))
+    moved = 0.0
+    for k in range(3):
+        time.sleep(0.13)
+        later = picture_box(s.shot(f"materials-later-{k}"), inside(10))
+        moved = max(moved, max(abs(a - b) for a, b in zip(rippled, later)))
+    check(moved > 0.005, f"the ripple moves on its own ({moved:.4f})")
+    # …and follows the pointer: its rings run from where the pointer is
+    # (measured up and to the left of it, where the cursor's arrow is not).
+    s.pointer(x + 85, y + 85)
+    time.sleep(0.4)
+    near = picture_box(s.shot("materials-pointer"), (x + 45, y + 45, x + 75, y + 75))
+    s.pointer(x + 172, y + 180)
+    time.sleep(0.4)
+    far = picture_box(s.shot("materials-pointer-far"), (x + 45, y + 45, x + 75, y + 75))
+    print(f"  ripple: moved {moved:.4f}; near the pointer {max(near):.3f}, away from it {max(far):.3f}", flush=True)
+    check(max(near) > max(far), "the ripple's rings are brightest where the pointer is")
+
+
 # ── the text colours on every glass, over black and over white ──
 
 CONTRAST_GLASSES = ["island", "dock", "sheet", "card", "panel", "launcher", "osd pill", "session scrim",
@@ -6303,6 +6378,10 @@ def main():
             s.start()
             print("glass dim:", flush=True)
             glass_dim(s)
+        elif "--materials" in sys.argv:
+            s.start()
+            print("materials:", flush=True)
+            materials(s)
         elif "--status" in sys.argv:
             s.start(fakes=("nm", "bluez", "ppd"))
             print("status sheets:", flush=True)

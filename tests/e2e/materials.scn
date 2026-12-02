@@ -1,0 +1,65 @@
+// The materials check of tests/e2e/run.py (`--materials`): three glasses
+// drawn by limen with shaders of this scene's own (limen_materials_v1
+// version 5, scaena's `material`), over a grey window: a liquid ripple
+// that follows the pointer (animated), a halftone of what is behind, and
+// grainy frost. The shaders are scaena's examples (tests/e2e/materials/).
+// Not part of the shell: nothing in it uses a material yet.
+
+language 0.9
+
+scene Materials {
+    surface {
+        size: 560, 200
+        anchor: top_left
+        margin: 140, 0, 0, 60
+        level: overlay
+        keyboard: none
+    }
+
+    material ripple = file "materials/ripple.wgsl" {
+        wave: 6
+        length: 26
+        speed: 60
+        reach: 160
+        tint: #10161c30
+    }
+    material halftone = file "materials/halftone.wgsl" {
+        cell: 12
+        ink: #000000
+        paper: #ffffff
+        print: 1
+    }
+    material grain = file "materials/grain.wgsl" {
+        grain: 2
+        scatter: 3
+        strength: 0.35
+        tint: #00000000
+    }
+
+    // Each glass 170 x 170 at 10, 195 and 380 in the surface (a window
+    // half as wide as the headless output lies under all three).
+    body {
+        color: #10161c
+        glass: 100%
+        frost: 100%
+        tint: 20%
+        material: ripple
+        box { from: 10, 15; size: 170, 170; corner: 24 }
+    }
+    body {
+        color: #eceef3
+        glass: 100%
+        frost: 600%
+        tint: 10%
+        material: halftone
+        box { from: 195, 15; size: 170, 170; corner: 24 }
+    }
+    body {
+        color: #eceef3
+        glass: 100%
+        frost: 300%
+        tint: 0%
+        material: grain
+        box { from: 380, 15; size: 170, 170; corner: 24 }
+    }
+}

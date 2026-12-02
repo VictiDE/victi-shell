@@ -47,6 +47,7 @@ tests/e2e/run.py OUT --night-light    # only the night light's checks
 tests/e2e/run.py OUT --polkit         # only the polkit dialog's checks, against a fake polkit
 tests/e2e/run.py OUT --widgets        # only the desktop widgets' checks (and pictures of them)
 tests/e2e/run.py OUT --glass-dim      # only light words on a lightly tinted glass with `dim` over a white window
+tests/e2e/run.py OUT --materials      # only glass drawn by a scene's own shaders (materials) on limen
 tests/e2e/run.py OUT --contrast       # only the text colours on every glass over black and white, both schemes
 tests/e2e/run.py OUT --status         # only the network, Bluetooth and power sheets, against fakes of scaena's
 tests/e2e/run.py OUT --netagent       # only the network and Bluetooth dialog, against the same fakes
