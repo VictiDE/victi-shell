@@ -1196,7 +1196,7 @@ dependencies = [
 
 [[package]]
 name = "victi-config"
-version = "0.1.0"
+version = "0.3.0-dev"
 dependencies = [
  "notify",
  "serde",
@@ -1205,7 +1205,7 @@ dependencies = [
 
 [[package]]
 name = "victi-shell"
-version = "0.1.0"
+version = "0.3.0-dev"
 dependencies = [
  "blocking",
  "image",

@@ -34,6 +34,10 @@
 //! the `limen.toml` it may write) is removed when it ends.
 
 mod keyboard;
+// The same file in every VictiDE program: never reformatted here (see its head).
+#[rustfmt::skip]
+#[path = "../../victi_version.rs"]
+mod victi_version;
 
 use std::{
     io::{BufRead, BufReader},
@@ -69,6 +73,7 @@ const HELP: &str = "victi-greeter-session [options] [-- victi-greeter options]
                         kiosk mode (for trials)
   --keep-session-bus    leave DBUS_SESSION_BUS_ADDRESS to limen and the greeter
                         (a screen reader in the greeter's session needs it)
+  --version             VictiDE's version and the revision this was built from
   -h, --help            this text";
 
 #[derive(Debug, PartialEq)]
@@ -123,6 +128,10 @@ fn parse_args(args: Vec<String>) -> Result<Option<Cli>, String> {
                 break;
             }
             "-h" | "--help" => return Ok(None),
+            "--version" => {
+                println!("{}", victi_version::line("victi-greeter-session"));
+                std::process::exit(0);
+            }
             other => return Err(format!("unknown argument '{other}'")),
         }
     }
