@@ -26,6 +26,9 @@ mod secret;
 // The same file in every VictiDE part: never reformatted here (see its head).
 #[rustfmt::skip]
 mod sockpath;
+// The same file in every VictiDE program: never reformatted here (see its head).
+#[rustfmt::skip]
+mod victi_version;
 mod sleep;
 mod state;
 mod theme;
@@ -438,7 +441,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Ok(Parsed::Version) => {
-            println!("victi-lock {}", env!("CARGO_PKG_VERSION"));
+            println!("{}", victi_version::line("victi-lock"));
             return ExitCode::SUCCESS;
         }
         Err(e) => {

@@ -28,6 +28,9 @@ mod sessions;
 mod state;
 mod theme;
 mod users;
+// The same file in every VictiDE program: never reformatted here (see its head).
+#[rustfmt::skip]
+mod victi_version;
 mod wallpaper;
 
 use std::path::PathBuf;
@@ -281,7 +284,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Ok(Parsed::Version) => {
-            println!("victi-greeter {}", env!("CARGO_PKG_VERSION"));
+            println!("{}", victi_version::line("victi-greeter"));
             return ExitCode::SUCCESS;
         }
         Err(e) => {
