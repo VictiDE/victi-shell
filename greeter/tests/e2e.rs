@@ -499,6 +499,21 @@ impl Debug<'_> {
         self.quiet();
         self.picture_of(label, None)
     }
+
+    /// [`Debug::picture`] until `shows` holds, or `TIMEOUT` (the last picture
+    /// then). A picture the scene loads (a wallpaper) is decoded on a thread
+    /// of the scene's own and comes in after its first frames: on a busy
+    /// machine later than the screen's 700 ms of rest that `quiet` waits for.
+    fn picture_until(&self, label: &str, shows: impl Fn(&Picture) -> bool) -> Picture {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let p = self.picture(label);
+            if shows(&p) || Instant::now() > deadline {
+                return p;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
 }
 
 struct Picture {
@@ -927,7 +942,7 @@ fn the_backdrop_is_the_wallpaper_the_person_published() {
     wait_line(&greeter, "wallpaper picture");
     wait_line(&greeter, "shown");
     d.up();
-    let erin = d.picture("1-erins-wallpaper");
+    let erin = d.picture_until("1-erins-wallpaper", |p| is_orange_wall(p.pixel(60, 360)));
     assert!(is_orange_wall(erin.pixel(60, 360)), "{:?}", erin.pixel(60, 360));
     assert!(erin.count(is_orange_wall) > 200_000, "{}", erin.count(is_orange_wall));
     // To the list, and alice: her directory is not hers.
@@ -965,7 +980,7 @@ fn the_backdrop_is_the_wallpaper_the_person_published() {
     d.key(KEY_ENTER);
     world.wait_greetd_count("create erin", 2);
     d.up();
-    let again = d.picture("3-erin-again");
+    let again = d.picture_until("3-erin-again", |p| is_orange_wall(p.pixel(60, 360)));
     assert!(is_orange_wall(again.pixel(60, 360)), "{:?}", again.pixel(60, 360));
 }
 
