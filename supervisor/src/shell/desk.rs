@@ -132,6 +132,10 @@ impl Shell {
     /// Tells every output's widgets their layout and state again (each feed
     /// pushes only what changed).
     pub(super) fn refresh_widgets(&self) {
+        // Read and pushed under one lock, as the other settings are: shell.toml's
+        // watcher, metator's state and an edit here call it from threads of
+        // their own, and the last to push must have read the newest settings.
+        let _one_at_a_time = self.refreshing.lock().unwrap();
         let config = self.settings.lock().unwrap().0.widgets.clone();
         let places = self.widget_places();
         let all: Vec<Screen> = places.iter().map(|p| p.screen.clone()).collect();

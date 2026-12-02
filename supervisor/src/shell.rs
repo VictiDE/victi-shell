@@ -86,6 +86,14 @@ pub struct Shell {
     say: Arc<dyn Say>,
     timing: Timing,
     settings: Mutex<(ShellConfig, Appearance)>,
+    /// Held while the settings are read and pushed to the scenes' feeds
+    /// (`refresh_settings`, `refresh_widgets`). shell.toml and victi.toml are watched on
+    /// threads of their own: when both change at once, each refresh takes
+    /// its copy of the settings and pushes it, and without this the one that
+    /// took its copy first could push last, so the scenes kept the settings
+    /// from before the other change (the dock told `dock.mag 1.4` after
+    /// `magnification = 1.0`, in a copy made for 1.0) until the next one.
+    refreshing: Mutex<()>,
     theme: Arc<Feed>,
     bar_settings: Arc<Feed>,
     notification_settings: Arc<Feed>,
@@ -479,6 +487,7 @@ impl Shell {
             dock_scene: Mutex::new(None),
             icons: Mutex::new(HashMap::new()),
             settings: Mutex::new((config, appearance)),
+            refreshing: Mutex::new(()),
             groups: Mutex::new(HashMap::new()),
             inboxes: Mutex::new(HashMap::new()),
             wake: (Mutex::new(0), Condvar::new()),
@@ -632,6 +641,9 @@ impl Shell {
     }
 
     fn refresh_settings(&self) {
+        // The copy is taken and pushed under one lock, so the last refresh
+        // pushes the newest settings (`refreshing`).
+        let _one_at_a_time = self.refreshing.lock().unwrap();
         let (config, appearance) = self.settings.lock().unwrap().clone();
         let height = facts::bar_height(config.bar.height, appearance.font_size);
         let mut bar = facts::bar_lines(&config.bar, height, config.notifications.enabled);
