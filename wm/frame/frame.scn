@@ -167,8 +167,10 @@ scene Frame {
             size: max(ow - ring, 0), max(oh - ring, 0)
             corner: max(rad - ring / 2, 0)
             stroke: ring
-            color: mix(mix(ink, accent, lit_now), tone_warning, heed_now)
-            opacity: mix(mix(mix(if(titled, 16%, 10%), 100%, lit_now), 100%, high_contrast), 100%, heed_now)
+            // The palette's borders (lib/theme.scn: ink and the accent
+            // without one); a palette's inactive border is drawn whole.
+            color: mix(mix(pal_border_inactive, pal_border_active, lit_now), pal_urgent, heed_now)
+            opacity: mix(mix(mix(if(palette_border_inactive_set, 100%, if(titled, 16%, 10%)), 100%, lit_now), 100%, high_contrast), 100%, heed_now)
         }
     }
 
@@ -183,7 +185,7 @@ scene Frame {
         align: center
         size: size_small
         weight: mix(weight_medium, weight_strong, lit_now)
-        color: ink
+        color: pal_text
         family: font
         opacity: if(titled and not tabbed, mix(mix(opacity_muted, 100%, lit_now), 100%, high_contrast), 0)
     }
@@ -202,7 +204,7 @@ scene Frame {
             from: tx + 2, r + frame_button_inset
             size: max(tab_w - 4, 0), tab_h
             corner: radius_md
-            color: mix(ink, accent, lit_now)
+            color: if(sel, mix(pal_text, pal_accent, lit_now), if(palette_accent2_set, pal_accent_2, mix(pal_text, pal_accent, lit_now)))
             opacity: if(on and sel, mix(12%, 22%, lit_now) + 10% * high_contrast, if(on, 4% + 6% * high_contrast, 0))
         }
         text frame.tab.$t {
@@ -213,7 +215,7 @@ scene Frame {
             align: center
             size: size_small
             weight: if(sel, weight_strong, weight_medium)
-            color: ink
+            color: pal_text
             family: font
             opacity: if(on, if(sel, 100%, mix(opacity_muted, 85%, high_contrast)), 0)
         }
@@ -308,19 +310,19 @@ scene Frame {
     let hx_now = if(still, if(h_max, 1, 0) + if(p_max, 1, 0), hx)
     let hn_now = if(still, if(h_min, 1, 0) + if(p_min, 1, 0), hn)
 
-    let danger = #e5534b
-    let glyph_ink = mix(ink, #ffffff, clamp(hc_now, 0, 1))
+    let danger = if(palette_urgent_set, pal_urgent, #e5534b)
+    let glyph_ink = mix(pal_text, #ffffff, clamp(hc_now, 0, 1))
     let rest = mix(mix(55%, 85%, lit_now), 100%, high_contrast)
 
     // Minimize: a bar.
     group {
         show: titled and frame.min_x >= 0
-        box { from: frame.min_x, by; size: bs, bs; corner: radius_md; color: ink; opacity: 10% * hn_now + 6% * high_contrast }
+        box { from: frame.min_x, by; size: bs, bs; corner: radius_md; color: pal_text; opacity: 10% * hn_now + 6% * high_contrast }
         line {
             from: frame.min_x + bs / 2 - glyph / 2, by + bs / 2
             to: frame.min_x + bs / 2 + glyph / 2, by + bs / 2
             width: 1.5
-            color: ink
+            color: pal_text
             opacity: mix(rest, 100%, clamp(hn_now, 0, 1))
         }
     }
@@ -336,13 +338,13 @@ scene Frame {
     // Maximize: a square.
     group {
         show: titled and frame.max_x >= 0
-        box { from: frame.max_x, by; size: bs, bs; corner: radius_md; color: ink; opacity: 10% * hx_now + 6% * high_contrast }
+        box { from: frame.max_x, by; size: bs, bs; corner: radius_md; color: pal_text; opacity: 10% * hx_now + 6% * high_contrast }
         box {
             at: frame.max_x + bs / 2, by + bs / 2
             size: glyph, glyph
             corner: 2
             stroke: 1.5
-            color: ink
+            color: pal_text
             opacity: mix(rest, 100%, clamp(hx_now, 0, 1))
         }
     }
@@ -359,7 +361,7 @@ scene Frame {
     group {
         show: titled and frame.close_x >= 0
         box { from: frame.close_x, by; size: bs, bs; corner: radius_md; color: danger; opacity: clamp(hc_now, 0, 1) * (90% + 10% * clamp(hc_now - 1, 0, 1)) }
-        box { from: frame.close_x, by; size: bs, bs; corner: radius_md; color: ink; opacity: 6% * high_contrast }
+        box { from: frame.close_x, by; size: bs, bs; corner: radius_md; color: pal_text; opacity: 6% * high_contrast }
         line {
             from: frame.close_x + bs / 2 - glyph / 2, by + bs / 2 - glyph / 2
             to: frame.close_x + bs / 2 + glyph / 2, by + bs / 2 + glyph / 2
