@@ -32,19 +32,9 @@ pub const TRIAL_RESTARTS: u32 = 3;
 
 /// The folders of the shell's scenes a look's tree holds (the rest of a
 /// checkout — Rust sources, tests, pictures — is not copied).
-const NOT_SCENES: [&str; 11] = [
-    "target",
-    "supervisor",
-    "tests",
-    "docs",
-    "looks",
-    "wallpapers",
-    "examples",
-    "src",
-    ".git",
-    "pam.d",
-    "data",
-];
+const NOT_SCENES_TOP: [&str; 6] = ["supervisor", "tests", "docs", "looks", "wallpapers", "examples"];
+/// …and at any depth: build output, Rust sources, PAM's files.
+const NOT_SCENES: [&str; 3] = ["target", "src", "pam.d"];
 
 /// The file the shell runs for each part a look may replace.
 pub fn part_scene(name: &str) -> Option<&'static str> {
@@ -159,7 +149,9 @@ fn copy_scenes(from: &Path, to: &Path, depth: usize) -> std::io::Result<()> {
         let kind = entry.file_type()?;
         let target = to.join(&name);
         if kind.is_dir() {
-            if NOT_SCENES.iter().any(|n| name == *n) || name.to_string_lossy().starts_with('.') {
+            let skip =
+                NOT_SCENES.iter().any(|n| name == *n) || (depth == 0 && NOT_SCENES_TOP.iter().any(|n| name == *n));
+            if skip || name.to_string_lossy().starts_with('.') {
                 continue;
             }
             copy_scenes(&entry.path(), &target, depth + 1)?;

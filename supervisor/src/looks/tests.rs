@@ -56,6 +56,7 @@ fn classic_is_written_into_a_copy_of_the_scenes() {
     ] {
         assert!(tree.join(p).is_file(), "{p}");
     }
+    assert!(tree.join("widgets/data").is_dir(), "a part's own folders come along");
     for p in ["supervisor", "tests", "lock/src", "looks", "target"] {
         assert!(!tree.join(p).exists(), "{p}");
     }
