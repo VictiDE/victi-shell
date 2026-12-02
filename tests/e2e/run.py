@@ -211,6 +211,9 @@ class Session:
         self.out = out
         os.makedirs(out, exist_ok=True)
         self.limen = binary("VICTI_LIMEN", "limen", "target", "release", "limen")
+        # More arguments for limen (`--materials`: a budget its watchdog
+        # keeps to on lavapipe and a busy host).
+        self.limen_extra = []
         self.stub = binary("VICTI_STUB_CLIENT", "limen", "target", "release", "stub-client")
         self.metator = binary("VICTI_METATOR", "metator", "target", "release", "metator")
         self.scaena = binary("VICTI_SCAENA", "scaena", "target", "release", "scaena")
@@ -362,7 +365,7 @@ class Session:
         limen_env = dict(self.env, LIMEN_TEST_HOOKS="1")
         self.spawn("limen", [self.limen, "--backend", "headless", "--socket", "e2e", "--wm-socket", "e2e-wm",
                              "--size", f"{SIZE[0]}x{SIZE[1]}", "--debug-socket", "e2e-debug",
-                             "--config-dir", self.config], env=limen_env)
+                             "--config-dir", self.config, *self.limen_extra], env=limen_env)
         self.wait_path(os.path.join(self.rt, "e2e-debug"), "limen's debug socket")
         self.debug_sock = socket.socket(socket.AF_UNIX)
         self.debug_sock.connect(os.path.join(self.rt, "e2e-debug"))
@@ -6379,6 +6382,7 @@ def main():
             print("glass dim:", flush=True)
             glass_dim(s)
         elif "--materials" in sys.argv:
+            s.limen_extra = ["--material-budget", "1000"]
             s.start()
             print("materials:", flush=True)
             materials(s)
