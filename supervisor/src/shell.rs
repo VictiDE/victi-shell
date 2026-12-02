@@ -36,6 +36,7 @@ use crate::wl::selection::Keeper;
 use crate::wl::watch::{Content, Keeps, Listener, Watch};
 
 mod desk;
+mod look;
 
 /// Where things are.
 pub struct Paths {
@@ -201,6 +202,8 @@ pub struct Shell {
     netagent: Mutex<crate::netagent::Agent>,
     /// The copy of the network dialog with only some of its roles, and which.
     netagent_scene: Mutex<Option<(crate::netagent::Roles, PathBuf)>>,
+    /// The look (victi-session's docs/looks.md): applied, tried, turned back.
+    look: Mutex<look::LookNow>,
     /// The pending updates (crate::updates): what the bars are told, and
     /// what the thread that counts them knows.
     updates_feed: Arc<Feed>,
@@ -516,6 +519,7 @@ impl Shell {
             others: Mutex::new(crate::netagent::Others::default()),
             netagent: Mutex::new(crate::netagent::Agent::default()),
             netagent_scene: Mutex::new(None),
+            look: Mutex::new(look::LookNow::default()),
             updates_feed: Arc::new(Feed::new(crate::updates::lines(&crate::updates::View::default()))),
             updates: Mutex::new(UpdatesNow::default()),
             updates_bell: (Mutex::new(0), Condvar::new()),
@@ -648,14 +652,14 @@ impl Shell {
         let height = facts::bar_height(config.bar.height, appearance.font_size);
         let mut bar = facts::bar_lines(&config.bar, height, config.notifications.enabled);
         // The power button opens the session menu: shown while that runs.
-        let session = plan::builtin_scene(&config, "session", &self.paths.scenes).is_some();
+        let session = plan::builtin_scene(&config, "session", &self.scenes()).is_some();
         bar.push(format!("fact session.button {session}"));
         // The now-playing element's right button opens the full-screen
         // player: only where it is installed (its scene beside the others)
         // and `[player] enabled`.
         bar.push(format!(
             "fact player.ok {}",
-            config.player.enabled && player_installed(&self.paths.scenes)
+            config.player.enabled && player_installed(&self.scenes())
         ));
         self.bar_settings.set(bar);
         let mut osd = facts::osd_lines(&config.osd);
@@ -685,6 +689,7 @@ impl Shell {
             *tuned = None;
             return;
         }
+        let scenes = self.scenes();
         if tuned.as_ref().is_none_or(|(t, _)| *t != tuning) {
             // A path of its own for each tuning: the scene's path is part of
             // what tells a running scene from a changed one.
@@ -697,7 +702,7 @@ impl Shell {
             );
             match self
                 .copies
-                .make(&name, |dir| scenefile::prepare_tuned(&self.paths.scenes, dir, tuning))
+                .make(&name, |dir| scenefile::prepare_tuned(&scenes, dir, tuning))
             {
                 Ok(dir) => *tuned = Some((tuning, dir)),
                 Err(e) => {
@@ -735,11 +740,12 @@ impl Shell {
         let Some(name) = crate::netagent::copy_name(roles) else {
             return;
         };
+        let scenes = self.scenes();
         let mut prepared = self.netagent_scene.lock().unwrap();
         if prepared.as_ref().is_none_or(|(r, _)| *r != roles) {
             match self
                 .copies
-                .make(name, |dir| crate::netagent::prepare(&self.paths.scenes, dir, roles))
+                .make(name, |dir| crate::netagent::prepare(&scenes, dir, roles))
             {
                 Ok(path) => *prepared = Some((roles, path)),
                 Err(e) => {
@@ -802,6 +808,7 @@ impl Shell {
     fn bar_scene(&self) -> Option<PathBuf> {
         let (config, appearance) = self.settings.lock().unwrap().clone();
         let height = facts::bar_height(config.bar.height, appearance.font_size);
+        let (scenes, gap) = (self.scenes(), self.look_gap());
         let mut prepared = self.bar_scene.lock().unwrap();
         if let Some((h, path)) = &*prepared
             && *h == height
@@ -810,7 +817,7 @@ impl Shell {
         }
         // The old copy goes once no bar reads it (`copies`), not here.
         match self.copies.make(&format!("scenes-{height}"), |dir| {
-            scenefile::prepare_bar(&self.paths.scenes, dir, facts::bar_reserve(height))
+            scenefile::prepare_bar(&scenes, dir, facts::bar_reserve(height, gap))
         }) {
             Ok(path) => {
                 *prepared = Some((height, path.clone()));
@@ -828,6 +835,7 @@ impl Shell {
     fn dock_scene(&self) -> Option<PathBuf> {
         let config = self.settings.lock().unwrap().0.dock.clone();
         let key = (config.icon_size, config.magnification.to_bits());
+        let scenes = self.scenes();
         let mut prepared = self.dock_scene.lock().unwrap();
         if let Some((k, path)) = &*prepared
             && *k == key
@@ -845,7 +853,7 @@ impl Shell {
             (config.magnification * 100.0).round()
         );
         match self.copies.make(&name, |dir| {
-            scenefile::prepare_dock(&self.paths.scenes, dir, config.icon_size, config.magnification)
+            scenefile::prepare_dock(&scenes, dir, config.icon_size, config.magnification)
         }) {
             Ok(path) => {
                 *prepared = Some((key, path.clone()));
@@ -1182,6 +1190,7 @@ impl Shell {
     pub fn answer(&self, words: &[&str]) -> Result<String, String> {
         match crate::control::parse(words)? {
             crate::control::Order::Memory(trim) => Ok(crate::memory::counts(trim)),
+            crate::control::Order::Look(o) => self.look_order(&o),
             crate::control::Order::Status => {
                 type Seen = (String, bool, Arc<Pid>, Option<String>, String, bool);
                 let seen: Vec<Seen> = {
@@ -2663,7 +2672,7 @@ impl Shell {
             ],
             Kind::NetAgent => vec![self.theme.clone(), self.current_output.clone(), self.lock_feed.clone()],
             Kind::Component(_) => vec![self.theme.clone()],
-            Kind::Host(_) => Vec::new(),
+            Kind::Host(_) | Kind::Look(_) => Vec::new(),
         }
     }
 
@@ -2770,7 +2779,7 @@ impl Shell {
                     }
                 }),
             }),
-            Kind::Wallpaper(_) | Kind::Osd | Kind::Component(_) | Kind::Host(_) => None,
+            Kind::Wallpaper(_) | Kind::Osd | Kind::Component(_) | Kind::Host(_) | Kind::Look(_) => None,
         }
     }
 
@@ -2796,8 +2805,15 @@ impl Shell {
     fn spec(&self, p: &Planned) -> GroupSpec {
         GroupSpec {
             name: p.key.clone(),
-            program: self.paths.scaena.clone(),
+            program: match &p.kind {
+                Kind::Look(l) => l.program.clone(),
+                _ => self.paths.scaena.clone(),
+            },
             args: p.args(),
+            env: match &p.kind {
+                Kind::Look(l) => l.env.clone(),
+                _ => Vec::new(),
+            },
             say_name: p.say_name.clone(),
             feeds: self.feeds_for(&p.kind),
             inbox: self.inbox_for(&p.key),
@@ -2891,7 +2907,7 @@ impl Shell {
         let bar_path = bar_scene.clone().unwrap_or_default();
         let dock_scene = if config.dock.enabled { self.dock_scene() } else { None };
         let dock_path = dock_scene.clone().unwrap_or_default();
-        let mut planned = plan::plan_with_dock(&config, outputs.as_deref(), &self.paths.scenes, &bar_path, &dock_path);
+        let mut planned = plan::plan_with_dock(&config, outputs.as_deref(), &self.scenes(), &bar_path, &dock_path);
         planned.extend(self.widget_plan());
         if bar_scene.is_none() {
             planned.retain(|p| !matches!(p.kind, Kind::Bar(_)));
@@ -2916,6 +2932,7 @@ impl Shell {
         });
         self.use_tuned_scenes(&config, &mut planned);
         self.use_netagent_scene(&config, &mut planned);
+        self.use_look_shell(&mut planned, outputs.as_deref());
         self.copies.planned(planned.iter().map(|p| p.scene.as_path()));
         let hosting = plan::hosting(&config, std::env::var("VICTI_SHELL_HOST").ok().as_deref());
         let planned = plan::with_hosts(planned, hosting);

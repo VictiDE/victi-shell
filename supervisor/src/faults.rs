@@ -44,6 +44,7 @@ pub fn culprit(line: &str) -> Option<&str> {
 /// What a part is called for a person, from its kind.
 pub fn part_name(kind: &Kind) -> String {
     match kind {
+        Kind::Look(p) => p.name.clone(),
         Kind::Bar(_) => "bar".into(),
         Kind::Notifications => "notifications".into(),
         Kind::Launcher => "launcher".into(),

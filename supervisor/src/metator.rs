@@ -660,6 +660,25 @@ pub fn send_action_reply(path: &Path, words: &[String]) -> io::Result<Value> {
     }
 }
 
+/// Sends one request line (`set-palette …`) and returns metator's reply;
+/// one that is not ok is the error.
+pub fn request(path: &Path, line: &str) -> io::Result<Value> {
+    let mut stream = crate::sockpath::connect(path)?;
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    stream.write_all(format!("{line}\n").as_bytes())?;
+    let mut reply = String::new();
+    BufReader::new(stream).read_line(&mut reply)?;
+    let v: Value =
+        serde_json::from_str(&reply).map_err(|e| io::Error::other(format!("metator's reply is not JSON: {e}")))?;
+    if v["ok"] == true {
+        Ok(v)
+    } else {
+        Err(io::Error::other(
+            v["error"].as_str().unwrap_or("metator said no").to_owned(),
+        ))
+    }
+}
+
 /// A word as metator's request line takes it: quoted if it has a space or a quote.
 fn quote(w: &str) -> String {
     if !w.is_empty() && !w.contains([' ', '"', '\\', '\t']) {

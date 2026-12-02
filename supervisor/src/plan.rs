@@ -50,6 +50,19 @@ pub enum Kind {
     /// A `scaena host` that runs scenes (its role: `victi-host`; each start
     /// of it answers to a name of its own, `group::host_name`).
     Host(String),
+    /// A process of a shell look (its entry scene, a satellite, an
+    /// autostart program, victi-hypr): never in a host.
+    Look(LookProc),
+}
+
+/// What a shell look's process runs, as it is (docs/looks.md, `[shell]`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LookProc {
+    /// The part's name, as the person reads it.
+    pub name: String,
+    pub program: OsString,
+    pub args: Vec<OsString>,
+    pub env: Vec<(OsString, OsString)>,
 }
 
 /// The built-in features: their name (the shell.toml table), their scene, the
@@ -113,6 +126,9 @@ impl Planned {
     pub fn args(&self) -> Vec<OsString> {
         if let Kind::Host(_) = &self.kind {
             return vec!["host".into()];
+        }
+        if let Kind::Look(p) = &self.kind {
+            return p.args.clone();
         }
         let mut args: Vec<OsString> = vec!["--scene".into(), self.scene.clone().into()];
         if let Kind::Bar(Some(output))
@@ -217,6 +233,10 @@ pub fn with_hosts(planned: Vec<Planned>, hosting: Hosting) -> Vec<Planned> {
     let mut hosts: Vec<&'static str> = Vec::new();
     let mut scenes = Vec::new();
     for mut p in planned {
+        if matches!(p.kind, Kind::Look(_)) {
+            scenes.push(p);
+            continue;
+        }
         let h = host_of(&p.kind);
         if !hosts.contains(&h) {
             hosts.push(h);

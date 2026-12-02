@@ -1,0 +1,270 @@
+//! The look's tree, the checks before it applies, the trial's verdict,
+//! limen.toml and victi.toml written as a look asks.
+
+use super::*;
+
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_owned()
+}
+
+fn shipped(id: &str) -> Look {
+    Look::load(&repo().join("looks").join(id), look::Origin::System).unwrap()
+}
+
+#[test]
+fn the_shipped_looks_are_valid_styles() {
+    for id in ["victi", "victi-classic"] {
+        let l = shipped(id);
+        assert_eq!(l.manifest.look.kind, LookKind::Style);
+        let f = look::scan::check_dir(l.dir.as_ref().unwrap(), &l.manifest).unwrap();
+        assert!(f.asks.is_empty(), "{id} asks for nothing");
+        assert!(gate(&l, Some(look::Level(0, 9)), &Approvals::default()).is_ok(), "{id}");
+    }
+    assert!(
+        shipped("victi").manifest.style.is_empty(),
+        "the default look is VictiDE's scenes as they are"
+    );
+}
+
+#[test]
+fn classic_is_written_into_a_copy_of_the_scenes() {
+    let t = tempfile::tempdir().unwrap();
+    let tree = t.path().join("look-1");
+    prepare_tree(&repo(), &tree, &shipped("victi-classic")).unwrap();
+    let tokens = fs::read_to_string(tree.join("lib/tokens.scn")).unwrap();
+    assert!(tokens.contains("    let bar_strip         = 1\n"), "the layout preset");
+    assert!(
+        tokens.contains("let radius_island = 4  "),
+        "{}",
+        tokens.lines().find(|l| l.contains("radius_island =")).unwrap()
+    );
+    assert!(tokens.contains("spring motion_fast = 1600, 80"));
+    let glass = fs::read_to_string(tree.join("lib/glass.scn")).unwrap();
+    assert!(glass.contains("let tint_island_on = 54%"));
+    let theme = fs::read_to_string(tree.join("lib/theme.scn")).unwrap();
+    assert!(theme.contains("let surface_0_dark = #181b20"));
+    // Line numbers stay (a scaena message names the shell's own lines).
+    let orig = fs::read_to_string(repo().join("lib/tokens.scn")).unwrap();
+    assert_eq!(tokens.lines().count(), orig.lines().count());
+    // The parts are all there, nothing of the checkout's Rust or tests.
+    for p in [
+        "bar/bar.scn",
+        "lock/lock.scn",
+        "polkit/polkit.scn",
+        "wm/frame/frame.scn",
+        "lib/fonts/Phosphor-Light.ttf",
+    ] {
+        assert!(tree.join(p).is_file(), "{p}");
+    }
+    for p in ["supervisor", "tests", "lock/src", "looks", "target"] {
+        assert!(!tree.join(p).exists(), "{p}");
+    }
+    assert!(scenes_in(&tree).iter().any(|s| s.ends_with("bar/bar.scn")));
+    // With scaena at hand, every scene of the tree passes its check.
+    if let Some(scaena) = std::env::var_os("SCAENA") {
+        let n = check_tree(&scaena, &tree).unwrap();
+        assert!(n > 10, "{n} scenes checked");
+        assert!(scaena_level(&scaena).is_some());
+    }
+}
+
+#[test]
+fn a_parts_look_replaces_its_part_folder() {
+    let t = tempfile::tempdir().unwrap();
+    let ldir = t.path().join("aurora");
+    fs::create_dir_all(ldir.join("parts/bar")).unwrap();
+    fs::write(
+        ldir.join("look.toml"),
+        "[look]\nid = \"aurora\"\nname = \"Aurora\"\nversion = \"1.0.0\"\nkind = \"parts\"\n[parts.bar]\nscene = \"parts/bar/bar.scn\"\nservices = [\"clock\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        ldir.join("parts/bar/bar.scn"),
+        "scene Bar { permissions { services: \"clock\" } }\n",
+    )
+    .unwrap();
+    let l = Look::load(&ldir, look::Origin::User).unwrap();
+    let tree = t.path().join("tree");
+    prepare_tree(&repo(), &tree, &l).unwrap();
+    assert_eq!(
+        fs::read_to_string(tree.join("bar/bar.scn")).unwrap(),
+        "scene Bar { permissions { services: \"clock\" } }\n"
+    );
+    assert!(
+        !tree.join("bar/modules").exists(),
+        "the shell's bar folder is replaced whole"
+    );
+    assert!(tree.join("dock/dock.scn").is_file());
+    // Not approved: refused before anything changes; approved: let through.
+    let e = gate(&l, None, &Approvals::default()).unwrap_err();
+    assert!(e.contains("not approved"), "{e}");
+    let f = look::scan::check_dir(&ldir, &l.manifest).unwrap();
+    let mut a = Approvals::default();
+    a.record("aurora", "1.0.0", &f.hash, f.asks.lines(), None);
+    assert_eq!(gate(&l, None, &a).unwrap(), Some(f.hash.clone()));
+    // Edited in place after it was approved: asked again.
+    fs::write(
+        ldir.join("parts/bar/bar.scn"),
+        "scene Bar { permissions { services: \"clock\" } }\n// changed\n",
+    )
+    .unwrap();
+    assert!(gate(&l, None, &a).is_err());
+}
+
+#[test]
+fn a_look_needing_a_newer_victide_is_not_applied() {
+    let t = tempfile::tempdir().unwrap();
+    let d = t.path().join("future");
+    fs::create_dir_all(&d).unwrap();
+    fs::write(
+        d.join("look.toml"),
+        "[look]\nid = \"future\"\nname = \"Future\"\nversion = \"1.0.0\"\nkind = \"style\"\n[requires]\nvictide = \">=99.0\"\n",
+    )
+    .unwrap();
+    let l = Look::load(&d, look::Origin::User).unwrap();
+    assert!(
+        gate(&l, None, &Approvals::default())
+            .unwrap_err()
+            .contains("needs VictiDE 99.0.0 or newer")
+    );
+}
+
+#[test]
+fn a_shell_look_keeps_the_lock_and_the_dialogs() {
+    let t = tempfile::tempdir().unwrap();
+    let d = t.path().join("vitreus");
+    fs::create_dir_all(d.join("bin")).unwrap();
+    let text = "[look]\nid = \"vitreus\"\nname = \"Vitreus\"\nversion = \"1.0.0\"\nkind = \"shell\"\n[shell]\nentry = \"vitreus.plm\"\nsatellites = [\"lockscreen/lockscreen.plm\"]\nautostart = [[\"bin/vitreus-keep\", \"desk.plm\"], [\"swaybg\", \"-c\", \"#000000\"]]\nkeep = [\"notifications\"]\nrun = [\"swaybg\"]\n";
+    fs::write(d.join("look.toml"), text).unwrap();
+    let m = Manifest::parse(text).unwrap();
+    let env = parse_compat_env(
+        "PATH='/usr/lib/victi/compat/bin:/usr/bin'; export PATH\nHYPRLAND_INSTANCE_SIGNATURE='victi-compat-wayland-victi'; export HYPRLAND_INSTANCE_SIGNATURE\n",
+    );
+    let run = shell_run(&d, &m, &env).unwrap();
+    let path = run
+        .env
+        .iter()
+        .find(|(k, _)| k == "PATH")
+        .unwrap()
+        .1
+        .to_string_lossy()
+        .into_owned();
+    assert!(path.starts_with(&format!("{}:", d.join("bin").display())), "{path}");
+    assert!(path.contains("/usr/lib/victi/compat/bin"));
+    assert!(
+        run.env
+            .iter()
+            .any(|(k, v)| k == "HYPRLAND_INSTANCE_SIGNATURE" && v == "victi-compat-wayland-victi")
+    );
+    assert_eq!(run.autostart[0][0], d.join("bin/vitreus-keep").into_os_string());
+    assert_eq!(run.autostart[1][0], OsString::from("swaybg"));
+    for p in ["polkit", "netagent", "notifications"] {
+        assert!(shell_keeps(&run, p), "{p}");
+    }
+    for p in ["bar", "dock", "launcher", "osd"] {
+        assert!(!shell_keeps(&run, p), "{p}");
+    }
+    // The session's own PATH is not touched.
+    assert!(!std::env::var("PATH").unwrap_or_default().contains("vitreus"));
+}
+
+#[test]
+fn the_trial_turns_a_look_back_for_a_part_that_fails() {
+    let w = Duration::from_secs(20);
+    let up = |n: u32| PartState::Running { restarts: n };
+    assert_eq!(
+        part_state(Some("running gen 2 up 31.2s restarts 1 scene /s/bar.scn")),
+        up(1)
+    );
+    assert_eq!(part_state(Some("given-up last-failure \"x\"")), PartState::GivenUp);
+    assert_eq!(part_state(None), PartState::Waiting);
+    let parts = |s: PartState| vec![("bar".to_owned(), s, 0)];
+    assert_eq!(verdict(&parts(up(0)), Duration::from_secs(1), w), None);
+    assert_eq!(verdict(&parts(PartState::Waiting), Duration::from_secs(5), w), None);
+    assert_eq!(
+        verdict(&parts(PartState::Waiting), Duration::from_secs(21), w).as_deref(),
+        Some("the bar did not start within 20 seconds")
+    );
+    assert_eq!(
+        verdict(&parts(PartState::GivenUp), Duration::from_secs(1), w).as_deref(),
+        Some("the bar failed to start")
+    );
+    assert_eq!(
+        verdict(&parts(up(3)), Duration::from_secs(30), w).as_deref(),
+        Some("the bar kept stopping")
+    );
+    // Restarts before the look was applied do not count.
+    assert_eq!(
+        verdict(&[("bar".to_owned(), up(5), 4)], Duration::from_secs(30), w),
+        None
+    );
+}
+
+#[test]
+fn limen_toml_gets_the_looks_keys_only_where_the_person_set_none() {
+    let m = Manifest::parse(
+        "[look]\nid = \"a\"\nname = \"A\"\nversion = \"1.0.0\"\nkind = \"style\"\n[style.motion]\nspring_stiffness = 900.0\nopen = \"shaders/open.wgsl\"\n",
+    )
+    .unwrap();
+    let want = limen_keys(&m, Some(Path::new("/looks/a")));
+    assert!(want.contains_key("motion.shaders.open"));
+    // No file: written, recorded.
+    let (text, wrote) = limen_text(None, &want, &BTreeMap::new()).unwrap();
+    let text = text.unwrap();
+    assert!(text.contains("open = \"/looks/a/shaders/open.wgsl\""), "{text}");
+    assert_eq!(wrote.len(), 2);
+    // The person's own shader stays; the default stiffness is taken over.
+    let own = "[motion]\nspring_stiffness = 800.0\n[motion.shaders]\nopen = \"mine.wgsl\"\n";
+    let (text2, wrote2) = limen_text(Some(own), &want, &BTreeMap::new()).unwrap();
+    let text2 = text2.unwrap();
+    assert!(text2.contains("open = \"mine.wgsl\""));
+    assert!(text2.contains("spring_stiffness = 900.0"));
+    assert_eq!(wrote2.keys().collect::<Vec<_>>(), vec!["motion.spring_stiffness"]);
+    // Changing to a look without motion takes the look's values out again…
+    let (text3, wrote3) = limen_text(Some(&text), &BTreeMap::new(), &wrote).unwrap();
+    let text3 = text3.unwrap();
+    assert!(!text3.contains("/looks/a/"), "{text3}");
+    assert!(wrote3.is_empty());
+    // …but not one the person edited since.
+    let edited = text.replace("900.0", "1200.0");
+    let (text4, _) = limen_text(Some(&edited), &BTreeMap::new(), &wrote).unwrap();
+    assert!(text4.unwrap().contains("spring_stiffness = 1200.0"));
+}
+
+#[test]
+fn victi_toml_names_the_look_with_the_rest_kept() {
+    let text = "# mine\n[appearance]\naccent = \"#ff8800\" # orange\n";
+    let out = victi_toml_with_look(Some(text), "victi-classic").unwrap();
+    assert!(out.starts_with("# mine\n[appearance]\naccent = \"#ff8800\" # orange\n"));
+    assert!(out.contains("[look]\nid = \"victi-classic\"\n"));
+    let again = victi_toml_with_look(Some(&out), "victi").unwrap();
+    assert!(again.contains("id = \"victi\"") && !again.contains("victi-classic"));
+    assert!(victi_toml_with_look(Some(text), "Not An Id").is_err());
+}
+
+#[test]
+fn the_state_remembers_a_look_that_was_turned_back() {
+    let t = tempfile::tempdir().unwrap();
+    let p = t.path().join("state/look-state.toml");
+    let mut s = State {
+        previous: Some("victi".into()),
+        ..Default::default()
+    };
+    s.failed.push(Failed {
+        id: "a".into(),
+        version: "1.0.0".into(),
+        hash: "h".into(),
+        reason: "the bar failed to start".into(),
+    });
+    s.save(&p).unwrap();
+    let back = State::load(&p);
+    assert_eq!(back, s);
+    assert_eq!(back.failed_reason("a", "1.0.0", "h"), Some("the bar failed to start"));
+    assert_eq!(back.failed_reason("a", "1.0.1", "h"), None);
+}
+
+#[test]
+fn the_gap_follows_the_look() {
+    assert_eq!(gap_of(&shipped("victi-classic").manifest), 4);
+    assert_eq!(gap_of(&shipped("victi").manifest), 8);
+}

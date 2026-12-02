@@ -15,6 +15,7 @@ mod clock;
 mod control;
 mod keys;
 mod logind;
+mod look;
 mod pam;
 // The wallpaper the session published for the login screen and the lock:
 // the greeter's file, so one format and one set of checks.
@@ -528,7 +529,8 @@ fn run(
         first = false;
         // The settings are read at each lock, so a change applies to the next.
         let settings = app::Settings {
-            scene: scene.clone(),
+            scene: look::scene_for(&scene, config_dir),
+            base_scene: scene.clone(),
             appearance: theme::load(config_dir),
             user: user.to_owned(),
             keep_warm: cli.keep_warm.unwrap_or_else(|| lock_config(config_dir).keep_warm_for()),

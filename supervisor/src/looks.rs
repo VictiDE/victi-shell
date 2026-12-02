@@ -1,0 +1,599 @@
+//! Looks (victi-session's docs/looks.md, §3): the look victi.toml names,
+//! checked whole before anything changes, its tree of scenes prepared, and
+//! the trial after it is applied that turns it back if a part does not
+//! come up.
+//!
+//! What is pure is here (the tree, the checks, the verdict of a trial, the
+//! limen keys, the state file); `shell.rs` holds the running state.
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use victi_config::look::approvals::{Approvals, Standing};
+use victi_config::look::manifest::{Kind as LookKind, Manifest};
+use victi_config::look::{self, Look, Version};
+
+/// How long every part of a new look has to come up.
+pub fn trial_window() -> Duration {
+    std::env::var("VICTI_LOOK_TRIAL")
+        .ok()
+        .and_then(|s| s.parse::<f64>().ok())
+        .filter(|s| *s > 0.0)
+        .map(Duration::from_secs_f64)
+        .unwrap_or(Duration::from_secs(20))
+}
+
+/// Exits during a trial (three times its window: a minute by default)
+/// that make a part "failing".
+pub const TRIAL_RESTARTS: u32 = 3;
+
+/// The folders of the shell's scenes a look's tree holds (the rest of a
+/// checkout — Rust sources, tests, pictures — is not copied).
+const NOT_SCENES: [&str; 11] = [
+    "target",
+    "supervisor",
+    "tests",
+    "docs",
+    "looks",
+    "wallpapers",
+    "examples",
+    "src",
+    ".git",
+    "pam.d",
+    "data",
+];
+
+/// The file the shell runs for each part a look may replace.
+pub fn part_scene(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "bar" => "bar/bar.scn",
+        "dock" => "dock/dock.scn",
+        "launcher" => "launcher/launcher.scn",
+        "notifications" => "notifications/notifications.scn",
+        "osd" => "osd/osd.scn",
+        "session" => "session/session.scn",
+        "widgets" => "widgets/widgets.scn",
+        "player" => "player/player.scn",
+        "wallpaper" => "wallpaper/wallpaper.scn",
+        "clipboard" => "clipboard/clipboard.scn",
+        "screenshot" => "screenshot/screenshot.scn",
+        _ => return None,
+    })
+}
+
+/// A look applied, or being tried.
+#[derive(Debug, Clone)]
+pub struct Applied {
+    pub look: Look,
+    /// The root of the scenes the shell runs: the installed ones for a
+    /// plain look, else a prepared copy.
+    pub tree: PathBuf,
+    /// Its content hash (`None` for the built-in default).
+    pub hash: Option<String>,
+    /// The gap the bar's islands keep from the edge (its room is the
+    /// islands and a gap either side).
+    pub gap: u32,
+    /// For a shell look: what to run instead of the shell's parts.
+    pub shell: Option<ShellRun>,
+}
+
+impl Applied {
+    pub fn id(&self) -> &str {
+        self.look.id()
+    }
+}
+
+/// What a shell look runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShellRun {
+    pub entry: PathBuf,
+    pub per_output: bool,
+    pub satellites: Vec<PathBuf>,
+    pub autostart: Vec<Vec<OsString>>,
+    /// The environment of its processes: `scaena compat-env`'s, with the
+    /// look's `bin/` first on PATH.
+    pub env: Vec<(OsString, OsString)>,
+    /// VictiDE parts that stay.
+    pub keep: Vec<String>,
+}
+
+/// The never-replaceable parts and those a shell look keeps run; the rest
+/// of the shell's do not.
+pub fn shell_keeps(run: &ShellRun, part: &str) -> bool {
+    matches!(part, "polkit" | "netagent") || run.keep.iter().any(|k| k == part)
+}
+
+/// Everything checked before a look may be applied: its requirements, its
+/// kind's rules, its approval. `scaena_level` is the running scaena's.
+pub fn gate(l: &Look, scaena_level: Option<look::Level>, approvals: &Approvals) -> Result<Option<String>, String> {
+    let m = &l.manifest;
+    if let Some(why) = m.unmet(Version::victide(), scaena_level) {
+        return Err(format!("{} {why}", m.look.name));
+    }
+    let Some(dir) = &l.dir else { return Ok(None) };
+    let found = look::scan::check_dir(dir, m)?;
+    if m.look.kind != LookKind::Style {
+        let lines = found.asks.lines();
+        match approvals.standing(m.look.id.as_str(), &m.look.version, &found.hash, &lines) {
+            Standing::Approved => {}
+            _ => {
+                return Err(format!(
+                    "{} runs logic and is not approved as it is now: allow what it asks in Settings, Appearance, Look (or victi-look approve {})",
+                    m.look.name, m.look.id
+                ));
+            }
+        }
+    }
+    Ok(Some(found.hash))
+}
+
+/// Whether a look needs `victi-look check` (its shaders, checked with naga).
+pub fn needs_shader_check(m: &Manifest) -> bool {
+    !m.style.motion.shaders().is_empty() || !m.style.material_files.is_empty()
+}
+
+/// `victi-look check DIR`: the shaders as limen would check them.
+pub fn shader_check(victi_look: &OsString, dir: &Path) -> Result<(), String> {
+    let out = std::process::Command::new(victi_look)
+        .args(["check", "--json"])
+        .arg(dir)
+        .output()
+        .map_err(|e| format!("cannot run victi-look to check the look's shaders: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let e = String::from_utf8_lossy(&out.stderr);
+        Err(e.trim().trim_start_matches("victi-look: ").to_owned())
+    }
+}
+
+/// Copies what holds scenes of `from` to `to`.
+fn copy_scenes(from: &Path, to: &Path, depth: usize) -> std::io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let kind = entry.file_type()?;
+        let target = to.join(&name);
+        if kind.is_dir() {
+            if NOT_SCENES.iter().any(|n| name == *n) || name.to_string_lossy().starts_with('.') {
+                continue;
+            }
+            copy_scenes(&entry.path(), &target, depth + 1)?;
+        } else if (kind.is_file() || kind.is_symlink()) && depth > 0 {
+            fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
+}
+
+/// Prepares the look's tree at `dest` from the shell's scenes at `base`:
+/// a copy, the style written into `lib/`, the icon font, the parts.
+pub fn prepare_tree(base: &Path, dest: &Path, l: &Look) -> Result<(), String> {
+    let _ = fs::remove_dir_all(dest);
+    copy_scenes(base, dest, 0).map_err(|e| format!("copying the scenes: {e}"))?;
+    let m = &l.manifest;
+    look::style::apply_to_tree(dest, &m.style)?;
+    let Some(dir) = &l.dir else { return Ok(()) };
+    if let Some(font) = &m.style.fonts.icons {
+        fs::copy(dir.join(font), dest.join("lib/fonts/Phosphor-Light.ttf")).map_err(|e| format!("{font}: {e}"))?;
+    }
+    for (name, part) in &m.parts {
+        let want = part_scene(name).ok_or_else(|| format!("parts.{name}: not a part"))?;
+        let folder = Path::new(want).parent().expect("a folder");
+        let src_dir = Path::new(&part.scene)
+            .parent()
+            .map(|p| dir.join(p))
+            .unwrap_or_else(|| dir.clone());
+        let to = dest.join(folder);
+        let _ = fs::remove_dir_all(&to);
+        crate::scenefile::copy_dir(&src_dir, &to).map_err(|e| format!("parts.{name}: {e}"))?;
+        let file = Path::new(&part.scene).file_name().expect("a file");
+        if file != Path::new(want).file_name().expect("a file") {
+            return Err(format!(
+                "parts.{name}: its scene must be named {}",
+                Path::new(want).file_name().unwrap().to_string_lossy()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Every scene file of a tree (a `.scn` or `.plm` with a `scene NAME` at
+/// its top level), in path order.
+pub fn scenes_in(tree: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![tree.to_owned()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().is_some_and(|x| x == "scn" || x == "plm")
+                && fs::read_to_string(&p).is_ok_and(|t| t.lines().any(|l| l.starts_with("scene ")))
+            {
+                out.push(p);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// `scaena --check` of every scene of the tree; the first failure, named.
+pub fn check_tree(scaena: &OsString, tree: &Path) -> Result<usize, String> {
+    let scenes = scenes_in(tree);
+    for s in &scenes {
+        let out = std::process::Command::new(scaena)
+            .arg("--check")
+            .arg(s)
+            .output()
+            .map_err(|e| format!("cannot run scaena to check the look: {e}"))?;
+        if !out.status.success() {
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stderr),
+                String::from_utf8_lossy(&out.stdout)
+            );
+            let first = text
+                .lines()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("")
+                .trim()
+                .to_owned();
+            let rel = s.strip_prefix(tree).unwrap_or(s);
+            return Err(format!("{}: {first}", rel.display()));
+        }
+    }
+    Ok(scenes.len())
+}
+
+/// The running scaena's language level.
+pub fn scaena_level(scaena: &OsString) -> Option<look::Level> {
+    let out = std::process::Command::new(scaena).arg("--version").output().ok()?;
+    look::Level::from_version_line(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// `scaena compat-env`'s lines (`NAME='value'; export NAME`) as pairs.
+pub fn parse_compat_env(text: &str) -> Vec<(OsString, OsString)> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let Some((name, rest)) = line.split_once('=') else {
+            continue;
+        };
+        let name = name.trim();
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            continue;
+        }
+        let value = rest.split("; export").next().unwrap_or(rest).trim();
+        let value = value
+            .strip_prefix('\'')
+            .and_then(|v| v.strip_suffix('\''))
+            .unwrap_or(value);
+        out.push((name.into(), value.replace("'\\''", "'").into()));
+    }
+    out
+}
+
+/// What a shell look runs, from its manifest and `scaena compat-env`.
+pub fn shell_run(dir: &Path, m: &Manifest, compat_env: &[(OsString, OsString)]) -> Option<ShellRun> {
+    let sh = m.shell.as_ref()?;
+    let bin = dir.join("bin");
+    let mut env: Vec<(OsString, OsString)> = compat_env.to_vec();
+    let path = env
+        .iter()
+        .find(|(k, _)| k == "PATH")
+        .map(|(_, v)| v.clone())
+        .unwrap_or_else(|| std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin".into()));
+    let mut new_path = bin.clone().into_os_string();
+    new_path.push(":");
+    new_path.push(&path);
+    env.retain(|(k, _)| k != "PATH");
+    env.push(("PATH".into(), new_path));
+    let autostart = sh
+        .autostart
+        .iter()
+        .map(|cmd| {
+            cmd.iter()
+                .enumerate()
+                .map(|(i, w)| {
+                    if i == 0 && w.starts_with("bin/") {
+                        dir.join(w).into_os_string()
+                    } else {
+                        w.into()
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    Some(ShellRun {
+        entry: dir.join(&sh.entry),
+        per_output: sh.per_output,
+        satellites: sh.satellites.iter().map(|s| dir.join(s)).collect(),
+        autostart,
+        env,
+        keep: sh.keep.clone(),
+    })
+}
+
+/// The bar's gap from the edge a look sets (`island_gap`), or the shell's 8.
+pub fn gap_of(m: &Manifest) -> u32 {
+    m.style
+        .tokens
+        .get("island_gap")
+        .and_then(|v| v.as_integer().or_else(|| v.as_float().map(|f| f.round() as i64)))
+        .and_then(|g| u32::try_from(g).ok())
+        .filter(|g| *g <= 64)
+        .unwrap_or(8)
+}
+
+// ── the trial ───────────────────────────────────────────────────────
+
+/// What a part of the new look is doing, as its host or process says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PartState {
+    Running { restarts: u32 },
+    Waiting,
+    GivenUp,
+}
+
+/// Reads a host's `list` line of a scene (`running gen 2 up 1.0s restarts 1 …`).
+pub fn part_state(line: Option<&str>) -> PartState {
+    let Some(line) = line else { return PartState::Waiting };
+    let mut words = line.split_whitespace();
+    match words.next() {
+        Some("running") => {
+            let w: Vec<&str> = line.split_whitespace().collect();
+            let restarts = w
+                .iter()
+                .position(|x| *x == "restarts")
+                .and_then(|i| w.get(i + 1))
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(0);
+            PartState::Running { restarts }
+        }
+        Some("given-up") => PartState::GivenUp,
+        _ => PartState::Waiting,
+    }
+}
+
+/// The trial's verdict on the parts after `elapsed`: `Some(why)` turns the
+/// look back. `restarts` are counted since the look was applied.
+pub fn verdict(parts: &[(String, PartState, u32)], elapsed: Duration, window: Duration) -> Option<String> {
+    for (part, state, since) in parts {
+        match state {
+            PartState::GivenUp => return Some(format!("the {part} failed to start")),
+            PartState::Running { restarts } if restarts.saturating_sub(*since) >= TRIAL_RESTARTS => {
+                return Some(format!("the {part} kept stopping"));
+            }
+            PartState::Waiting if elapsed >= window => {
+                return Some(format!("the {part} did not start within {} seconds", window.as_secs()));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+// ── the state kept between sessions ─────────────────────────────────
+
+/// `$XDG_STATE_HOME/victi/look-state.toml`: the previous look, looks that
+/// were turned back, and the limen.toml values a look wrote.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct State {
+    pub previous: Option<String>,
+    pub failed: Vec<Failed>,
+    /// Key path in limen.toml → the value the look wrote there (as TOML).
+    pub limen: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Failed {
+    pub id: String,
+    pub version: String,
+    pub hash: String,
+    pub reason: String,
+}
+
+impl State {
+    pub fn path() -> Option<PathBuf> {
+        look::approvals::state_dir().map(|d| d.join("look-state.toml"))
+    }
+
+    pub fn load(path: &Path) -> State {
+        fs::read_to_string(path)
+            .ok()
+            .and_then(|t| toml::from_str(&t).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        use std::os::unix::fs::DirBuilderExt;
+        let dir = path.parent().ok_or("no folder")?;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .map_err(|e| e.to_string())?;
+        let tmp = dir.join(format!(".look-state.{}", std::process::id()));
+        fs::write(&tmp, toml::to_string(self).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        fs::rename(&tmp, path).map_err(|e| e.to_string())
+    }
+
+    /// Whether this very look (id, version, hash) was turned back.
+    pub fn failed_reason(&self, id: &str, version: &str, hash: &str) -> Option<&str> {
+        self.failed
+            .iter()
+            .find(|f| f.id == id && f.version == version && f.hash == hash)
+            .map(|f| f.reason.as_str())
+    }
+}
+
+// ── limen's [motion] ────────────────────────────────────────────────
+
+/// The limen.toml keys a look sets, as TOML values (shader paths absolute,
+/// inside the look's folder).
+pub fn limen_keys(m: &Manifest, dir: Option<&Path>) -> BTreeMap<String, toml_edit::Value> {
+    let mut out = BTreeMap::new();
+    let mo = &m.style.motion;
+    if let Some(k) = mo.spring_stiffness {
+        out.insert("motion.spring_stiffness".into(), k.into());
+    }
+    if let Some(d) = mo.damping_ratio {
+        out.insert("motion.damping_ratio".into(), d.into());
+    }
+    if let Some(dir) = dir {
+        for (kind, p) in mo.shaders() {
+            out.insert(
+                format!("motion.shaders.{kind}"),
+                dir.join(p).to_string_lossy().into_owned().into(),
+            );
+        }
+    }
+    if let Some(d) = mo.open_duration {
+        out.insert("motion.shaders.open_duration".into(), i64::from(d).into());
+    }
+    if let Some(d) = mo.close_duration {
+        out.insert("motion.shaders.close_duration".into(), i64::from(d).into());
+    }
+    out
+}
+
+fn get_path<'a>(doc: &'a toml_edit::DocumentMut, key: &str) -> Option<&'a toml_edit::Item> {
+    let mut item = doc.as_item();
+    for p in key.split('.') {
+        item = item.get(p)?;
+    }
+    Some(item)
+}
+
+/// The schema's own value of a limen key (a value equal to it counts as
+/// not set by the person).
+fn limen_default(key: &str) -> Option<String> {
+    let d = victi_config::LimenConfig::default();
+    Some(match key {
+        "motion.spring_stiffness" => toml_edit::Value::from(d.motion.spring_stiffness).to_string(),
+        "motion.damping_ratio" => toml_edit::Value::from(d.motion.damping_ratio).to_string(),
+        "motion.shaders.open_duration" => toml_edit::Value::from(i64::from(d.motion.shaders.open_duration)).to_string(),
+        "motion.shaders.close_duration" => {
+            toml_edit::Value::from(i64::from(d.motion.shaders.close_duration)).to_string()
+        }
+        _ => return None,
+    })
+}
+
+fn norm(v: &str) -> String {
+    v.trim().to_owned()
+}
+
+/// limen.toml's text with the look's keys: a key the look wrote before and
+/// that still holds that value is the look's (taken out, or replaced); a
+/// key the person set (any other value; a number other than the schema's)
+/// is theirs and stays. Returns the new text (or `None`: nothing to
+/// change) and the keys now written by the look.
+pub fn limen_text(
+    text: Option<&str>,
+    want: &BTreeMap<String, toml_edit::Value>,
+    wrote: &BTreeMap<String, String>,
+) -> Result<(Option<String>, BTreeMap<String, String>), String> {
+    let base = text.unwrap_or("");
+    let mut doc: toml_edit::DocumentMut = base.parse().map_err(|e| format!("limen.toml: {e}"))?;
+    let mut changed = false;
+    let mut now = BTreeMap::new();
+    // Take out what the look wrote and the person left as it was.
+    for (key, value) in wrote {
+        if get_path(&doc, key)
+            .and_then(|i| i.as_value())
+            .map(|v| norm(&v.to_string()))
+            == Some(norm(value))
+        {
+            remove_path(&mut doc, key);
+            changed = true;
+        }
+    }
+    for (key, value) in want {
+        let current = get_path(&doc, key)
+            .and_then(|i| i.as_value())
+            .map(|v| norm(&v.to_string()));
+        let persons = match &current {
+            None => false,
+            Some(c) => limen_default(key).as_deref().map(norm) != Some(c.clone()),
+        };
+        if persons {
+            continue;
+        }
+        set_path(&mut doc, key, value.clone())?;
+        now.insert(key.clone(), norm(&value.to_string()));
+        changed = true;
+    }
+    if !changed {
+        return Ok((None, now));
+    }
+    let new = doc.to_string();
+    victi_config::load_str::<victi_config::LimenConfig>(Path::new("limen.toml"), &new).map_err(|e| e.to_string())?;
+    Ok((Some(new), now))
+}
+
+fn remove_path(doc: &mut toml_edit::DocumentMut, key: &str) {
+    let parts: Vec<&str> = key.split('.').collect();
+    let (last, head) = parts.split_last().expect("a key");
+    let mut t = doc.as_table_mut() as &mut dyn toml_edit::TableLike;
+    for p in head {
+        let Some(next) = t.get_mut(p).and_then(|i| i.as_table_like_mut()) else {
+            return;
+        };
+        t = next;
+    }
+    t.remove(last);
+}
+
+fn set_path(doc: &mut toml_edit::DocumentMut, key: &str, value: toml_edit::Value) -> Result<(), String> {
+    let parts: Vec<&str> = key.split('.').collect();
+    let (last, head) = parts.split_last().expect("a key");
+    let mut t = doc.as_table_mut() as &mut dyn toml_edit::TableLike;
+    for p in head {
+        if t.get(p).is_none() {
+            let mut nt = toml_edit::Table::new();
+            nt.set_implicit(true);
+            t.insert(p, toml_edit::Item::Table(nt));
+        }
+        t = t
+            .get_mut(p)
+            .and_then(|i| i.as_table_like_mut())
+            .ok_or_else(|| format!("limen.toml: {p} is not a table"))?;
+    }
+    t.insert(last, toml_edit::Item::Value(value));
+    Ok(())
+}
+
+/// victi.toml's text with `[look] id` set (comments and the rest kept).
+pub fn victi_toml_with_look(text: Option<&str>, id: &str) -> Result<String, String> {
+    let base = text.unwrap_or(<victi_config::SharedConfig as victi_config::ConfigFile>::DEFAULTS_TOML);
+    let mut doc: toml_edit::DocumentMut = base.parse().map_err(|e| format!("victi.toml: {e}"))?;
+    set_path(&mut doc, "look.id", id.into())?;
+    let new = doc.to_string();
+    victi_config::load_str::<victi_config::SharedConfig>(Path::new("victi.toml"), &new).map_err(|e| e.to_string())?;
+    Ok(new)
+}
+
+/// Writes `text` over `path`, beside and renamed (a link is written through).
+pub fn write_file(path: &Path, text: &str) -> Result<(), String> {
+    let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let dir = path.parent().ok_or("no folder")?;
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let tmp = dir.join(format!(".{name}.look-{}", std::process::id()));
+    fs::write(&tmp, text).map_err(|e| e.to_string())?;
+    if let Ok(m) = fs::metadata(&path) {
+        let _ = fs::set_permissions(&tmp, m.permissions());
+    }
+    fs::rename(&tmp, &path).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests;

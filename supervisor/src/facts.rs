@@ -41,10 +41,11 @@ pub fn bar_height(configured: u32, font_size: f64) -> u32 {
     configured.max(needed + needed % 2)
 }
 
-/// The room the bar keeps: its islands and a gap of 8 px on either side.
+/// The room the bar keeps: its islands and a gap on either side (8 px,
+/// or the look's `island_gap`).
 pub const BAR_GAP: u32 = 8;
-pub fn bar_reserve(island: u32) -> u32 {
-    island + 2 * BAR_GAP
+pub fn bar_reserve(island: u32, gap: u32) -> u32 {
+    island + 2 * gap
 }
 
 /// The bar's settings: its edge and height, where each module goes, the clock.
@@ -299,7 +300,7 @@ mod tests {
         assert_eq!(bar_height(30, 20.0), 54);
         assert_eq!(bar_height(80, 20.0), 80);
         assert_eq!(bar_height(30, 16.0) % 2, 0);
-        assert_eq!(bar_reserve(30), 46);
+        assert_eq!(bar_reserve(30, BAR_GAP), 46);
     }
 
     #[test]

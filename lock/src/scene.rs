@@ -105,10 +105,18 @@ impl LockScene {
     /// [`LockScene::open`] on a thread of its own: the lock's loop goes on
     /// meanwhile (it reads `locked`, covers the monitors with plain
     /// surfaces, takes keys) and picks the scene up when it is ready.
-    pub fn start(host: &Arc<Host>, path: &std::path::Path, appearance: &Appearance) -> Starting {
+    /// `fallback`: the lock's own scene, opened if `path` (a look's
+    /// restyled copy) does not load.
+    pub fn start(
+        host: &Arc<Host>,
+        path: &std::path::Path,
+        fallback: &std::path::Path,
+        appearance: &Appearance,
+    ) -> Starting {
         let (tx, rx) = std::sync::mpsc::channel();
         let pair = std::os::unix::net::UnixStream::pair();
-        let (host, path, appearance) = (host.clone(), path.to_owned(), appearance.clone());
+        let (host, path, fallback, appearance) =
+            (host.clone(), path.to_owned(), fallback.to_owned(), appearance.clone());
         let (wake, ring) = match pair {
             Ok((a, b)) => {
                 let _ = a.set_nonblocking(true);
@@ -120,7 +128,14 @@ impl LockScene {
             }
         };
         let thread = std::thread::Builder::new().name("lock-scene".into()).spawn(move || {
-            let _ = tx.send(LockScene::open(&host, &path, &appearance));
+            let opened = LockScene::open(&host, &path, &appearance).or_else(|e| {
+                if path == fallback {
+                    return Err(e);
+                }
+                eprintln!("victi-lock: the look's copy of the scene did not load ({e}); the lock's own");
+                LockScene::open(&host, &fallback, &appearance)
+            });
+            let _ = tx.send(opened);
             if let Some(mut ring) = ring {
                 use std::io::Write;
                 let _ = ring.write_all(&[1]);

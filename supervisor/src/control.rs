@@ -152,9 +152,20 @@ pub enum Wallpaper {
     Reset,
 }
 
+/// What `msg look` asks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LookOrder {
+    Status,
+    List,
+    Apply(String),
+    Revert,
+}
+
 /// A parsed order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Order {
+    /// `look status|apply ID|revert|list`: the look (docs/looks.md).
+    Look(LookOrder),
     /// Lines to say to the target's scenes.
     Say(Target, Vec<String>),
     /// Lines that open what a person summons (the launcher, the session
@@ -251,6 +262,10 @@ pub fn parse(words: &[&str]) -> Result<Order, String> {
     match words {
         ["status"] => Ok(Order::Status),
         ["memory"] => Ok(Order::Memory(false)),
+        ["look"] | ["look", "status"] => Ok(Order::Look(LookOrder::Status)),
+        ["look", "list"] => Ok(Order::Look(LookOrder::List)),
+        ["look", "revert"] => Ok(Order::Look(LookOrder::Revert)),
+        ["look", "apply", id] => Ok(Order::Look(LookOrder::Apply((*id).to_owned()))),
         ["memory", "trim"] => Ok(Order::Memory(true)),
         ["launcher", e @ ("toggle" | "open")] => summon(Target::Launcher, &format!("emit {e}")),
         ["launcher", "close"] => say(Target::Launcher, "emit close"),
@@ -690,6 +705,14 @@ mod tests {
         );
         assert_eq!(parse(&["status"]), Ok(Order::Status));
         assert_eq!(parse(&["memory"]), Ok(Order::Memory(false)));
+        assert_eq!(parse(&["look"]), Ok(Order::Look(LookOrder::Status)));
+        assert_eq!(
+            parse(&["look", "apply", "victi-classic"]),
+            Ok(Order::Look(LookOrder::Apply("victi-classic".into())))
+        );
+        assert_eq!(parse(&["look", "revert"]), Ok(Order::Look(LookOrder::Revert)));
+        assert_eq!(parse(&["look", "list"]), Ok(Order::Look(LookOrder::List)));
+        assert!(parse(&["look", "apply"]).is_err());
         assert_eq!(parse(&["memory", "trim"]), Ok(Order::Memory(true)));
     }
 

@@ -1,0 +1,61 @@
+# Victi Classic: the same parts as VictiDE's own look, set differently
+# through the shell's tokens and the bar's layout preset alone: the bar as
+# one strip of glass along the edge, squarer pieces, denser glass, quicker
+# motion, cooler window frames. A style: it carries no logic.
+
+[look]
+id = "victi-classic"
+name = "Victi Classic"
+version = "1.0.0"
+author = "VictiDE"
+licence = "GPL-3.0-only"
+description = "The bar as one strip of glass along the edge, squarer pieces and denser glass, as VictiDE looked before its islands."
+kind = "style"
+
+[requires]
+victide = ">=0.3.0"
+language = "0.9"
+
+[style.tokens]
+bar_strip = 1
+island_gap = 4
+radius_island = 4
+radius_button = 5
+radius_mark = 2
+radius_panel = 10
+radius_inner = 6
+radius_tile = 8
+radius_lg = 8
+radius_xl = 10
+radius_widget = 12
+radius_switch = 6
+radius_knob = 4
+# Critically damped and quicker: about 160 ms and 200 ms to settle.
+motion_snappy = [1600, 80]
+motion_fast = [1600, 80]
+motion_smooth = [1000, 63.2]
+motion_base = [1000, 63.2]
+
+[style.glass]
+# Denser glass: more of its own colour, less of the compositor's dim.
+tint_island_on = "54%"
+tint_dock_on = "54%"
+tint_sheet_on = "82%"
+tint_note_on = "82%"
+tint_panel_on = "82%"
+tint_launcher_on = "74%"
+dim_island_on = "40%"
+dim_sheet_on = "35%"
+dim_launcher_on = "45%"
+lift_island_on = "40%"
+lift_sheet_on = "35%"
+lift_launcher_on = "45%"
+
+[style.colors]
+surface_0 = { dark = "#181b20", light = "#fbfcfd" }
+edge_line = { dark = "#353b44", light = "#c3cad3" }
+
+[style.palette]
+border_active = { dark = "#6c9ef8", light = "#2a62d4" }
+border_inactive = { dark = "#2b3038", light = "#cbd1d9" }
+surface = { dark = "#13161a", light = "#eef1f4" }

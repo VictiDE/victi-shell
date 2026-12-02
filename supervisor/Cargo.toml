@@ -34,6 +34,8 @@ blocking = "~1.6.2"
 # [dock] pinned written into shell.toml keeping the person's comments, as
 # victi-settings edits it (the same toml_edit).
 toml_edit = "0.25"
+# The look's state file ($XDG_STATE_HOME/victi/look-state.toml).
+toml = "0.9"
 
 # Quit of an X11 program: which client owns a window (the X-Resource
 # extension's client ids, else `_NET_WM_PID`), over the session's X display.

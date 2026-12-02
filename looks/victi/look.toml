@@ -1,0 +1,17 @@
+# VictiDE's own look: the shell's scenes as they are (the earlier design's glass, bar
+# islands with sheets that drop out of them). A style with nothing in it,
+# so "no look" and this one are the same thing (victi-session's
+# docs/looks.md).
+
+[look]
+id = "victi"
+name = "VictiDE"
+version = "1.0.0"
+author = "VictiDE"
+licence = "GPL-3.0-only"
+description = "VictiDE's own look: floating glass islands, sheets that drop out of them, lit glass for what is on."
+kind = "style"
+
+[requires]
+victide = ">=0.3.0"
+language = "0.9"
