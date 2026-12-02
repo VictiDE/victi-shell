@@ -576,8 +576,15 @@ pub fn send(words: &[String]) -> Result<String, String> {
     let mut stream =
         crate::sockpath::connect(&path).map_err(|e| format!("no victi-shell answers on {}: {e}", path.display()))?;
     stream
-        // A screenshot of the output answers once it is saved.
-        .set_read_timeout(Some(Duration::from_secs(20)))
+        // A screenshot of the output answers once it is saved; a look once
+        // every scene of it was checked.
+        .set_read_timeout(Some(Duration::from_secs(
+            if words.first().is_some_and(|w| w == "look") {
+                180
+            } else {
+                20
+            },
+        )))
         .map_err(|e| e.to_string())?;
     let line: Vec<String> = words.iter().map(|w| quote(w)).collect();
     writeln!(stream, "{}", line.join(" ")).map_err(|e| e.to_string())?;

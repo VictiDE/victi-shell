@@ -6347,6 +6347,14 @@ def look_status(s):
     return json.loads(s.msg("look", "status"))
 
 
+def look_order(s, *words):
+    """`msg look …` that may check a whole look first (every scene: seconds)."""
+    r = subprocess.run([s.shell, "msg", "look", *words], env=s.env, capture_output=True, text=True, timeout=180)
+    if r.returncode != 0:
+        raise Failure(f"victi-shell msg look {' '.join(words)}: {r.stderr.strip()}")
+    return r.stdout.strip()
+
+
 def looks(s):
     """Victi Classic applied live: the bar's room and corner change as its
     tokens say, the dialogs stay VictiDE's in its colours, nothing wakes
@@ -6367,7 +6375,7 @@ def looks(s):
     corner0, below0 = s.pixel(before, 3, 3), s.pixel(before, 3, 60)
     wake0 = shell_wakeups(s, 10)
 
-    out = s.msg("look", "apply", "victi-classic")
+    out = look_order(s, "apply", "victi-classic")
     check(out == "ok", f"msg look apply victi-classic ({out})")
     st = look_status(s)
     check(st["id"] == "victi-classic" and st["state"] in ("trial", "applied"), f"Victi Classic on trial ({st})")
@@ -6403,7 +6411,7 @@ def looks(s):
     wake1 = shell_wakeups(s, 10)
     check(wake1 <= wake0 * 1.5 + 1.0, f"the shell at rest wakes as often with the look ({wake0:.1f}/s → {wake1:.1f}/s)")
 
-    out = s.msg("look", "revert")
+    out = look_order(s, "revert")
     check(out == "ok", f"msg look revert ({out})")
     s.until(lambda: (s.bar_layer() or {}).get("exclusive_zone") == 46, "the islands back, keeping 46 px", timeout=60)
     s.until(lambda: look_status(s)["state"] == "applied", "VictiDE's own look applied again", timeout=90)
@@ -6413,7 +6421,7 @@ def looks(s):
     # and the person is told why (the host's fault injection stands in for a
     # bar that crashes).
     s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=90)
-    check(s.msg("look", "apply", "victi-classic") == "ok", "Victi Classic applied again")
+    check(look_order(s, "apply", "victi-classic") == "ok", "Victi Classic applied again")
     s.until(lambda: (s.bar_layer() or {}).get("exclusive_zone") == 38, "Classic's bar", timeout=60)
     for _ in range(4):
         s.until(lambda: gen_of(s, "bar:HEADLESS-1") is not None, "the bar running", timeout=30)
