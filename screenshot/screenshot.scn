@@ -270,11 +270,11 @@ scene Screenshot {
 
         // ── hints ────────────────────────────────────────────────
         let hh = round(36 * ui)
-        let hw = hints.width + 2 * space_4
+        let hw = key_hints.width + 2 * space_4
         group {
             move: (W - hw) / 2, H - hh - round(space_6 * ui)
             CardPlate(hw, hh, radius_md + 2)
-            row hints {
+            row key_hints {
                 at: space_4, hh / 2
                 anchor: left middle
                 gap: space_4
