@@ -461,22 +461,28 @@ fn locks_in_quick_succession_with_a_face_while_kept_warm() {
     assert!(!daemon.lines().iter().any(|l| l == "face fallback"));
 }
 
-/// One registry after every lock, and no lock leaving more objects than the
-/// most the first five left: a lock that kept what it made would push every
-/// later count past it. Not the first's count exactly, as without a face: in
-/// a round of tests (load 13) the first lock with a face was unlocked
-/// before the card had made its second `limen_material_shader_v1`, 20
-/// objects, and the later ones left 21.
+/// One registry after every lock, and the objects settled: the last third
+/// of the locks all leave the same count, at most one over the most the
+/// first five left. A lock that kept what it made would make each count
+/// higher than the one before. Not the first's count exactly, as without a
+/// face: the second `limen_material_shader_v1` (without a face always
+/// there; most likely the glass of the lock's own clock, which a face
+/// hides) is made only if a frame draws it before the face takes its
+/// place, and once made is kept for good; in
+/// rounds of tests (load 20 to 55) the second shader came at lock 1, 6, 19
+/// or never, 20 objects before and 21 after.
 fn assert_objects_flat(cycles: &[Cycle]) {
     let most = cycles.iter().take(5).map(|c| c.2).max().unwrap();
+    let last = cycles.last().unwrap();
+    let counts: Vec<u64> = cycles.iter().map(|c| c.2).collect();
     for (i, c) in cycles.iter().enumerate() {
         assert_eq!(c.3, 1, "lock {i}: {} registries", c.3);
-        assert!(
-            c.2 <= most,
-            "lock {i} left {} objects, the first five at most {most}: {} against {}",
-            c.2,
-            c.4,
-            cycles[0].4
-        );
     }
+    let tail = &cycles[cycles.len() - cycles.len() / 3..];
+    assert!(
+        tail.iter().all(|c| c.2 == last.2) && last.2 <= most + 1,
+        "the objects after each lock: {counts:?}; the last {} against the first {}",
+        last.4,
+        cycles[0].4
+    );
 }

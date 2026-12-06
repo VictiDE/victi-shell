@@ -266,8 +266,24 @@ fn a_slow_face_is_taken_away_from_the_login_screen() {
     set_face(&world, LOOK).unwrap();
     let mut greeter = face_greeter(&limen, &world, &["--linger", "4000"]);
     wait_line(&greeter, "shown");
-    wait_line(&greeter, "face fallback");
-    assert!(stderr_says(&greeter, "is taken away"), "{:?}", greeter.errors());
+    // Taken away once shown (`face fallback`); or, on a machine so loaded
+    // (load 50) that its shader does not even compile within the check's
+    // 3 s, refused at the start (`face refused`): either way never on
+    // screen for long, and the login screen's own face.
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while !greeter.has("face fallback") && !greeter.has("face refused") {
+        assert!(Instant::now() < deadline, "the slow face stays: {:?}", greeter.lines());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    if greeter.has("face fallback") {
+        assert!(stderr_says(&greeter, "is taken away"), "{:?}", greeter.errors());
+    } else {
+        assert!(
+            stderr_says(&greeter, "did not compile within 3 s"),
+            "{:?}",
+            greeter.errors()
+        );
+    }
     d.up();
     let own = d.picture_until("1-own", |p| p.count(is_magenta) < 1000);
     assert!(own.count(is_magenta) < 1000, "the slow face is still on screen");
