@@ -393,32 +393,20 @@ fn thirty_locks_with_a_face_leave_no_objects_behind() {
     assert_objects_flat(&cycles);
     assert_eq!(count(&daemon, "face shown"), 30, "{:?}", daemon.lines());
     assert!(!daemon.lines().iter().any(|l| l == "face fallback"));
-    // Memory after each unlock: the last ten locks against locks 1 to 10
-    // (the first opens what stays). The lock without a face grows by about
-    // 2 MB a lock on lavapipe (victi-shell's main as well, 5fd7777: 121 MB
-    // after the first lock, 289 MB after the 81st; lock/README.md, "Faces");
-    // the face may add no more than 1 MB a lock to that (measured: nothing
-    // over 80 locks).
-    let mean = |c: &[Cycle]| c.iter().map(|c| c.5).sum::<u64>() / c.len() as u64;
-    let (early, late) = (mean(&cycles[1..11]), mean(&cycles[20..]));
-    let locks_between = 19;
-    assert!(
-        late <= early + locks_between * 3 * 1024,
-        "the daemon grew from {} MB to {} MB a lock",
-        early / 1024,
-        late / 1024
-    );
+    // Memory after each unlock: no more growth with a face than without
+    // (measured: none over 80 locks).
+    assert_anon_flat("face", &cycles, GROWTH_BOUND);
     // Threads do not grow with the locks. The face's copies are stopped on
     // a thread of their own (`lock-face-reap`), which can still be at it
     // when a lock's numbers are read: in rounds of tests (load 20 to 30)
     // 8 to 10 after each unlock, over the 30 locks, without a trend. A
     // thread kept by each lock would pass the most of locks 1 to 10 by 2
     // within the 20 locks after them.
-    let most = cycles[1..11].iter().map(|c| c.6).max().unwrap();
+    let most = cycles[1..11].iter().map(|c| c.threads).max().unwrap();
     assert!(
-        cycles[20..].iter().all(|c| c.6 <= most + 2),
+        cycles[20..].iter().all(|c| c.threads <= most + 2),
         "threads after the unlocks: {:?}",
-        cycles.iter().map(|c| c.6).collect::<Vec<_>>()
+        cycles.iter().map(|c| c.threads).collect::<Vec<_>>()
     );
     // One copy of the look in the daemon's runtime folder, however many locks.
     let copies = std::fs::read_dir(session.dir.join(format!("victi-lock-{}", daemon.child.id())))
@@ -472,17 +460,17 @@ fn locks_in_quick_succession_with_a_face_while_kept_warm() {
 /// rounds of tests (load 20 to 55) the second shader came at lock 1, 6, 19
 /// or never, 20 objects before and 21 after.
 fn assert_objects_flat(cycles: &[Cycle]) {
-    let most = cycles.iter().take(5).map(|c| c.2).max().unwrap();
+    let most = cycles.iter().take(5).map(|c| c.objects).max().unwrap();
     let last = cycles.last().unwrap();
-    let counts: Vec<u64> = cycles.iter().map(|c| c.2).collect();
+    let counts: Vec<u64> = cycles.iter().map(|c| c.objects).collect();
     for (i, c) in cycles.iter().enumerate() {
-        assert_eq!(c.3, 1, "lock {i}: {} registries", c.3);
+        assert_eq!(c.registries, 1, "lock {i}: {} registries", c.registries);
     }
     let tail = &cycles[cycles.len() - cycles.len() / 3..];
     assert!(
-        tail.iter().all(|c| c.2 == last.2) && last.2 <= most + 1,
+        tail.iter().all(|c| c.objects == last.objects) && last.objects <= most + 1,
         "the objects after each lock: {counts:?}; the last {} against the first {}",
-        last.4,
-        cycles[0].4
+        last.interfaces,
+        cycles[0].interfaces
     );
 }

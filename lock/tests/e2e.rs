@@ -147,7 +147,7 @@ struct Session {
     channel: Option<UnixStream>,
     // Clients before the compositor.
     _window: Proc,
-    _limen: Proc,
+    limen: Proc,
 }
 
 /// Lets a child keep `fd` across exec (in `pre_exec`).
@@ -271,7 +271,7 @@ impl Session {
             name: name.to_owned(),
             channel,
             _window: Proc::spawn(window),
-            _limen: limen,
+            limen,
         };
         session.wait("the window", |s| {
             s["settled"] == true && s["windows"][0]["visible"] == true
@@ -303,6 +303,41 @@ impl Session {
             assert!(Instant::now() < deadline, "timed out waiting for {what}: {state}");
             std::thread::sleep(Duration::from_millis(25));
         }
+    }
+
+    /// Waits for the lock program's `locked`. On a timeout it says what the
+    /// compositor saw too (limen's debug state: whether the session is
+    /// locked per ext-session-lock, confirmed, its lock surfaces, and the
+    /// clients), so a lock that never came is told from a `locked` line
+    /// that was missed.
+    fn wait_locked(&self, p: &Proc) {
+        let deadline = Instant::now() + TIMEOUT;
+        while !p.has("locked") {
+            if Instant::now() >= deadline {
+                let state = self.state();
+                let said = p.lines();
+                panic!(
+                    "victi-lock never said \"locked\": {said:?} (stderr: {:?}); the compositor: {} \
+                     (lock: {}; clients: {}); limen said: {:?}",
+                    p.errors.lock().unwrap(),
+                    if state["lock"]["locked"] == true {
+                        "locked, the line was missed"
+                    } else {
+                        "NOT locked"
+                    },
+                    state["lock"],
+                    state["clients"],
+                    self.limen_said()
+                );
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// The last lines limen said on stderr.
+    fn limen_said(&self) -> Vec<String> {
+        let errors = self.limen.errors.lock().unwrap();
+        errors[errors.len().saturating_sub(30)..].to_vec()
     }
 
     /// Waits until nothing changes on screen for a while.
@@ -519,7 +554,7 @@ fn keys_typed_right_after_locking_are_kept() {
         return;
     };
     let mut lock = session.lock(&[("VICTI_LOCK_TEST_PASSWORD", PASSWORD)], &["--lock-now"]);
-    wait_line(&lock, "locked");
+    session.wait_locked(&lock);
     session.type_text(PASSWORD);
     session.key(KEY_ENTER);
     wait_line(&lock, "unlocked");
@@ -540,7 +575,7 @@ fn lock_wrong_then_right_password() {
     assert!(before.count(is_session_red) > 100_000, "the window is not on screen");
 
     let mut lock = session.lock(&[("VICTI_LOCK_TEST_PASSWORD", PASSWORD)], &["--lock-now"]);
-    wait_line(&lock, "locked");
+    session.wait_locked(&lock);
     session.wait("the lock surface drawn", |s| {
         s["lock"]["confirmed"] == true && s["lock"]["surfaces"][0]["size"] == serde_json::json!([SIZE.0, SIZE.1])
     });
@@ -611,7 +646,7 @@ fn real_pam_says_no_and_a_dead_lock_stays_locked() {
         return;
     };
     let mut lock = session.lock(&[], &["--pam-service", &service]);
-    wait_line(&lock, "locked");
+    session.wait_locked(&lock);
     session.wait("the lock surface drawn", |s| {
         s["lock"]["surfaces"][0]["size"][0] == SIZE.0
     });
@@ -641,7 +676,7 @@ fn real_pam_says_no_and_a_dead_lock_stays_locked() {
 
     // A new victi-lock takes over and is told `locked`.
     let mut again = session.lock(&[], &["--pam-service", &service]);
-    wait_line(&again, "locked");
+    session.wait_locked(&again);
     again.kill();
 }
 
@@ -659,7 +694,7 @@ fn settings_reach_the_lock() {
     )
     .unwrap();
     let mut lock = session.lock(&[("VICTI_LOCK_TEST_PASSWORD", PASSWORD)], &[]);
-    wait_line(&lock, "locked");
+    session.wait_locked(&lock);
     session.wait("the lock surface drawn", |s| {
         s["lock"]["surfaces"][0]["size"][0] == SIZE.0
     });
@@ -948,7 +983,7 @@ fn logind_hears_the_lock_and_cannot_unlock_it() {
     assert!(!daemon.has("locking"));
 
     logind.order("lock-session");
-    wait_line(&daemon, "locked");
+    session.wait_locked(&daemon);
     wait_line(&logind.proc, "hint true");
     assert!(daemon.errors_have("logind asked to lock"));
     session.wait("the lock surface drawn", |s| {
@@ -988,7 +1023,7 @@ fn logind_hears_the_lock_and_cannot_unlock_it() {
         ],
         &["--lock-now"],
     );
-    wait_line(&once, "locked");
+    session.wait_locked(&once);
     wait_for("the second hint", || count(&logind.proc, "hint true") == 2);
     session.wait("the lock surface drawn", |s| {
         s["lock"]["surfaces"][0]["size"][0] == SIZE.0 && s["lock"]["client"] == true
@@ -1011,7 +1046,7 @@ fn without_logind_the_lock_still_locks_and_says_so_once() {
         return;
     };
     let mut lock = session.lock(&[("VICTI_LOCK_TEST_PASSWORD", PASSWORD)], &["--lock-now"]);
-    wait_line(&lock, "locked");
+    session.wait_locked(&lock);
     session.wait("the lock surface drawn", |s| {
         s["lock"]["surfaces"][0]["size"][0] == SIZE.0
     });
@@ -1111,7 +1146,7 @@ fn under_the_launcher_channel_only_the_handed_lock_program_locks() {
     assert!(session.state()["lock"]["locked"] == false);
 
     let mut trusted = session.lock_handed(&[("VICTI_LOCK_TEST_PASSWORD", PASSWORD)], &["--lock-now"]);
-    wait_line(&trusted, "locked");
+    session.wait_locked(&trusted);
     session.wait("the lock surface drawn", |s| {
         s["lock"]["locked"] == true && s["lock"]["surfaces"][0]["size"][0] == SIZE.0
     });
@@ -1178,7 +1213,7 @@ fn the_screen_locks_before_sleep_and_the_inhibitor_goes_after() {
         stdin.flush().unwrap();
     };
     order(&mut logind, "sleep");
-    wait_line(&daemon, "locked");
+    session.wait_locked(&daemon);
     wait_line(&logind, "released");
     assert!(daemon.errors_have("going to sleep: locking first"));
     let lines = daemon.lines();
@@ -1224,7 +1259,7 @@ fn the_lock_in_each_scheme() {
     for (name, toml) in cases {
         std::fs::write(session.dir.join("config/victi.toml"), toml).unwrap();
         let mut lock = session.lock(&[("VICTI_LOCK_TEST_PASSWORD", PASSWORD)], &[]);
-        wait_line(&lock, "locked");
+        session.wait_locked(&lock);
         session.wait("the lock surface drawn", |s| {
             s["lock"]["surfaces"][0]["size"][0] == SIZE.0
         });
@@ -1257,7 +1292,7 @@ fn a_dead_key_and_a_non_latin_layout_type_into_the_password() {
         return;
     };
     let mut lock = session.lock(&[("VICTI_LOCK_TEST_PASSWORD", COMPOSED_PASSWORD)], &["--lock-now"]);
-    wait_line(&lock, "locked");
+    session.wait_locked(&lock);
     session.wait("the lock surface drawn", |s| {
         s["lock"]["surfaces"][0]["size"][0] == SIZE.0
     });
@@ -1309,7 +1344,7 @@ fn the_lock_is_read_over_at_spi_and_tells_nothing_typed() {
         ],
         &["--lock-now"],
     );
-    wait_line(&lock, "locked");
+    session.wait_locked(&lock);
     session.wait("the lock surface drawn", |s| {
         s["lock"]["surfaces"][0]["size"][0] == SIZE.0
     });
@@ -1400,9 +1435,14 @@ fn the_lock_is_read_over_at_spi_and_tells_nothing_typed() {
 /// One `lock` on the daemon's socket, and its answer (`locked` once the
 /// compositor has confirmed the lock).
 fn ask_daemon(socket: &Path) -> String {
+    ask_daemon_line(socket, "lock")
+}
+
+/// One line on the daemon's socket, and its answer.
+fn ask_daemon_line(socket: &Path, line: &str) -> String {
     let mut stream = UnixStream::connect(socket).expect("the daemon's socket");
     stream.set_read_timeout(Some(TIMEOUT)).unwrap();
-    writeln!(stream, "lock").unwrap();
+    writeln!(stream, "{line}").unwrap();
     let mut answer = String::new();
     BufReader::new(stream).read_line(&mut answer).unwrap();
     answer.trim().to_owned()
@@ -1436,13 +1476,30 @@ fn registries(client: &serde_json::Value) -> u64 {
     1
 }
 
-/// One lock's numbers: asked → locked, asked → shown, the daemon's objects
-/// after the unlock, its registries, its interfaces with the most objects,
-/// and its resident memory (kB) and threads then.
-type Cycle = (Duration, Duration, u64, u64, String, u64, u64);
+/// One lock's numbers, read after its unlock.
+struct Cycle {
+    /// Asked → `locked`, asked → `shown`.
+    locked: Duration,
+    shown: Duration,
+    /// The daemon's objects in limen, its registries, its interfaces with
+    /// the most objects.
+    objects: u64,
+    registries: u64,
+    interfaces: String,
+    /// Its resident memory and the anonymous part of it (kB), and its
+    /// threads (/proc/PID/status).
+    rss: u64,
+    anon: u64,
+    threads: u64,
+    /// What the daemon says of its memory (`memory` on its socket, the test
+    /// build's; `src/memstats.rs`): PSS, the code lavapipe's LLVM made, malloc's
+    /// arenas, the memfds mapped, its descriptors.
+    memory: serde_json::Value,
+}
 
-/// A process's resident memory in kB and its threads (/proc/PID/status).
-fn memory_of(pid: u32) -> (u64, u64) {
+/// A process's resident memory and the anonymous part of it in kB, and its
+/// threads (/proc/PID/status).
+fn memory_of(pid: u32) -> (u64, u64, u64) {
     let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
     let field = |name: &str| {
         status
@@ -1452,7 +1509,17 @@ fn memory_of(pid: u32) -> (u64, u64) {
             .and_then(|v| v.parse().ok())
             .unwrap_or(0)
     };
-    (field("VmRSS:"), field("Threads:"))
+    (field("VmRSS:"), field("RssAnon:"), field("Threads:"))
+}
+
+/// How many locks a test of many locks makes: `default`, or
+/// `VICTI_LOCK_E2E_LOCKS` (200 for the soak in lock/README.md, "Memory
+/// between locks").
+fn locks_wanted(default: usize) -> usize {
+    std::env::var("VICTI_LOCK_E2E_LOCKS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
 }
 
 /// The daemon's objects once its teardown after an unlock is over: read
@@ -1493,6 +1560,19 @@ fn settled_client(session: &Session, pid: u32) -> serde_json::Value {
 /// the daemon's objects in limen after each unlock. With `also`, that line
 /// of the daemon's too before the unlock (`face shown`).
 fn lock_cycles(session: &Session, daemon: &Proc, socket: &Path, times: usize, also: Option<&str>) -> Vec<Cycle> {
+    lock_cycles_after(session, daemon, socket, times, also, Duration::ZERO)
+}
+
+/// [`lock_cycles`], each lock's numbers read `pause` after its unlock (past
+/// `--keep-warm`: once the timer let go of the card).
+fn lock_cycles_after(
+    session: &Session,
+    daemon: &Proc,
+    socket: &Path,
+    times: usize,
+    also: Option<&str>,
+    pause: Duration,
+) -> Vec<Cycle> {
     let pid = daemon.child.id();
     let mut out = Vec::new();
     for i in 0..times {
@@ -1522,38 +1602,94 @@ fn lock_cycles(session: &Session, daemon: &Proc, socket: &Path, times: usize, al
         session.wait("the session back", |s| {
             s["lock"]["locked"] == false && s["settled"] == true
         });
+        std::thread::sleep(pause);
         // The lock's teardown and the card let go of come right after
         // `unlocked`: looked at once they are done.
         let client = settled_client(session, pid);
-        let (rss, threads) = memory_of(pid);
-        out.push((
+        let (rss, anon, threads) = memory_of(pid);
+        let memory = serde_json::from_str(&ask_daemon_line(socket, "memory")).unwrap_or_default();
+        out.push(Cycle {
             locked,
             shown,
-            client["objects"].as_u64().unwrap(),
-            registries(&client),
-            client["interfaces"].to_string(),
+            objects: client["objects"].as_u64().unwrap(),
+            registries: registries(&client),
+            interfaces: client["interfaces"].to_string(),
             rss,
+            anon,
             threads,
-        ));
+            memory,
+        });
     }
     out
 }
 
 fn say_cycles(what: &str, cycles: &[Cycle]) {
-    for (i, (locked, shown, objects, regs, _, rss, threads)) in cycles.iter().enumerate() {
+    let mb = |m: &serde_json::Value, key: &str| m[key].as_u64().unwrap_or(0) / 1024;
+    for (i, c) in cycles.iter().enumerate() {
+        let m = &c.memory;
         println!(
-            "{what} lock {i:2}: asked → locked {:4} ms, asked → shown {:4} ms; then {objects} objects, {regs} registry, {} MB, {threads} threads",
-            locked.as_millis(),
-            shown.as_millis(),
-            rss / 1024
+            "{what} lock {i:3}: asked → locked {:4} ms, asked → shown {:4} ms; then {} objects, {} registry, \
+             {} MB (PSS {}, anonymous {}, of it LLVM's code {}; malloc {} MB in use of {} in {} arenas; \
+             memfds {} of {} MB), {} threads, {} fds",
+            c.locked.as_millis(),
+            c.shown.as_millis(),
+            c.objects,
+            c.registries,
+            c.rss / 1024,
+            mb(m, "pss"),
+            c.anon / 1024,
+            mb(m, "anon_exec_rss_kb"),
+            mb(m, "malloc_used_kb"),
+            mb(m, "malloc_system_kb"),
+            m["malloc_arenas"],
+            m["memfd_maps"],
+            mb(m, "memfd_kb"),
+            c.threads,
+            m["fds"],
         );
     }
 }
 
+/// The daemon's anonymous memory after each unlock grows by at most
+/// `bound` MB a lock: the least-squares slope of `RssAnon` over every lock
+/// but the first (which opens what stays). Before 2026-12-06 it grew by
+/// about 2 MB a lock on lavapipe, for good (lock/README.md, "Memory between
+/// locks"); the bound is well under that and over the noise of malloc's
+/// two arenas.
+fn assert_anon_flat(what: &str, cycles: &[Cycle], bound: f64) {
+    let points: Vec<(f64, f64)> = cycles
+        .iter()
+        .enumerate()
+        .skip(1)
+        .map(|(i, c)| (i as f64, c.anon as f64 / 1024.0))
+        .collect();
+    let n = points.len() as f64;
+    let (mx, my) = (
+        points.iter().map(|p| p.0).sum::<f64>() / n,
+        points.iter().map(|p| p.1).sum::<f64>() / n,
+    );
+    let slope = points.iter().map(|p| (p.0 - mx) * (p.1 - my)).sum::<f64>()
+        / points.iter().map(|p| (p.0 - mx).powi(2)).sum::<f64>();
+    println!(
+        "{what}: anonymous memory {slope:+.3} MB a lock over {} locks",
+        points.len()
+    );
+    assert!(
+        slope <= bound,
+        "{what}: the daemon's anonymous memory grew by {slope:.2} MB a lock (at most {bound}): {:?} MB",
+        cycles.iter().map(|c| c.anon / 1024).collect::<Vec<_>>()
+    );
+}
+
+/// At most this many MB a lock of anonymous memory ([`assert_anon_flat`]).
+const GROWTH_BOUND: f64 = 0.25;
+
 /// The daemon has one `wl_registry` on its connection (scaena binds through
 /// its registry, `Host::with_globals`), and 30 locks one after another,
 /// each letting go of what scaena held on the card at its unlock
-/// (`--keep-warm 0`), leave as many objects in limen as the first did.
+/// (`--keep-warm 0`), leave as many objects in limen as the first did, and
+/// its memory does not grow with them ([`assert_anon_flat`]; more locks with
+/// `VICTI_LOCK_E2E_LOCKS`).
 #[test]
 fn thirty_locks_leave_one_registry_and_no_objects_behind() {
     let Some(session) = Session::start("cycles") else {
@@ -1570,22 +1706,29 @@ fn thirty_locks_leave_one_registry_and_no_objects_behind() {
     wait_for("the daemon's socket", || socket.exists());
     let before = client_of(&session, daemon.child.id());
     assert_eq!(registries(&before), 1, "before the first lock: {before}");
-    let cycles = lock_cycles(&session, &daemon, &socket, 30, None);
+    let cycles = lock_cycles(&session, &daemon, &socket, locks_wanted(30), None);
     say_cycles("released", &cycles);
-    for (i, c) in cycles.iter().enumerate() {
-        assert_eq!(c.3, 1, "lock {i}: {} registries", c.3);
-        assert_eq!(
-            c.2, cycles[0].2,
-            "lock {i} left {} objects, the first {}: {} against {}",
-            c.2, cycles[0].2, c.4, cycles[0].4
-        );
-    }
+    assert_objects_same(&cycles);
+    assert_anon_flat("released", &cycles, GROWTH_BOUND);
     assert!(!daemon.errors_have("panicked"), "{:?}", daemon.errors.lock().unwrap());
 }
 
+/// Every lock left one registry and as many objects as the first.
+fn assert_objects_same(cycles: &[Cycle]) {
+    for (i, c) in cycles.iter().enumerate() {
+        assert_eq!(c.registries, 1, "lock {i}: {} registries", c.registries);
+        assert_eq!(
+            c.objects, cycles[0].objects,
+            "lock {i} left {} objects, the first {}: {} against {}",
+            c.objects, cycles[0].objects, c.interfaces, cycles[0].interfaces
+        );
+    }
+}
+
 /// Kept warm (`--keep-warm 60`, the default): the card stays open between
-/// locks in quick succession, and the objects stay flat all the same. The
-/// times are printed (lock/README.md, "Memory between locks").
+/// locks in quick succession, the objects stay flat all the same, and so
+/// does the memory. The times are printed (lock/README.md, "Memory between
+/// locks").
 #[test]
 fn locks_in_quick_succession_while_kept_warm() {
     let Some(session) = Session::start("warm") else {
@@ -1600,16 +1743,48 @@ fn locks_in_quick_succession_while_kept_warm() {
     );
     let socket = session.dir.join("victi-lock-wayland.sock");
     wait_for("the daemon's socket", || socket.exists());
-    let cycles = lock_cycles(&session, &daemon, &socket, 6, None);
+    let cycles = lock_cycles(&session, &daemon, &socket, locks_wanted(20), None);
     say_cycles("warm", &cycles);
-    for (i, c) in cycles.iter().enumerate() {
-        assert_eq!(c.3, 1, "lock {i}: {} registries", c.3);
-        assert_eq!(
-            c.2, cycles[0].2,
-            "lock {i} left {} objects, the first {}: {} against {}",
-            c.2, cycles[0].2, c.4, cycles[0].4
-        );
-    }
+    assert_objects_same(&cycles);
+    assert_anon_flat("warm", &cycles, GROWTH_BOUND);
+}
+
+/// Kept warm and let go of by the timer: as with the default once locks
+/// are more than `keep_warm` apart (a lock a few times a day), here
+/// `--keep-warm 1` and each lock 2 s after the last unlock. The card is let
+/// go of after each (the threads go back to what they were before the first
+/// lock), and the memory does not grow with the locks.
+#[test]
+fn locks_let_go_of_by_the_keep_warm_timer_do_not_grow() {
+    let Some(session) = Session::start("timer") else {
+        return;
+    };
+    let daemon = session.lock(
+        &[
+            ("VICTI_LOCK_TEST_PASSWORD", PASSWORD),
+            ("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent/bus"),
+        ],
+        &["--daemon", "--idle-after", "3600", "--keep-warm", "1"],
+    );
+    let socket = session.dir.join("victi-lock-wayland.sock");
+    wait_for("the daemon's socket", || socket.exists());
+    let (_, _, threads_before) = memory_of(daemon.child.id());
+    let cycles = lock_cycles_after(
+        &session,
+        &daemon,
+        &socket,
+        locks_wanted(20),
+        None,
+        Duration::from_secs(2),
+    );
+    say_cycles("timer", &cycles);
+    assert_objects_same(&cycles);
+    assert!(
+        cycles.iter().all(|c| c.threads <= threads_before + 2),
+        "the card was not let go of: threads {threads_before} before, then {:?}",
+        cycles.iter().map(|c| c.threads).collect::<Vec<_>>()
+    );
+    assert_anon_flat("timer", &cycles, GROWTH_BOUND);
 }
 
 /// The daemon's idle timeouts in order: locked after a second, the monitors
@@ -1634,7 +1809,7 @@ fn idle_locks_then_the_monitors_go_off_and_a_key_wakes_them_to_the_lock() {
             "--no-lock-before-sleep",
         ],
     );
-    wait_line(&daemon, "locked");
+    session.wait_locked(&daemon);
     session.wait("the lock surface drawn", |s| {
         s["lock"]["confirmed"] == true && s["lock"]["surfaces"][0]["size"][0] == SIZE.0
     });
