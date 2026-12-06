@@ -2,7 +2,7 @@
 
 The VictiDE shell: the scenes for the bar, the dock, the launcher, notifications and lock screen, the wallpaper, the on-screen display, the session menu, the screenshot tool, the clipboard history, the full-screen player, the polkit dialog and the network and Bluetooth dialog, the scenes the window manager shows (frames, overview, switcher), and the supervisor that runs the shell. Everything here runs on `scaena`.
 
-- License: GPL-3.0
+- License: GPL-3.0-only (as every Cargo.toml says)
 - Design: [docs/architecture.md](docs/architecture.md)
 - Adding a bar module: [docs/bar-modules.md](docs/bar-modules.md)
 
