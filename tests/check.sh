@@ -13,14 +13,29 @@ scaena=${SCAENA:-scaena}
 status=0
 checked=0
 used=$(mktemp)
-trap 'rm -f "$used"' EXIT
 
 files=$(find . -name '*.scn' -not -path '*/target/*' -not -path './.git/*' | sort)
 [ -n "$files" ] || { echo "no .scn files found" >&2; exit 2; }
 
+faces=$(mktemp -d)
+trap 'rm -f "$used"; rm -rf "$faces"' EXIT
+
 for f in $files; do
     if grep -q '^[[:space:]]*scene[[:space:]]' "$f"; then
-        if out=$("$scaena" --check "$f" 2>&1); then
+        target=$f
+        case $f in
+        ./looks/*/face/*.scn)
+            # A look's face is compiled beside the shell's lib/, in a copy
+            # (lock/src/faceshow.rs): checked the same way.
+            look=$(echo "$f" | cut -d/ -f3)
+            rm -rf "$faces/$look"
+            mkdir -p "$faces/$look"
+            cp -R "looks/$look/face" "$faces/$look/face"
+            ln -s "$PWD/lib" "$faces/$look/lib"
+            target="$faces/$look/face/$(basename "$f")"
+            ;;
+        esac
+        if out=$("$scaena" --check "$target" 2>&1); then
             echo "ok    $f"
         else
             echo "FAIL  $f"

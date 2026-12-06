@@ -1,7 +1,8 @@
 # Victi Classic: the same parts as VictiDE's own look, set differently
 # through the shell's tokens and the bar's layout preset alone: the bar as
 # one strip of glass along the edge, squarer pieces, denser glass, quicker
-# motion, cooler window frames. A style: it carries no logic.
+# motion, cooler window frames, and the lock and login screens' faces as
+# VictiDE's looked before its open layout. A style: it carries no logic.
 
 [look]
 id = "victi-classic"
@@ -11,6 +12,12 @@ author = "VictiDE"
 licence = "GPL-3.0-only"
 description = "The bar as one strip of glass along the edge, squarer pieces and denser glass, as VictiDE looked before its islands."
 kind = "style"
+
+[face]
+# Layout and style only (victi-session's docs/writing-a-look.md, §5): the
+# lock draws the password field and the login screen its card above them.
+lock = "face/lock.scn"
+greeter = "face/greeter.scn"
 
 [requires]
 victide = ">=0.3.0"

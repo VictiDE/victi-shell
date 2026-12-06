@@ -1,0 +1,77 @@
+// Victi Classic's login screen: the face victi-greeter shows under its own
+// card (the people, the question, the field, the buttons) and bar when the
+// administrator has chosen this look for it (`victi-greeter-session
+// set-face victi-classic`; victi-session's docs/looks.md, "Faces"). The
+// time and the date small in the top left corner, the machine's name in the
+// top right, a band of shade behind the card.
+//
+// A face draws; it does nothing else. victi-greeter tells it the facts and
+// texts below (read-only) and draws its card above this face, its middle
+// where `field_x`, `field_y` ask: this face never sees a key, the pointer
+// or what is typed.
+
+language 0.9
+import "../lib/tokens.scn"
+
+scene ClassicLogin {
+    surface { size: full, full }
+
+    include "../lib/theme.scn"
+
+    // What victi-greeter tells a face (this monitor: its size, whether it
+    // has the card, and where the card is on it).
+    fact ow = 0
+    fact oh = 0
+    fact form = false
+    fact cx = 0
+    fact cy = 0
+    fact cw = 0
+    fact ch = 0
+    fact caps = false
+    fact busy = false
+    fact failed = false
+    text clock_text = "--:--"
+    text date_text = ""
+    text host_name = ""
+
+    // The card's middle, as fractions of the monitor.
+    let field_y = 0.54
+
+    let edge = space_6 + space_4
+
+    // The band of shade behind the card, on its monitor only.
+    box { from: 0, cy - space_8; size: ow, ch + 2 * space_8
+          color: #000000; opacity: if(scheme == light, 8%, 26%); show: form and not contrast_on }
+
+    // The time and the date, top left.
+    text clock_text { tabular: true
+        at: edge, edge
+        anchor: left top
+        size: max(round(oh * 0.075), size_body * 2.5)
+        weight: weight_strong
+        color: ink
+        family: font
+    }
+    text date_text {
+        at: edge, edge + max(round(oh * 0.075), size_body * 2.5) * 1.2
+        anchor: left top
+        size: size_large
+        color: ink
+        family: font
+        opacity: mix(80%, 100%, high_contrast)
+    }
+
+    // The machine's name, top right.
+    text host_name {
+        at: ow - edge, edge
+        anchor: right top
+        size: size_body
+        weight: weight_medium
+        color: ink
+        family: font
+        opacity: mix(70%, 100%, high_contrast)
+    }
+
+    // A thin line of the accent under the card while greetd is thinking.
+    box { from: cx, cy + ch + space_2; size: cw, 2; corner: 1; color: accent; show: form and busy }
+}
