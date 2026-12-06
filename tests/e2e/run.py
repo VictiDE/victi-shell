@@ -153,7 +153,7 @@ BTN_LEFT, BTN_RIGHT, BTN_MIDDLE = 0x110, 0x111, 0x112
 # while it is slid away: its edge strip catches the pointer).
 AT_REST = ["victi-bar-HEADLESS-1", "victi-dock-HEADLESS-1", "victi-wallpaper-HEADLESS-1"]
 
-SHELL_TOML = """version = 1
+SHELL_TOML = """version = 2
 [bar]
 modules_left = ["workspaces", "title"]
 modules_center = ["clock"]
@@ -5876,7 +5876,7 @@ def widgets(s):
     with open(os.path.join(s.config, "shell.toml")) as f:
         toml = f.read()
     check('[[widgets.item]]\nid = "clock-1"\ntype = "clock"' in toml, "written into shell.toml as [[widgets.item]]")
-    check(toml.startswith("version = 1\n[bar]"), "the rest of shell.toml kept as it was")
+    check(toml.startswith("version = 2\n[bar]"), "the rest of shell.toml kept as it was")
     box = widget_box(s, WIDGETS1, "Clock")
     check(box is not None and box[0] == item["x"] and box[1] == item["y"],
           f"drawn where it is saved ({box}, {item['x']}, {item['y']})")
