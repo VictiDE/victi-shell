@@ -273,6 +273,17 @@ impl Shell {
             let run = looks::run_copy(&dir, look.id(), hash.as_deref().unwrap_or(""), &root).inspect_err(|_| {
                 let _ = std::fs::remove_dir_all(&tree);
             })?;
+            // One copy of its entry per output from the start: it would
+            // otherwise start itself again a few seconds after it came up.
+            let outputs = self.wm.lock().unwrap().outputs.as_ref().map(Vec::len).unwrap_or(0);
+            if sh.fit_screens > 0 && outputs > 0 {
+                let n = (outputs as u32).min(sh.fit_screens);
+                match looks::fit_screens(&run.join(&sh.entry), n) {
+                    Ok(true) => eprintln!("victi-shell: look {}: its entry fitted to {n} outputs", look.id()),
+                    Ok(false) => {}
+                    Err(e) => eprintln!("victi-shell: look {}: {e}", look.id()),
+                }
+            }
             let token = looks::new_token(generation);
             self.look.lock().unwrap().tokens.push(token.clone());
             looks::shell_run(&run, &token, &look.manifest, &env)
@@ -390,7 +401,12 @@ impl Shell {
             let groups = self.groups.lock().unwrap();
             groups
                 .iter()
-                .filter(|(_, r)| !matches!(r.kind, Kind::Host(_) | Kind::Component(_)))
+                // The programs it starts beside its scenes (a wallpaper
+                // daemon, a clipboard watcher) do not decide whether the
+                // look is in: it works without them.
+                .filter(|(k, r)| {
+                    !matches!(r.kind, Kind::Host(_) | Kind::Component(_)) && !k.starts_with("look:autostart")
+                })
                 .map(|(k, r)| (k.clone(), r.host.clone(), r.say_name.clone(), r.pid.clone()))
                 .collect()
         };

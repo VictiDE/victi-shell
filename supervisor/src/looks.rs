@@ -419,7 +419,7 @@ pub fn shell_run(run: &Path, token: &str, m: &Manifest, compat_env: &[(OsString,
     new_path.push(":");
     new_path.push(&path);
     env.retain(|(k, _)| k != "PATH");
-    env.push(("PATH".into(), new_path));
+    env.push(("PATH".into(), new_path.clone()));
     let command = |cmd: &Vec<String>| -> Vec<OsString> {
         cmd.iter()
             .enumerate()
@@ -432,7 +432,33 @@ pub fn shell_run(run: &Path, token: &str, m: &Manifest, compat_env: &[(OsString,
             })
             .collect()
     };
-    let autostart = sh.autostart.iter().map(command).collect();
+    // A program of the system's it starts with itself that is not
+    // installed here is left out (said once): the look comes up without it
+    // (`[shell.optional]` says what stops working; `victi-look info` lists
+    // them). Its own (`bin/...`) are part of it and always kept.
+    let dirs: Vec<PathBuf> = std::env::split_paths(&new_path).collect();
+    let autostart = sh
+        .autostart
+        .iter()
+        .map(command)
+        .filter(|cmd: &Vec<OsString>| {
+            let Some(prog) = cmd.first() else { return false };
+            let own = prog.to_string_lossy().contains('/');
+            let found = own || look::program_found(&prog.to_string_lossy(), &dirs);
+            if !found {
+                let name = prog.to_string_lossy();
+                let what = sh
+                    .optional
+                    .get(name.as_ref())
+                    .map_or(String::new(), |w| format!(": {w}"));
+                eprintln!(
+                    "victi-shell: look {}: {name} is not installed: not started{what}",
+                    m.look.id
+                );
+            }
+            found
+        })
+        .collect();
     let msg = sh
         .msg
         .iter()
@@ -449,6 +475,39 @@ pub fn shell_run(run: &Path, token: &str, m: &Manifest, compat_env: &[(OsString,
         pleamar,
         msg,
     })
+}
+
+/// Sets `screens: each max N` on the top surface of a scene written for
+/// upstream pleamar (the first line that starts with `    surface {` and
+/// says `screens: each max`) to `n` copies (`[shell] fit_screens`). Returns
+/// whether the file changed; a scene without such a line is left alone.
+pub fn fit_screens(scene: &Path, n: u32) -> Result<bool, String> {
+    let text = fs::read_to_string(scene).map_err(|e| format!("{}: {e}", scene.display()))?;
+    let mut out = String::with_capacity(text.len());
+    let mut done = false;
+    let mut changed = false;
+    for line in text.split_inclusive('\n') {
+        if !done
+            && line.starts_with("    surface {")
+            && let Some(at) = line.find("screens: each max ")
+        {
+            done = true;
+            let start = at + "screens: each max ".len();
+            let digits = line[start..].bytes().take_while(u8::is_ascii_digit).count();
+            if digits > 0 && line[start..start + digits] != n.to_string() {
+                out.push_str(&line[..start]);
+                out.push_str(&n.to_string());
+                out.push_str(&line[start + digits..]);
+                changed = true;
+                continue;
+            }
+        }
+        out.push_str(line);
+    }
+    if changed {
+        write_file(scene, &out)?;
+    }
+    Ok(changed)
 }
 
 /// The bar's gap from the edge a look sets (`island_gap`), or the shell's 8.
