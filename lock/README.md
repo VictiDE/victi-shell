@@ -59,8 +59,13 @@ lock/
     pam.rs        PAM through its C interface: pam_start, pam_authenticate, the conversation
     scene.rs      the scene through pleamar::embed: started on a thread of its own, two sheets per monitor, facts sent when they change
     theme.rs      victi.toml's appearance as the scene's theme facts (the supervisor's facts.rs, compiled in)
+    look.rs       the lock in the look's style: a private copy of lock/ and lib/ restyled
+    face.rs       the look's face: prepared (checked, copied, compiled) when the look is applied, the daemon's watch
+    faceshow.rs   a face while it is shown: an instance per monitor, what it is told, the watchdog, taking it away
+                  (also compiled into victi-greeter)
     clock.rs      time and date in the user's locale
   tests/e2e.rs    under a headless limen
+  tests/faces/    a look's face on the lock (part of e2e.rs)
 ```
 
 ## How it works

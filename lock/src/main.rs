@@ -13,6 +13,8 @@ mod app;
 mod auth;
 mod clock;
 mod control;
+mod face;
+mod faceshow;
 mod keys;
 mod logind;
 mod look;
@@ -435,7 +437,12 @@ fn cannot_lock_message(error: &str, tried: &Tried) -> String {
 }
 
 fn main() -> ExitCode {
-    let cli = match parse_args(std::env::args().skip(1).collect()) {
+    // The daemon's check of a look's face, in a process of its own (src/face.rs).
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.len() == 2 && args[0] == "--check-face" {
+        return face::check_main(Path::new(&args[1]));
+    }
+    let cli = match parse_args(args) {
         Ok(Parsed::Run(cli)) => cli,
         Ok(Parsed::Help) => {
             println!("{HELP}");
@@ -491,13 +498,20 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let mut triggers = if cli.daemon {
-        daemon_triggers(&lock_settings)
+        // The look and its face, checked and loaded now and whenever they
+        // change, not at lock time.
+        let scene = cli.scene.clone().unwrap_or_else(default_scene);
+        daemon_triggers(&lock_settings).with_warm(face::Warm::new(&scene, config_dir.as_deref()))
     } else {
         triggers::Triggers::one_shot(Some(logind::Hint::start()))
     };
     let status = run(&cli, &mut client, &mut triggers, config_dir.as_deref(), &user, &checker);
     // The hint's last call (cleared after the unlock) goes out first.
     triggers.finish(Duration::from_secs(2));
+    // The copies of the look this process made.
+    if let Some(dir) = control::runtime_dir() {
+        let _ = std::fs::remove_dir_all(dir.join(format!("victi-lock-{}", std::process::id())));
+    }
     status
 }
 
@@ -528,8 +542,12 @@ fn run(
         }
         first = false;
         // The settings are read at each lock, so a change applies to the next.
+        let look = match triggers.prepared() {
+            Some(p) => scene::LookSource::Ready(p),
+            None => scene::LookSource::Prepare(config_dir.map(Path::to_owned)),
+        };
         let settings = app::Settings {
-            scene: look::scene_for(&scene, config_dir),
+            look,
             base_scene: scene.clone(),
             appearance: theme::load(config_dir),
             user: user.to_owned(),

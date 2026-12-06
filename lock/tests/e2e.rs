@@ -29,6 +29,7 @@ use std::{
 };
 
 mod a11y;
+mod faces;
 
 use a11y::{Buses, bus_dir, remove_bus_dir, told};
 
@@ -1436,8 +1437,23 @@ fn registries(client: &serde_json::Value) -> u64 {
 }
 
 /// One lock's numbers: asked → locked, asked → shown, the daemon's objects
-/// after the unlock, its registries, and its interfaces with the most objects.
-type Cycle = (Duration, Duration, u64, u64, String);
+/// after the unlock, its registries, its interfaces with the most objects,
+/// and its resident memory (kB) and threads then.
+type Cycle = (Duration, Duration, u64, u64, String, u64, u64);
+
+/// A process's resident memory in kB and its threads (/proc/PID/status).
+fn memory_of(pid: u32) -> (u64, u64) {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+    let field = |name: &str| {
+        status
+            .lines()
+            .find_map(|l| l.strip_prefix(name))
+            .and_then(|v| v.split_whitespace().next())
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
+    };
+    (field("VmRSS:"), field("Threads:"))
+}
 
 /// The daemon's objects once its teardown after an unlock is over: read
 /// until two readings 300 ms apart agree, for up to 5 s. Read once 300 ms
@@ -1505,23 +1521,27 @@ fn lock_cycles(session: &Session, daemon: &Proc, socket: &Path, times: usize) ->
         // The lock's teardown and the card let go of come right after
         // `unlocked`: looked at once they are done.
         let client = settled_client(session, pid);
+        let (rss, threads) = memory_of(pid);
         out.push((
             locked,
             shown,
             client["objects"].as_u64().unwrap(),
             registries(&client),
             client["interfaces"].to_string(),
+            rss,
+            threads,
         ));
     }
     out
 }
 
 fn say_cycles(what: &str, cycles: &[Cycle]) {
-    for (i, (locked, shown, objects, regs, _)) in cycles.iter().enumerate() {
+    for (i, (locked, shown, objects, regs, _, rss, threads)) in cycles.iter().enumerate() {
         println!(
-            "{what} lock {i:2}: asked → locked {:4} ms, asked → shown {:4} ms; then {objects} objects, {regs} registry",
+            "{what} lock {i:2}: asked → locked {:4} ms, asked → shown {:4} ms; then {objects} objects, {regs} registry, {} MB, {threads} threads",
             locked.as_millis(),
-            shown.as_millis()
+            shown.as_millis(),
+            rss / 1024
         );
     }
 }

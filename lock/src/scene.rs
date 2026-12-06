@@ -50,6 +50,22 @@ pub struct LockScene {
     sent: HashMap<String, String>,
     /// The card's size at the default font size, as the scene says.
     card: (f32, f32),
+    /// The look's face, if it has one and it is still what was checked
+    /// (looked at on the scene's thread, as the lock starts).
+    pub face: Option<Arc<crate::face::Face>>,
+    /// The look's face was refused at this lock (changed since it was checked).
+    pub face_refused: bool,
+    /// What this lock shows, kept until it ends (its copies with it).
+    prepared: Option<Arc<crate::face::Prepared>>,
+}
+
+/// What a lock is to show: what the daemon prepared when the look was
+/// applied, or (a lock without a daemon) what is to be prepared on the
+/// scene's thread, after the lock is asked for.
+#[derive(Clone)]
+pub enum LookSource {
+    Ready(Arc<crate::face::Prepared>),
+    Prepare(Option<std::path::PathBuf>),
 }
 
 impl LockScene {
@@ -92,6 +108,9 @@ impl LockScene {
             host,
             sent: HashMap::new(),
             card,
+            face: None,
+            face_refused: false,
+            prepared: None,
         };
         for line in theme::lines(appearance) {
             match line {
@@ -105,18 +124,13 @@ impl LockScene {
     /// [`LockScene::open`] on a thread of its own: the lock's loop goes on
     /// meanwhile (it reads `locked`, covers the monitors with plain
     /// surfaces, takes keys) and picks the scene up when it is ready.
-    /// `fallback`: the lock's own scene, opened if `path` (a look's
-    /// restyled copy) does not load.
-    pub fn start(
-        host: &Arc<Host>,
-        path: &std::path::Path,
-        fallback: &std::path::Path,
-        appearance: &Appearance,
-    ) -> Starting {
+    /// `fallback`: the lock's own scene, opened if the look's restyled copy
+    /// does not load. The look's face is looked at there too: still what
+    /// was checked, or refused for this lock.
+    pub fn start(host: &Arc<Host>, look: LookSource, fallback: &std::path::Path, appearance: &Appearance) -> Starting {
         let (tx, rx) = std::sync::mpsc::channel();
         let pair = std::os::unix::net::UnixStream::pair();
-        let (host, path, fallback, appearance) =
-            (host.clone(), path.to_owned(), fallback.to_owned(), appearance.clone());
+        let (host, fallback, appearance) = (host.clone(), fallback.to_owned(), appearance.clone());
         let (wake, ring) = match pair {
             Ok((a, b)) => {
                 let _ = a.set_nonblocking(true);
@@ -128,12 +142,33 @@ impl LockScene {
             }
         };
         let thread = std::thread::Builder::new().name("lock-scene".into()).spawn(move || {
+            let prepared = match look {
+                LookSource::Ready(p) => p,
+                LookSource::Prepare(config_dir) => Arc::new(crate::face::prepare(&fallback, config_dir.as_deref())),
+            };
+            let path = prepared.scene.clone();
             let opened = LockScene::open(&host, &path, &appearance).or_else(|e| {
                 if path == fallback {
                     return Err(e);
                 }
                 eprintln!("victi-lock: the look's copy of the scene did not load ({e}); the lock's own");
                 LockScene::open(&host, &fallback, &appearance)
+            });
+            let opened = opened.map(|mut scene| {
+                if let Some(face) = &prepared.face {
+                    match face.still_as_checked() {
+                        Ok(()) => scene.face = Some(face.clone()),
+                        Err(e) => {
+                            eprintln!(
+                                "victi-lock: the face of the look {} is refused at this lock: {e}; the lock's own face",
+                                face.id
+                            );
+                            scene.face_refused = true;
+                        }
+                    }
+                }
+                scene.prepared = Some(prepared);
+                scene
             });
             let _ = tx.send(opened);
             if let Some(mut ring) = ring {
@@ -276,7 +311,9 @@ impl LockScene {
     }
 
     pub fn close(self) {
-        self.instance.close();
+        let LockScene { instance, prepared, .. } = self;
+        instance.close();
+        drop(prepared);
     }
 }
 

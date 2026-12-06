@@ -1,45 +1,13 @@
-//! The lock in the look's colours (victi-session's docs/looks.md, §3): at
-//! each lock, the look victi.toml names restyles a private copy of the
-//! lock's scene (its `lock/` and `lib/`) through its style alone. The
-//! look never replaces the lock; anything that goes wrong here leaves the
-//! lock's own scene, so a broken look never stands between a person and
-//! their unlock.
+//! The lock in the look's colours (victi-session's docs/looks.md, §3): the
+//! look victi.toml names restyles a private copy of the lock's scene (its
+//! `lock/` and `lib/`) through its style alone, when the look is applied
+//! (src/face.rs, `prepare`, with the look's face). The look never replaces
+//! the lock; anything that goes wrong here leaves the lock's own scene, so
+//! a broken look never stands between a person and their unlock.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use victi_config::look;
-
-/// The scene to lock with: the look's restyled copy of `base`
-/// (`…/lock/lock.scn`), or `base` itself. Errors are said and give `base`.
-pub fn scene_for(base: &Path, config_dir: Option<&Path>) -> PathBuf {
-    match restyled(base, config_dir) {
-        Ok(Some(p)) => p,
-        Ok(None) => base.to_owned(),
-        Err(e) => {
-            eprintln!("victi-lock: the look's style is not used: {e}; the lock's own scene instead");
-            base.to_owned()
-        }
-    }
-}
-
-fn restyled(base: &Path, config_dir: Option<&Path>) -> Result<Option<PathBuf>, String> {
-    let id = config_dir
-        .and_then(|d| victi_config::load_dir::<victi_config::SharedConfig>(d).ok())
-        .map(|c| c.look.id)
-        .unwrap_or_else(|| look::DEFAULT_ID.to_owned());
-    let l = look::find(&id)?;
-    if l.manifest.style.is_empty() {
-        return Ok(None);
-    }
-    let root = base
-        .parent()
-        .and_then(Path::parent)
-        .ok_or("the lock's scene is not in a folder of scenes")?;
-    let runtime = crate::control::runtime_dir().ok_or("no runtime directory of the user's alone")?;
-    let dest = runtime.join(format!("victi-lock-{}", std::process::id())).join("look");
-    prepare(root, &dest, &l.manifest.style)?;
-    Ok(Some(dest.join("lock/lock.scn")))
-}
 
 /// `root`'s `lock/` and `lib/` copied into `dest`, the style written in.
 pub fn prepare(root: &Path, dest: &Path, style: &look::manifest::Style) -> Result<(), String> {
@@ -97,13 +65,73 @@ mod tests {
         assert!(scene.is_ok(), "{:?}", scene.err().map(|e| e.to_string()));
     }
 
+    /// The faces VictiDE ships pass the checks a look's face must pass, and
+    /// compile beside the shell's library.
+    #[test]
+    fn victi_classics_faces_pass_and_load() {
+        use victi_config::look::face as lf;
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let dir = repo.join("looks/victi-classic");
+        let classic = look::Look::load(&dir, look::Origin::System).unwrap();
+        for rel in [&classic.manifest.face.lock, &classic.manifest.face.greeter] {
+            let rel = rel.as_deref().expect("victi-classic has both faces");
+            let t = tempfile::tempdir().unwrap();
+            let checked = lf::check(&dir, rel).unwrap();
+            let p = lf::prepare(&dir, &checked, repo, &classic.manifest.style, t.path()).unwrap();
+            let scene = pleamar::embed::Scene::load(
+                &p.scene,
+                pleamar::embed::Options {
+                    reduced_motion: true,
+                    hot_reload: false,
+                },
+            );
+            assert!(scene.is_ok(), "{rel}: {:?}", scene.err().map(|e| e.to_string()));
+        }
+    }
+
+    /// The complete face of victi-session's docs/writing-a-look.md passes
+    /// and compiles (skipped without that repository beside this one).
+    #[test]
+    fn the_face_writing_a_look_shows_passes_and_loads() {
+        use victi_config::look::face as lf;
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let doc = repo.join("../victi-session/docs/writing-a-look.md");
+        let Ok(text) = std::fs::read_to_string(&doc) else {
+            eprintln!("skipping: no {}", doc.display());
+            return;
+        };
+        let after = text
+            .split("### A complete face")
+            .nth(1)
+            .expect("the doc's complete face");
+        let scene = after
+            .split("```text\n")
+            .nth(1)
+            .and_then(|t| t.split("```").next())
+            .unwrap();
+        let t = tempfile::tempdir().unwrap();
+        let look = t.path().join("dusk");
+        std::fs::create_dir_all(look.join("face")).unwrap();
+        std::fs::write(look.join("face/lock.scn"), scene).unwrap();
+        let checked = lf::check(&look, "face/lock.scn").unwrap();
+        let p = lf::prepare(&look, &checked, repo, &Default::default(), &t.path().join("copy")).unwrap();
+        let loaded = pleamar::embed::Scene::load(
+            &p.scene,
+            pleamar::embed::Options {
+                reduced_motion: true,
+                hot_reload: false,
+            },
+        );
+        assert!(loaded.is_ok(), "{:?}", loaded.err().map(|e| e.to_string()));
+    }
+
     #[test]
     fn a_look_that_cannot_be_read_leaves_the_locks_own_scene() {
         let t = tempfile::tempdir().unwrap();
         std::fs::write(t.path().join("victi.toml"), "[look]\nid = \"no-such-look\"\n").unwrap();
         let base = Path::new("/usr/share/victi/scenes/lock/lock.scn");
-        assert_eq!(scene_for(base, Some(t.path())), base);
-        std::fs::write(t.path().join("victi.toml"), "[look]\nid = \"victi\"\n").unwrap();
-        assert_eq!(scene_for(base, Some(t.path())), base);
+        let p = crate::face::prepare(base, Some(t.path()));
+        assert_eq!(p.scene, base);
+        assert!(p.face.is_none());
     }
 }

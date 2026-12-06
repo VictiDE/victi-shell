@@ -4,12 +4,20 @@
 //! (logind.rs). All are looked at by the daemon's loops, while it waits and
 //! while the screen is locked (a second order then is answered `locked` at
 //! once). And what is told when the lock comes and goes: the clients
-//! waiting, the sleep inhibitor, logind's `LockedHint`.
+//! waiting, the sleep inhibitor, logind's `LockedHint`. And, beside them,
+//! the look the next lock shows, prepared ahead whenever it changes
+//! (src/face.rs, `Warm`), looked at by the same loops.
 
-use std::{os::fd::RawFd, os::unix::net::UnixStream, time::Duration};
+use std::{
+    os::fd::RawFd,
+    os::unix::net::UnixStream,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use crate::{
     control::{self, Control},
+    face::{Prepared, Warm},
     logind::{Hint, SessionSignals},
     sleep::Sleeper,
 };
@@ -35,6 +43,8 @@ pub struct Triggers {
     hint: Option<Hint>,
     /// Clients waiting to hear the lock was confirmed.
     waiting: Vec<UnixStream>,
+    /// The daemon's look, prepared ahead.
+    warm: Option<Warm>,
 }
 
 impl Triggers {
@@ -58,7 +68,33 @@ impl Triggers {
             logind,
             hint,
             waiting: Vec::new(),
+            warm: None,
         }
+    }
+
+    /// The daemon prepares the look ahead of each lock.
+    pub fn with_warm(mut self, warm: Warm) -> Self {
+        self.warm = Some(warm);
+        self
+    }
+
+    /// What the next lock shows, if it is prepared ahead.
+    pub fn prepared(&mut self) -> Option<Arc<Prepared>> {
+        let w = self.warm.as_mut()?;
+        w.poll();
+        Some(w.current())
+    }
+
+    /// The look's face was found changed at a lock: prepared again.
+    pub fn look_changed(&mut self) {
+        if let Some(w) = &mut self.warm {
+            w.refresh();
+        }
+    }
+
+    /// When a loop must look again, for the look.
+    pub fn next_wake(&self) -> Option<Instant> {
+        self.warm.as_ref().and_then(Warm::next_wake)
     }
 
     /// Lets the last calls to logind go out (at most `wait`), before the
@@ -81,12 +117,18 @@ impl Triggers {
         if let Some(l) = &self.logind {
             fds.push(l.wake_fd());
         }
+        if let Some(w) = &self.warm {
+            fds.extend(w.fds());
+        }
         fds
     }
 
     /// Looks at what came in, with the screen as it is. True when a lock
     /// should start now (only ever with the screen open).
     pub fn poll(&mut self, screen: Screen) -> bool {
+        if let Some(w) = &mut self.warm {
+            w.poll();
+        }
         let mut start = false;
         if let Some(c) = &mut self.control {
             for stream in c.accept() {
