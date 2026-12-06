@@ -639,7 +639,7 @@ impl Shell {
         };
         let (scaena, by_name): (OsString, bool) = match &run.pleamar {
             Some(p) => (p.clone().into_os_string(), true),
-            None => (self.paths.scaena.clone().into(), false),
+            None => (self.paths.scaena.clone(), false),
         };
         let compat = |scene: &std::path::Path, screen: Option<&str>| {
             let mut a: Vec<OsString> = Vec::new();
