@@ -18,6 +18,8 @@ mod faceshow;
 mod keys;
 mod logind;
 mod look;
+#[cfg(feature = "test-auth")]
+mod memstats;
 mod pam;
 // The wallpaper the session published for the login screen and the lock:
 // the greeter's file, so one format and one set of checks.
@@ -343,6 +345,13 @@ fn monitors_off(cli: Option<u64>, config: &victi_config::LockConfig) -> Option<D
     }
 }
 
+/// How many malloc arenas the lock keeps (`pleamar::embed::bound_malloc`,
+/// as `scaena host` and metator keep them): each lock's scene runs on
+/// threads of its own that come and go, and with glibc's default (eight per
+/// core) what each lock freed stayed spread over a dozen arenas, the daemon
+/// growing by about 0.2 MB a lock that `malloc_trim` could not give back.
+const MALLOC_ARENAS: i32 = 2;
+
 /// How long a plain `victi-lock` waits for a daemon to confirm the lock.
 const DAEMON_PATIENCE: Duration = Duration::from_secs(10);
 
@@ -437,6 +446,10 @@ fn cannot_lock_message(error: &str, tried: &Tried) -> String {
 }
 
 fn main() -> ExitCode {
+    // Before any thread: malloc kept to a few arenas with fixed thresholds,
+    // so what one lock's threads freed is used again by the next lock's
+    // (README, "Memory between locks").
+    pleamar::embed::bound_malloc(MALLOC_ARENAS);
     // The daemon's check of a look's face, in a process of its own (src/face.rs).
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.len() == 2 && args[0] == "--check-face" {

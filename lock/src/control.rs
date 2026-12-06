@@ -242,6 +242,8 @@ impl Control {
                 let line = String::from_utf8_lossy(&p.line[..end]).trim().to_owned();
                 if line == "lock" {
                     locks.push(p.stream);
+                } else if let Some(said) = test_order(&line) {
+                    answer(&p.stream, &said);
                 } else {
                     answer(&p.stream, &format!("error: unknown order '{line}'"));
                 }
@@ -260,6 +262,26 @@ impl Drop for Control {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
     }
+}
+
+/// The test build's orders (feature `test-auth`, never installed): `memory`
+/// answers the daemon's memory by bucket, `trim` gives malloc's free memory
+/// back first (`crate::memstats`). Any other build has no other order.
+#[cfg(feature = "test-auth")]
+fn test_order(line: &str) -> Option<String> {
+    match line {
+        "memory" => Some(crate::memstats::report()),
+        "trim" => {
+            crate::memstats::trim();
+            Some(crate::memstats::report())
+        }
+        _ => None,
+    }
+}
+
+#[cfg(not(feature = "test-auth"))]
+fn test_order(_line: &str) -> Option<String> {
+    None
 }
 
 /// Says one line to a client; a client that went away does not matter.
