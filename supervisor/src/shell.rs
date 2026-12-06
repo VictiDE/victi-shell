@@ -1188,6 +1188,9 @@ impl Shell {
 
     /// An order from `victi-shell msg`.
     pub fn answer(&self, words: &[&str]) -> Result<String, String> {
+        if let Some(r) = self.look_answers(words) {
+            return r;
+        }
         match crate::control::parse(words)? {
             crate::control::Order::Memory(trim) => Ok(crate::memory::counts(trim)),
             crate::control::Order::Look(o) => self.look_order(&o),
@@ -3027,6 +3030,17 @@ impl Shell {
         for gone in self.copies.sweep(running.iter().map(Path::new)) {
             crate::debug!("{} removed: no scene reads it", gone.display());
         }
+        drop(groups);
+        // What a shell look that is gone left running, once its own
+        // processes were stopped above.
+        if self.looks_to_sweep() {
+            let me = self.me.clone();
+            std::thread::spawn(move || {
+                if let Some(shell) = me.upgrade() {
+                    shell.sweep_looks(false);
+                }
+            });
+        }
     }
 
     /// Stops every group and waits for them: the scenes (a hosted one is
@@ -3052,6 +3066,9 @@ impl Shell {
                 }
             }
         }
+        drop(groups);
+        // A shell look's own keepers and satellites go with the shell.
+        self.sweep_looks(true);
     }
 
     /// Without a window manager nothing names the outputs: the bar, which

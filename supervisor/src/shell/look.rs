@@ -38,6 +38,9 @@ pub struct LookNow {
     /// The id victi.toml last named whose apply failed (not tried again
     /// until victi.toml names another).
     refused: Option<String>,
+    /// Tokens of shell looks applied in this session whose processes may
+    /// still be about (`looks::sweep` once their look is gone).
+    tokens: Vec<String>,
 }
 
 impl Default for LookNow {
@@ -51,6 +54,7 @@ impl Default for LookNow {
             shared: None,
             generation: 0,
             refused: None,
+            tokens: Vec::new(),
         }
     }
 }
@@ -259,7 +263,19 @@ impl Shell {
                     return Err(format!("{scene}: {}", why.lines().next().unwrap_or("")));
                 }
             }
-            looks::shell_run(&dir, &look.manifest, &env)
+            let Some(root) = std::env::var_os("VICTI_LOOK_RUN")
+                .map(PathBuf::from)
+                .or_else(looks::run_root)
+            else {
+                let _ = std::fs::remove_dir_all(&tree);
+                return Err("no folder for the look's run copy (XDG_STATE_HOME or HOME)".into());
+            };
+            let run = looks::run_copy(&dir, look.id(), hash.as_deref().unwrap_or(""), &root).inspect_err(|_| {
+                let _ = std::fs::remove_dir_all(&tree);
+            })?;
+            let token = looks::new_token(generation);
+            self.look.lock().unwrap().tokens.push(token.clone());
+            looks::shell_run(&run, &token, &look.manifest, &env)
         } else {
             None
         };
@@ -522,6 +538,70 @@ impl Shell {
         .to_string()
     }
 
+    /// Ends what the shell looks that are gone left running (their keepers,
+    /// their satellites started through `hyprctl dispatch exec`, programs
+    /// of theirs started with `setsid`): every process that carries one of
+    /// their tokens. `all`: the current look's too (the session ends).
+    /// Called once their own processes were stopped.
+    pub fn looks_to_sweep(&self) -> bool {
+        let l = self.look.lock().unwrap();
+        let current = l
+            .applied
+            .as_ref()
+            .and_then(|a| a.shell.as_ref())
+            .map(|s| s.token.as_str());
+        l.tokens.iter().any(|t| Some(t.as_str()) != current)
+    }
+
+    pub fn sweep_looks(&self, all: bool) {
+        let gone: Vec<String> = {
+            let mut l = self.look.lock().unwrap();
+            let current = (!all)
+                .then(|| {
+                    l.applied
+                        .as_ref()
+                        .and_then(|a| a.shell.as_ref())
+                        .map(|s| s.token.clone())
+                })
+                .flatten();
+            let (keep, gone): (Vec<String>, Vec<String>) =
+                l.tokens.drain(..).partition(|t| Some(t) == current.as_ref());
+            l.tokens = keep;
+            gone
+        };
+        for token in gone {
+            let n = looks::sweep(&token, Duration::from_secs(2));
+            if n > 0 {
+                eprintln!("victi-shell: look: {n} of its processes ended with it");
+            }
+        }
+    }
+
+    /// An order of `victi-shell msg` the applied shell look answers in
+    /// place of a part it replaced (`[shell.msg]`): its command, started
+    /// as the look's other programs are and let go. None: not the look's.
+    pub(super) fn look_answers(&self, words: &[&str]) -> Option<Result<String, String>> {
+        let (_, run) = self.shell_run()?;
+        let cmd = run.answers(words)?.to_vec();
+        let (prog, args) = cmd.split_first()?;
+        let mut c = std::process::Command::new(prog);
+        c.args(args)
+            .envs(run.env.iter().map(|(k, v)| (k, v)))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        Some(match c.spawn() {
+            Ok(mut child) => {
+                // Reaped on a thread of its own: the order is answered at once.
+                let _ = std::thread::Builder::new()
+                    .name("look-msg".into())
+                    .spawn(move || child.wait());
+                Ok(String::new())
+            }
+            Err(e) => Err(format!("{}: {e}", prog.to_string_lossy())),
+        })
+    }
+
     /// A shell look runs its own processes instead of the shell's
     /// replaceable parts (the lock and the dialogs always stay).
     pub(super) fn use_look_shell(&self, planned: &mut Vec<Planned>, outputs: Option<&[String]>) {
@@ -556,9 +636,16 @@ impl Shell {
             host: None,
             terminal: None,
         };
-        let scaena = self.paths.scaena.clone();
+        let (scaena, by_name): (OsString, bool) = match &run.pleamar {
+            Some(p) => (p.clone().into_os_string(), true),
+            None => (self.paths.scaena.clone().into(), false),
+        };
         let compat = |scene: &std::path::Path, screen: Option<&str>| {
-            let mut a: Vec<OsString> = vec!["--compat".into(), "pleamar".into(), "--scene".into(), scene.into()];
+            let mut a: Vec<OsString> = Vec::new();
+            if !by_name {
+                a.extend(["--compat".into(), "pleamar".into()]);
+            }
+            a.extend(["--scene".into(), scene.into()]);
             if let Some(s) = screen {
                 a.extend(["--screen".into(), s.into()]);
             }

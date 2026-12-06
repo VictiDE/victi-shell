@@ -135,13 +135,19 @@ fn a_shell_look_keeps_the_lock_and_the_dialogs() {
     let t = tempfile::tempdir().unwrap();
     let d = t.path().join("vitreus");
     fs::create_dir_all(d.join("bin")).unwrap();
-    let text = "[look]\nid = \"vitreus\"\nname = \"Vitreus\"\nversion = \"1.0.0\"\nkind = \"shell\"\n[shell]\nentry = \"vitreus.plm\"\nsatellites = [\"lockscreen/lockscreen.plm\"]\nautostart = [[\"bin/vitreus-keep\", \"desk.plm\"], [\"swaybg\", \"-c\", \"#000000\"]]\nkeep = [\"notifications\"]\nrun = [\"swaybg\"]\n";
+    let text = "[look]\nid = \"vitreus\"\nname = \"Vitreus\"\nversion = \"1.0.0\"\nkind = \"shell\"\n[shell]\nentry = \"vitreus.plm\"\nsatellites = [\"lockscreen/lockscreen.plm\"]\nautostart = [[\"bin/vitreus-keep\", \"desk.plm\"], [\"swaybg\", \"-c\", \"#000000\"]]\nkeep = [\"notifications\"]\nrun = [\"swaybg\"]\n[shell.msg]\n\"launcher toggle\" = [\"pleamar\", \"--say\", \"vitreus\", \"emit launch_toggle\"]\n\"osd volume up\" = [\"bin/vol\", \"up\"]\n";
     fs::write(d.join("look.toml"), text).unwrap();
     let m = Manifest::parse(text).unwrap();
     let env = parse_compat_env(
         "PATH='/usr/lib/victi/compat/bin:/usr/bin'; export PATH\nHYPRLAND_INSTANCE_SIGNATURE='victi-compat-wayland-victi'; export HYPRLAND_INSTANCE_SIGNATURE\n",
     );
-    let run = shell_run(&d, &m, &env).unwrap();
+    let copy = t.path().join("run").join("vitreus");
+    let run = shell_run(&copy, "77-3", &m, &env).unwrap();
+    // Its scenes and its programs from the run copy.
+    assert_eq!(run.entry, copy.join("vitreus.plm"));
+    assert_eq!(run.satellites, vec![copy.join("lockscreen/lockscreen.plm")]);
+    assert!(run.env.iter().any(|(k, v)| k == LOOK_DIR_VAR && *v == copy.as_os_str()));
+    assert!(run.env.iter().any(|(k, v)| k == LOOK_TOKEN_VAR && v == "77-3"));
     let path = run
         .env
         .iter()
@@ -150,14 +156,14 @@ fn a_shell_look_keeps_the_lock_and_the_dialogs() {
         .1
         .to_string_lossy()
         .into_owned();
-    assert!(path.starts_with(&format!("{}:", d.join("bin").display())), "{path}");
+    assert!(path.starts_with(&format!("{}:", copy.join("bin").display())), "{path}");
     assert!(path.contains("/usr/lib/victi/compat/bin"));
     assert!(
         run.env
             .iter()
             .any(|(k, v)| k == "HYPRLAND_INSTANCE_SIGNATURE" && v == "victi-compat-wayland-victi")
     );
-    assert_eq!(run.autostart[0][0], d.join("bin/vitreus-keep").into_os_string());
+    assert_eq!(run.autostart[0][0], copy.join("bin/vitreus-keep").into_os_string());
     assert_eq!(run.autostart[1][0], OsString::from("swaybg"));
     for p in ["polkit", "netagent", "notifications"] {
         assert!(shell_keeps(&run, p), "{p}");
@@ -165,6 +171,24 @@ fn a_shell_look_keeps_the_lock_and_the_dialogs() {
     for p in ["bar", "dock", "launcher", "osd"] {
         assert!(!shell_keeps(&run, p), "{p}");
     }
+    // VictiDE's orders for the parts it replaced: the look's commands.
+    assert_eq!(
+        run.answers(&["launcher", "toggle"]),
+        Some(
+            &[
+                "pleamar".into(),
+                "--say".into(),
+                "vitreus".into(),
+                "emit launch_toggle".into()
+            ][..]
+        )
+    );
+    assert_eq!(
+        run.answers(&["osd", "volume", "up"]).unwrap()[0],
+        copy.join("bin/vol").into_os_string()
+    );
+    assert_eq!(run.answers(&["launcher", "toggle", "DP-1"]), None);
+    assert_eq!(run.answers(&["notifications", "centre"]), None);
     // The session's own PATH is not touched.
     assert!(!std::env::var("PATH").unwrap_or_default().contains("vitreus"));
 }
@@ -281,4 +305,68 @@ fn the_state_remembers_a_look_that_was_turned_back() {
 fn the_gap_follows_the_look() {
     assert_eq!(gap_of(&shipped("victi-classic").manifest), 4);
     assert_eq!(gap_of(&shipped("victi").manifest), 8);
+}
+
+#[test]
+fn a_shell_look_runs_from_a_copy_it_may_write_in() {
+    let t = tempfile::tempdir().unwrap();
+    let d = t.path().join("vitreus");
+    fs::create_dir_all(d.join("bin")).unwrap();
+    fs::create_dir_all(d.join("pages")).unwrap();
+    fs::write(d.join("vitreus.plm"), "scene Vitreus {}\n").unwrap();
+    fs::write(d.join("pages/a.plm"), "part A {}\n").unwrap();
+    fs::write(d.join("bin/vitreus-keep"), "#!/bin/sh\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(d.join("bin/vitreus-keep"), fs::Permissions::from_mode(0o755)).unwrap();
+    let root = t.path().join("run");
+    let copy = run_copy(&d, "vitreus", "h1", &root).unwrap();
+    assert_eq!(copy, root.join("vitreus"));
+    assert_eq!(fs::read_to_string(copy.join("pages/a.plm")).unwrap(), "part A {}\n");
+    assert_ne!(
+        fs::metadata(copy.join("bin/vitreus-keep"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o111,
+        0
+    );
+    // What the shell writes into its own tree lasts while the look is the same…
+    fs::write(copy.join("palette.plm"), "library Palette {}\n").unwrap();
+    run_copy(&d, "vitreus", "h1", &root).unwrap();
+    assert!(copy.join("palette.plm").exists());
+    // …and the installed folder is never written.
+    assert!(!d.join("palette.plm").exists());
+    // A look whose content changed gets a fresh copy.
+    run_copy(&d, "vitreus", "h2", &root).unwrap();
+    assert!(!copy.join("palette.plm").exists());
+}
+
+#[test]
+fn what_a_shell_look_left_running_is_found_by_its_token_and_ended() {
+    let token = format!("test-{}-{}", std::process::id(), line!());
+    let mut child = std::process::Command::new("sleep")
+        .arg("30")
+        .env(LOOK_TOKEN_VAR, &token)
+        .spawn()
+        .unwrap();
+    let other = std::process::Command::new("sleep")
+        .arg("30")
+        .env(LOOK_TOKEN_VAR, "another")
+        .spawn()
+        .unwrap();
+    let pid = child.id() as i32;
+    let found = processes_of(&token);
+    assert_eq!(found, vec![pid]);
+    // (reaped here, so the sweep does not wait on a zombie)
+    let t = std::thread::spawn(move || child.wait());
+    assert_eq!(sweep(&token, Duration::from_secs(2)), 1);
+    t.join().unwrap().unwrap();
+    assert!(processes_of(&token).is_empty());
+    let mut other = other;
+    assert!(
+        other.try_wait().unwrap().is_none(),
+        "a process of another token is left alone"
+    );
+    other.kill().unwrap();
+    other.wait().unwrap();
 }

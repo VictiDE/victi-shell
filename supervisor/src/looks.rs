@@ -88,6 +88,24 @@ pub struct ShellRun {
     pub env: Vec<(OsString, OsString)>,
     /// VictiDE parts that stay.
     pub keep: Vec<String>,
+    /// `VICTI_LOOK_TOKEN` of its processes ([`sweep`]).
+    pub token: String,
+    /// The compat folder's `pleamar` (a link to scaena), found on the compat
+    /// PATH (never in the look's `bin/`): its scenes run by that name, as
+    /// the shell's own keepers and restarts look for them
+    /// (`pgrep -f "pleamar --scene FILE"`). None: `scaena --compat pleamar`.
+    pub pleamar: Option<PathBuf>,
+    /// `[shell.msg]`: an order's words, and the command that answers it.
+    pub msg: Vec<(String, Vec<OsString>)>,
+}
+
+impl ShellRun {
+    /// The command that answers `victi-shell msg WORDS` in the look's
+    /// place, if it says one (the words as written, spaces folded).
+    pub fn answers(&self, words: &[&str]) -> Option<&[OsString]> {
+        let said = words.join(" ");
+        self.msg.iter().find(|(k, _)| *k == said).map(|(_, c)| c.as_slice())
+    }
 }
 
 /// The never-replaceable parts and those a shell look keeps run; the rest
@@ -271,44 +289,165 @@ pub fn parse_compat_env(text: &str) -> Vec<(OsString, OsString)> {
     out
 }
 
-/// What a shell look runs, from its manifest and `scaena compat-env`.
-pub fn shell_run(dir: &Path, m: &Manifest, compat_env: &[(OsString, OsString)]) -> Option<ShellRun> {
+/// The variable naming the folder a shell look runs from (its run copy).
+pub const LOOK_DIR_VAR: &str = "VICTI_LOOK_DIR";
+/// The variable every process of a shell look carries, its value the
+/// apply's own: what is found with it once the look is gone is stopped.
+pub const LOOK_TOKEN_VAR: &str = "VICTI_LOOK_TOKEN";
+/// The file of a run copy that says which content it was copied from.
+const RUN_MARK: &str = ".victi-look-hash";
+
+/// Where a shell look runs from: a copy of its folder the shell may write
+/// in (`$XDG_STATE_HOME/victi/look-run/ID/`). A shell written for
+/// upstream pleamar edits its own tree as it runs (Vitreus rewrites its
+/// `palette.plm`, `wm-palette.plm` and the `screens:` line of its scene),
+/// and the installed folder must stay as it was approved: its content hash
+/// is what the approval is for. The copy is kept while the look's content
+/// is the same (so those edits last from one session to the next) and
+/// made again when it changes.
+pub fn run_copy(dir: &Path, id: &str, hash: &str, root: &Path) -> Result<PathBuf, String> {
+    let to = root.join(id);
+    let mark = to.join(RUN_MARK);
+    if fs::read_to_string(&mark).is_ok_and(|h| h.trim() == hash) {
+        return Ok(to);
+    }
+    let _ = fs::remove_dir_all(&to);
+    copy_tree(dir, &to).map_err(|e| format!("the look's run copy {}: {e}", to.display()))?;
+    fs::write(&mark, format!("{hash}\n")).map_err(|e| format!("{}: {e}", mark.display()))?;
+    Ok(to)
+}
+
+/// The run copies' folder: `$XDG_STATE_HOME/victi/look-run`.
+pub fn run_root() -> Option<PathBuf> {
+    look::approvals::state_dir().map(|d| d.join("look-run"))
+}
+
+/// Copies a look's folder: folders and regular files (their mode kept);
+/// a look holds nothing else.
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let target = to.join(entry.file_name());
+        if kind.is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else if kind.is_file() {
+            fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
+}
+
+/// A token for one apply of a shell look.
+pub fn new_token(generation: u32) -> String {
+    format!("{}-{generation}", std::process::id())
+}
+
+/// The processes of this user (not this one) whose environment says
+/// `VICTI_LOOK_TOKEN=token`: what a shell look started, however it was
+/// started (through `hyprctl dispatch exec`, `setsid`, its keepers).
+pub fn processes_of(token: &str) -> Vec<i32> {
+    let want = format!("{LOOK_TOKEN_VAR}={token}");
+    let me = std::process::id() as i32;
+    // SAFETY: getuid has no preconditions.
+    let uid = unsafe { libc::getuid() };
+    let mut out = Vec::new();
+    let Ok(rd) = fs::read_dir("/proc") else { return out };
+    for e in rd.flatten() {
+        let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<i32>().ok()) else {
+            continue;
+        };
+        if pid == me {
+            continue;
+        }
+        use std::os::unix::fs::MetadataExt;
+        if fs::metadata(e.path()).map(|m| m.uid()).ok() != Some(uid) {
+            continue;
+        }
+        let Ok(env) = fs::read(e.path().join("environ")) else {
+            continue;
+        };
+        if env.split(|b| *b == 0).any(|v| v == want.as_bytes()) {
+            out.push(pid);
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+/// Ends what a shell look left running: TERM, then KILL for what is still
+/// there after `grace`. Returns how many there were.
+pub fn sweep(token: &str, grace: Duration) -> usize {
+    let found = processes_of(token);
+    for pid in &found {
+        // SAFETY: kill with a pid read from /proc and a valid signal.
+        unsafe { libc::kill(*pid, libc::SIGTERM) };
+    }
+    let until = std::time::Instant::now() + grace;
+    while std::time::Instant::now() < until && !processes_of(token).is_empty() {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    for pid in processes_of(token) {
+        // SAFETY: as above.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+    found.len()
+}
+
+/// What a shell look runs, from its manifest and `scaena compat-env`: its
+/// scenes and its `bin/` from `run` (its run copy, [`run_copy`], made from
+/// the approved folder just before: the shell's programs find their scenes
+/// beside them, as they expect), every process tagged with `token`.
+pub fn shell_run(run: &Path, token: &str, m: &Manifest, compat_env: &[(OsString, OsString)]) -> Option<ShellRun> {
     let sh = m.shell.as_ref()?;
-    let bin = dir.join("bin");
+    let bin = run.join("bin");
     let mut env: Vec<(OsString, OsString)> = compat_env.to_vec();
+    env.retain(|(k, _)| k != LOOK_DIR_VAR && k != LOOK_TOKEN_VAR);
+    env.push((LOOK_DIR_VAR.into(), run.as_os_str().to_owned()));
+    env.push((LOOK_TOKEN_VAR.into(), token.into()));
     let path = env
         .iter()
         .find(|(k, _)| k == "PATH")
         .map(|(_, v)| v.clone())
         .unwrap_or_else(|| std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin".into()));
+    let pleamar = std::env::split_paths(&path)
+        .map(|d| d.join("pleamar"))
+        .find(|p| p.is_absolute() && p.is_file());
     let mut new_path = bin.clone().into_os_string();
     new_path.push(":");
     new_path.push(&path);
     env.retain(|(k, _)| k != "PATH");
     env.push(("PATH".into(), new_path));
-    let autostart = sh
-        .autostart
+    let command = |cmd: &Vec<String>| -> Vec<OsString> {
+        cmd.iter()
+            .enumerate()
+            .map(|(i, w)| {
+                if i == 0 && w.starts_with("bin/") {
+                    run.join(w).into_os_string()
+                } else {
+                    w.into()
+                }
+            })
+            .collect()
+    };
+    let autostart = sh.autostart.iter().map(command).collect();
+    let msg = sh
+        .msg
         .iter()
-        .map(|cmd| {
-            cmd.iter()
-                .enumerate()
-                .map(|(i, w)| {
-                    if i == 0 && w.starts_with("bin/") {
-                        dir.join(w).into_os_string()
-                    } else {
-                        w.into()
-                    }
-                })
-                .collect()
-        })
+        .map(|(k, c)| (k.split_whitespace().collect::<Vec<_>>().join(" "), command(c)))
         .collect();
     Some(ShellRun {
-        entry: dir.join(&sh.entry),
+        entry: run.join(&sh.entry),
         per_output: sh.per_output,
-        satellites: sh.satellites.iter().map(|s| dir.join(s)).collect(),
+        satellites: sh.satellites.iter().map(|s| run.join(s)).collect(),
         autostart,
         env,
         keep: sh.keep.clone(),
+        token: token.to_owned(),
+        pleamar,
+        msg,
     })
 }
 
