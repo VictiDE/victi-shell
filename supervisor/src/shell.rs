@@ -616,6 +616,13 @@ impl Shell {
 
     pub fn set_shell_config(&self, config: ShellConfig) {
         let before = std::mem::replace(&mut self.settings.lock().unwrap().0, config.clone());
+        // What the file means differently from how it reads (a file of
+        // version 1: victi-config's `ShellConfig::resolve`), once per change.
+        if config.notices != before.notices {
+            for n in &config.notices {
+                eprintln!("victi-shell: shell.toml: note: {n}");
+            }
+        }
         self.walls.set_config(config.wallpaper.clone());
         self.clipboard_settings(&before.clipboard, &config.clipboard);
         self.files.set_config(&config.launcher.files, config.launcher.enabled);

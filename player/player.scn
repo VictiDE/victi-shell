@@ -736,34 +736,36 @@ scene Player {
     }
 
     // ── the lyrics ───────────────────────────────────────────────
-    // Last, under a clip of their own (a loose clip reaches to the end).
+    // Last, under a clip of their own, in a group so the clip ends with them.
     zone box lyrz { from: lx, ly; size: lw, lh; role: list; label: "Lyrics"; show: has_lyrics; active: plain and lyr_show > 0.5 }
     on scroll lyrz { plain_off = clamp(plain_off - wheel * lsz * 2, 0, max(lacc - lh * 0.5, 0)) }
-    clip box { from: lx - lpad, ly; size: lw + 2 * lpad, lh }
-    repeat i in 0..120 {
-        let yy = lyr_y[i] - lsc
-        let mid = yy + lyr_h[i] / 2
-        let away = abs(i - lcf)
-        let o = if(plain, 0.85, if(away < 1, 1 - 0.5 * away, max(0.18, 0.5 * pow(0.72, away - 1))))
-        let sc = if(plain, 1, if(away < 1, 1 - 0.1 * away, max(0.84, 0.9 - 0.06 * (away - 1))))
-        // Faded out towards the column's top and bottom, rather than cut by them.
-        let f1 = clamp(mid / max(lh * 0.16, 1), 0, 1)
-        let f2 = clamp((lh - mid) / max(lh * 0.26, 1), 0, 1)
-        let fade = f1 * f1 * (3 - 2 * f1) * f2 * f2 * (3 - 2 * f2)
-        group {
-            show: i < lyr.count
-            opacity: lyr_show * o * fade * lfresh
-            pivot: if(wide, lx, lx + lw / 2), ly + mid
-            scale: sc
-            text lyr.$i.words { at: if(wide, lx, lx + (lw - lm.$i.width) / 2), ly + yy + lpad; anchor: left top; width: lw; tight: true
-                                size: lsz; weight: if(plain, weight_medium, weight_strong); color: fg; family: font; measure: lm.$i
-                                show: not lyr.$i.gap }
-            group { move: if(wide, lx, lx + (lw - lsz) / 2), ly + yy + lpad; show: lyr.$i.gap; Glyph(6, lsz, fg) }
+    group {
+        clip box { from: lx - lpad, ly; size: lw + 2 * lpad, lh }
+        repeat i in 0..120 {
+            let yy = lyr_y[i] - lsc
+            let mid = yy + lyr_h[i] / 2
+            let away = abs(i - lcf)
+            let o = if(plain, 0.85, if(away < 1, 1 - 0.5 * away, max(0.18, 0.5 * pow(0.72, away - 1))))
+            let sc = if(plain, 1, if(away < 1, 1 - 0.1 * away, max(0.84, 0.9 - 0.06 * (away - 1))))
+            // Faded out towards the column's top and bottom, rather than cut by them.
+            let f1 = clamp(mid / max(lh * 0.16, 1), 0, 1)
+            let f2 = clamp((lh - mid) / max(lh * 0.26, 1), 0, 1)
+            let fade = f1 * f1 * (3 - 2 * f1) * f2 * f2 * (3 - 2 * f2)
+            group {
+                show: i < lyr.count
+                opacity: lyr_show * o * fade * lfresh
+                pivot: if(wide, lx, lx + lw / 2), ly + mid
+                scale: sc
+                text lyr.$i.words { at: if(wide, lx, lx + (lw - lm.$i.width) / 2), ly + yy + lpad; anchor: left top; width: lw; tight: true
+                                    size: lsz; weight: if(plain, weight_medium, weight_strong); color: fg; family: font; measure: lm.$i
+                                    show: not lyr.$i.gap }
+                group { move: if(wide, lx, lx + (lw - lsz) / 2), ly + yy + lpad; show: lyr.$i.gap; Glyph(6, lsz, fg) }
+            }
+            zone box lhit.$i { from: lx, ly + yy; size: lw, max(lyr_h[i], 1); cursor: pointer; role: item; show: i < lyr.count
+                               label: pick(lyr.$i.gap, lyr.$i.words, "Instrumental")
+                               active: lyr_mode == synced and i < lyr.count and mid > 0 and mid < lh and lyr_show > 0.5 }
+            on press lhit.$i { emit seek_to(lyr.$i.t) }
         }
-        zone box lhit.$i { from: lx, ly + yy; size: lw, max(lyr_h[i], 1); cursor: pointer; role: item; show: i < lyr.count
-                           label: pick(lyr.$i.gap, lyr.$i.words, "Instrumental")
-                           active: lyr_mode == synced and i < lyr.count and mid > 0 and mid < lh and lyr_show > 0.5 }
-        on press lhit.$i { emit seek_to(lyr.$i.t) }
     }
 
     // ── keys ─────────────────────────────────────────────────────

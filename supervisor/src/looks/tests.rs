@@ -135,7 +135,7 @@ fn a_shell_look_keeps_the_lock_and_the_dialogs() {
     let t = tempfile::tempdir().unwrap();
     let d = t.path().join("vitreus");
     fs::create_dir_all(d.join("bin")).unwrap();
-    let text = "[look]\nid = \"vitreus\"\nname = \"Vitreus\"\nversion = \"1.0.0\"\nkind = \"shell\"\n[shell]\nentry = \"vitreus.plm\"\nsatellites = [\"lockscreen/lockscreen.plm\"]\nautostart = [[\"bin/vitreus-keep\", \"desk.plm\"], [\"swaybg\", \"-c\", \"#000000\"]]\nkeep = [\"notifications\"]\nrun = [\"swaybg\"]\n[shell.msg]\n\"launcher toggle\" = [\"pleamar\", \"--say\", \"vitreus\", \"emit launch_toggle\"]\n\"osd volume up\" = [\"bin/vol\", \"up\"]\n";
+    let text = "[look]\nid = \"vitreus\"\nname = \"Vitreus\"\nversion = \"1.0.0\"\nkind = \"shell\"\n[shell]\nentry = \"vitreus.plm\"\nsatellites = [\"lockscreen/lockscreen.plm\"]\nautostart = [[\"bin/vitreus-keep\", \"desk.plm\"], [\"sh\", \"-c\", \"true\"], [\"victi-no-such-program\", \"-d\"]]\nkeep = [\"notifications\"]\nrun = [\"sh\", \"victi-no-such-program\"]\n[shell.msg]\n\"launcher toggle\" = [\"pleamar\", \"--say\", \"vitreus\", \"emit launch_toggle\"]\n\"osd volume up\" = [\"bin/vol\", \"up\"]\n";
     fs::write(d.join("look.toml"), text).unwrap();
     let m = Manifest::parse(text).unwrap();
     let env = parse_compat_env(
@@ -164,7 +164,10 @@ fn a_shell_look_keeps_the_lock_and_the_dialogs() {
             .any(|(k, v)| k == "HYPRLAND_INSTANCE_SIGNATURE" && v == "victi-compat-wayland-victi")
     );
     assert_eq!(run.autostart[0][0], copy.join("bin/vitreus-keep").into_os_string());
-    assert_eq!(run.autostart[1][0], OsString::from("swaybg"));
+    assert_eq!(run.autostart[1][0], OsString::from("sh"));
+    // A program of the system's that is not installed is not started: the
+    // look comes up without it.
+    assert_eq!(run.autostart.len(), 2, "{:?}", run.autostart);
     for p in ["polkit", "netagent", "notifications"] {
         assert!(shell_keeps(&run, p), "{p}");
     }
@@ -369,4 +372,24 @@ fn what_a_shell_look_left_running_is_found_by_its_token_and_ended() {
     );
     other.kill().unwrap();
     other.wait().unwrap();
+}
+
+#[test]
+fn a_compat_entry_is_fitted_to_the_outputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let scene = dir.path().join("v.plm");
+    let text = "scene V {\n    // screens: each max N, kept by its logic\n    surface { size: full, full; rate: 60; screens: each max 1; open: true }\n        surface { screens: each max 1 }\n}\n";
+    std::fs::write(&scene, text).unwrap();
+    assert!(fit_screens(&scene, 2).unwrap());
+    let now = std::fs::read_to_string(&scene).unwrap();
+    assert_eq!(
+        now,
+        text.replacen("screens: each max 1; open", "screens: each max 2; open", 1)
+    );
+    // Already so: nothing written.
+    assert!(!fit_screens(&scene, 2).unwrap());
+    // A scene without the line is left alone.
+    std::fs::write(&scene, "scene V {\n    surface { size: full, 40 }\n}\n").unwrap();
+    assert!(!fit_screens(&scene, 3).unwrap());
+    assert!(fit_screens(&dir.path().join("none.plm"), 1).is_err());
 }
