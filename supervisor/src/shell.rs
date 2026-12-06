@@ -2805,13 +2805,18 @@ impl Shell {
         self.inboxes.lock().unwrap().entry(key.to_owned()).or_default().clone()
     }
 
+    /// The program a planned process runs: scaena, or a shell look's own.
+    fn program_of(&self, p: &Planned) -> OsString {
+        match &p.kind {
+            Kind::Look(l) => l.program.clone(),
+            _ => self.paths.scaena.clone(),
+        }
+    }
+
     fn spec(&self, p: &Planned) -> GroupSpec {
         GroupSpec {
             name: p.key.clone(),
-            program: match &p.kind {
-                Kind::Look(l) => l.program.clone(),
-                _ => self.paths.scaena.clone(),
-            },
+            program: self.program_of(p),
             args: p.args(),
             env: match &p.kind {
                 Kind::Look(l) => l.env.clone(),
@@ -2959,7 +2964,7 @@ impl Shell {
             .filter(|(k, r)| {
                 wanted
                     .get(k.as_str())
-                    .is_none_or(|p| (self.paths.scaena.clone(), p.signature_args()) != r.signature)
+                    .is_none_or(|p| (self.program_of(p), p.signature_args()) != r.signature)
             })
             .map(|(k, _)| k.clone())
             .collect();
