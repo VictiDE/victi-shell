@@ -397,10 +397,7 @@ impl Shell {
             let base = {
                 let mut l = self.look.lock().unwrap();
                 let Some(t) = l.trial.as_mut() else { return };
-                let r = match &state {
-                    PartState::Running { restarts } => *restarts,
-                    _ => 0,
-                };
+                let r = state.restarts().unwrap_or(0);
                 *t.baseline.entry(key.clone()).or_insert(r)
             };
             let name = key.split(':').next().unwrap_or(key).to_owned();

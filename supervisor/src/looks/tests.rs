@@ -194,6 +194,19 @@ fn the_trial_turns_a_look_back_for_a_part_that_fails() {
         verdict(&parts(up(3)), Duration::from_secs(30), w).as_deref(),
         Some("the bar kept stopping")
     );
+    let pause = |n: u32| PartState::Restarting { restarts: n };
+    assert_eq!(part_state(Some("waiting 400ms restarts 2 scene /s/bar.scn")), pause(2));
+    // Stopped and waiting to start again: within the window it may come back…
+    assert_eq!(verdict(&parts(pause(1)), Duration::from_secs(5), w), None);
+    // …past it, a part that stopped since the look came kept stopping.
+    assert_eq!(
+        verdict(&parts(pause(1)), Duration::from_secs(21), w).as_deref(),
+        Some("the bar kept stopping")
+    );
+    assert_eq!(
+        verdict(&parts(pause(3)), Duration::from_secs(5), w).as_deref(),
+        Some("the bar kept stopping")
+    );
     // Restarts before the look was applied do not count.
     assert_eq!(
         verdict(&[("bar".to_owned(), up(5), 4)], Duration::from_secs(30), w),

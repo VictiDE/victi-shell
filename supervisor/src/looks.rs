@@ -328,9 +328,25 @@ pub fn gap_of(m: &Manifest) -> u32 {
 /// What a part of the new look is doing, as its host or process says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PartState {
-    Running { restarts: u32 },
+    Running {
+        restarts: u32,
+    },
+    /// Stopped, to be started again after a pause (`waiting 400ms restarts 2 …`).
+    Restarting {
+        restarts: u32,
+    },
     Waiting,
     GivenUp,
+}
+
+impl PartState {
+    /// How often its host or the supervisor has started it again so far.
+    pub fn restarts(&self) -> Option<u32> {
+        match self {
+            PartState::Running { restarts } | PartState::Restarting { restarts } => Some(*restarts),
+            _ => None,
+        }
+    }
 }
 
 /// Reads a host's `list` line of a scene (`running gen 2 up 1.0s restarts 1 …`).
@@ -338,7 +354,7 @@ pub fn part_state(line: Option<&str>) -> PartState {
     let Some(line) = line else { return PartState::Waiting };
     let mut words = line.split_whitespace();
     match words.next() {
-        Some("running") => {
+        Some(state @ ("running" | "waiting")) => {
             let w: Vec<&str> = line.split_whitespace().collect();
             let restarts = w
                 .iter()
@@ -346,7 +362,11 @@ pub fn part_state(line: Option<&str>) -> PartState {
                 .and_then(|i| w.get(i + 1))
                 .and_then(|n| n.parse().ok())
                 .unwrap_or(0);
-            PartState::Running { restarts }
+            if state == "running" {
+                PartState::Running { restarts }
+            } else {
+                PartState::Restarting { restarts }
+            }
         }
         Some("given-up") => PartState::GivenUp,
         _ => PartState::Waiting,
@@ -359,10 +379,16 @@ pub fn verdict(parts: &[(String, PartState, u32)], elapsed: Duration, window: Du
     for (part, state, since) in parts {
         match state {
             PartState::GivenUp => return Some(format!("the {part} failed to start")),
-            PartState::Running { restarts } if restarts.saturating_sub(*since) >= TRIAL_RESTARTS => {
+            PartState::Running { restarts } | PartState::Restarting { restarts }
+                if restarts.saturating_sub(*since) >= TRIAL_RESTARTS =>
+            {
                 return Some(format!("the {part} kept stopping"));
             }
-            PartState::Waiting if elapsed >= window => {
+            // Stopped since the look came and not back once the window is over.
+            PartState::Restarting { restarts } if elapsed >= window && *restarts > *since => {
+                return Some(format!("the {part} kept stopping"));
+            }
+            PartState::Restarting { .. } | PartState::Waiting if elapsed >= window => {
                 return Some(format!("the {part} did not start within {} seconds", window.as_secs()));
             }
             _ => {}
