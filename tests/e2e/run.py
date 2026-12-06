@@ -13,6 +13,15 @@ driven through limen's debug socket like a person would, and photographed.
                                        (VICTI_SHELL_HOST=off: a process each)
     tests/e2e/run.py OUTDIR --dock     only the dock's checks
     tests/e2e/run.py OUTDIR --looks    looks: Victi Classic applied live, reverted, one turned back
+    tests/e2e/run.py OUTDIR --look-vitreus
+                                       Vitreus as a shell look (the package
+                                       VICTI_LOOK_VITREUS names, made by
+                                       victi-session's looks/vitreus/build.sh;
+                                       skipped without it): installed,
+                                       applied, its surfaces opened by their
+                                       bindings, the lock VictiDE's, no PATH
+                                       leak, wake-ups at rest, reverted with
+                                       nothing left, a crash turned back
     tests/e2e/run.py OUTDIR --night-light
                                        only the night light's checks
     tests/e2e/run.py OUTDIR --player   only the full-screen player's checks,
@@ -355,6 +364,10 @@ class Session:
         # metator's own `msg` is on the PATH, as installed: the on-screen
         # display asks it whether a full-screen window hides the bar.
         os.symlink(self.metator, os.path.join(bin_dir, "metator"))
+        # Programs a test puts on the session's PATH too (a shell look's
+        # `victi-hypr`, and `victi-shell` its logic asks to lock).
+        for name, path in getattr(self, "extra_bin", {}).items():
+            os.symlink(path, os.path.join(bin_dir, name))
         self.env["PATH"] = bin_dir + ":" + self.system_path(("victi-settings",))
         self.launcher = self.spawn("fake-launcher", ["sleep", "3600"])
         self.env["VICTI_SESSION_PID"] = str(self.launcher.pid)
@@ -6448,6 +6461,329 @@ def looks(s):
     print("looks: passed", flush=True)
 
 
+# ── Vitreus as a shell look (victi-session's looks/vitreus) ─────────────
+
+VITREUS = "vitreus"
+
+
+def look_pids(s, token=None):
+    """The session's processes that carry a shell look's token
+    (`VICTI_LOOK_TOKEN`, any or this one): pid → (comm, token)."""
+    out = {}
+    for pid, comm in s.leftovers():
+        try:
+            with open(f"/proc/{pid}/environ", "rb") as f:
+                env = f.read().split(b"\0")
+        except OSError:
+            continue
+        for v in env:
+            if v.startswith(b"VICTI_LOOK_TOKEN="):
+                t = v.split(b"=", 1)[1].decode()
+                if token is None or t == token:
+                    out[pid] = (comm, t)
+    return out
+
+
+def environ_of(pid):
+    with open(f"/proc/{pid}/environ", "rb") as f:
+        return dict(v.decode(errors="replace").split("=", 1) for v in f.read().split(b"\0") if b"=" in v)
+
+
+def part_pid(s, key):
+    """The pid `msg status` gives a process of its own (`KEY: pid N`)."""
+    for line in s.msg("status").splitlines():
+        if line.startswith(key + ": pid "):
+            return int(line.split(": pid ")[1].split()[0])
+    return None
+
+
+def panel(s):
+    """Vitreus's open panel (`fact panel`), as its scene says."""
+    out = s.say(VITREUS, "get panel").strip()
+    return out.split()[-1] if out else ""
+
+
+def notifications_owner(s):
+    r = subprocess.run(["gdbus", "call", "--session", "--dest", "org.freedesktop.DBus", "--object-path",
+                        "/org/freedesktop/DBus", "--method", "org.freedesktop.DBus.GetConnectionUnixProcessID",
+                        "org.freedesktop.Notifications"], env=s.env, capture_output=True, text=True, timeout=10)
+    if r.returncode != 0:
+        return None, ""
+    pid = int(r.stdout.strip().strip("(),").split()[-1].rstrip(","))
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            return pid, f.read().replace(b"\0", b" ").decode()
+    except OSError:
+        return pid, ""
+
+
+def look_wakeups(s, seconds, token=None):
+    """Wake-ups a second of every process of the session but the fixtures
+    (limen, metator, the buses, the sound server), the look's helpers
+    included (python3 among them), each process's threads summed."""
+    fixtures = ("limen", "metator", "dbus-daemon", "pipewire", "wireplumber", "pipewire-pulse", "sleep")
+    looks_own = set(look_pids(s, token)) if token else set()
+    a, t0 = threads_of(s), time.time()
+    time.sleep(seconds)
+    b, dt = threads_of(s), time.time() - t0
+    total, each = 0.0, {}
+    for key in b:
+        if key[1] in fixtures or (key[1] == "python3" and key[0] not in looks_own):
+            continue
+        before = a.get(key, {})
+        n = sum(c - before.get(t, c) for t, c in b[key].items() if not t[1].startswith(DRIVER_THREADS))
+        rate = n / dt
+        total += rate
+        if rate > 0:
+            each[f"{key[1]}[{key[0]}]"] = round(rate, 2)
+    return total, each
+
+
+def look_vitreus(s, package, victi_look):
+    """Vitreus (the look package `package`): installed, applied, every
+    surface opened and closed by its bindings, the lock VictiDE's, nothing
+    of its own on other programs' PATH, its notifications server alone on
+    the bus, its wake-ups at rest against VictiDE's own shell; reverted with
+    nothing of it left running; its entry scene crashing, turned back."""
+    report = {}
+    s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=120)
+    check(look_status(s)["id"] == "victi", "VictiDE's own look at the start")
+    time.sleep(5)
+    s.settle()
+    s.shot("vitreus-00-victide")
+    wake0 = min(look_wakeups(s, 10)[0] for _ in range(3))
+    report["victide_wakeups_per_s"] = round(wake0, 2)
+    own_owner = notifications_owner(s)
+
+    r = subprocess.run([victi_look, "install", package, "--yes"], env=s.env, capture_output=True, text=True, timeout=120)
+    check(r.returncode == 0, f"victi-look install ({r.stderr.strip()[-400:]})")
+    with open(os.path.join(s.out, "vitreus-install.txt"), "w") as f:
+        f.write(r.stdout + r.stderr)
+    ids = [l["id"] for l in json.loads(s.msg("look", "list"))]
+    if VITREUS not in ids:
+        r = subprocess.run([victi_look, "list"], env=s.env, capture_output=True, text=True, timeout=60)
+        ids.append((r.stdout + r.stderr).strip()[-600:])
+    check(VITREUS in ids, f"Vitreus is listed ({ids})")
+
+    check(look_order(s, "apply", VITREUS) == "ok", "msg look apply vitreus")
+    s.until(lambda: s.bar_layer() is None, "VictiDE's bar to go", timeout=60)
+    s.until(lambda: panel(s) != "", "Vitreus's scene to answer", timeout=180)
+    s.until(lambda: look_status(s)["state"] != "trial", "the trial to end", timeout=240)
+    st = look_status(s)
+    check(st["state"] == "applied", f"Vitreus applied after its trial ({st['state']}: {st.get('reason', '')})")
+    with open(os.path.join(s.out, "shell.log"), errors="replace") as f:
+        starts = f.read().count("look:entry: started")
+    # Once, and again when Vitreus restarts itself to fit its monitors; never
+    # at each of the supervisor's reconciles.
+    check(starts <= 3, f"its entry is not started again and again ({starts} starts)")
+    time.sleep(5)
+
+    def copies():
+        n = 0
+        for pid in look_pids(s):
+            try:
+                argv = open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0")
+            except OSError:
+                continue
+            n += any(a == b"--scene" and b.endswith(b"/vitreus.plm") for a, b in zip(argv, argv[1:]))
+        return n
+    check(copies() == 1, f"one copy of Vitreus's scene runs ({copies()})")
+    token = next(iter({t for _, t in look_pids(s).values()}), None)
+    check(token is not None, "the look's processes carry its token")
+    status = s.msg("status")
+    with open(os.path.join(s.out, "vitreus-status.txt"), "w") as f:
+        f.write(status)
+    check(any(l.startswith("polkit:") for l in status.splitlines()), "the polkit dialog is still VictiDE's")
+    for gone in ("bar:", "dock:", "launcher", "notifications", "osd"):
+        check(not any(l.startswith(gone) for l in status.splitlines()), f"VictiDE's {gone.rstrip(':')} does not run")
+    entry = part_pid(s, "look:entry")
+    check(entry is not None, f"the entry scene runs ({status})")
+    with open(f"/proc/{entry}/cmdline", "rb") as f:
+        argv = f.read().split(b"\0")
+    check(os.path.basename(argv[0]) == b"pleamar" and argv[1] == b"--scene",
+          f"run by the compat folder's pleamar, as its keepers look for it ({argv[:3]})")
+    env = environ_of(entry)
+    run_dir = env.get("VICTI_LOOK_DIR", "")
+    check(run_dir.startswith(s.env["XDG_STATE_HOME"]), f"it runs from its copy in the state folder ({run_dir})")
+    check(env["PATH"].startswith(os.path.join(run_dir, "bin") + ":"), "its bin/ first on its own PATH")
+    check(os.path.join(run_dir, "bin") not in s.env["PATH"], "and not on the session's")
+
+    # Its notifications server alone on the bus.
+    s.until(lambda: "vitreus.plm" in notifications_owner(s)[1], "Vitreus's scene to have the notifications", timeout=30)
+    report["notifications_owner_victide"] = own_owner[1][:120]
+    subprocess.run(["notify-send", "-a", "e2e", "Vitreus", "a notification"], env=s.env, timeout=10)
+    time.sleep(2)
+    s.shot("vitreus-01-toast")
+    out = s.say(VITREUS, "get panel")
+    report["notify_panel"] = out.strip()
+
+    # Every surface, opened and closed: VictiDE's own bindings (answered
+    # through [shell.msg]) and Vitreus's own events (its Hyprland binds).
+    surfaces = [
+        ("launcher", ("LeftMeta", "d"), None, "launch"),
+        ("notifications", ("LeftMeta", "n"), None, "notif"),
+        ("session", ("LeftMeta", "Escape"), None, "controls"),
+        ("clipboard", ("LeftMeta", "v"), None, "launch"),
+        ("settings", None, "emit settings_toggle", "settings"),
+        ("controls", None, "emit controls_toggle", "controls"),
+    ]
+    opened = {}
+    for name, chord, event, want in surfaces:
+        s.say(VITREUS, "fact panel none")
+        time.sleep(1)
+        if chord:
+            s.chord(*chord)
+        else:
+            s.say(VITREUS, event)
+        try:
+            s.until(lambda: panel(s) == want, f"{name}: Vitreus's {want}", timeout=20)
+            opened[name] = "opened"
+        except Failure as e:
+            opened[name] = f"not opened ({panel(s)})"
+            print(f"  {name}: {e}", flush=True)
+        time.sleep(1.5)
+        s.shot(f"vitreus-surface-{name}")
+        if chord and opened[name] == "opened":
+            s.chord(*chord) if name not in ("session",) else s.say(VITREUS, "fact panel none")
+        else:
+            s.say(VITREUS, "fact panel none")
+        s.until(lambda: panel(s) == "none", f"{name} closed", timeout=20)
+    for name, event in (("wallpaper picker", "emit wp_picker_toggle"), ("overview", "emit ov_toggle"),
+                        ("dashboard", "emit dash_toggle"), ("desktop", "emit desk_toggle")):
+        s.say(VITREUS, event)
+        time.sleep(2)
+        s.shot(f"vitreus-surface-{name.replace(' ', '-')}")
+        s.say(VITREUS, event)
+        time.sleep(1)
+        opened[name] = "shown"
+    report["surfaces"] = opened
+    check(all(v in ("opened", "shown") for v in opened.values()), f"every surface opened ({opened})")
+
+    # Every surface photographed as victi-session's compat trial photographs
+    # the original (tests/compat/vitreus-surfaces.txt), to compare them.
+    surfaces_file = os.environ.get("VITREUS_SURFACES") or os.path.join(ROOT, "victi-session", "tests", "compat", "vitreus-surfaces.txt")
+    if os.path.exists(surfaces_file):
+        gallery = {}
+        for line in open(surfaces_file):
+            if line.startswith("#") or "|" not in line:
+                continue
+            name, open_lines, close_lines = (p.strip() for p in line.split("|"))
+            for l in filter(None, (x.strip() for x in open_lines.split(";"))):
+                s.say(VITREUS, l)
+            time.sleep(4)
+            s.shot(f"gallery-{name}")
+            gallery[name] = panel(s)
+            for l in filter(None, (x.strip() for x in close_lines.split(";"))):
+                s.say(VITREUS, l)
+            time.sleep(2)
+        report["gallery"] = gallery
+
+    # The volume keys: the look's command changes it, Vitreus shows it.
+    before = s.pactl("get-sink-volume", "@DEFAULT_SINK@")
+    s.debug("key 115 press")
+    s.debug("key 115 release")
+    s.until(lambda: s.pactl("get-sink-volume", "@DEFAULT_SINK@") != before, "the volume key to turn it up", timeout=20)
+    time.sleep(0.5)
+    s.shot("vitreus-surface-osd-volume")
+
+    # The lock is VictiDE's: Super+L, and Vitreus's own power menu.
+    ran = os.path.join(s.rt, "victi-lock.ran")
+    n0 = len(open(ran).readlines()) if os.path.exists(ran) else 0
+    s.chord("LeftMeta", "l")
+    s.until(lambda: os.path.exists(ran) and len(open(ran).readlines()) > n0, "Super+L to run VictiDE's lock", timeout=20)
+    n1 = len(open(ran).readlines())
+    s.say(VITREUS, "emit pow_press 0")
+    s.until(lambda: len(open(ran).readlines()) > n1, "Vitreus's power menu Lock to run VictiDE's lock", timeout=20)
+
+    # What Vitreus starts for itself keeps its environment; an application
+    # it launches gets the desktop's: no bin/, no stand-in hyprctl, no token.
+    hypr = os.path.join(s.rt, "compat-bin", "hyprctl")
+    look_env = dict(s.env, **{k: v for k, v in env.items() if k in ("PATH", "HYPRLAND_INSTANCE_SIGNATURE", "VICTI_LOOK_DIR", "VICTI_LOOK_TOKEN")})
+    r = subprocess.run([hypr, "dispatch", f'hl.dsp.exec_cmd("export PATH=\\"$HOME/.local/bin:$PATH\\"; {s.stub} --window vitreus-app=3f7f5f")'],
+                       env=look_env, capture_output=True, text=True, timeout=10)
+    check(r.returncode == 0, f"hyprctl dispatch exec_cmd ({r.stdout.strip()} {r.stderr.strip()})")
+    s.until(lambda: windows_of(s, "vitreus-app"), "the application Vitreus launched", timeout=30)
+    app = next(pid for pid, comm in s.leftovers() if comm.startswith("stub-client") and b"vitreus-app" in open(f"/proc/{pid}/cmdline", "rb").read())
+    app_env = environ_of(app)
+    check(run_dir not in app_env.get("PATH", "") and "compat-bin" not in app_env.get("PATH", ""),
+          f"the application's PATH has neither the look's bin/ nor the compat folder ({app_env.get('PATH')})")
+    check("VICTI_LOOK_TOKEN" not in app_env and "HYPRLAND_INSTANCE_SIGNATURE" not in app_env,
+          "nor the look's token or Hyprland's instance")
+    os.kill(app, signal.SIGTERM)
+
+    # The hyprctl calls of Vitreus's bin/ helpers (vitreus-view, -keep,
+    # -report), as they make them, answered by victi-hypr: what each gets.
+    a = next((w.get("address") for w in json.loads(subprocess.run([hypr, "-j", "clients"], env=look_env, capture_output=True,
+                                                                  text=True, timeout=10).stdout or "[]")), "0x0")
+    calls = {
+        "vitreus-report: hyprctl version": [hypr, "version"],
+        "vitreus-report: hyprctl monitors": [hypr, "monitors"],
+        "vitreus-report: hyprctl layers": [hypr, "layers"],
+        "vitreus-view: hyprctl -j clients": [hypr, "-j", "clients"],
+        "vitreus-view: hyprctl --batch setfloating/resizewindowpixel/movewindowpixel":
+            [hypr, "--batch", f"dispatch setfloating address:{a}; dispatch resizewindowpixel exact 800 600,address:{a}; "
+                              f"dispatch movewindowpixel exact 40 40,address:{a}"],
+        "vitreus-keep: hyprctl eval (gaps-undo.lua)": [hypr, "eval", 'hl.config({ general = { gaps_out = 10 } })'],
+        "vitreus-keep: hyprctl reload": [hypr, "reload"],
+    }
+    helpers = {}
+    for name, argv in calls.items():
+        r = subprocess.run(argv, env=look_env, capture_output=True, text=True, timeout=10)
+        helpers[name] = {"exit": r.returncode, "answer": (r.stdout + r.stderr).strip()[:160]}
+    report["helpers_hyprctl"] = helpers
+
+    # At rest with the look: every process, its helpers too.
+    s.say(VITREUS, "fact panel none")
+    s.pointer(SIZE[0] // 2, SIZE[1] // 2)
+    time.sleep(10)
+    rest = [look_wakeups(s, 10, token) for _ in range(3)]
+    wake1, each = min(rest, key=lambda r: r[0])
+    report["vitreus_wakeups_per_s"] = round(wake1, 2)
+    report["vitreus_wakeups_each"] = each
+    print(f"  wake-ups at rest: VictiDE's shell {wake0:.1f}/s, Vitreus {wake1:.1f}/s ({each})", flush=True)
+    # VictiDE's supervisor itself is as quiet as without the look: it knocks
+    # on no look process.
+    sup = sum(v for k, v in each.items() if k.startswith("victi-shell["))
+    check(sup < 2, f"victi-shell's own wake-ups with the look applied ({sup:.1f}/s)")
+    s.shot("vitreus-02-rest")
+    with open(os.path.join(s.out, "vitreus-report.json"), "w") as f:
+        json.dump(report, f, indent=1)
+
+    # Reverted: VictiDE's shell back, nothing of the look left.
+    check(look_order(s, "revert") == "ok", "msg look revert")
+    s.until(lambda: s.bar_layer() is not None, "VictiDE's bar back", timeout=90)
+    s.until(lambda: look_status(s)["id"] == "victi", "VictiDE's own look applied again", timeout=90)
+    s.until(lambda: look_status(s)["state"] == "applied", "VictiDE's own look through its trial", timeout=120)
+    s.until(lambda: not look_pids(s), "every process of the look to end", timeout=30)
+    s.until(lambda: "vitreus.plm" not in notifications_owner(s)[1] and notifications_owner(s)[0] is not None,
+            "VictiDE's notifications back on the bus", timeout=30)
+    report["notifications_owner_after"] = notifications_owner(s)[1][:120]
+
+    # Its entry scene crashing in the trial: turned back, saying why.
+    s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=120)
+    check(look_order(s, "apply", VITREUS) == "ok", "Vitreus applied again")
+    for _ in range(6):
+        if look_status(s)["state"] == "turned-back":
+            break
+        s.until(lambda: part_pid(s, "look:entry") is not None, "the entry running", timeout=60)
+        try:
+            os.kill(part_pid(s, "look:entry"), signal.SIGKILL)
+        except (OSError, TypeError):
+            pass
+        time.sleep(2)
+    s.until(lambda: look_status(s)["state"] == "turned-back", "the look to be turned back", timeout=120)
+    st = look_status(s)
+    # Killed every 2 s, it either keeps stopping or never stays up for the
+    # trial's 20 s: either way it is turned back, and the reason says which.
+    why = st.get("reason") or ""
+    check(st["id"] == "victi" and ("kept stopping" in why or "did not start" in why), f"turned back to VictiDE's own ({why})")
+    s.until(lambda: s.bar_layer() is not None, "VictiDE's bar back", timeout=90)
+    s.until(lambda: not look_pids(s), "nothing of the look left after the turn back", timeout=30)
+    with open(os.path.join(s.out, "vitreus-report.json"), "w") as f:
+        json.dump(report, f, indent=1)
+    print("look vitreus: passed", flush=True)
+
+
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
@@ -6541,6 +6877,32 @@ def main():
             s.start()
             print("looks:", flush=True)
             looks(s)
+        elif "--look-vitreus" in sys.argv:
+            # Vitreus, the look package victi-session's looks/vitreus/build.sh
+            # makes: named by VICTI_LOOK_VITREUS, else skipped (it is not
+            # part of this repository). Two 1920×1080 outputs, as its
+            # screenshots are; the trial shortened.
+            package = os.environ.get("VICTI_LOOK_VITREUS", "")
+            if not os.path.exists(package):
+                print("look vitreus: skipped (VICTI_LOOK_VITREUS names no package)", flush=True)
+            else:
+                victi_look = binary("VICTI_LOOK", "victi-session", "look", "target", "release", "victi-look")
+                hypr = binary("VICTI_HYPR", "victi-session", "compat", "hypr", "target", "release", "victi-hypr")
+                globals()["SIZE"] = (1920, 1080)
+                s.env["VICTI_LOOK_TRIAL"] = "20"
+                compat = os.path.join(s.rt, "compat-bin")
+                os.makedirs(compat)
+                os.symlink(s.scaena, os.path.join(compat, "pleamar"))
+                os.symlink(hypr, os.path.join(compat, "hyprctl"))
+                s.env["SCAENA_COMPAT_BIN"] = compat
+                # Every hyprctl call the look makes, with its answer (victi-hypr).
+                s.env["VICTI_HYPR_LOG"] = os.path.join(out, "hyprctl-calls.log")
+                s.extra_bin = {"victi-hypr": hypr, "victi-shell": s.shell}
+                s.start()
+                s.debug("output-add 1920x1080+1920+0")
+                s.until(lambda: len(s.state()["outputs"]) == 2, "a second output")
+                print("look vitreus:", flush=True)
+                look_vitreus(s, package, victi_look)
         elif "--contrast" in sys.argv:
             s.start()
             print("text on glass:", flush=True)
