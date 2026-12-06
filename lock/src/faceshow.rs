@@ -91,8 +91,8 @@ impl Face {
 
 impl Face {
     /// The hash of its files, as checked (the login screen compares it with
-    /// the administrator's choice).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// the administrator's choice; the lock does not ask).
+    #[allow(dead_code)]
     pub fn hash(&self) -> &str {
         &self.copy.hash
     }
