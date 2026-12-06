@@ -624,14 +624,15 @@ impl Shell {
             looks::shell_keeps(&run, part)
         });
         let proc = |key: String, label: String, program: OsString, args: Vec<OsString>| Planned {
-            key: key.clone(),
+            key,
             kind: Kind::Look(plan::LookProc {
                 name: label,
                 program,
                 args,
                 env: run.env.clone(),
             }),
-            say_name: key,
+            // Not a scene of VictiDE's: no name it answers to.
+            say_name: String::new(),
             scene: PathBuf::new(),
             host: None,
             terminal: None,
