@@ -1651,16 +1651,17 @@ fn say_cycles(what: &str, cycles: &[Cycle]) {
 }
 
 /// The daemon's anonymous memory after each unlock grows by at most
-/// `bound` MB a lock: the least-squares slope of `RssAnon` over every lock
-/// but the first (which opens what stays). Before 2026-12-06 it grew by
-/// about 2 MB a lock on lavapipe, for good (lock/README.md, "Memory between
-/// locks"); the bound is well under that and over the noise of malloc's
-/// two arenas.
+/// `bound` MB a lock: the least-squares slope of `RssAnon` from the sixth
+/// lock on (the first opens what stays, and malloc and the scene's caches
+/// settle over the first few: kept warm, 43 → 45 MB over locks 0 to 8,
+/// then flat). Before 2026-12-06 it grew by 2 MB a lock on lavapipe, for
+/// good (lock/README.md, "Growth per lock"); the bound is well under that
+/// and over the noise of malloc's two arenas.
 fn assert_anon_flat(what: &str, cycles: &[Cycle], bound: f64) {
     let points: Vec<(f64, f64)> = cycles
         .iter()
         .enumerate()
-        .skip(1)
+        .skip(SETTLING)
         .map(|(i, c)| (i as f64, c.anon as f64 / 1024.0))
         .collect();
     let n = points.len() as f64;
@@ -1683,6 +1684,8 @@ fn assert_anon_flat(what: &str, cycles: &[Cycle], bound: f64) {
 
 /// At most this many MB a lock of anonymous memory ([`assert_anon_flat`]).
 const GROWTH_BOUND: f64 = 0.25;
+/// The locks left out of [`assert_anon_flat`]'s slope, while things settle.
+const SETTLING: usize = 5;
 
 /// The daemon has one `wl_registry` on its connection (scaena binds through
 /// its registry, `Host::with_globals`), and 30 locks one after another,
