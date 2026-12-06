@@ -102,6 +102,20 @@ fn stderr_has(p: &Proc, part: &str) -> bool {
     p.errors().iter().any(|l| l.contains(part))
 }
 
+/// Whether the program said `part` on stderr, waited for 5 s: its stdout
+/// and its stderr are read by threads of their own, so a line said on
+/// stderr just before one on stdout can arrive after it.
+fn stderr_says(p: &Proc, part: &str) -> bool {
+    let until = Instant::now() + Duration::from_secs(5);
+    while !stderr_has(p, part) {
+        if Instant::now() > until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
 /// The face chosen by the administrator is shown under the card: the
 /// monitor is the face's, the card where the face asked (30 %, not the
 /// middle), drawn by the login screen above it; nothing typed reaches the
@@ -203,7 +217,7 @@ fn a_face_not_chosen_of_a_user_or_changed_is_not_shown() {
     wait_line(&greeter, "shown");
     wait_line(&greeter, "face refused");
     assert!(
-        stderr_has(&greeter, "not the ones the administrator chose"),
+        stderr_says(&greeter, "not the ones the administrator chose"),
         "{:?}",
         greeter.errors()
     );
@@ -253,7 +267,7 @@ fn a_slow_face_is_taken_away_from_the_login_screen() {
     let mut greeter = face_greeter(&limen, &world, &["--linger", "4000"]);
     wait_line(&greeter, "shown");
     wait_line(&greeter, "face fallback");
-    assert!(stderr_has(&greeter, "is taken away"), "{:?}", greeter.errors());
+    assert!(stderr_says(&greeter, "is taken away"), "{:?}", greeter.errors());
     d.up();
     let own = d.picture_until("1-own", |p| p.count(is_magenta) < 1000);
     assert!(own.count(is_magenta) < 1000, "the slow face is still on screen");

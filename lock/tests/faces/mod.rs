@@ -116,6 +116,20 @@ fn stderr_has(p: &Proc, part: &str) -> bool {
     p.errors.lock().unwrap().iter().any(|l| l.contains(part))
 }
 
+/// Whether the program said `part` on stderr, waited for 5 s: its stdout
+/// and its stderr are read by threads of their own, so a line said on
+/// stderr just before one on stdout can arrive after it.
+fn stderr_says(p: &Proc, part: &str) -> bool {
+    let until = Instant::now() + Duration::from_secs(5);
+    while !stderr_has(p, part) {
+        if Instant::now() > until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
 /// The face is shown under the field: the monitor is the face's (magenta),
 /// the field where the face asked (at 30 % of the height, not the lock's
 /// 56 %), drawn by the lock above the face (a typed character's dot shows
@@ -212,7 +226,7 @@ fn a_face_that_panics_or_hangs_the_compiler_is_refused() {
     let socket = socket_of(&session);
     wait_line(&daemon, "face none");
     assert!(
-        stderr_has(&daemon, "compiler panicked"),
+        stderr_says(&daemon, "compiler panicked"),
         "{:?}",
         daemon.errors.lock().unwrap()
     );
@@ -233,7 +247,7 @@ fn a_face_that_panics_or_hangs_the_compiler_is_refused() {
         "the look was prepared again for nothing"
     );
     assert!(
-        stderr_has(&daemon, "did not compile within 3 s"),
+        stderr_says(&daemon, "did not compile within 3 s"),
         "{:?}",
         daemon.errors.lock().unwrap()
     );
@@ -284,7 +298,7 @@ fn a_slow_face_is_taken_away_while_locked() {
         asked.elapsed().as_millis()
     );
     assert!(
-        stderr_has(&daemon, "is taken away"),
+        stderr_says(&daemon, "is taken away"),
         "{:?}",
         daemon.errors.lock().unwrap()
     );
@@ -346,7 +360,7 @@ fn a_face_changed_after_it_was_checked_is_refused() {
     lock_once(&session, &daemon, &socket, 1);
     wait_line(&daemon, "face refused");
     assert!(
-        stderr_has(&daemon, "refused at this lock"),
+        stderr_says(&daemon, "refused at this lock"),
         "{:?}",
         daemon.errors.lock().unwrap()
     );
@@ -354,7 +368,7 @@ fn a_face_changed_after_it_was_checked_is_refused() {
     unlock(&session, &daemon, 1);
     wait_for("the change refused", || count(&daemon, "face none") >= 1);
     assert!(
-        stderr_has(&daemon, "not a service"),
+        stderr_says(&daemon, "not a service"),
         "{:?}",
         daemon.errors.lock().unwrap()
     );
@@ -394,10 +408,15 @@ fn thirty_locks_with_a_face_leave_no_objects_behind() {
         early / 1024,
         late / 1024
     );
-    // Threads do not grow with the locks.
+    // Threads do not grow with the locks. The face's copies are stopped on
+    // a thread of their own (`lock-face-reap`), which can still be at it
+    // when a lock's numbers are read: in rounds of tests (load 20 to 30)
+    // 8 to 10 after each unlock, over the 30 locks, without a trend. A
+    // thread kept by each lock would pass the most of locks 1 to 10 by 2
+    // within the 20 locks after them.
     let most = cycles[1..11].iter().map(|c| c.6).max().unwrap();
     assert!(
-        cycles[20..].iter().all(|c| c.6 <= most),
+        cycles[20..].iter().all(|c| c.6 <= most + 2),
         "threads after the unlocks: {:?}",
         cycles.iter().map(|c| c.6).collect::<Vec<_>>()
     );
