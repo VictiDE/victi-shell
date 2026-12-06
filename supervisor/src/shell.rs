@@ -330,6 +330,27 @@ pub fn osd_lock_lines(before: Option<&Keyboard>, now: Option<&Keyboard>) -> Vec<
     out
 }
 
+/// How long the private host keeps the card's device while it shows nothing
+/// (scaena's `PLEAMAR_LET_GO_OF_CARD_AFTER`, seconds). Its scenes (the session
+/// menu, the screenshot tool, the clipboard, polkit's and the network's
+/// dialogs) are shown seldom; with a device open and nothing on it, a host
+/// still holds the driver's context on the card (on NVIDIA tens of MiB, and
+/// a thread that wakes four times a second). It opens one when a scene
+/// shows: 50–110 ms more on the RTX 4060 for the first one after a minute
+/// of nothing (scaena's victi/host.md, "A host that shows nothing").
+pub const PRIVATE_HOST_CARD_FOR: &str = "60";
+
+/// What a host is started with besides the shell's environment: the private
+/// host lets go of its card while it shows nothing (`PRIVATE_HOST_CARD_FOR`),
+/// unless the environment says otherwise.
+pub fn host_env(role: &str) -> Vec<(OsString, OsString)> {
+    if role == plan::PRIVATE_HOST && std::env::var_os("PLEAMAR_LET_GO_OF_CARD_AFTER").is_none() {
+        vec![("PLEAMAR_LET_GO_OF_CARD_AFTER".into(), PRIVATE_HOST_CARD_FOR.into())]
+    } else {
+        Vec::new()
+    }
+}
+
 /// The lock's line of `msg status`: when victi-lock powers the monitors off
 /// (`[lock] monitors_off_after` as the supervisor last read shell.toml;
 /// `victi-lock --monitors-off-after` would override it).
@@ -1192,7 +1213,7 @@ impl Shell {
             return r;
         }
         match crate::control::parse(words)? {
-            crate::control::Order::Memory(trim) => Ok(crate::memory::counts(trim)),
+            crate::control::Order::Memory(trim) => Ok(self.memory(trim)),
             crate::control::Order::Look(o) => self.look_order(&o),
             crate::control::Order::Status => {
                 type Seen = (String, bool, Arc<Pid>, Option<String>, String, bool);
@@ -2153,6 +2174,45 @@ impl Shell {
         }
     }
 
+    /// `memory [trim]`: the supervisor's own malloc counts, first (as ever);
+    /// with `trim`, each host and metator are told `memory trim` too, and
+    /// say what they hold after, a line each (`ROLE: …`, `metator: …`).
+    /// limen takes `memory trim` only on its debug socket, which a session
+    /// does not open: not asked.
+    fn memory(&self, trim: bool) -> String {
+        let mut out = crate::memory::counts(trim);
+        if !trim {
+            return out;
+        }
+        let roles: Vec<String> = {
+            let groups = self.groups.lock().unwrap();
+            let mut roles: Vec<String> = groups
+                .values()
+                .filter_map(|r| match &r.kind {
+                    Kind::Host(role) if r.pid.get() != 0 => Some(role.clone()),
+                    _ => None,
+                })
+                .collect();
+            roles.sort();
+            roles
+        };
+        for role in roles {
+            let said = group::host_order(&role, "memory trim").unwrap_or_else(|e| format!("not asked: {e}"));
+            out.push_str(&format!("\n{role}: {}", say::one_line(&said)));
+        }
+        if let Some(path) = metator::socket_path() {
+            let said = match metator::request(&path, "memory trim") {
+                Ok(v) => format!(
+                    "the scenes hold {} bytes on the card",
+                    v["gpu"]["ours_total"].as_u64().unwrap_or(0)
+                ),
+                Err(e) => format!("not asked: {e}"),
+            };
+            out.push_str(&format!("\nmetator: {said}"));
+        }
+        out
+    }
+
     /// Sends metator `action WORDS…`.
     fn wm_act(&self, words: &[String]) -> Result<(), String> {
         let path = metator::socket_path().ok_or("no metator socket")?;
@@ -2820,6 +2880,7 @@ impl Shell {
             args: p.args(),
             env: match &p.kind {
                 Kind::Look(l) => l.env.clone(),
+                Kind::Host(role) => host_env(role),
                 _ => Vec::new(),
             },
             say_name: p.say_name.clone(),
@@ -3120,6 +3181,20 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_private_host_lets_go_of_its_card() {
+        assert!(host_env(plan::HOST).is_empty());
+        if std::env::var_os("PLEAMAR_LET_GO_OF_CARD_AFTER").is_none() {
+            assert_eq!(
+                host_env(plan::PRIVATE_HOST),
+                vec![(
+                    OsString::from("PLEAMAR_LET_GO_OF_CARD_AFTER"),
+                    OsString::from(PRIVATE_HOST_CARD_FOR)
+                )]
+            );
+        }
+    }
 
     /// The bars' now-playing element opens the player only where it is
     /// installed: its scene beside the others.
