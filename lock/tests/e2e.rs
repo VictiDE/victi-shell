@@ -1709,9 +1709,17 @@ fn thirty_locks_leave_one_registry_and_no_objects_behind() {
     wait_for("the daemon's socket", || socket.exists());
     let before = client_of(&session, daemon.child.id());
     assert_eq!(registries(&before), 1, "before the first lock: {before}");
+    let (_, _, threads_before) = memory_of(daemon.child.id());
     let cycles = lock_cycles(&session, &daemon, &socket, locks_wanted(30), None);
     say_cycles("released", &cycles);
     assert_objects_same(&cycles);
+    // The card's device and the driver's threads go at each unlock (a clone
+    // of the device kept elsewhere once held them: 32 threads after).
+    assert!(
+        cycles.iter().all(|c| c.threads <= threads_before + 2),
+        "the card was not let go of: threads {threads_before} before, then {:?}",
+        cycles.iter().map(|c| c.threads).collect::<Vec<_>>()
+    );
     assert_anon_flat("released", &cycles, GROWTH_BOUND);
     assert!(!daemon.errors_have("panicked"), "{:?}", daemon.errors.lock().unwrap());
 }
