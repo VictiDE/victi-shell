@@ -6333,13 +6333,21 @@ def shell_wakeups(s, seconds):
     a, t0 = threads_of(s), time.time()
     time.sleep(seconds)
     b, dt = threads_of(s), time.time() - t0
-    total = 0.0
+    total, each = 0.0, []
     for key in b:
         if key[1] in ("limen", "metator", "dbus-daemon", "pipewire", "wireplumber", "pipewire-pulse", "python3", "sleep"):
             continue
         before = a.get(key, {})
-        total += sum((n - before.get((tid, name), n)) / dt for (tid, name), n in b[key].items()
-                     if not name.startswith(DRIVER_THREADS))
+        for (tid, name), n in b[key].items():
+            if name.startswith(DRIVER_THREADS):
+                continue
+            rate = (n - before.get((tid, name), n)) / dt
+            total += rate
+            if rate > 0:
+                each.append((rate, f"{key[1]}/{name}"))
+    if each:
+        each.sort(reverse=True)
+        print("  wake-ups/s:", ", ".join(f"{w} {r:.1f}" for r, w in each[:6]))
     return total
 
 
