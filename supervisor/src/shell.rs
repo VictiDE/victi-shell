@@ -1188,6 +1188,9 @@ impl Shell {
 
     /// An order from `victi-shell msg`.
     pub fn answer(&self, words: &[&str]) -> Result<String, String> {
+        if let Some(r) = self.look_answers(words) {
+            return r;
+        }
         match crate::control::parse(words)? {
             crate::control::Order::Memory(trim) => Ok(crate::memory::counts(trim)),
             crate::control::Order::Look(o) => self.look_order(&o),
@@ -2802,13 +2805,18 @@ impl Shell {
         self.inboxes.lock().unwrap().entry(key.to_owned()).or_default().clone()
     }
 
+    /// The program a planned process runs: scaena, or a shell look's own.
+    fn program_of(&self, p: &Planned) -> OsString {
+        match &p.kind {
+            Kind::Look(l) => l.program.clone(),
+            _ => self.paths.scaena.clone(),
+        }
+    }
+
     fn spec(&self, p: &Planned) -> GroupSpec {
         GroupSpec {
             name: p.key.clone(),
-            program: match &p.kind {
-                Kind::Look(l) => l.program.clone(),
-                _ => self.paths.scaena.clone(),
-            },
+            program: self.program_of(p),
             args: p.args(),
             env: match &p.kind {
                 Kind::Look(l) => l.env.clone(),
@@ -2956,7 +2964,7 @@ impl Shell {
             .filter(|(k, r)| {
                 wanted
                     .get(k.as_str())
-                    .is_none_or(|p| (self.paths.scaena.clone(), p.signature_args()) != r.signature)
+                    .is_none_or(|p| (self.program_of(p), p.signature_args()) != r.signature)
             })
             .map(|(k, _)| k.clone())
             .collect();
@@ -3027,6 +3035,17 @@ impl Shell {
         for gone in self.copies.sweep(running.iter().map(Path::new)) {
             crate::debug!("{} removed: no scene reads it", gone.display());
         }
+        drop(groups);
+        // What a shell look that is gone left running, once its own
+        // processes were stopped above.
+        if self.looks_to_sweep() {
+            let me = self.me.clone();
+            std::thread::spawn(move || {
+                if let Some(shell) = me.upgrade() {
+                    shell.sweep_looks(false);
+                }
+            });
+        }
     }
 
     /// Stops every group and waits for them: the scenes (a hosted one is
@@ -3052,6 +3071,9 @@ impl Shell {
                 }
             }
         }
+        drop(groups);
+        // A shell look's own keepers and satellites go with the shell.
+        self.sweep_looks(true);
     }
 
     /// Without a window manager nothing names the outputs: the bar, which

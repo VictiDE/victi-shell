@@ -1054,7 +1054,9 @@ fn tend(
             .zip(&pushed)
             .any(|((v, _), p)| *v > 0 && *p != Some(*v));
         let waiting = !spec.inbox.is_empty();
-        if due && (stale || waiting || !answered) {
+        // A process that is not a scene (a shell look's own) has no name to
+        // be told things by: nothing is said to it, and nothing knocks.
+        if !target.is_empty() && due && (stale || waiting || !answered) {
             last_attempt = Some(Instant::now());
             // Every stale feed in one batch, in the order they are listed
             // (the theme first), then what waits in the inbox.
