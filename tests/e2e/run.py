@@ -21,7 +21,12 @@ driven through limen's debug socket like a person would, and photographed.
                                        applied, its surfaces opened by their
                                        bindings, the lock VictiDE's, no PATH
                                        leak, wake-ups at rest, reverted with
-                                       nothing left, a crash turned back
+                                       nothing left, a crash turned back;
+                                       with VICTI_E2E_PREFIX=D/usr (DESTDIR=D
+                                       just install /usr), as installed: the
+                                       programs and scenes from there, the
+                                       compat folder beside scaena, no
+                                       stand-ins on PATH (any mode takes it)
     tests/e2e/run.py OUTDIR --previews only pictures of each shipped look
                                        (looks/*), dark and light, as
                                        OUTDIR/preview-ID-SCHEME.png
@@ -221,18 +226,39 @@ class Failure(Exception):
     pass
 
 
+# VICTI_E2E_PREFIX=PREFIX: the installed layout instead of the build trees
+# (`DESTDIR=D just install /usr` gives D/usr): the programs from PREFIX/bin,
+# the scenes from PREFIX/share/victi/scenes, a shell look's compat folder
+# PREFIX/lib/victi/compat/bin as scaena finds it (no stand-ins on PATH).
+# stub-client is never installed: VICTI_STUB_CLIENT, or limen's build.
+PREFIX = os.environ.get("VICTI_E2E_PREFIX") or None
+
+
+def installed(*rel):
+    path = os.path.join(PREFIX, *rel)
+    if not os.path.exists(path):
+        sys.exit(f"e2e: {path} is not installed (VICTI_E2E_PREFIX={PREFIX})")
+    return path
+
+
 class Session:
     def __init__(self, out):
         self.out = out
         os.makedirs(out, exist_ok=True)
-        self.limen = binary("VICTI_LIMEN", "limen", "target", "release", "limen")
         # More arguments for limen (`--materials`: a budget its watchdog
         # keeps to on lavapipe and a busy host).
         self.limen_extra = []
         self.stub = binary("VICTI_STUB_CLIENT", "limen", "target", "release", "stub-client")
-        self.metator = binary("VICTI_METATOR", "metator", "target", "release", "metator")
-        self.scaena = binary("VICTI_SCAENA", "scaena", "target", "release", "scaena")
-        self.shell = binary("VICTI_SHELL", os.path.basename(REPO), "supervisor", "target", "release", "victi-shell")
+        if PREFIX:
+            self.limen, self.metator, self.scaena, self.shell = (
+                installed("bin", n) for n in ("limen", "metator", "scaena", "victi-shell"))
+            self.scenes = installed("share", "victi", "scenes")
+        else:
+            self.limen = binary("VICTI_LIMEN", "limen", "target", "release", "limen")
+            self.metator = binary("VICTI_METATOR", "metator", "target", "release", "metator")
+            self.scaena = binary("VICTI_SCAENA", "scaena", "target", "release", "scaena")
+            self.shell = binary("VICTI_SHELL", os.path.basename(REPO), "supervisor", "target", "release", "victi-shell")
+            self.scenes = REPO
         self.rt = tempfile.mkdtemp(prefix="victi-shell-e2e-", dir="/tmp")
         os.chmod(self.rt, 0o700)
         self.config = os.path.join(self.rt, "config")
@@ -373,7 +399,7 @@ class Session:
         # `victi-hypr`, and `victi-shell` its logic asks to lock).
         for name, path in getattr(self, "extra_bin", {}).items():
             os.symlink(path, os.path.join(bin_dir, name))
-        self.env["PATH"] = bin_dir + ":" + self.system_path(("victi-settings",))
+        self.env["PATH"] = bin_dir + ":" + (os.path.join(PREFIX, "bin") + ":" if PREFIX else "") + self.system_path(("victi-settings",))
         self.launcher = self.spawn("fake-launcher", ["sleep", "3600"])
         self.env["VICTI_SESSION_PID"] = str(self.launcher.pid)
 
@@ -390,11 +416,11 @@ class Session:
         self.debug_sock.connect(os.path.join(self.rt, "e2e-debug"))
         self.debug_file = self.debug_sock.makefile("rw")
         # metator draws with this checkout's wm/ scenes, not installed ones.
-        wm_env = dict(self.env, WAYLAND_DISPLAY="e2e-wm", LIMEN_WM_DISPLAY="e2e-wm", METATOR_SCENES=REPO)
+        wm_env = dict(self.env, WAYLAND_DISPLAY="e2e-wm", LIMEN_WM_DISPLAY="e2e-wm", METATOR_SCENES=self.scenes)
         self.spawn("metator", [self.metator, "--config-dir", self.config], env=wm_env)
         self.until(lambda: self.state()["wm"]["bound"] is True, "metator to bind")
         self.env["WAYLAND_DISPLAY"] = "e2e"
-        self.spawn("shell", [self.shell, "--scenes", REPO, "--scaena", self.scaena, "--config-dir", self.config])
+        self.spawn("shell", [self.shell, "--scenes", self.scenes, "--scaena", self.scaena, "--config-dir", self.config])
         self.until(lambda: self.bar_layer() is not None, "the bar")
         self.until(lambda: self.zone("victi-bar-HEADLESS-1", name="clock_hit") is not None, "the bar's clock to be laid out", timeout=60)
 
@@ -6606,10 +6632,15 @@ def look_vitreus(s, package, victi_look):
     st = look_status(s)
     check(st["state"] == "applied", f"Vitreus applied after its trial ({st['state']}: {st.get('reason', '')})")
     with open(os.path.join(s.out, "shell.log"), errors="replace") as f:
-        starts = f.read().count("look:entry: started")
-    # Once, and again when Vitreus restarts itself to fit its monitors; never
-    # at each of the supervisor's reconciles.
-    check(starts <= 3, f"its entry is not started again and again ({starts} starts)")
+        log = f.read()
+    starts = log.count("look:entry: started")
+    # Once: VictiDE fits its entry to the two outputs before starting it
+    # ([shell] fit_screens), so it does not start itself again to fit them,
+    # and the desktop widgets it would stop with it stay.
+    check(starts == 1, f"its entry is started once ({starts} starts)")
+    check("its entry fitted to 2 outputs" in log, "its entry fitted to the two outputs")
+    exits = [l for l in log.splitlines() if l.startswith("victi-shell: look:") and ": exited" in l]
+    check(not exits, f"none of its processes ended during the trial ({exits[:4]})")
     time.sleep(5)
 
     def copies():
@@ -6920,18 +6951,28 @@ def main():
             if not os.path.exists(package):
                 print("look vitreus: skipped (VICTI_LOOK_VITREUS names no package)", flush=True)
             else:
-                victi_look = binary("VICTI_LOOK", "victi-session", "look", "target", "release", "victi-look")
-                hypr = binary("VICTI_HYPR", "victi-session", "compat", "hypr", "target", "release", "victi-hypr")
                 globals()["SIZE"] = (1920, 1080)
                 s.env["VICTI_LOOK_TRIAL"] = "20"
-                compat = os.path.join(s.rt, "compat-bin")
-                os.makedirs(compat)
-                os.symlink(s.scaena, os.path.join(compat, "pleamar"))
-                os.symlink(hypr, os.path.join(compat, "hyprctl"))
-                s.env["SCAENA_COMPAT_BIN"] = compat
+                if PREFIX:
+                    # As installed: scaena finds the compat folder beside
+                    # itself (PREFIX/lib/victi/compat/bin: pleamar, hyprctl,
+                    # victi-hypr), the session's PATH has PREFIX/bin.
+                    victi_look = installed("bin", "victi-look")
+                    hypr = installed("lib", "victi", "compat", "bin", "victi-hypr")
+                    for name in ("pleamar", "hyprctl"):
+                        installed("lib", "victi", "compat", "bin", name)
+                    print(f"  the installed layout: {PREFIX}", flush=True)
+                else:
+                    victi_look = binary("VICTI_LOOK", "victi-session", "look", "target", "release", "victi-look")
+                    hypr = binary("VICTI_HYPR", "victi-session", "compat", "hypr", "target", "release", "victi-hypr")
+                    compat = os.path.join(s.rt, "compat-bin")
+                    os.makedirs(compat)
+                    os.symlink(s.scaena, os.path.join(compat, "pleamar"))
+                    os.symlink(hypr, os.path.join(compat, "hyprctl"))
+                    s.env["SCAENA_COMPAT_BIN"] = compat
+                    s.extra_bin = {"victi-hypr": hypr, "victi-shell": s.shell}
                 # Every hyprctl call the look makes, with its answer (victi-hypr).
                 s.env["VICTI_HYPR_LOG"] = os.path.join(out, "hyprctl-calls.log")
-                s.extra_bin = {"victi-hypr": hypr, "victi-shell": s.shell}
                 s.start()
                 s.debug("output-add 1920x1080+1920+0")
                 s.until(lambda: len(s.state()["outputs"]) == 2, "a second output")
