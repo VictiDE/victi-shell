@@ -943,7 +943,13 @@ fn the_backdrop_is_the_wallpaper_the_person_published() {
     wait_line(&greeter, "shown");
     d.up();
     let erin = d.picture_until("1-erins-wallpaper", |p| is_orange_wall(p.pixel(60, 360)));
-    assert!(is_orange_wall(erin.pixel(60, 360)), "{:?}", erin.pixel(60, 360));
+    assert!(
+        is_orange_wall(erin.pixel(60, 360)),
+        "{:?}: the greeter said {:?} (stderr: {:?})",
+        erin.pixel(60, 360),
+        greeter.lines(),
+        greeter.errors()
+    );
     assert!(erin.count(is_orange_wall) > 200_000, "{}", erin.count(is_orange_wall));
     // To the list, and alice: her directory is not hers.
     d.key(KEY_ESC);
