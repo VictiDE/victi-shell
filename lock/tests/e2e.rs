@@ -1467,7 +1467,12 @@ fn memory_of(pid: u32) -> (u64, u64) {
 /// `ext_idle_notification_v1`, is the wait for the next lock, asked for
 /// once the unlock is over. Objects a lock keeps stay for good, and still
 /// differ.
-fn settled_client(session: &Session, pid: u32) -> serde_json::Value {
+///
+/// `expect`: the count the first lock left. Two readings that agree on
+/// another count are waited past, still 5 s at most: in a round of tests at
+/// load 13, a lock with a face was read at 20 twice in a row, the unlock
+/// not over (the card's device still open, the face's render letting go).
+fn settled_client(session: &Session, pid: u32, expect: Option<u64>) -> serde_json::Value {
     let deadline = Instant::now() + Duration::from_secs(5);
     std::thread::sleep(Duration::from_millis(300));
     let first = client_of(session, pid);
@@ -1475,7 +1480,9 @@ fn settled_client(session: &Session, pid: u32) -> serde_json::Value {
     loop {
         std::thread::sleep(Duration::from_millis(300));
         let again = client_of(session, pid);
-        if again["objects"] == client["objects"] || Instant::now() > deadline {
+        let agreed =
+            again["objects"] == client["objects"] && expect.is_none_or(|n| again["objects"].as_u64() == Some(n));
+        if agreed || Instant::now() > deadline {
             if again["objects"] != first["objects"] {
                 println!(
                     "after the unlock, 300 ms: {} objects {}; then {} objects {}",
@@ -1520,7 +1527,7 @@ fn lock_cycles(session: &Session, daemon: &Proc, socket: &Path, times: usize) ->
         });
         // The lock's teardown and the card let go of come right after
         // `unlocked`: looked at once they are done.
-        let client = settled_client(session, pid);
+        let client = settled_client(session, pid, out.first().map(|c: &Cycle| c.2));
         let (rss, threads) = memory_of(pid);
         out.push((
             locked,

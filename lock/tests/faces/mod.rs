@@ -375,6 +375,7 @@ fn thirty_locks_with_a_face_leave_no_objects_behind() {
     wait_line(&daemon, "face ready");
     let cycles = lock_cycles(&session, &daemon, &socket, 30);
     say_cycles("face", &cycles);
+    say_face_after_shown("face", &daemon);
     for (i, c) in cycles.iter().enumerate() {
         assert_eq!(c.3, 1, "lock {i}: {} registries", c.3);
         assert_eq!(
@@ -385,17 +386,22 @@ fn thirty_locks_with_a_face_leave_no_objects_behind() {
     }
     assert_eq!(count(&daemon, "face shown"), 30, "{:?}", daemon.lines());
     assert!(!daemon.lines().iter().any(|l| l == "face fallback"));
-    // Memory and threads after each unlock do not grow with the locks: the
-    // last ten against locks 1 to 10 (the first opens what stays; the
-    // heap moves by tens of MB from lock to lock on lavapipe).
+    // Memory after each unlock: the last ten locks against locks 1 to 10
+    // (the first opens what stays). The lock without a face grows by about
+    // 2 MB a lock on lavapipe (victi-shell's main as well, 5fd7777: 121 MB
+    // after the first lock, 289 MB after the 81st; lock/README.md, "Faces");
+    // the face may add no more than 1 MB a lock to that (measured: nothing
+    // over 80 locks).
     let mean = |c: &[Cycle]| c.iter().map(|c| c.5).sum::<u64>() / c.len() as u64;
     let (early, late) = (mean(&cycles[1..11]), mean(&cycles[20..]));
+    let locks_between = 19;
     assert!(
-        late <= early + early / 6 + 8 * 1024,
+        late <= early + locks_between * 3 * 1024,
         "the daemon grew from {} MB to {} MB a lock",
         early / 1024,
         late / 1024
     );
+    // Threads do not grow with the locks.
     let most = cycles[1..11].iter().map(|c| c.6).max().unwrap();
     assert!(
         cycles[20..].iter().all(|c| c.6 <= most),
@@ -408,4 +414,44 @@ fn thirty_locks_with_a_face_leave_no_objects_behind() {
         .unwrap_or(0);
     assert!(copies <= 1, "{copies} copies of the look");
     assert!(!daemon.errors_have("panicked"), "{:?}", daemon.errors.lock().unwrap());
+}
+
+/// For each lock, how long after the lock's own picture (`shown`) the face
+/// was on screen too (`face shown`).
+fn say_face_after_shown(what: &str, daemon: &Proc) {
+    let stamped = daemon.stamped.lock().unwrap();
+    let at = |line: &str| -> Vec<Instant> { stamped.iter().filter(|(_, l)| l == line).map(|(t, _)| *t).collect() };
+    for (i, (shown, face)) in at("shown").iter().zip(at("face shown")).enumerate() {
+        println!(
+            "{what} lock {i:2}: shown → face shown {:4} ms",
+            face.saturating_duration_since(*shown).as_millis()
+        );
+    }
+}
+
+/// With a face, 6 locks one after another, the card kept between them
+/// (`--keep-warm 60`): the times printed against the lock without a face
+/// (lock/README.md, "Faces"), the objects flat, the face on every lock.
+#[test]
+fn locks_in_quick_succession_with_a_face_while_kept_warm() {
+    let Some(session) = Session::start("face-warm") else {
+        return;
+    };
+    write_look(&session, &[("lock.scn", MAGENTA)]);
+    let daemon = face_daemon(&session, "60");
+    let socket = socket_of(&session);
+    wait_line(&daemon, "face ready");
+    let cycles = lock_cycles(&session, &daemon, &socket, 6);
+    say_cycles("face warm", &cycles);
+    say_face_after_shown("face warm", &daemon);
+    for (i, c) in cycles.iter().enumerate() {
+        assert_eq!(c.3, 1, "lock {i}: {} registries", c.3);
+        assert_eq!(
+            c.2, cycles[0].2,
+            "lock {i} left {} objects, the first {}: {} against {}",
+            c.2, cycles[0].2, c.4, cycles[0].4
+        );
+    }
+    assert_eq!(count(&daemon, "face shown"), 6, "{:?}", daemon.lines());
+    assert!(!daemon.lines().iter().any(|l| l == "face fallback"));
 }
