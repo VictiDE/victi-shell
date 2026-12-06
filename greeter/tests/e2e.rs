@@ -28,6 +28,7 @@ use fake_greetd::{CODE, COMPOSED, FakeGreetd, PASSWORD};
 
 #[path = "../../lock/tests/a11y/mod.rs"]
 mod a11y;
+mod faces;
 
 const TIMEOUT: Duration = Duration::from_secs(90);
 

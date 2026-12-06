@@ -76,17 +76,20 @@ greeter/
     power.rs        logind: CanSuspend/…, Suspend/Reboot/PowerOff
     theme.rs        victi.toml and the accessibility menu as the theme facts
     scene.rs        the scene through pleamar::embed: three sheets per monitor; the facts
+    choice.rs       which system look's face the login screen shows: the administrator's choice (set-face)
+    face.rs         that face: checked and loaded on a thread, what it is told (the lock's faceshow.rs runs it)
     bin/victi-greeter-session/
       main.rs       limen's kiosk mode with the greeter (or the two apart); the sockets, the environment, the end
       keyboard.rs   the system's keyboard layouts as a limen.toml
   tests/
     e2e.rs          under a headless limen with a fake greetd (and a fake logind)
+    faces/          a look's face on the login screen (part of e2e.rs)
     fake_greetd/    greetd's behaviour, with greetd's own codec
     real-greetd/    greetd's own binary in a user namespace, real PAM (run.sh)
     fake_logind.py  logind's power calls on a private bus
 ```
 
-The lock's `secret.rs` and `clock.rs` and the supervisor's `facts.rs` and `exec.rs` are compiled in (`#[path]`), so there is one of each.
+The lock's `secret.rs`, `clock.rs` and `faceshow.rs` and the supervisor's `facts.rs` and `exec.rs` are compiled in (`#[path]`), so there is one of each.
 
 ## Security
 
@@ -100,6 +103,21 @@ The lock's `secret.rs` and `clock.rs` and the supervisor's `facts.rs` and `exec.
 - **What is remembered**: in `/var/lib/victi-greeter/state.toml` (0600), the login that started a session last, each login's last session and the accessibility settings. Never anything typed into a field; a name typed for "Other user" only once a session was started with it. It is written when greetd says the session starts (`start_session` answered), so a login that never got that far is not remembered. With no state yet, `/var/log/wtmp` (world-readable) is read for the last login at the screen; only listed accounts are taken, and only the end of the file.
 - **Wallpapers are other people's files.** See "Wallpapers": the greeter opens a person's directory and files without following links, takes only what that person owns (one link, nobody else may write it, small), a PNG of 8 bits at most 4096 a side by its header, and hands the scene a copy in its private directory. A refusal is said with the uid, never a name.
 - **Brute force.** After the third failure in a row each try waits (5 s doubling to 60 s), on top of PAM's own delays and `pam_faillock`.
+
+## A look's face
+
+The login screen shows its own face (the clock and the date over the backdrop) unless an administrator chose the face of a **system** look (victi-session's docs/looks.md, "Faces"; the contract and an example: docs/writing-a-look.md, §5):
+
+```sh
+sudo victi-look install dusk-1.0.0.victilook --system   # /usr/share/victi/looks/dusk
+sudo victi-greeter-session set-face dusk                # checks it, writes /etc/victi/greeter-face.toml
+sudo victi-greeter-session set-face none                # the login screen's own face again
+```
+
+- **Nobody's "apply" reaches it.** A person's look is in their home, which the `greeter` user cannot read, and the login screen looks only in the system's folders of looks (`/usr/share/victi/looks`, `$XDG_DATA_DIRS`) for the look `greeter-face.toml` names. Nothing runs as root but `set-face`'s check and its write, done by the administrator.
+- **The files that were chosen, or none.** `set-face` checks the face as `victi-look verify` does (`victi-config`'s `look::face`) and writes the look's id and the hash of the face's files. At each start the login screen checks the face again on a thread of its own, compiles it in a process of its own (`victi-greeter --check-face`, 3 s), copies it with the scenes' `lib/` into its private runtime folder and compares the hash: a face changed since it was chosen, or one that no longer passes, is not shown (`face refused`, and why in the journal), and the login screen is its own.
+- **Under the card, never in the way.** The face is a subsurface of each monitor's backdrop, below the card and the chrome, with an empty input region: a press goes where it went without a face, and keys never reach it (they never reach any scene). It is told `GREETER_FACTS` and `GREETER_TEXTS` only (the person picked, never what is typed or how much: `face::values`, tested), and may ask where the card's middle goes (`field_x`, `field_y`; the card stays on the monitor and clear of the bar). While it shows, the login screen leaves the clock and the date to it.
+- **Slow or stopped: taken away.** Three answers of its instances slower than 500 ms in a row, or one that stops, and the face is taken away at once (its subsurfaces destroyed), the card back in its own place, the clock and the date the login screen's again (`face fallback`).
 
 ## Wallpapers
 

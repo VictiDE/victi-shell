@@ -9,6 +9,11 @@
 //! See `greeter/README.md` for the options, the installation and the tests.
 
 mod app;
+mod choice;
+mod face;
+// A look's face while it is shown: the lock's, so both run one the same way.
+#[path = "../../lock/src/faceshow.rs"]
+mod faceshow;
 // The lock's clock and password buffer, compiled in so there is one of each.
 #[path = "../../lock/src/clock.rs"]
 mod clock;
@@ -277,7 +282,12 @@ impl Drop for Faces {
 }
 
 fn main() -> ExitCode {
-    let cli = match parse_args(std::env::args().skip(1).collect()) {
+    // The check of the chosen face, in a process of its own (src/faceshow.rs).
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.len() == 2 && args[0] == "--check-face" {
+        return faceshow::check_main(std::path::Path::new(&args[1]));
+    }
+    let cli = match parse_args(args) {
         Ok(Parsed::Run(cli)) => cli,
         Ok(Parsed::Help) => {
             println!("{HELP}");
@@ -382,9 +392,11 @@ fn main() -> ExitCode {
         linger: cli.linger,
         plain_backdrop: cli.plain_backdrop,
         no_glass: cli.no_glass,
+        config_dir: cli.config_dir.clone(),
     };
     let result = client.run(&settings, &mut greeter, first, &link, logind.as_ref());
     faces.remove();
+    let _ = std::fs::remove_dir_all(face::copy_dir(&cli.state_dir));
     match result {
         Ok(app::Ended::Started) => {
             // Out at once, without tearing anything down: the last frame

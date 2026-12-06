@@ -33,6 +33,11 @@
 //! (`PR_SET_PDEATHSIG`); the wrapper's private directory (limen's sockets,
 //! the `limen.toml` it may write) is removed when it ends.
 
+// Which look's face the login screen shows: the administrator's choice
+// (only `set` is used here; the rest is the login screen's).
+#[allow(dead_code)]
+#[path = "../../choice.rs"]
+mod choice;
 mod keyboard;
 // The same file in every VictiDE program: never reformatted here (see its head).
 #[rustfmt::skip]
@@ -74,7 +79,15 @@ const HELP: &str = "victi-greeter-session [options] [-- victi-greeter options]
   --keep-session-bus    leave DBUS_SESSION_BUS_ADDRESS to limen and the greeter
                         (a screen reader in the greeter's session needs it)
   --version             VictiDE's version and the revision this was built from
-  -h, --help            this text";
+  -h, --help            this text
+
+victi-greeter-session set-face ID|none [--config-dir DIR]
+  As root: the login screen shows the face of the system look ID (one in
+  /usr/share/victi/looks, `victi-look install FILE --system`) from its next
+  start, once it passes the checks `victi-look verify` makes; `none` gives it
+  its own face again. Writes DIR/greeter-face.toml (default /etc/victi) with
+  the look's id and the hash of the face's files: a face changed after that
+  is not shown until it is chosen again.";
 
 #[derive(Debug, PartialEq)]
 struct Cli {
@@ -515,8 +528,49 @@ fn run_apart(cli: &Cli, limen_path: &Path, dir: &Path) -> Result<ExitCode, Strin
     }
 }
 
+/// `set-face ID|none [--config-dir DIR]`.
+fn set_face(args: &[String]) -> ExitCode {
+    let mut config_dir = PathBuf::from("/etc/victi");
+    let mut id = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--config-dir" => match it.next() {
+                Some(d) => config_dir = PathBuf::from(d),
+                None => {
+                    eprintln!("victi-greeter-session: --config-dir needs a value");
+                    return ExitCode::from(2);
+                }
+            },
+            other if id.is_none() && !other.starts_with('-') => id = Some(other.to_owned()),
+            other => {
+                eprintln!("victi-greeter-session: set-face: unknown argument '{other}'");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let Some(id) = id else {
+        eprintln!("victi-greeter-session: set-face needs a look's id, or none");
+        return ExitCode::from(2);
+    };
+    match choice::set(&config_dir, &id) {
+        Ok(said) => {
+            println!("{said}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("victi-greeter-session: set-face {id}: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> ExitCode {
-    let cli = match parse_args(std::env::args().skip(1).collect()) {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("set-face") {
+        return set_face(&args[1..]);
+    }
+    let cli = match parse_args(args) {
         Ok(Some(cli)) => cli,
         Ok(None) => {
             println!("{HELP}");

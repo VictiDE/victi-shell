@@ -55,6 +55,8 @@
 //   sessions session, s.S.name (texts) s.S.x11, S = 0..7; text session_name
 //   can_suspend can_reboot can_poweroff large_text
 //   text clock_text, date_text, host_name
+//   face_on          a look's face is shown under the card (src/face.rs): the
+//                    clock and the date are its, not drawn here
 //   wall.kind        none | picture | color: the wallpaper of the person last
 //                    picked, as their session published it (none: the
 //                    backdrop below); text wall.file (a copy only the greeter
@@ -100,6 +102,10 @@ scene Greeter {
     fact cw = 0
     fact ch = 0
     fact form = 0
+    // The face of a system look the administrator chose (src/face.rs) is
+    // shown, on a surface between the backdrop and the card: it draws the
+    // clock and the date, so this scene does not.
+    fact face_on = false
 
     fact view: list | other | auth = list
     fact phase: list | other | waiting | prompt | failed | backoff | idle | starting | started = list
@@ -317,7 +323,7 @@ scene Greeter {
             color: fg
             family: font
             opacity: if(contrast_on, 100%, 88%)
-            show: date_bottom > date_h + space_2 * u
+            show: date_bottom > date_h + space_2 * u and not face_on
         }
 
         // Outside an open menu: a press closes it. Declared before the
@@ -506,7 +512,7 @@ scene Greeter {
     // of its digits bends the picture drawn under it on the same surface.
     group {
         move: form * 32768, 0
-        show: fo_w > 0 and clock_px > size_body * 1.6
+        show: fo_w > 0 and clock_px > size_body * 1.6 and not face_on
         LitClock(clock_text, fo_w / 2, date_bottom - date_h - space_2 * u, max(clock_px, 1), materials_on and not no_glass)
     }
 
