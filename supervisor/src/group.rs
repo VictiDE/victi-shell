@@ -430,17 +430,21 @@ pub fn run_group(spec: &GroupSpec, timing: &Timing, stop: &Stop, say: &Arc<dyn S
         };
         match backoff.on_exit(ran_for) {
             Decision::Restart { after } => {
+                // Said once the wait is over: a part that ends as the
+                // session does (its hosts get the signal first) is not
+                // announced as restarting just before the supervisor is
+                // stopped.
+                if stop.wait(after) {
+                    return Outcome::Stopped;
+                }
                 match backoff.burst() {
                     Some(n) => eprintln!(
-                        "victi-shell: {}: exited {n} times within {} s: restarting in {} ms",
+                        "victi-shell: {}: exited {n} times within {} s: restarting after {} ms",
                         spec.name,
                         timing.policy.burst_window.as_secs(),
                         after.as_millis()
                     ),
-                    None => eprintln!("victi-shell: {}: restarting in {} ms", spec.name, after.as_millis()),
-                }
-                if stop.wait(after) {
-                    return Outcome::Stopped;
+                    None => eprintln!("victi-shell: {}: restarting after {} ms", spec.name, after.as_millis()),
                 }
             }
             Decision::GiveUp { failures } => {
