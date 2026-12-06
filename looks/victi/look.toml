@@ -11,6 +11,8 @@ author = "VictiDE"
 licence = "GPL-3.0-only"
 description = "VictiDE's own look: floating glass islands, sheets that drop out of them, lit glass for what is on."
 kind = "style"
+# Made by tests/e2e/render-previews.
+previews = ["previews/dark.png", "previews/light.png"]
 
 [requires]
 victide = ">=0.3.0"

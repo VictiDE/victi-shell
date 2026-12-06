@@ -22,6 +22,11 @@ driven through limen's debug socket like a person would, and photographed.
                                        bindings, the lock VictiDE's, no PATH
                                        leak, wake-ups at rest, reverted with
                                        nothing left, a crash turned back
+    tests/e2e/run.py OUTDIR --previews only pictures of each shipped look
+                                       (looks/*), dark and light, as
+                                       OUTDIR/preview-ID-SCHEME.png
+                                       (tests/e2e/render-previews makes the
+                                       looks' previews of them)
     tests/e2e/run.py OUTDIR --night-light
                                        only the night light's checks
     tests/e2e/run.py OUTDIR --player   only the full-screen player's checks,
@@ -6376,6 +6381,35 @@ def look_order(s, *words):
     return r.stdout.strip()
 
 
+PREVIEW_LOOKS = ("victi", "victi-classic")
+
+
+def previews(s):
+    """Each shipped look applied, a window and the calendar open, in the dark
+    and the light scheme: preview-ID-SCHEME.png (tests/e2e/render-previews)."""
+    BAR = "victi-bar-HEADLESS-1"
+    s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=90)
+    s.window("editor", "1e2127")
+    for look in PREVIEW_LOOKS:
+        if look_status(s)["id"] != look:
+            out = look_order(s, "apply", look)
+            check(out == "ok", f"msg look apply {look} ({out})")
+            s.until(lambda: look_status(s)["state"] == "applied", f"{look} applied", timeout=120)
+            s.until(lambda: "starting" not in s.msg("status"), "every scene running again", timeout=90)
+        for scheme in ("dark", "light"):
+            s.write_config("victi.toml", f"version = 1\n[look]\nid = \"{look}\"\n[appearance]\nscheme = \"{scheme}\"\n")
+            time.sleep(2.5)
+            s.click(*centre(s.zone(BAR, name="clock_hit")["box"]))
+            s.until(lambda: s.get(BAR, "cal_open") == "true", "the calendar")
+            s.pointer(SIZE[0] // 2, SIZE[1] * 3 // 4)
+            time.sleep(1.5)
+            s.settle()
+            s.shot(f"preview-{look}-{scheme}")
+            s.click(*centre(s.zone(BAR, name="clock_hit")["box"]))
+            s.until(lambda: s.get(BAR, "cal_open") == "false", "the calendar to close")
+            print(f"  {look}, {scheme}: preview-{look}-{scheme}.png", flush=True)
+
+
 def looks(s):
     """Victi Classic applied live: the bar's room and corner change as its
     tokens say, the dialogs stay VictiDE's in its colours, nothing wakes
@@ -6903,6 +6937,12 @@ def main():
                 s.until(lambda: len(s.state()["outputs"]) == 2, "a second output")
                 print("look vitreus:", flush=True)
                 look_vitreus(s, package, victi_look)
+        elif "--previews" in sys.argv:
+            s.env["VICTI_LOOK_TRIAL"] = "10"
+            s.env["VICTI_LOOKS_SYSTEM"] = os.path.join(REPO, "looks")
+            s.start()
+            print("previews:", flush=True)
+            previews(s)
         elif "--contrast" in sys.argv:
             s.start()
             print("text on glass:", flush=True)

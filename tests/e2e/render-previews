@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""The preview pictures of the looks VictiDE ships (looks/*/previews/), made
+again: the shell end to end, headless (tests/e2e/run.py --previews: limen,
+metator and the shell on a private runtime directory, software Vulkan works),
+each look applied in turn with a window and the bar's calendar open, in the
+dark and the light scheme; each picture made 960 × 540 here.
+
+    tests/e2e/render-previews [WORKDIR]
+
+Needs what tests/e2e/run.py needs (VICTI_LIMEN, VICTI_METATOR, VICTI_SCAENA,
+VICTI_SHELL, VICTI_STUB_CLIENT or release builds beside this repository),
+and Pillow or ImageMagick to scale the pictures. On lavapipe:
+
+    VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json tests/e2e/render-previews
+
+The pictures are what each look.toml's `previews` names; anything else in
+the look is left as it is.
+"""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(os.path.dirname(HERE))
+LOOKS_DIR = os.path.join(REPO, "looks")
+LOOKS = ("victi", "victi-classic")
+SCHEMES = ("dark", "light")
+SIZE = (960, 540)
+
+
+def scale(src, dst):
+    try:
+        from PIL import Image
+
+        with Image.open(src) as im:
+            im.convert("RGB").resize(SIZE, Image.LANCZOS).save(dst, optimize=True)
+        return
+    except ImportError:
+        pass
+    magick = shutil.which("magick") or shutil.which("convert")
+    if not magick:
+        sys.exit("render-previews: neither Pillow nor ImageMagick to scale the pictures")
+    subprocess.run([magick, src, "-resize", f"{SIZE[0]}x{SIZE[1]}!", "-strip", dst], check=True)
+
+
+def placeholder(path):
+    """A 1 × 1 PNG where a preview the look names is not there yet: a look
+    whose previews are missing is not applied (victi-config checks them)."""
+    import struct
+    import zlib
+
+    def chunk(kind, data):
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
+
+    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+           + chunk(b"IDAT", zlib.compress(b"\x00\x10\x10\x10")) + chunk(b"IEND", b""))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(png)
+
+
+def main():
+    work = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="victi-previews-")
+    for look in LOOKS:
+        for scheme in SCHEMES:
+            p = os.path.join(LOOKS_DIR, look, "previews", f"{scheme}.png")
+            if not os.path.exists(p):
+                placeholder(p)
+    run = [sys.executable, os.path.join(REPO, "tests", "e2e", "run.py"), work, "--previews"]
+    if subprocess.run(run).returncode != 0:
+        sys.exit(f"render-previews: the session failed (its logs in {work})")
+    for look in LOOKS:
+        out = os.path.join(LOOKS_DIR, look, "previews")
+        os.makedirs(out, exist_ok=True)
+        for scheme in SCHEMES:
+            src = os.path.join(work, f"preview-{look}-{scheme}.png")
+            dst = os.path.join(out, f"{scheme}.png")
+            scale(src, dst)
+            print(f"{os.path.relpath(dst, REPO)} ({os.path.getsize(dst) // 1024} KB)")
+    if len(sys.argv) <= 1:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()

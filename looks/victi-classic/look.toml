@@ -12,6 +12,8 @@ author = "VictiDE"
 licence = "GPL-3.0-only"
 description = "The bar as one strip of glass along the edge, squarer pieces and denser glass, as VictiDE looked before its islands."
 kind = "style"
+# Made by tests/e2e/render-previews.
+previews = ["previews/dark.png", "previews/light.png"]
 
 [face]
 # Layout and style only (victi-session's docs/writing-a-look.md, §5): the
