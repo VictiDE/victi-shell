@@ -6621,7 +6621,7 @@ def look_vitreus(s, package, victi_look):
     # through [shell.msg]) and Vitreus's own events (its Hyprland binds).
     surfaces = [
         ("launcher", ("LeftMeta", "d"), None, "launch"),
-        ("notifications", ("LeftMeta", "n"), None, "notif"),
+        ("notifications", ("LeftMeta", "n"), None, "calendar"),
         ("session", ("LeftMeta", "Escape"), None, "controls"),
         ("clipboard", ("LeftMeta", "v"), None, "launch"),
         ("settings", None, "emit settings_toggle", "settings"),
