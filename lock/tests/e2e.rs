@@ -1435,9 +1435,6 @@ fn registries(client: &serde_json::Value) -> u64 {
     1
 }
 
-/// Locks through the daemon's socket `times` times, each unlocked with the
-/// password: what each lock took (asked → `locked`, asked → `shown`) and
-/// the daemon's objects in limen after each unlock.
 /// One lock's numbers: asked → locked, asked → shown, the daemon's objects
 /// after the unlock, its registries, and its interfaces with the most objects.
 type Cycle = (Duration, Duration, u64, u64, String);
@@ -1447,8 +1444,13 @@ type Cycle = (Duration, Duration, u64, u64, String);
 /// after `unlocked`, a machine loaded by other tests (load 30) caught it
 /// halfway: 30 locks read 21 30 21 30 21 30 30 30 29 21 30 20 … 21 21, with
 /// scaena as it is and as it was before 2026-12-03 alike, each lock back
-/// to 20 or 21 after (a lock that kept what it made would stay above). Objects
-/// a lock keeps stay for good, and still differ.
+/// to 20 or 21 after (a lock that kept what it made would stay above). The
+/// 8 to 10 more were the lock face still there: its
+/// `ext_session_lock_surface_v1`, two `wl_surface`s, four `wl_buffer`s and
+/// up to two frame `wl_callback`s; the 21st, a second
+/// `ext_idle_notification_v1`, is the wait for the next lock, asked for
+/// once the unlock is over. Objects a lock keeps stay for good, and still
+/// differ.
 fn settled_client(session: &Session, pid: u32) -> serde_json::Value {
     let deadline = Instant::now() + Duration::from_secs(5);
     std::thread::sleep(Duration::from_millis(300));
@@ -1470,6 +1472,9 @@ fn settled_client(session: &Session, pid: u32) -> serde_json::Value {
     }
 }
 
+/// Locks through the daemon's socket `times` times, each unlocked with the
+/// password: what each lock took (asked → `locked`, asked → `shown`) and
+/// the daemon's objects in limen after each unlock.
 fn lock_cycles(session: &Session, daemon: &Proc, socket: &Path, times: usize) -> Vec<Cycle> {
     let pid = daemon.child.id();
     let mut out = Vec::new();
