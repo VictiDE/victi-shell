@@ -1397,7 +1397,7 @@ impl Shell {
                 let action = self.settings.lock().unwrap().0.updates.action.clone();
                 if crate::updates::as_root(&action) {
                     return Err(format!(
-                        "[updates] action starts {} as root, which the shell never does: name a terminal (victi-shell terminal -- sudo pacman -Syu)",
+                        "[updates] action starts {} as root, which the shell never does: name a terminal (victi-shell terminal -- victi-shell hold -- sudo pacman -Syu)",
                         action[0]
                     ));
                 }

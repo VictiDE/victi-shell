@@ -22,6 +22,7 @@ mod feed;
 mod files;
 mod flatpak;
 mod group;
+mod hold;
 mod log;
 mod looks;
 mod lyrics;
@@ -101,6 +102,12 @@ victi-shell terminal [--] [COMMAND...]
   launcher's and the dock's entries that run in a terminal unless
   [launcher] terminal names one.
 
+victi-shell hold [--] COMMAND...
+  Runs COMMAND, then says how it ended (its exit status) and waits for a
+  key: run in a terminal, the window stays open on what COMMAND said, with
+  any terminal. The updates' Update… runs
+  victi-shell terminal -- victi-shell hold -- sudo pacman -Syu.
+
 victi-shell msg COMPONENT EVENT [VALUE]
   Tells the running shell something. For a key binding in metator.toml:
   spawn = [\"victi-shell\", \"msg\", \"launcher\", \"toggle\"].
@@ -170,6 +177,8 @@ enum Parsed {
     Msg(Vec<String>),
     /// `terminal [--] [COMMAND...]`: the command (empty: none).
     Terminal(Vec<String>),
+    /// `hold [--] COMMAND...`: the command, then a key.
+    Hold(Vec<String>),
     Help,
     Version,
 }
@@ -178,10 +187,14 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
     if args.first().is_some_and(|a| a == "msg") {
         return Ok(Parsed::Msg(args[1..].to_vec()));
     }
-    if args.first().is_some_and(|a| a == "terminal") {
+    if args.first().is_some_and(|a| a == "terminal" || a == "hold") {
         let rest = &args[1..];
-        let command = rest.strip_prefix(&["--".to_owned()]).unwrap_or(rest);
-        return Ok(Parsed::Terminal(command.to_vec()));
+        let command = rest.strip_prefix(&["--".to_owned()]).unwrap_or(rest).to_vec();
+        return Ok(if args[0] == "hold" {
+            Parsed::Hold(command)
+        } else {
+            Parsed::Terminal(command)
+        });
     }
     let mut cli = Cli {
         scenes: None,
@@ -506,6 +519,7 @@ fn main() -> ExitCode {
             }
         },
         Ok(Parsed::Terminal(command)) => terminal(&command),
+        Ok(Parsed::Hold(command)) => hold::hold(&command),
         Ok(Parsed::Help) => {
             println!("{HELP}");
             ExitCode::SUCCESS
@@ -592,6 +606,10 @@ mod tests {
         assert_eq!(
             parse_args(args(&["terminal", "htop"])),
             Ok(Parsed::Terminal(args(&["htop"])))
+        );
+        assert_eq!(
+            parse_args(args(&["hold", "--", "sudo", "pacman", "-Syu"])),
+            Ok(Parsed::Hold(args(&["sudo", "pacman", "-Syu"])))
         );
     }
 

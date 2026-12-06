@@ -261,7 +261,7 @@ command = ["checkupdates"]
 # An AUR helper's count, e.g. ["paru", "-Qua"]; [] for none.
 aur_command = []
 # What Update… runs: a terminal, where pacman asks for your password.
-action = ["victi-shell", "terminal", "--", "sudo", "pacman", "-Syu"]
+action = ["victi-shell", "terminal", "--", "victi-shell", "hold", "--", "sudo", "pacman", "-Syu"]
 
 # Extra scenes the supervisor starts. None by default. `scene` is required.
 # The built-in features above are not components: turn one off with its own

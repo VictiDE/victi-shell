@@ -10,7 +10,9 @@
 //! `aur_command` if there is one, as the user, with the lowest priority.
 //! "Update…" starts `action` (by default the default terminal with
 //! `sudo pacman -Syu` in it, where the person reads what pacman says and
-//! types their own password), and the count is taken again once it ends.
+//! types their own password; `victi-shell hold` keeps it open once pacman
+//! ends, on its exit status, until a key is pressed), and the count is
+//! taken again once it ends.
 //! The shell never runs anything as root: a `command` or an `action` whose
 //! program is `sudo`, `doas`, `pkexec`, `su` or `run0` is refused (an
 //! action opens a terminal, and sudo runs in there).
