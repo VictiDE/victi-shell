@@ -18,6 +18,7 @@ pub fn report() -> String {
         ("Pss_Shmem:", "pss_shmem"),
         ("Anonymous:", "anonymous"),
         ("Private_Dirty:", "private_dirty"),
+        ("AnonHugePages:", "anon_huge"),
     ] {
         let _ = write!(out, "\"{name}\":{},", field(&rollup, key));
     }
