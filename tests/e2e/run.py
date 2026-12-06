@@ -6762,7 +6762,8 @@ def look_vitreus(s, package, victi_look):
 
     # What Vitreus starts for itself keeps its environment; an application
     # it launches gets the desktop's: no bin/, no stand-in hyprctl, no token.
-    hypr = os.path.join(s.rt, "compat-bin", "hyprctl")
+    compat = os.path.join(PREFIX, "lib", "victi", "compat", "bin") if PREFIX else os.path.join(s.rt, "compat-bin")
+    hypr = os.path.join(compat, "hyprctl")
     look_env = dict(s.env, **{k: v for k, v in env.items() if k in ("PATH", "HYPRLAND_INSTANCE_SIGNATURE", "VICTI_LOOK_DIR", "VICTI_LOOK_TOKEN")})
     r = subprocess.run([hypr, "dispatch", f'hl.dsp.exec_cmd("export PATH=\\"$HOME/.local/bin:$PATH\\"; {s.stub} --window vitreus-app=3f7f5f")'],
                        env=look_env, capture_output=True, text=True, timeout=10)
@@ -6770,7 +6771,7 @@ def look_vitreus(s, package, victi_look):
     s.until(lambda: windows_of(s, "vitreus-app"), "the application Vitreus launched", timeout=30)
     app = next(pid for pid, comm in s.leftovers() if comm.startswith("stub-client") and b"vitreus-app" in open(f"/proc/{pid}/cmdline", "rb").read())
     app_env = environ_of(app)
-    check(run_dir not in app_env.get("PATH", "") and "compat-bin" not in app_env.get("PATH", ""),
+    check(run_dir not in app_env.get("PATH", "") and compat not in app_env.get("PATH", ""),
           f"the application's PATH has neither the look's bin/ nor the compat folder ({app_env.get('PATH')})")
     check("VICTI_LOOK_TOKEN" not in app_env and "HYPRLAND_INSTANCE_SIGNATURE" not in app_env,
           "nor the look's token or Hyprland's instance")
