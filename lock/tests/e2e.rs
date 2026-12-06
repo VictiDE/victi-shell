@@ -1438,7 +1438,39 @@ fn registries(client: &serde_json::Value) -> u64 {
 /// Locks through the daemon's socket `times` times, each unlocked with the
 /// password: what each lock took (asked → `locked`, asked → `shown`) and
 /// the daemon's objects in limen after each unlock.
-fn lock_cycles(session: &Session, daemon: &Proc, socket: &Path, times: usize) -> Vec<(Duration, Duration, u64, u64)> {
+/// One lock's numbers: asked → locked, asked → shown, the daemon's objects
+/// after the unlock, its registries, and its interfaces with the most objects.
+type Cycle = (Duration, Duration, u64, u64, String);
+
+/// The daemon's objects once its teardown after an unlock is over: read
+/// until two readings 300 ms apart agree, for up to 5 s. Read once 300 ms
+/// after `unlocked`, a machine loaded by other tests (load 30) caught it
+/// halfway: 30 locks read 21 30 21 30 21 30 30 30 29 21 30 20 … 21 21, with
+/// scaena as it is and as it was before 2026-12-03 alike, each lock back
+/// to 20 or 21 after (a lock that kept what it made would stay above). Objects
+/// a lock keeps stay for good, and still differ.
+fn settled_client(session: &Session, pid: u32) -> serde_json::Value {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    std::thread::sleep(Duration::from_millis(300));
+    let first = client_of(session, pid);
+    let mut client = first.clone();
+    loop {
+        std::thread::sleep(Duration::from_millis(300));
+        let again = client_of(session, pid);
+        if again["objects"] == client["objects"] || Instant::now() > deadline {
+            if again["objects"] != first["objects"] {
+                println!(
+                    "after the unlock, 300 ms: {} objects {}; then {} objects {}",
+                    first["objects"], first["interfaces"], again["objects"], again["interfaces"]
+                );
+            }
+            return again;
+        }
+        client = again;
+    }
+}
+
+fn lock_cycles(session: &Session, daemon: &Proc, socket: &Path, times: usize) -> Vec<Cycle> {
     let pid = daemon.child.id();
     let mut out = Vec::new();
     for i in 0..times {
@@ -1467,15 +1499,20 @@ fn lock_cycles(session: &Session, daemon: &Proc, socket: &Path, times: usize) ->
         });
         // The lock's teardown and the card let go of come right after
         // `unlocked`: looked at once they are done.
-        std::thread::sleep(Duration::from_millis(300));
-        let client = client_of(session, pid);
-        out.push((locked, shown, client["objects"].as_u64().unwrap(), registries(&client)));
+        let client = settled_client(session, pid);
+        out.push((
+            locked,
+            shown,
+            client["objects"].as_u64().unwrap(),
+            registries(&client),
+            client["interfaces"].to_string(),
+        ));
     }
     out
 }
 
-fn say_cycles(what: &str, cycles: &[(Duration, Duration, u64, u64)]) {
-    for (i, (locked, shown, objects, regs)) in cycles.iter().enumerate() {
+fn say_cycles(what: &str, cycles: &[Cycle]) {
+    for (i, (locked, shown, objects, regs, _)) in cycles.iter().enumerate() {
         println!(
             "{what} lock {i:2}: asked → locked {:4} ms, asked → shown {:4} ms; then {objects} objects, {regs} registry",
             locked.as_millis(),
@@ -1510,8 +1547,8 @@ fn thirty_locks_leave_one_registry_and_no_objects_behind() {
         assert_eq!(c.3, 1, "lock {i}: {} registries", c.3);
         assert_eq!(
             c.2, cycles[0].2,
-            "lock {i} left {} objects, the first {}",
-            c.2, cycles[0].2
+            "lock {i} left {} objects, the first {}: {} against {}",
+            c.2, cycles[0].2, c.4, cycles[0].4
         );
     }
     assert!(!daemon.errors_have("panicked"), "{:?}", daemon.errors.lock().unwrap());
@@ -1540,8 +1577,8 @@ fn locks_in_quick_succession_while_kept_warm() {
         assert_eq!(c.3, 1, "lock {i}: {} registries", c.3);
         assert_eq!(
             c.2, cycles[0].2,
-            "lock {i} left {} objects, the first {}",
-            c.2, cycles[0].2
+            "lock {i} left {} objects, the first {}: {} against {}",
+            c.2, cycles[0].2, c.4, cycles[0].4
         );
     }
 }
