@@ -152,9 +152,20 @@ pub enum Wallpaper {
     Reset,
 }
 
+/// What `msg look` asks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LookOrder {
+    Status,
+    List,
+    Apply(String),
+    Revert,
+}
+
 /// A parsed order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Order {
+    /// `look status|apply ID|revert|list`: the look (docs/looks.md).
+    Look(LookOrder),
     /// Lines to say to the target's scenes.
     Say(Target, Vec<String>),
     /// Lines that open what a person summons (the launcher, the session
@@ -251,6 +262,11 @@ pub fn parse(words: &[&str]) -> Result<Order, String> {
     match words {
         ["status"] => Ok(Order::Status),
         ["memory"] => Ok(Order::Memory(false)),
+        ["look"] | ["look", "status"] => Ok(Order::Look(LookOrder::Status)),
+        ["look", "list"] => Ok(Order::Look(LookOrder::List)),
+        ["look", "revert"] => Ok(Order::Look(LookOrder::Revert)),
+        ["look", "apply", id] => Ok(Order::Look(LookOrder::Apply((*id).to_owned()))),
+        ["look", ..] => Err("look: status, list, revert or apply ID".into()),
         ["memory", "trim"] => Ok(Order::Memory(true)),
         ["launcher", e @ ("toggle" | "open")] => summon(Target::Launcher, &format!("emit {e}")),
         ["launcher", "close"] => say(Target::Launcher, "emit close"),
@@ -560,8 +576,15 @@ pub fn send(words: &[String]) -> Result<String, String> {
     let mut stream =
         crate::sockpath::connect(&path).map_err(|e| format!("no victi-shell answers on {}: {e}", path.display()))?;
     stream
-        // A screenshot of the output answers once it is saved.
-        .set_read_timeout(Some(Duration::from_secs(20)))
+        // A screenshot of the output answers once it is saved; a look once
+        // every scene of it was checked.
+        .set_read_timeout(Some(Duration::from_secs(
+            if words.first().is_some_and(|w| w == "look") {
+                180
+            } else {
+                20
+            },
+        )))
         .map_err(|e| e.to_string())?;
     let line: Vec<String> = words.iter().map(|w| quote(w)).collect();
     writeln!(stream, "{}", line.join(" ")).map_err(|e| e.to_string())?;
@@ -690,6 +713,14 @@ mod tests {
         );
         assert_eq!(parse(&["status"]), Ok(Order::Status));
         assert_eq!(parse(&["memory"]), Ok(Order::Memory(false)));
+        assert_eq!(parse(&["look"]), Ok(Order::Look(LookOrder::Status)));
+        assert_eq!(
+            parse(&["look", "apply", "victi-classic"]),
+            Ok(Order::Look(LookOrder::Apply("victi-classic".into())))
+        );
+        assert_eq!(parse(&["look", "revert"]), Ok(Order::Look(LookOrder::Revert)));
+        assert_eq!(parse(&["look", "list"]), Ok(Order::Look(LookOrder::List)));
+        assert!(parse(&["look", "apply"]).is_err());
         assert_eq!(parse(&["memory", "trim"]), Ok(Order::Memory(true)));
     }
 

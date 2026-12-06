@@ -52,6 +52,9 @@ pub struct GroupSpec {
     /// of its own (`victi-host.PID.N`, [`host_name`]), and the address it
     /// says it took is what the scenes in it use ([`host_now`]).
     pub host_role: Option<String>,
+    /// Set for the child, over the supervisor's own (a shell look's
+    /// processes: its compat environment and its bin/ on PATH).
+    pub env: Vec<(OsString, OsString)>,
 }
 
 /// What hears the scene a host named as it left over a protocol error.
@@ -153,6 +156,8 @@ impl Default for Timing {
 #[derive(Default)]
 pub struct Pid {
     pid: AtomicU32,
+    /// How many times a process was started (a look's trial counts them).
+    starts: AtomicU32,
     line: Mutex<String>,
     name: Mutex<String>,
     note: Mutex<String>,
@@ -163,7 +168,15 @@ impl Pid {
         self.pid.load(Ordering::SeqCst)
     }
 
+    /// How many times its process was started.
+    pub fn starts(&self) -> u32 {
+        self.starts.load(Ordering::SeqCst)
+    }
+
     fn set(&self, pid: u32) {
+        if pid != 0 {
+            self.starts.fetch_add(1, Ordering::SeqCst);
+        }
         self.pid.store(pid, Ordering::SeqCst);
     }
 
@@ -270,6 +283,7 @@ pub fn run_group(spec: &GroupSpec, timing: &Timing, stop: &Stop, say: &Arc<dyn S
         let started = Instant::now();
         let mut command = Command::new(&spec.program);
         command.args(&spec.args);
+        command.envs(spec.env.iter().map(|(k, v)| (k, v)));
         // A host's name for this start; a scene process answers to its own.
         let name = match &spec.host_role {
             Some(role) => {
@@ -1197,6 +1211,7 @@ mod tests {
             hosted: None,
             on_fault: None,
             host_role: None,
+            env: Vec::new(),
         }
     }
 

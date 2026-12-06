@@ -33,7 +33,7 @@ use std::{
 /// The runtime directory, if it is the user's alone (mode 0700); said once
 /// if it is not. Without it there is no socket: a name in a shared folder
 /// could be another user's.
-fn runtime_dir() -> Option<PathBuf> {
+pub(crate) fn runtime_dir() -> Option<PathBuf> {
     match rundir::runtime_dir() {
         Ok(d) => Some(d),
         Err(why) => {

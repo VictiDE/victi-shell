@@ -69,7 +69,10 @@ use wayland_protocols_wlr::output_power_management::v1::client::{
 
 /// What the program was asked to do.
 pub struct Settings {
+    /// The scene to lock with: the look's restyled copy, or `base_scene`.
     pub scene: PathBuf,
+    /// The lock's own scene: what a copy that does not load falls back to.
+    pub base_scene: PathBuf,
     pub appearance: victi_config::Appearance,
     pub user: String,
     /// How long after an unlock what scaena opened on the card is kept for
@@ -391,7 +394,12 @@ impl Client {
         let begun = Instant::now();
         // Not let go of while it is used again.
         self.release_at = None;
-        let starting = LockScene::start(&self.wl.host, &settings.scene, &settings.appearance);
+        let starting = LockScene::start(
+            &self.wl.host,
+            &settings.scene,
+            &settings.base_scene,
+            &settings.appearance,
+        );
         let mut screen = Screen {
             lock,
             surfaces: Vec::new(),
@@ -402,7 +410,7 @@ impl Client {
             wall: crate::wallpaper::values(
                 crate::wallpaper::own_root().as_deref(),
                 unsafe { libc::getuid() },
-                &settings.scene,
+                &settings.base_scene,
             ),
             state: Lock::new(),
             confirmed: false,

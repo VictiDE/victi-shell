@@ -76,6 +76,9 @@ library Tokens {
     // reserves is the island and a gap on either side.
     let island_h          = 30
     let island_gap        = 8
+    // The bar's layout preset (a look's): 0, floating islands; 1, one strip
+    // of glass along the edge behind them (the bar before the islands).
+    let bar_strip         = 0
     let bar_height        = 46   // island_h + 2 * island_gap: also written out in bar/bar.scn's surface reserve, which takes no names
     let frame_border      = 1.5   // width of the line round a window frame
     let frame_title_height = 24   // the thin strip with the title

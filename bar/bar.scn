@@ -594,6 +594,16 @@ scene Bar {
     let o_nh = if(top_edge, o_sy + o_rn - o_ny, isl_y + bar_h / 2 - o_ny)
     let o_on = ot > 0.002
 
+    // ── the strip (a look's layout preset, `bar_strip` in lib/tokens.scn) ──
+    // One square strip of glass along the edge, the bar's whole room, behind
+    // the islands, with a hairline on the side that faces the windows.
+    group {
+        show: bar_strip > 0.5
+        move: 0, by
+        StripGlass(W, res, dim_island, lift_island)
+        box { from: 0, if(top_edge, res - border_w, 0); size: W, border_w; color: edge; opacity: edge_alpha }
+    }
+
     // ── the islands ──────────────────────────────────────────────
     repeat q in 0..15 {
         group {

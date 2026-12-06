@@ -70,24 +70,40 @@ library Glass {
     // stay and nothing is dimmed or lifted. Whether the compositor draws
     // materials is scaena's built-in `materials.version` (`materials_on`,
     // in lib/materials.scn).
+    // The values a look sets (victi-session's docs/looks.md): each glass's
+    // tint, dim and lift where the compositor draws materials, as plain
+    // percentages. The expressions below pick them, or the old tints where
+    // there are no materials.
+    let tint_island_on = 22%
+    let tint_sheet_on = 62%
+    let tint_note_on = 62%
+    let tint_panel_on = 62%
+    let tint_dock_on = 22%
+    let tint_launcher_on = 30%
+    let dim_island_on = 65%
+    let dim_sheet_on = 60%
+    let dim_launcher_on = 72%
+    let lift_island_on = 65%
+    let lift_sheet_on = 60%
+    let lift_launcher_on = 72%
     let glass_dimmed = materials_on and scheme == dark
     let glass_lifted = materials_on and scheme == light
-    let tint_island = if(materials_on, 22%, if(scheme == light, 74%, 46%))
-    let tint_sheet = if(materials_on, 62%, 95%)   // a sheet that hangs from the bar: calendar, menus, tooltip
-    let tint_note  = if(materials_on, 62%, 94%)   // a notification card
-    let tint_panel = if(materials_on, 62%, 96%)   // the notification centre, the clipboard's panel
-    let tint_dock  = if(materials_on, 22%, if(scheme == light, 74%, 46%))
-    let tint_launcher = if(materials_on, 30%, 96%)
+    let tint_island = if(materials_on, tint_island_on, if(scheme == light, 74%, 46%))
+    let tint_sheet = if(materials_on, tint_sheet_on, 95%)   // a sheet that hangs from the bar: calendar, menus, tooltip
+    let tint_note  = if(materials_on, tint_note_on, 94%)   // a notification card
+    let tint_panel = if(materials_on, tint_panel_on, 96%)   // the notification centre, the clipboard's panel
+    let tint_dock  = if(materials_on, tint_dock_on, if(scheme == light, 74%, 46%))
+    let tint_launcher = if(materials_on, tint_launcher_on, 96%)
     // limen's adaptive dim under the glass of the dark scheme: white seen
     // through it is brought to a grey of 1 − dim (0: none).
-    let dim_island = if(glass_dimmed, 65%, 0%)
-    let dim_sheet  = if(glass_dimmed, 60%, 0%)
-    let dim_launcher = if(glass_dimmed, 72%, 0%)
+    let dim_island = if(glass_dimmed, dim_island_on, 0%)
+    let dim_sheet  = if(glass_dimmed, dim_sheet_on, 0%)
+    let dim_launcher = if(glass_dimmed, dim_launcher_on, 0%)
     // And its lift under the glass of the light scheme: black seen through
     // it is brought to a grey of `lift` (0: none).
-    let lift_island = if(glass_lifted, 65%, 0%)
-    let lift_sheet  = if(glass_lifted, 60%, 0%)
-    let lift_launcher = if(glass_lifted, 72%, 0%)
+    let lift_island = if(glass_lifted, lift_island_on, 0%)
+    let lift_sheet  = if(glass_lifted, lift_sheet_on, 0%)
+    let lift_launcher = if(glass_lifted, lift_launcher_on, 0%)
     // The launcher's glass lifts the colours behind it (the earlier design's vibrance
     // 0.45 and its compositor's saturation 1.25 there), only where it is
     // nearly clear.
@@ -167,9 +183,10 @@ library Glass {
         }
     }
 
-    // The bar's strip as it was (one square strip across the screen): kept
-    // for scenes outside this repository; the bar is islands now.
-    component StripGlass(w: number, h: number, dim: number = 0) {
+    // The bar's strip as it was (one square strip across the screen): the
+    // bar draws it behind its islands when a look asks (`bar_strip`), and
+    // scenes outside this repository may use it.
+    component StripGlass(w: number, h: number, dim: number = 0, lift: number = 0) {
         size: w, h
         body {
             color: mix(glass_tint, solid_plate, contrast_on)
@@ -177,6 +194,7 @@ library Glass {
             frost: frost_island
             tint: tint_island
             dim: dim
+            lift: lift
             refraction: 40%
             dispersion: 0%
             highlight: highlight_island

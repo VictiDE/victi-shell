@@ -1,0 +1,611 @@
+//! The look in the running shell (victi-session's docs/looks.md, §3):
+//! applied all or nothing, tried, turned back.
+
+use std::time::Instant;
+
+use victi_config::SharedConfig;
+use victi_config::look::approvals::Approvals;
+use victi_config::look::{self as vlook, Look};
+
+use super::*;
+use crate::looks::{self, Applied, PartState};
+
+/// Where an apply comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum From {
+    /// victi.toml said so (at start, or edited): nothing is written back.
+    File,
+    /// `msg look apply` (Settings): `[look] id` is written once it applies.
+    Order,
+    /// The trial turned the new look back.
+    Rollback,
+}
+
+pub struct Trial {
+    since: Instant,
+    /// Each part's restarts when the trial began.
+    baseline: HashMap<String, u32>,
+}
+
+pub struct LookNow {
+    pub applied: Option<Applied>,
+    previous: Option<Applied>,
+    trial: Option<Trial>,
+    state: &'static str,
+    reason: String,
+    shared: Option<SharedConfig>,
+    generation: u32,
+    /// The id victi.toml last named whose apply failed (not tried again
+    /// until victi.toml names another).
+    refused: Option<String>,
+}
+
+impl Default for LookNow {
+    fn default() -> Self {
+        LookNow {
+            applied: None,
+            previous: None,
+            trial: None,
+            state: "applied",
+            reason: String::new(),
+            shared: None,
+            generation: 0,
+            refused: None,
+        }
+    }
+}
+
+impl Shell {
+    /// The root of the scenes the shell runs now: the look's tree.
+    pub fn scenes(&self) -> PathBuf {
+        let l = self.look.lock().unwrap();
+        l.applied
+            .as_ref()
+            .map_or_else(|| self.paths.scenes.clone(), |a| a.tree.clone())
+    }
+
+    /// The gap the bar keeps from the edge (the look's `island_gap`).
+    pub fn look_gap(&self) -> u32 {
+        self.look
+            .lock()
+            .unwrap()
+            .applied
+            .as_ref()
+            .map_or(facts::BAR_GAP, |a| a.gap)
+    }
+
+    /// What a shell look runs instead of the shell's parts, if one is applied.
+    fn shell_run(&self) -> Option<(String, looks::ShellRun)> {
+        let l = self.look.lock().unwrap();
+        let a = l.applied.as_ref()?;
+        a.shell.clone().map(|r| (a.look.manifest.look.name.clone(), r))
+    }
+
+    pub fn look_trial_on(&self) -> bool {
+        self.look.lock().unwrap().trial.is_some()
+    }
+
+    /// victi.toml, now and whenever it changes.
+    pub fn set_shared(&self, shared: SharedConfig) {
+        let id = shared.look.id.clone();
+        let (current, refused) = {
+            let mut l = self.look.lock().unwrap();
+            l.shared = Some(shared);
+            (l.applied.as_ref().map(|a| a.id().to_owned()), l.refused.clone())
+        };
+        let want_other = current.as_deref() != Some(id.as_str());
+        if want_other && refused.as_deref() != Some(id.as_str()) {
+            if let Err(e) = self.apply_look(&id, From::File) {
+                eprintln!("victi-shell: look {id}: not applied: {e}");
+                {
+                    let mut l = self.look.lock().unwrap();
+                    l.refused = Some(id.clone());
+                    l.state = "refused";
+                    l.reason = e.clone();
+                }
+                if current.is_some() {
+                    self.tell_look("Look not applied", &e);
+                }
+                if self.look.lock().unwrap().applied.is_none() {
+                    // Nothing applied yet (the session starts): VictiDE's own.
+                    let _ = self.apply_look(vlook::DEFAULT_ID, From::File);
+                    let mut l = self.look.lock().unwrap();
+                    l.state = "refused";
+                    l.reason = e;
+                }
+            }
+        } else {
+            if !want_other {
+                self.look.lock().unwrap().refused = None;
+            }
+            self.push_palette();
+        }
+    }
+
+    fn approvals() -> Approvals {
+        vlook::approvals::default_path()
+            .map(|p| Approvals::load(&p))
+            .unwrap_or_default()
+    }
+
+    /// Checks a look whole, prepares its tree and swaps it in.
+    pub fn apply_look(&self, id: &str, from: From) -> Result<(), String> {
+        let look = vlook::find(id)?;
+        let state_path = looks::State::path();
+        let state = state_path.as_deref().map(looks::State::load).unwrap_or_default();
+        // VictiDE's own look (nothing in it) needs no check: it is the
+        // installed scenes as they are.
+        let hash = if look.is_plain() {
+            None
+        } else {
+            let level = look
+                .manifest
+                .requires
+                .language
+                .as_ref()
+                .and_then(|_| looks::scaena_level(&self.paths.scaena));
+            looks::gate(&look, level, &Self::approvals())?
+        };
+        if from == From::File
+            && let Some(h) = &hash
+            && let Some(why) = state.failed_reason(id, &look.manifest.look.version, h)
+        {
+            return Err(format!(
+                "it was turned back before ({why}); apply it again from Settings to try it"
+            ));
+        }
+        let applied = self.prepare_look(look, hash)?;
+        let new_id = applied.id().to_owned();
+        let name = applied.look.manifest.look.name.clone();
+        {
+            let mut l = self.look.lock().unwrap();
+            let old = l.applied.take();
+            let first = old.is_none();
+            if from != From::Rollback {
+                l.previous = old.clone();
+            }
+            l.applied = Some(applied);
+            l.refused = None;
+            l.reason.clear();
+            l.state = if first || from == From::Rollback {
+                "applied"
+            } else {
+                "trial"
+            };
+            l.trial = (!first && from != From::Rollback).then(|| Trial {
+                since: Instant::now(),
+                baseline: HashMap::new(),
+            });
+            if let Some(o) = old
+                && o.tree != self.paths.scenes
+                && from == From::Rollback
+            {
+                let _ = std::fs::remove_dir_all(&o.tree);
+            }
+        }
+        // The prepared copies are made again from the new tree.
+        *self.bar_scene.lock().unwrap() = None;
+        *self.dock_scene.lock().unwrap() = None;
+        *self.tuned.lock().unwrap() = None;
+        *self.netagent_scene.lock().unwrap() = None;
+        self.refresh_settings();
+        self.push_palette();
+        self.apply_limen();
+        if let Some(p) = state_path {
+            let mut s = looks::State::load(&p);
+            let prev = self.look.lock().unwrap().previous.as_ref().map(|a| a.id().to_owned());
+            if prev.is_some() && from != From::Rollback {
+                s.previous = prev;
+            }
+            if from == From::Order {
+                // Asked by hand: a failure remembered is forgotten.
+                s.failed.retain(|f| f.id != new_id);
+            }
+            let _ = s.save(&p);
+        }
+        if from == From::Order {
+            self.write_look_id(&new_id)?;
+        }
+        eprintln!("victi-shell: look {new_id} ({name}) applied");
+        self.wake();
+        Ok(())
+    }
+
+    /// The look's tree, checked: every scene with scaena, its shaders with
+    /// victi-look, its shell's environment.
+    fn prepare_look(&self, look: Look, hash: Option<String>) -> Result<Applied, String> {
+        let gap = looks::gap_of(&look.manifest);
+        if look.is_plain() {
+            return Ok(Applied {
+                look,
+                tree: self.paths.scenes.clone(),
+                hash,
+                gap,
+                shell: None,
+            });
+        }
+        let dir = look.dir.clone().ok_or("no folder")?;
+        if looks::needs_shader_check(&look.manifest) {
+            let prog = std::env::var_os("VICTI_LOOK").unwrap_or_else(|| "victi-look".into());
+            looks::shader_check(&prog, &dir)?;
+        }
+        let generation = {
+            let mut l = self.look.lock().unwrap();
+            l.generation += 1;
+            l.generation
+        };
+        let tree = self.paths.own.join(format!("look-{generation}"));
+        looks::prepare_tree(&self.paths.scenes, &tree, &look)?;
+        if let Err(e) = looks::check_tree(&self.paths.scaena, &tree) {
+            let _ = std::fs::remove_dir_all(&tree);
+            return Err(e);
+        }
+        let shell = if look.manifest.look.kind == vlook::Kind::Shell {
+            let out = std::process::Command::new(&self.paths.scaena)
+                .arg("compat-env")
+                .output()
+                .map_err(|e| format!("scaena compat-env: {e}"))?;
+            let env = looks::parse_compat_env(&String::from_utf8_lossy(&out.stdout));
+            let sh = look.manifest.shell.as_ref().ok_or("no [shell]")?;
+            for scene in std::iter::once(&sh.entry).chain(sh.satellites.iter()) {
+                let out = std::process::Command::new(&self.paths.scaena)
+                    .args(["--compat", "pleamar", "--check"])
+                    .arg(dir.join(scene))
+                    .output()
+                    .map_err(|e| e.to_string())?;
+                if !out.status.success() {
+                    let _ = std::fs::remove_dir_all(&tree);
+                    let why = String::from_utf8_lossy(&out.stderr);
+                    return Err(format!("{scene}: {}", why.lines().next().unwrap_or("")));
+                }
+            }
+            looks::shell_run(&dir, &look.manifest, &env)
+        } else {
+            None
+        };
+        Ok(Applied {
+            look,
+            tree,
+            hash,
+            gap,
+            shell,
+        })
+    }
+
+    /// `[look] id` of victi.toml, written with the rest of the file kept.
+    fn write_look_id(&self, id: &str) -> Result<(), String> {
+        let Some(dir) = &self.paths.config_dir else {
+            return Ok(());
+        };
+        let path = dir.join("victi.toml");
+        let text = std::fs::read_to_string(&path).ok();
+        if let Some(t) = &text
+            && victi_config::load_str::<SharedConfig>(&path, t).is_ok_and(|c| c.look.id == id)
+        {
+            return Ok(());
+        }
+        let new = looks::victi_toml_with_look(text.as_deref(), id)?;
+        looks::write_file(&path, &new)
+    }
+
+    /// metator's frame palette: the look's colours victi.toml does not set.
+    fn push_palette(&self) {
+        let (manifest, shared) = {
+            let l = self.look.lock().unwrap();
+            let Some(a) = &l.applied else { return };
+            (a.look.manifest.clone(), l.shared.clone().unwrap_or_default())
+        };
+        let colors = vlook::palette_to_push(&manifest, &shared);
+        let Some(path) = metator::socket_path() else { return };
+        std::thread::spawn(move || {
+            let mut line = String::from("set-palette reset");
+            let _ = metator::request(&path, &line);
+            if colors.is_empty() {
+                return;
+            }
+            line = String::from("set-palette");
+            for (n, c) in colors {
+                line.push_str(&format!(" {n}={c}"));
+            }
+            if let Err(e) = metator::request(&path, &line) {
+                crate::debug!("look: metator's palette: {e}");
+            }
+        });
+    }
+
+    /// limen's `[motion]` keys of the look, written into limen.toml where
+    /// the person has none (and the old look's taken out).
+    fn apply_limen(&self) {
+        let (Some(dir), Some(state_path)) = (self.paths.config_dir.clone(), looks::State::path()) else {
+            return;
+        };
+        let want = {
+            let l = self.look.lock().unwrap();
+            let Some(a) = &l.applied else { return };
+            looks::limen_keys(&a.look.manifest, a.look.dir.as_deref())
+        };
+        let mut state = looks::State::load(&state_path);
+        if want.is_empty() && state.limen.is_empty() {
+            return;
+        }
+        let path = dir.join("limen.toml");
+        let text = std::fs::read_to_string(&path).ok();
+        match looks::limen_text(text.as_deref(), &want, &state.limen) {
+            Ok((Some(new), wrote)) => {
+                if let Err(e) = looks::write_file(&path, &new) {
+                    eprintln!("victi-shell: look: limen.toml: {e}");
+                    return;
+                }
+                state.limen = wrote;
+                let _ = state.save(&state_path);
+            }
+            Ok((None, wrote)) => {
+                state.limen = wrote;
+                let _ = state.save(&state_path);
+            }
+            Err(e) => eprintln!("victi-shell: look: limen.toml not changed: {e}"),
+        }
+    }
+
+    fn tell_look(&self, summary: &str, body: &str) {
+        let summary = summary.to_owned();
+        let body = body.to_owned();
+        if let Some(n) = self.notifier() {
+            let _ = n.send(
+                "Appearance",
+                &summary,
+                &body,
+                "preferences-desktop-theme",
+                None,
+                &[],
+                Box::new(|_| {}),
+            );
+        }
+    }
+
+    /// During a trial: each part of the new look, as its host or process says.
+    pub fn watch_look(&self) {
+        let (since, window) = {
+            let l = self.look.lock().unwrap();
+            let Some(t) = &l.trial else { return };
+            (t.since, looks::trial_window())
+        };
+        let parts: Vec<(String, Option<String>, String, Arc<Pid>)> = {
+            let groups = self.groups.lock().unwrap();
+            groups
+                .iter()
+                .filter(|(_, r)| !matches!(r.kind, Kind::Host(_) | Kind::Component(_)))
+                .map(|(k, r)| (k.clone(), r.host.clone(), r.say_name.clone(), r.pid.clone()))
+                .collect()
+        };
+        let mut lists: HashMap<String, String> = HashMap::new();
+        let mut states = Vec::new();
+        for (key, host, say_name, pid) in &parts {
+            let state = match host {
+                Some(h) => {
+                    if !lists.contains_key(h) {
+                        let list = group::host_order(h, "list").unwrap_or_default();
+                        lists.insert(h.clone(), list);
+                    }
+                    looks::part_state(group::list_line(&lists[h], say_name))
+                }
+                None if pid.get() > 0 => PartState::Running {
+                    restarts: pid.starts().saturating_sub(1),
+                },
+                None => PartState::Waiting,
+            };
+            let base = {
+                let mut l = self.look.lock().unwrap();
+                let Some(t) = l.trial.as_mut() else { return };
+                let r = state.restarts().unwrap_or(0);
+                *t.baseline.entry(key.clone()).or_insert(r)
+            };
+            let name = key.split(':').next().unwrap_or(key).to_owned();
+            states.push((name, state, base));
+        }
+        let elapsed = since.elapsed();
+        if let Some(why) = looks::verdict(&states, elapsed, window) {
+            self.rollback(&why);
+        } else if elapsed >= window * 3 {
+            // Every part came up and none kept stopping: the look is in.
+            let mut l = self.look.lock().unwrap();
+            l.trial = None;
+            l.state = "applied";
+            if let Some(p) = &l.previous
+                && p.tree != self.paths.scenes
+                && l.applied.as_ref().is_none_or(|a| a.tree != p.tree)
+            {
+                // The previous tree is kept for a later revert only as its id.
+                let _ = std::fs::remove_dir_all(&p.tree);
+            }
+        }
+    }
+
+    /// Puts the previous look back, says why, and remembers it.
+    fn rollback(&self, why: &str) {
+        let (failed, prev) = {
+            let mut l = self.look.lock().unwrap();
+            l.trial = None;
+            (l.applied.clone(), l.previous.clone())
+        };
+        let Some(failed) = failed else { return };
+        let name = failed.look.manifest.look.name.clone();
+        eprintln!("victi-shell: look {}: turned back: {why}", failed.id());
+        if let (Some(p), Some(h)) = (looks::State::path(), failed.hash.clone()) {
+            let mut s = looks::State::load(&p);
+            s.failed.retain(|f| f.id != failed.id());
+            s.failed.push(looks::Failed {
+                id: failed.id().to_owned(),
+                version: failed.look.manifest.look.version.clone(),
+                hash: h,
+                reason: why.to_owned(),
+            });
+            let _ = s.save(&p);
+        }
+        let back = prev
+            .as_ref()
+            .map_or(vlook::DEFAULT_ID.to_owned(), |p| p.id().to_owned());
+        if let Err(e) = self.apply_look(&back, From::Rollback) {
+            eprintln!("victi-shell: look {back}: {e}; VictiDE's own instead");
+            let _ = self.apply_look(vlook::DEFAULT_ID, From::Rollback);
+        }
+        if let Err(e) = self.write_look_id(&back) {
+            eprintln!("victi-shell: victi.toml: {e}");
+        }
+        {
+            let mut l = self.look.lock().unwrap();
+            l.state = "turned-back";
+            l.reason = format!("{name}: {why}");
+            l.refused = Some(failed.id().to_owned());
+        }
+        if failed.tree != self.paths.scenes {
+            let _ = std::fs::remove_dir_all(&failed.tree);
+        }
+        self.tell_look("Look turned back", &format!("The look {name} was turned back: {why}."));
+    }
+
+    /// `msg look …`.
+    pub fn look_order(&self, order: &crate::control::LookOrder) -> Result<String, String> {
+        use crate::control::LookOrder;
+        match order {
+            LookOrder::Status => Ok(self.look_status()),
+            LookOrder::List => {
+                let (looks, _) = vlook::list();
+                let active = self.look.lock().unwrap().applied.as_ref().map(|a| a.id().to_owned());
+                let level = looks::scaena_level(&self.paths.scaena);
+                let v: Vec<serde_json::Value> = looks
+                    .iter()
+                    .map(|l| {
+                        let m = &l.manifest.look;
+                        serde_json::json!({
+                            "id": m.id, "name": m.name, "version": m.version, "kind": m.kind.name(),
+                            "author": m.author, "origin": l.origin.name(),
+                            "folder": l.dir.as_ref().map(|d| d.display().to_string()),
+                            "active": active.as_deref() == Some(m.id.as_str()),
+                            "unmet": l.manifest.unmet(vlook::Version::victide(), level),
+                        })
+                    })
+                    .collect();
+                Ok(serde_json::Value::Array(v).to_string())
+            }
+            LookOrder::Apply(id) => {
+                if self.look_trial_on() {
+                    return Err("a look is being tried: wait until it is applied".into());
+                }
+                self.apply_look(id, From::Order).map(|()| "ok".to_owned())
+            }
+            LookOrder::Revert => {
+                let prev = {
+                    let l = self.look.lock().unwrap();
+                    l.previous.as_ref().map(|p| p.id().to_owned())
+                }
+                .or_else(|| looks::State::path().and_then(|p| looks::State::load(&p).previous))
+                .ok_or("no previous look")?;
+                self.apply_look(&prev, From::Order).map(|()| "ok".to_owned())
+            }
+        }
+    }
+
+    pub fn look_status(&self) -> String {
+        let l = self.look.lock().unwrap();
+        let a = l.applied.as_ref();
+        serde_json::json!({
+            "id": a.map(|a| a.id().to_owned()),
+            "name": a.map(|a| a.look.manifest.look.name.clone()),
+            "version": a.map(|a| a.look.manifest.look.version.clone()),
+            "kind": a.map(|a| a.look.manifest.look.kind.name()),
+            "state": l.state,
+            "previous": l.previous.as_ref().map(|p| p.id().to_owned()),
+            "reason": if l.reason.is_empty() { None } else { Some(l.reason.clone()) },
+            "tree": a.map(|a| a.tree.display().to_string()),
+        })
+        .to_string()
+    }
+
+    /// A shell look runs its own processes instead of the shell's
+    /// replaceable parts (the lock and the dialogs always stay).
+    pub(super) fn use_look_shell(&self, planned: &mut Vec<Planned>, outputs: Option<&[String]>) {
+        let Some((name, run)) = self.shell_run() else { return };
+        planned.retain(|p| {
+            let part = match &p.kind {
+                Kind::Bar(_) => "bar",
+                Kind::Dock(_) => "dock",
+                Kind::Launcher => "launcher",
+                Kind::Notifications => "notifications",
+                Kind::Osd => "osd",
+                Kind::SessionMenu => "session",
+                Kind::Widgets(_) => "widgets",
+                Kind::Player => "player",
+                Kind::Wallpaper(_) => "wallpaper",
+                Kind::Clipboard => "clipboard",
+                Kind::Screenshot => "screenshot",
+                _ => return true,
+            };
+            looks::shell_keeps(&run, part)
+        });
+        let proc = |key: String, label: String, program: OsString, args: Vec<OsString>| Planned {
+            key: key.clone(),
+            kind: Kind::Look(plan::LookProc {
+                name: label,
+                program,
+                args,
+                env: run.env.clone(),
+            }),
+            say_name: key,
+            scene: PathBuf::new(),
+            host: None,
+            terminal: None,
+        };
+        let scaena = self.paths.scaena.clone();
+        let compat = |scene: &std::path::Path, screen: Option<&str>| {
+            let mut a: Vec<OsString> = vec!["--compat".into(), "pleamar".into(), "--scene".into(), scene.into()];
+            if let Some(s) = screen {
+                a.extend(["--screen".into(), s.into()]);
+            }
+            a.extend(["--no-hud".into(), "--stall".into(), "0".into()]);
+            a
+        };
+        planned.push(proc(
+            "look:hypr".into(),
+            format!("{name}'s hyprctl"),
+            "victi-hypr".into(),
+            vec!["serve".into()],
+        ));
+        match (run.per_output, outputs) {
+            (true, Some(outs)) if !outs.is_empty() => {
+                for o in outs {
+                    planned.push(proc(
+                        format!("look:entry:{o}"),
+                        name.clone(),
+                        scaena.clone(),
+                        compat(&run.entry, Some(o)),
+                    ));
+                }
+            }
+            _ => planned.push(proc(
+                "look:entry".into(),
+                name.clone(),
+                scaena.clone(),
+                compat(&run.entry, None),
+            )),
+        }
+        for (i, s) in run.satellites.iter().enumerate() {
+            planned.push(proc(
+                format!("look:satellite:{i}"),
+                name.clone(),
+                scaena.clone(),
+                compat(s, None),
+            ));
+        }
+        for (i, cmd) in run.autostart.iter().enumerate() {
+            if let Some((prog, args)) = cmd.split_first() {
+                planned.push(proc(
+                    format!("look:autostart:{i}"),
+                    name.clone(),
+                    prog.clone(),
+                    args.to_vec(),
+                ));
+            }
+        }
+    }
+}

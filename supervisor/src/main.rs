@@ -23,6 +23,7 @@ mod files;
 mod flatpak;
 mod group;
 mod log;
+mod looks;
 mod lyrics;
 mod memory;
 mod metator;
@@ -150,6 +151,9 @@ victi-shell msg COMPONENT EVENT [VALUE]
   widgets remove|size ID · move ID X Y · set ID KEY VALUE · list · on|off
                                     [[widgets.item]] of shell.toml, edited
   NAME EVENT [NUMBER]               emit EVENT to that group's scenes
+  look [status]                     the look in use, as JSON (state, previous, why)
+  look apply ID · revert · list     apply a look (checked first; turned back if a part
+                                    does not come up), the one before, those installed
   status                            what runs";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -354,7 +358,10 @@ fn run(cli: Cli) -> ExitCode {
     let dir = cli.config_dir.clone().or_else(victi_config::config_dir);
     let _appearance = {
         let shell = shell.clone();
-        watch_settings::<SharedConfig>(dir.as_deref(), move |c| shell.set_appearance(c.appearance))
+        watch_settings::<SharedConfig>(dir.as_deref(), move |c| {
+            shell.set_appearance(c.appearance.clone());
+            shell.set_shared(c);
+        })
     };
     let _shell_toml = {
         let shell = shell.clone();
@@ -408,6 +415,7 @@ fn run(cli: Cli) -> ExitCode {
         let seen = shell.wakes();
         shell.reconcile();
         shell.learn_output_from_bar();
+        shell.watch_look();
         if !shell.any_alive() {
             eprintln!("victi-shell: every group has been given up");
             failed = true;
@@ -418,7 +426,7 @@ fn run(cli: Cli) -> ExitCode {
         // every half second until it says.
         let next = if shell.learning_output() {
             Duration::from_millis(500)
-        } else if shell.notes_waiting() {
+        } else if shell.notes_waiting() || shell.look_trial_on() {
             Duration::from_secs(1)
         } else {
             Duration::from_secs(60)
