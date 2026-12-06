@@ -41,7 +41,7 @@
 //! | `widgets list` · `widgets on\|off` | the widgets as JSON, with the output each is on now; `[widgets] enabled` |
 //! | `NAME EVENT [NUMBER]` | `emit EVENT [NUMBER]` to that group's scenes (`bar`, `notifications`, `launcher`, a component) |
 //! | `status` | the groups, their pids; a host's restarts after a protocol error and the errors of each scene, if any |
-//! | `memory [trim]` | the supervisor's own malloc counts (in use, free, mapped, the arenas' total, how many arenas); with `trim`, after giving its free pages back |
+//! | `memory [trim]` | the supervisor's own malloc counts (in use, free, mapped, the arenas' total, how many arenas); with `trim`, after giving its free pages back, and each scene host and metator told `memory trim` too (what the card let go of destroyed, malloc's free pages given back), a line each after the first with what they say |
 //!
 //! A word with a space in it travels in double quotes (`\"` and `\\` inside),
 //! so a path to a picture can have spaces.
