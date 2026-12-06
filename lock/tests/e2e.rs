@@ -1467,12 +1467,7 @@ fn memory_of(pid: u32) -> (u64, u64) {
 /// `ext_idle_notification_v1`, is the wait for the next lock, asked for
 /// once the unlock is over. Objects a lock keeps stay for good, and still
 /// differ.
-///
-/// `expect`: the count the first lock left. Two readings that agree on
-/// another count are waited past, still 5 s at most: in a round of tests at
-/// load 13, a lock with a face was read at 20 twice in a row, the unlock
-/// not over (the card's device still open, the face's render letting go).
-fn settled_client(session: &Session, pid: u32, expect: Option<u64>) -> serde_json::Value {
+fn settled_client(session: &Session, pid: u32) -> serde_json::Value {
     let deadline = Instant::now() + Duration::from_secs(5);
     std::thread::sleep(Duration::from_millis(300));
     let first = client_of(session, pid);
@@ -1480,9 +1475,7 @@ fn settled_client(session: &Session, pid: u32, expect: Option<u64>) -> serde_jso
     loop {
         std::thread::sleep(Duration::from_millis(300));
         let again = client_of(session, pid);
-        let agreed =
-            again["objects"] == client["objects"] && expect.is_none_or(|n| again["objects"].as_u64() == Some(n));
-        if agreed || Instant::now() > deadline {
+        if again["objects"] == client["objects"] || Instant::now() > deadline {
             if again["objects"] != first["objects"] {
                 println!(
                     "after the unlock, 300 ms: {} objects {}; then {} objects {}",
@@ -1497,8 +1490,9 @@ fn settled_client(session: &Session, pid: u32, expect: Option<u64>) -> serde_jso
 
 /// Locks through the daemon's socket `times` times, each unlocked with the
 /// password: what each lock took (asked → `locked`, asked → `shown`) and
-/// the daemon's objects in limen after each unlock.
-fn lock_cycles(session: &Session, daemon: &Proc, socket: &Path, times: usize) -> Vec<Cycle> {
+/// the daemon's objects in limen after each unlock. With `also`, that line
+/// of the daemon's too before the unlock (`face shown`).
+fn lock_cycles(session: &Session, daemon: &Proc, socket: &Path, times: usize, also: Option<&str>) -> Vec<Cycle> {
     let pid = daemon.child.id();
     let mut out = Vec::new();
     for i in 0..times {
@@ -1519,6 +1513,9 @@ fn lock_cycles(session: &Session, daemon: &Proc, socket: &Path, times: usize) ->
         session.wait("the lock surface drawn", |s| {
             s["lock"]["surfaces"][0]["size"][0] == SIZE.0
         });
+        if let Some(line) = also {
+            wait_for(line, || count(daemon, line) == i + 1);
+        }
         session.type_text(PASSWORD);
         session.key(KEY_ENTER);
         wait_for("the unlock", || count(daemon, "unlocked") == i + 1);
@@ -1527,7 +1524,7 @@ fn lock_cycles(session: &Session, daemon: &Proc, socket: &Path, times: usize) ->
         });
         // The lock's teardown and the card let go of come right after
         // `unlocked`: looked at once they are done.
-        let client = settled_client(session, pid, out.first().map(|c: &Cycle| c.2));
+        let client = settled_client(session, pid);
         let (rss, threads) = memory_of(pid);
         out.push((
             locked,
@@ -1573,7 +1570,7 @@ fn thirty_locks_leave_one_registry_and_no_objects_behind() {
     wait_for("the daemon's socket", || socket.exists());
     let before = client_of(&session, daemon.child.id());
     assert_eq!(registries(&before), 1, "before the first lock: {before}");
-    let cycles = lock_cycles(&session, &daemon, &socket, 30);
+    let cycles = lock_cycles(&session, &daemon, &socket, 30, None);
     say_cycles("released", &cycles);
     for (i, c) in cycles.iter().enumerate() {
         assert_eq!(c.3, 1, "lock {i}: {} registries", c.3);
@@ -1603,7 +1600,7 @@ fn locks_in_quick_succession_while_kept_warm() {
     );
     let socket = session.dir.join("victi-lock-wayland.sock");
     wait_for("the daemon's socket", || socket.exists());
-    let cycles = lock_cycles(&session, &daemon, &socket, 6);
+    let cycles = lock_cycles(&session, &daemon, &socket, 6, None);
     say_cycles("warm", &cycles);
     for (i, c) in cycles.iter().enumerate() {
         assert_eq!(c.3, 1, "lock {i}: {} registries", c.3);

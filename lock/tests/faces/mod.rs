@@ -373,17 +373,10 @@ fn thirty_locks_with_a_face_leave_no_objects_behind() {
     let daemon = face_daemon(&session, "0");
     let socket = socket_of(&session);
     wait_line(&daemon, "face ready");
-    let cycles = lock_cycles(&session, &daemon, &socket, 30);
+    let cycles = lock_cycles(&session, &daemon, &socket, 30, Some("face shown"));
     say_cycles("face", &cycles);
     say_face_after_shown("face", &daemon);
-    for (i, c) in cycles.iter().enumerate() {
-        assert_eq!(c.3, 1, "lock {i}: {} registries", c.3);
-        assert_eq!(
-            c.2, cycles[0].2,
-            "lock {i} left {} objects, the first {}: {} against {}",
-            c.2, cycles[0].2, c.4, cycles[0].4
-        );
-    }
+    assert_objects_flat(&cycles);
     assert_eq!(count(&daemon, "face shown"), 30, "{:?}", daemon.lines());
     assert!(!daemon.lines().iter().any(|l| l == "face fallback"));
     // Memory after each unlock: the last ten locks against locks 1 to 10
@@ -441,17 +434,30 @@ fn locks_in_quick_succession_with_a_face_while_kept_warm() {
     let daemon = face_daemon(&session, "60");
     let socket = socket_of(&session);
     wait_line(&daemon, "face ready");
-    let cycles = lock_cycles(&session, &daemon, &socket, 6);
+    let cycles = lock_cycles(&session, &daemon, &socket, 6, Some("face shown"));
     say_cycles("face warm", &cycles);
     say_face_after_shown("face warm", &daemon);
-    for (i, c) in cycles.iter().enumerate() {
-        assert_eq!(c.3, 1, "lock {i}: {} registries", c.3);
-        assert_eq!(
-            c.2, cycles[0].2,
-            "lock {i} left {} objects, the first {}: {} against {}",
-            c.2, cycles[0].2, c.4, cycles[0].4
-        );
-    }
+    assert_objects_flat(&cycles);
     assert_eq!(count(&daemon, "face shown"), 6, "{:?}", daemon.lines());
     assert!(!daemon.lines().iter().any(|l| l == "face fallback"));
+}
+
+/// One registry after every lock, and no lock leaving more objects than the
+/// most the first five left: a lock that kept what it made would push every
+/// later count past it. Not the first's count exactly, as without a face: in
+/// a round of tests (load 13) the first lock with a face was unlocked
+/// before the card had made its second `limen_material_shader_v1`, 20
+/// objects, and the later ones left 21.
+fn assert_objects_flat(cycles: &[Cycle]) {
+    let most = cycles.iter().take(5).map(|c| c.2).max().unwrap();
+    for (i, c) in cycles.iter().enumerate() {
+        assert_eq!(c.3, 1, "lock {i}: {} registries", c.3);
+        assert!(
+            c.2 <= most,
+            "lock {i} left {} objects, the first five at most {most}: {} against {}",
+            c.2,
+            c.4,
+            cycles[0].4
+        );
+    }
 }
