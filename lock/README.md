@@ -168,15 +168,15 @@ Over 90 locks the daemon grew by about 2 MB a lock with `keep_warm = 0` ("Faces"
 
 **The fix.** scaena keeps a software driver loaded once a device was opened on it (`gpu::keep_driver_loaded`: the library holding the device's own `vkQueueSubmit`, made undeletable with `dlopen(RTLD_NOLOAD | RTLD_NODELETE)`); the instance, the devices and their threads still go at each unlock. A card's driver is unloaded as before (this was measured on lavapipe only; whether a card's driver leaves anything behind when unloaded is not known). With that alone the code stayed at 2 MB, but what malloc's dozen arenas kept drifted by 0.13 MB a lock over 60 locks, which `malloc_trim` did not give back (fragments, not free pages); so the lock now keeps malloc to two arenas with fixed thresholds (`pleamar::embed::bound_malloc(2)`, first thing in `main`, as `scaena host` and metator do).
 
-After, 200 locks each:
+After (200 locks unless said):
 
 | | before (main) | now |
 |---|---|---|
 | `--keep-warm 0`: resident after the unlocks | 129 → 528 MB (+2.01 a lock) | 135 → 130 MB (−0.02 a lock; at most 134 over the last 50), anonymous 14 → 9 MB |
-| `--keep-warm 60` (the default), locks in quick succession (the card kept) | ZWARM | 172 → 176 MB (+0.01 a lock), 34 threads |
-| `--keep-warm 2`, each lock 2.5 s after the last unlock: the timer lets go (the default when locks are more than a minute apart), 100 locks | ZTIMER | anonymous 14 → 15 MB (+0.002 a lock), resident 136–138 MB, 6 threads |
+| `--keep-warm 60` (the default), locks in quick succession (the card kept) | 174 → 208 MB over 100 locks (+0.22 a lock: malloc's arenas; the code flat) | 172 → 176 MB (+0.01 a lock), 34 threads |
+| `--keep-warm 2`, each lock read 2.5 s after the last unlock: the timer has let go (the default when locks are more than a minute apart) | 130 → 184 MB over 25 locks (+2.14 a lock, 2.00 of it LLVM's code) | 100 locks: anonymous 14 → 15 MB (+0.002 a lock), resident 136–138 MB, 6 threads |
 
-Threads (7 released, 6 after the timer, 34 kept warm) and descriptors (14 released, 19 kept warm) stay flat in every mode. The default therefore grew too, by the same 2 MB at each lock that came more than `keep_warm` after the last unlock (most locks of a day), and by 0.3 MB a lock in quick succession (malloc's arenas); a daemon locked a few times a day for weeks no longer grows. Guarded by `tests/e2e.rs` (released, kept warm, let go by the timer: `RssAnon`'s slope from the sixth lock on at most 0.25 MB a lock; `VICTI_LOCK_E2E_LOCKS=200` for the long run) and by the face's 30 locks, and in scaena by `tests/embed_limen.rs` `showings_let_go_of_again_and_again_do_not_grow`.
+Threads (7 released, 6 after the timer, 34 kept warm) and descriptors (14 released, 19 kept warm) stay flat in every mode. The default therefore grew too, by the same 2 MB at each lock that came more than `keep_warm` after the last unlock (most locks of a day), and by 0.2 MB a lock in quick succession (malloc's arenas); a daemon locked a few times a day for weeks no longer grows. Guarded by `tests/e2e.rs` (released, kept warm, let go by the timer: `RssAnon`'s slope from the sixth lock on at most 0.25 MB a lock; `VICTI_LOCK_E2E_LOCKS=200` for the long run) and by the face's 30 locks, and in scaena by `tests/embed_limen.rs` `showings_let_go_of_again_and_again_do_not_grow`.
 
 ## Tests
 
