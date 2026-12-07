@@ -271,6 +271,30 @@ pub fn scaena_level(scaena: &OsString) -> Option<look::Level> {
     look::Level::from_version_line(&String::from_utf8_lossy(&out.stdout))
 }
 
+/// What `scaena --check` said was wrong: its first error, not the notes
+/// before it (a look with an undeclared event was refused with a note on
+/// scaena's own services as the reason); the first
+/// line when nothing looks like an error.
+pub fn check_error(stderr: &str) -> String {
+    let lines: Vec<&str> = stderr
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    lines
+        .iter()
+        .find(|l| {
+            let t = l.trim_start();
+            !t.starts_with("note")
+                && !t.starts_with('|')
+                && !t.starts_with('^')
+                && !t.chars().next().is_some_and(|c| c.is_ascii_digit())
+        })
+        .or(lines.first())
+        .map(|l| l.trim().to_owned())
+        .unwrap_or_default()
+}
+
 /// `scaena compat-env`'s lines (`NAME='value'; export NAME`) as pairs.
 pub fn parse_compat_env(text: &str) -> Vec<(OsString, OsString)> {
     let mut out = Vec::new();

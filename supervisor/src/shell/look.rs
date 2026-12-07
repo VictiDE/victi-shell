@@ -262,7 +262,7 @@ impl Shell {
                 if !out.status.success() {
                     let _ = std::fs::remove_dir_all(&tree);
                     let why = String::from_utf8_lossy(&out.stderr);
-                    return Err(format!("{scene}: {}", why.lines().next().unwrap_or("")));
+                    return Err(format!("{scene}: {}", looks::check_error(&why)));
                 }
             }
             let Some(root) = std::env::var_os("VICTI_LOOK_RUN")

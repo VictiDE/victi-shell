@@ -414,3 +414,16 @@ fn the_bindings_a_look_took_come_back() {
     assert_eq!(list[1], theirs);
     assert!(ledger.replaced.is_empty());
 }
+
+#[test]
+fn a_refused_scene_says_its_error_not_a_note() {
+    let stderr = "note   · vitreus.plm:97:21: scaena's services and their fields are scaena's own\n\
+                  pages/settings_panel.plm:362:41: there is no event called 'victi_page'.\n \
+                  362 |                 on press side_ky { emit victi_page(3) }\n                    ^\n\n1 error\n";
+    assert_eq!(
+        super::check_error(stderr),
+        "pages/settings_panel.plm:362:41: there is no event called 'victi_page'."
+    );
+    assert_eq!(super::check_error("only a line\n"), "only a line");
+    assert_eq!(super::check_error(""), "");
+}
