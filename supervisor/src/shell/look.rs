@@ -194,7 +194,9 @@ impl Shell {
         *self.netagent_scene.lock().unwrap() = None;
         self.refresh_settings();
         self.push_palette();
+        self.wallpaper_to_look(from != From::File);
         self.apply_limen();
+        self.bindings_back(&new_id);
         if let Some(p) = state_path {
             let mut s = looks::State::load(&p);
             let prev = self.look.lock().unwrap().previous.as_ref().map(|a| a.id().to_owned());
@@ -315,6 +317,77 @@ impl Shell {
         looks::write_file(&path, &new)
     }
 
+    /// A shell look that draws the wallpaper itself (`[shell] wallpaper`)
+    /// is told the picture chosen in VictiDE's Settings or with `msg
+    /// wallpaper` whenever it changes, and, with `now`, the one chosen
+    /// already (a look applied by hand; at the session's start it shows
+    /// what it showed last, its own picker's choice included). Any other
+    /// look: nothing. The command is tried for a while: the look's
+    /// wallpaper program comes up with it.
+    fn wallpaper_to_look(&self, now: bool) {
+        let cmd = self.shell_run().map(|(_, r)| (r.wallpaper.clone(), r.env.clone()));
+        let Some((cmd, env)) = cmd.filter(|(c, _)| !c.is_empty()) else {
+            self.walls.set_listener(None);
+            self.set_look_accent(None);
+            return;
+        };
+        let told: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
+        let skip_first = Arc::new(std::sync::atomic::AtomicBool::new(!now));
+        let me = self.me.clone();
+        let tell = move |picture: &std::path::Path| {
+            // The look's colours from this picture, as it makes them
+            // (Iris's dark glass scheme): the accent for VictiDE's own
+            // surfaces that stay (the dialogs, the lock), every picture.
+            {
+                let (me, picture) = (me.clone(), picture.to_owned());
+                let _ = std::thread::Builder::new().name("look-accent".into()).spawn(move || {
+                    let o = crate::palette::Options { dark: 1, glass: true };
+                    let accent = crate::palette::of_picture(&picture, o)
+                        .ok()
+                        .and_then(|v| v["accent"].as_str().and_then(|h| h.parse::<victi_config::Color>().ok()));
+                    if let (Some(shell), Some(c)) = (me.upgrade(), accent) {
+                        shell.set_look_accent(Some(c));
+                    }
+                });
+            }
+            if skip_first.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                *told.lock().unwrap() = Some(picture.to_owned());
+                return;
+            }
+            if told.lock().unwrap().as_deref() == Some(picture) {
+                return;
+            }
+            *told.lock().unwrap() = Some(picture.to_owned());
+            let (cmd, env, picture) = (cmd.clone(), env.clone(), picture.to_owned());
+            let _ = std::thread::Builder::new()
+                .name("look-wallpaper".into())
+                .spawn(move || {
+                    let Some((prog, args)) = cmd.split_first() else { return };
+                    for _ in 0..30 {
+                        let ok = std::process::Command::new(prog)
+                            .args(args)
+                            .arg(&picture)
+                            .envs(env.iter().map(|(k, v)| (k, v)))
+                            .stdin(std::process::Stdio::null())
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null())
+                            .status()
+                            .is_ok_and(|s| s.success());
+                        if ok {
+                            return;
+                        }
+                        std::thread::sleep(std::time::Duration::from_secs(1));
+                    }
+                    eprintln!(
+                        "victi-shell: look: the wallpaper {} was not shown ({} did not take it)",
+                        picture.display(),
+                        prog.to_string_lossy()
+                    );
+                });
+        };
+        self.walls.set_listener(Some(Box::new(tell)));
+    }
+
     /// metator's frame palette: the look's colours victi.toml does not set.
     fn push_palette(&self) {
         let (manifest, shared) = {
@@ -338,6 +411,36 @@ impl Shell {
                 crate::debug!("look: metator's palette: {e}");
             }
         });
+    }
+
+    /// The person's key bindings that the suggestions of the look that went
+    /// took the place of, given back (the trial turned back, `look revert`,
+    /// another look applied). One the person changed since stays theirs.
+    fn bindings_back(&self, id: &str) {
+        let (Some(dir), Some(ledger_path)) = (self.paths.config_dir.clone(), vlook::suggest::Ledger::path()) else {
+            return;
+        };
+        let mut ledger = vlook::suggest::Ledger::load(&ledger_path);
+        if ledger.replaced.iter().all(|r| r.look == id) {
+            return;
+        }
+        let path = dir.join("metator.toml");
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        match looks::bindings_back(&text, id, &mut ledger) {
+            Ok(Some(new)) => {
+                if let Err(e) = looks::write_file(&path, &new) {
+                    eprintln!("victi-shell: look: metator.toml: {e}");
+                    return;
+                }
+                eprintln!("victi-shell: look: the key bindings its suggestions replaced given back");
+            }
+            Ok(None) => {}
+            Err(e) => {
+                eprintln!("victi-shell: look: metator.toml not changed: {e}");
+                return;
+            }
+        }
+        let _ = ledger.save(&ledger_path);
     }
 
     /// limen's `[motion]` keys of the look, written into limen.toml where

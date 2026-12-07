@@ -457,7 +457,14 @@ pub struct Wallpapers {
     /// Where the wallpaper is published for the login screen and the lock
     /// (`published.rs`): each root, and whether to make it when missing.
     login_roots: Mutex<Vec<(PathBuf, bool)>>,
+    /// Told the picture every output shows whenever it may have changed
+    /// (a shell look that draws the wallpaper itself shows the person's
+    /// choice with it: [`Wallpapers::set_listener`]).
+    listener: Mutex<Option<Listener>>,
 }
+
+/// What a shell look runs to show a picture ([`Wallpapers::set_listener`]).
+pub type Listener = Box<dyn Fn(&Path) + Send>;
 
 struct Inner {
     /// `[wallpaper]` of shell.toml.
@@ -519,6 +526,7 @@ impl Wallpapers {
             work: tx,
             keep_told_ms: AtomicU64::new(KEEP_TOLD.as_millis() as u64),
             login_roots: Mutex::new(Vec::new()),
+            listener: Mutex::new(None),
         });
         let weak = Arc::downgrade(&w);
         std::thread::Builder::new()
@@ -527,6 +535,30 @@ impl Wallpapers {
             .expect("a thread");
         w.refresh();
         w
+    }
+
+    /// The picture the outputs show, when it is one picture (a choice for
+    /// every output, or the first output's): a colour or the shell's own
+    /// gradient is none.
+    pub fn picture_now(&self) -> Option<PathBuf> {
+        let i = self.inner.lock().unwrap();
+        let saved = self.shown(&i);
+        let choice = i.outputs.first().map_or(&saved.all, |o| saved.for_output(&o.name));
+        match choice {
+            Choice::Picture { path, .. } => Some(PathBuf::from(path)),
+            _ => None,
+        }
+    }
+
+    /// From now on `listener` is told the picture ([`Self::picture_now`])
+    /// at once and after every change of the choice; `None` stops it.
+    pub fn set_listener(&self, listener: Option<Listener>) {
+        let now = self.picture_now();
+        let mut l = self.listener.lock().unwrap();
+        *l = listener;
+        if let (Some(f), Some(p)) = (l.as_ref(), now) {
+            f(&p);
+        }
     }
 
     /// The feed of the wallpaper scene on `output` (`None`: the one with no output named).
@@ -676,6 +708,11 @@ impl Wallpapers {
         }
         drop(feeds);
         let _ = self.work.send(generation);
+        if let Some(f) = self.listener.lock().unwrap().as_ref()
+            && let Some(p) = self.picture_now()
+        {
+            f(&p);
+        }
     }
 
     fn current(&self, generation: u64) -> bool {

@@ -393,3 +393,24 @@ fn a_compat_entry_is_fitted_to_the_outputs() {
     assert!(!fit_screens(&scene, 3).unwrap());
     assert!(fit_screens(&dir.path().join("none.plm"), 1).is_err());
 }
+
+/// A look's binding suggestion the person ticked gives their binding back
+/// when the look goes; the person's comments and other bindings stay.
+#[test]
+fn the_bindings_a_look_took_come_back() {
+    let text = "# mine\n[[bindings]]\nchord = \"Super+D\"\naction = \"spawn\"\ncommand = [\"victi-shell\", \"msg\", \"launcher\"]\n\n\
+                [[bindings]]\nchord = \"Super+Space\"\naction = \"spawn\"\ncommand = [\"scaena\", \"--say\", \"vitreus\", \"emit launch_toggle\"]\n";
+    let written: toml::Value =
+        toml::from_str("chord = \"Super+Space\"\naction = \"spawn\"\ncommand = [\"scaena\", \"--say\", \"vitreus\", \"emit launch_toggle\"]\n").unwrap();
+    let theirs: toml::Value = toml::from_str("chord = \"Super+Space\"\naction = \"toggle-mode\"\n").unwrap();
+    let mut ledger = look::suggest::Ledger::default();
+    ledger.record("vitreus", &written, Some(&theirs));
+    assert_eq!(bindings_back(text, "vitreus", &mut ledger.clone()).unwrap(), None);
+    let new = bindings_back(text, "victi", &mut ledger).unwrap().expect("changed");
+    assert!(new.starts_with("# mine\n"), "{new}");
+    let t: toml::Table = new.parse().unwrap();
+    let list = t["bindings"].as_array().unwrap();
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[1], theirs);
+    assert!(ledger.replaced.is_empty());
+}

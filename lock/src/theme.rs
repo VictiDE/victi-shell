@@ -16,16 +16,31 @@ mod facts;
 /// The appearance in `dir/victi.toml`, or the defaults if the file is
 /// missing or wrong (a lock must start whatever the settings say).
 pub fn load(dir: Option<&Path>) -> Appearance {
-    let Some(dir) = dir else {
-        return Appearance::default();
-    };
-    match victi_config::load_dir::<SharedConfig>(dir) {
-        Ok(config) => config.appearance,
-        Err(e) => {
+    let mut a = match dir.map(victi_config::load_dir::<SharedConfig>) {
+        None => Appearance::default(),
+        Some(Ok(config)) => config.appearance,
+        Some(Err(e)) => {
             eprintln!("victi-lock: {e}; using the default appearance");
             Appearance::default()
         }
+    };
+    if let Some(c) = look_accent() {
+        a.accent = c;
     }
+    a
+}
+
+/// The accent of the colours the shell look in use takes from the
+/// wallpaper, which the supervisor keeps in `$XDG_RUNTIME_DIR/victi/
+/// look-accent` (`#rrggbb`) while it does: the lock takes it as the
+/// dialogs do. Anything else in the file is ignored.
+fn look_accent() -> Option<victi_config::Color> {
+    let dir = std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+    if !dir.is_absolute() {
+        return None;
+    }
+    let text = std::fs::read_to_string(dir.join("victi/look-accent")).ok()?;
+    text.trim().parse().ok()
 }
 
 /// One theme value for the scene.

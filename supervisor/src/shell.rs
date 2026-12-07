@@ -96,6 +96,10 @@ pub struct Shell {
     /// `magnification = 1.0`, in a copy made for 1.0) until the next one.
     refreshing: Mutex<()>,
     theme: Arc<Feed>,
+    /// The accent of the colours a shell look takes from the wallpaper
+    /// (`victi-shell palette`, as Iris makes them): VictiDE's own surfaces
+    /// that stay with the look (dialogs, the lock) take it too.
+    look_accent: Mutex<Option<victi_config::Color>>,
     bar_settings: Arc<Feed>,
     notification_settings: Arc<Feed>,
     /// Do not disturb for the notifications scene (`fact notif.dnd`): at
@@ -491,6 +495,7 @@ impl Shell {
             say,
             timing,
             theme: Arc::new(Feed::new(facts::theme_lines(&appearance))),
+            look_accent: Mutex::new(None),
             bar_settings: Arc::new(Feed::default()),
             notification_settings: Arc::new(Feed::new(facts::notification_lines(&config.notifications))),
             dnd: Arc::new(Feed::new(facts::dnd_lines(config.notifications.do_not_disturb))),
@@ -609,9 +614,48 @@ impl Shell {
     // ── settings ────────────────────────────────────────────────
 
     pub fn set_appearance(&self, appearance: Appearance) {
-        self.theme.set(facts::theme_lines(&appearance));
         self.settings.lock().unwrap().1 = appearance;
+        self.push_theme();
         self.refresh_settings();
+    }
+
+    /// The theme of VictiDE's own scenes: the person's appearance, with the
+    /// accent of the shell look's colours while it takes them from the
+    /// wallpaper.
+    pub fn push_theme(&self) {
+        let mut a = self.settings.lock().unwrap().1.clone();
+        if let Some(c) = *self.look_accent.lock().unwrap() {
+            a.accent = c;
+        }
+        self.theme.set(facts::theme_lines(&a));
+    }
+
+    /// The shell look's accent (None: the person's own again), for the
+    /// scenes and, through `$XDG_RUNTIME_DIR/victi/look-accent`, the lock.
+    pub fn set_look_accent(&self, c: Option<victi_config::Color>) {
+        {
+            let mut now = self.look_accent.lock().unwrap();
+            if *now == c {
+                return;
+            }
+            *now = c;
+        }
+        if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(std::path::PathBuf::from)
+            .filter(|d| d.is_absolute())
+        {
+            let path = dir.join("victi").join("look-accent");
+            match c {
+                Some(c) => {
+                    let _ = std::fs::create_dir_all(dir.join("victi"));
+                    let _ = crate::looks::write_file(&path, &format!("#{:02x}{:02x}{:02x}\n", c.r, c.g, c.b));
+                }
+                None => {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+        }
+        self.push_theme();
     }
 
     pub fn set_shell_config(&self, config: ShellConfig) {

@@ -97,6 +97,9 @@ pub struct ShellRun {
     pub pleamar: Option<PathBuf>,
     /// `[shell.msg]`: an order's words, and the command that answers it.
     pub msg: Vec<(String, Vec<OsString>)>,
+    /// `[shell] wallpaper`: the command that shows a picture (its path
+    /// added); empty: none.
+    pub wallpaper: Vec<OsString>,
 }
 
 impl ShellRun {
@@ -474,6 +477,11 @@ pub fn shell_run(run: &Path, token: &str, m: &Manifest, compat_env: &[(OsString,
         token: token.to_owned(),
         pleamar,
         msg,
+        wallpaper: if sh.wallpaper.is_empty() {
+            Vec::new()
+        } else {
+            command(&sh.wallpaper)
+        },
     })
 }
 
@@ -785,6 +793,58 @@ fn set_path(doc: &mut toml_edit::DocumentMut, key: &str, value: toml_edit::Value
     }
     t.insert(last, toml_edit::Item::Value(value));
     Ok(())
+}
+
+/// metator.toml's text with the person's key bindings given back that the
+/// suggestions of looks other than `look` took the place of (victi-config
+/// `suggest::Ledger`); `None` when nothing changes. The ledger keeps only
+/// the records of `look`.
+pub fn bindings_back(text: &str, look: &str, ledger: &mut look::suggest::Ledger) -> Result<Option<String>, String> {
+    let parsed: toml::Table = text.parse().map_err(|e| format!("metator.toml: {e}"))?;
+    let list: Vec<toml::Value> = parsed
+        .get("bindings")
+        .and_then(toml::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let todo = ledger.restore(look, &list);
+    if todo.is_empty() {
+        return Ok(None);
+    }
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| format!("metator.toml: {e}"))?;
+    let table_of = |v: &toml::Value| -> Result<toml_edit::Table, String> {
+        let t = toml::to_string(v).map_err(|e| e.to_string())?;
+        let d: toml_edit::DocumentMut = t.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
+        Ok(d.as_table().clone())
+    };
+    // From the last index down, so the others stay where they are.
+    for (i, was) in todo {
+        match doc.get_mut("bindings") {
+            Some(toml_edit::Item::ArrayOfTables(a)) => match was {
+                Some(w) => {
+                    if let Some(t) = a.get_mut(i) {
+                        *t = table_of(&w)?;
+                    }
+                }
+                None => {
+                    a.remove(i);
+                }
+            },
+            Some(toml_edit::Item::Value(toml_edit::Value::Array(a))) => match was {
+                Some(w) => {
+                    let inline = table_of(&w)?.into_inline_table();
+                    a.replace(i, toml_edit::Value::InlineTable(inline));
+                }
+                None => {
+                    a.remove(i);
+                }
+            },
+            _ => return Err("metator.toml: bindings is not a list".into()),
+        }
+    }
+    let new = doc.to_string();
+    victi_config::load_str::<victi_config::MetatorConfig>(Path::new("metator.toml"), &new)
+        .map_err(|e| e.to_string())?;
+    Ok(Some(new))
 }
 
 /// victi.toml's text with `[look] id` set (comments and the rest kept).
