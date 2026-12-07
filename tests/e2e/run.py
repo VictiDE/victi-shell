@@ -3084,6 +3084,60 @@ def outputs(s):
     s.msg("notifications", "clear")
 
 
+def edge_presses(s, prefix):
+    """Every edge of every window whose app id starts with `prefix`, pressed
+    as limen would deliver it (its debug `under X Y`, the pointer not
+    moved): three points along each side, 3 px in. What gets each press
+    that is not the window (a bar, a dock, a shell's surface): (bad, n)."""
+    bad, n = [], 0
+    for w in s.metator_state()["windows"]:
+        if not w["app_id"].startswith(prefix) or not w.get("rect"):
+            continue
+        x, y, ww, hh = w["rect"]
+        for f in (0.1, 0.5, 0.9):
+            for px, py in ((x + ww * f, y + 3), (x + ww * f, y + hh - 3), (x + 3, y + hh * f), (x + ww - 3, y + hh * f)):
+                n += 1
+                u = s.debug(f"under {px:.0f} {py:.0f}")["under"]
+                if not u or ("window" not in u and "decoration" not in u):
+                    bad.append((w["app_id"], round(px), round(py), u))
+    return bad, n
+
+
+def windows_clear_of_the_bar(s):
+    """Windows on every side of the output, in every mode: each edge of
+    them takes its own presses, none under VictiDE's bar or dock (found in daily use,
+    2026-12-07: windows flush against the bars, parts that could not be
+    clicked)."""
+    for i in range(3):
+        s.window(f"edges{i}", "2f4f8f")
+    for mode in ("scrolling", "tiling", "stacking"):
+        s.wm_action("set-mode", mode)
+        s.settle()
+        time.sleep(1)
+        bad, n = edge_presses(s, "edges")
+        s.shot(f"6-victide-{mode}")
+        check(n >= 12 and not bad, f"[{mode}] every edge of every window takes its own presses ({len(bad)}/{n}: {bad[:4]})")
+    s.wm_action("set-mode", "scrolling")
+    for w in s.metator_state()["windows"]:
+        if w["app_id"].startswith("edges"):
+            s.wm_action("close-window", w["id"])
+    s.until(lambda: not any(w["app_id"].startswith("edges") for w in s.windows()), "the windows closed")
+
+
+def window_output(s, app_id, exclude=()):
+    """The output a window of `app_id` is on (by the middle of its box), or None."""
+    ms = s.metator_state()
+    for w in ms["windows"]:
+        if w["app_id"] != app_id or w["id"] in exclude or not w.get("rect"):
+            continue
+        x, y = w["rect"][0] + w["rect"][2] / 2, w["rect"][1] + w["rect"][3] / 2
+        for o in ms["outputs"]:
+            ox, oy, ow, oh = o["rect"]
+            if ox <= x < ox + ow and oy <= y < oy + oh:
+                return o["name"]
+    return None
+
+
 def pointer_outputs(s):
     """What a person summons opens on the output the pointer is on, not on
     the one with the keyboard focus nor the primary one: the launcher, the
@@ -3139,8 +3193,23 @@ def pointer_outputs(s):
     s.until(lambda: s.get(LAUNCHER, "searching") == "true" and s.get(LAUNCHER, "matched") not in ("", "0"),
             "what is typed to reach the launcher")
     check(True, "the launcher on the pointer's output takes the keyboard from the window on the other one")
-    s.key("Escape")
-    s.until(lambda: s.layer(LAUNCHER) is None, "Escape to close the launcher")
+    s.shot("5-launcher-on-the-pointer-s-output")
+    # What it starts opens there too, not on the output the keyboard was on
+    # (found in daily use, 2026-12-07: programs opened on the other monitor).
+    before_ids = {w["id"] for w in s.windows() if w["app_id"] == "launched"}
+    s.key("Return")
+    s.until(lambda: any(w["app_id"] == "launched" and w["id"] not in before_ids for w in s.windows()),
+            "the entry chosen on the second output to start a window")
+    s.until(lambda: s.layer(LAUNCHER) is None, "the launcher to close")
+    new_w = next(w for w in s.metator_state()["windows"] if w["app_id"] == "launched" and w["id"] not in before_ids)
+    s.until(lambda: window_output(s, "launched", before_ids) is not None, "the launched window placed")
+    s.settle()
+    s.shot("5-launched-on-the-pointer-s-output")
+    got = window_output(s, "launched", before_ids)
+    check(got == second, f"what the launcher on the second output starts opens there ({got})")
+    s.wm_action("close-window", new_w["id"])
+    s.until(lambda: all(w["id"] != new_w["id"] for w in s.windows()), "the launched window closed")
+    s.wm_action("focus-output", "HEADLESS-1")
 
     # Back on the first output: there.
     s.pointer(*first_at)
@@ -4873,6 +4942,8 @@ def features(s):
     osd(s)
     print("keyboard layouts:", flush=True)
     keyboard(s)
+    print("windows clear of the bar and the dock:", flush=True)
+    windows_clear_of_the_bar(s)
     print("outputs:", flush=True)
     outputs(s)
     print("what is summoned, where the pointer is:", flush=True)
@@ -6599,6 +6670,148 @@ def look_wakeups(s, seconds, token=None):
     return total, each
 
 
+def solid_png(path, rgb, accent=None):
+    """A small PNG of one colour (with a band of `accent`): a wallpaper
+    whose colours are known."""
+    from PIL import Image
+    im = Image.new("RGB", (320, 180), rgb)
+    if accent:
+        for x in range(120, 200):
+            for y in range(60, 120):
+                im.putpixel((x, y), accent)
+    im.save(path)
+    return path
+
+
+def vitreus_daily_use(s, hypr, look_env, report):
+    """The defects found in daily use with Vitreus applied (2026-12-07), each checked
+    as they met it: the launcher and what it starts on the pointer's
+    output (5), windows kept clear of the bar and the frame and every edge
+    of them taking its own clicks (6), the mode keys and Vitreus's layout
+    control (4), the colours following the wallpaper chosen in VictiDE (3)."""
+    second = next(o["name"] for o in s.metator_state()["outputs"] if o["name"] != "HEADLESS-1")
+    s.say(VITREUS, "fact panel none")
+
+    # 5: the focus on the first output, the pointer on the second: Super+D
+    # opens Vitreus's launcher there, and what it starts opens there.
+    for name, x in (("HEADLESS-1", SIZE[0] // 2), (second, SIZE[0] + SIZE[0] // 2)):
+        s.wm_action("focus-output", "HEADLESS-1")
+        s.pointer(x, SIZE[1] // 2)
+        time.sleep(0.5)
+        s.chord("LeftMeta", "d")
+        s.until(lambda: panel(s) == "launch", "Vitreus's launcher", timeout=20)
+        time.sleep(1)
+        scr = s.say(VITREUS, "get panel_scr").strip().split()[-1]
+        want = "0" if name == "HEADLESS-1" else "1"
+        s.shot(f"5-vitreus-launcher-{name}")
+        check(scr == want, f"Super+D with the pointer on {name} opens the launcher there (copy {scr}, want {want})")
+        app = f"owner5-{name.lower()}"
+        subprocess.run([hypr, "dispatch", f'hl.dsp.exec_cmd("{s.stub} --window {app}=3f7f5f")'], env=look_env,
+                       capture_output=True, timeout=10)
+        s.until(lambda: windows_of(s, app), f"the program it started ({app})", timeout=30)
+        s.until(lambda: window_output(s, app) is not None, f"{app} placed")
+        out = window_output(s, app)
+        check(out == name, f"what it starts opens on the pointer's output ({app} on {out}, want {name})")
+        s.say(VITREUS, "fact panel none")
+        time.sleep(1)
+    for w in s.metator_state()["windows"]:
+        if w["app_id"].startswith("owner5-"):
+            s.wm_action("close-window", w["id"])
+
+    # 6: two windows on each output, in every mode, the Island and the
+    # Frame: none under Vitreus's surfaces, every edge of each taking its
+    # own presses.
+    for i, out in enumerate(("HEADLESS-1", "HEADLESS-1", second, second)):
+        s.wm_action("focus-output", out)
+        s.window(f"owner6-{i}", "2f4f8f")
+    for pos, label in ((0, "island"), (1, "frame")):
+        s.say(VITREUS, f"emit bar_pick_pos {pos}")
+        time.sleep(4)
+        for mode in ("scrolling", "tiling", "stacking"):
+            s.wm_action("set-mode", mode)
+            s.settle()
+            time.sleep(1)
+            ms = s.metator_state()
+            usable = {o["name"]: o["usable_area"] for o in ms["outputs"]}
+            if label == "frame":
+                check(all(u[0] - o["rect"][0] >= 40 and u[1] - o["rect"][1] >= 10 for o in ms["outputs"] for u in [usable[o["name"]]]),
+                      f"[{label} {mode}] the frame's room is kept on every output ({usable})")
+            else:
+                check(all(u[1] - o["rect"][1] >= 62 for o in ms["outputs"] for u in [usable[o["name"]]]),
+                      f"[{label} {mode}] the bar's room is kept on every output ({usable})")
+            bad, n = edge_presses(s, "owner6-")
+            s.shot(f"6-vitreus-{label}-{mode}")
+            check(not bad, f"[{label} {mode}] every edge of every window takes its own presses ({len(bad)}/{n}: {bad[:4]})")
+        if label == "frame":
+            # The room is held by victi-hypr's daemon: ended, it is started
+            # again and holds it again (metator lets a process's struts go
+            # when it ends).
+            pid = part_pid(s, "look:hypr")
+            check(pid is not None, "victi-hypr's daemon runs")
+            os.kill(pid, signal.SIGKILL)
+            s.until(lambda: part_pid(s, "look:hypr") not in (None, pid), "victi-hypr's daemon started again", timeout=30)
+            time.sleep(2)
+            s.until(lambda: all(o["usable_area"][0] - o["rect"][0] >= 40 for o in s.metator_state()["outputs"]),
+                    "the frame's room held again by the new daemon", timeout=20)
+    s.say(VITREUS, "emit bar_pick_pos 0")
+    s.wm_action("set-mode", "scrolling")
+    for w in s.metator_state()["windows"]:
+        if w["app_id"].startswith("owner6-"):
+            s.wm_action("close-window", w["id"])
+    time.sleep(2)
+
+    # 4: the mode keys stay metator's; Vitreus's Settings > Hyprland shows
+    # the mode and switches it.
+    def mode():
+        return s.metator_state()["mode"]
+    s.pointer(SIZE[0] // 2, SIZE[1] // 2)
+    s.wm_action("focus-output", "HEADLESS-1")
+    before = mode()
+    s.chord("LeftMeta", " ")
+    s.until(lambda: mode() != before, "Super+Space to switch the mode", timeout=10)
+    now = mode()
+    r = subprocess.run([hypr, "getoption", "general:layout"], env=look_env, capture_output=True, text=True, timeout=10)
+    check(f"str: {now}" in r.stdout, f"general:layout is metator's mode ({r.stdout.strip()}, mode {now})")
+    want = {"tiling": "1", "stacking": "2", "scrolling": "3"}
+    s.until(lambda: s.say(VITREUS, "get hy_layout").strip().split()[-1] == want[now],
+            f"Vitreus's Layout row to show {now}", timeout=15)
+    for i, m in (("2", "stacking"), ("3", "scrolling"), ("1", "tiling")):
+        s.say(VITREUS, f"emit hy_layout_set {i}")
+        s.until(lambda: mode() == m, f"Vitreus's Layout row to switch to {m}", timeout=10)
+    s.say(VITREUS, "emit settings_toggle")
+    time.sleep(1)
+    s.say(VITREUS, "fact set_page pg_hypr")
+    time.sleep(2)
+    s.shot("4-vitreus-hyprland-page")
+    # A gap changed with the page sends every option again: the mode the
+    # keys chose since stays.
+    s.wm_action("set-mode", "stacking")
+    time.sleep(1)
+    s.say(VITREUS, "emit hy_gaps_set 0.5")
+    time.sleep(2)
+    check(mode() == "stacking", f"a change of another option keeps the mode ({mode()})")
+    s.say(VITREUS, "fact panel none")
+    s.wm_action("set-mode", "scrolling")
+
+    # 3: the colours follow the wallpaper chosen in VictiDE's Settings
+    # (`msg wallpaper`): Vitreus shows it (awww) and takes its colours
+    # (bin/iris, VictiDE's port of Iris where Iris is not installed).
+    def mint():
+        return tuple(s.say(VITREUS, f"get pal_mint_{c}").strip().split()[-1] for c in "rgb")
+    seen, prev = [], mint()
+    for name, rgb, acc in (("owner3-red", (60, 12, 16), (230, 120, 30)), ("owner3-blue", (10, 22, 60), (40, 200, 160))):
+        pic = solid_png(os.path.join(s.out, name + ".png"), rgb, acc)
+        s.msg("wallpaper", "set", pic)
+        s.until(lambda: pic in subprocess.run(["awww", "query"], env=look_env, capture_output=True, text=True).stdout,
+                f"Vitreus to show {name}", timeout=30)
+        s.until(lambda: mint() != prev, f"Vitreus's colours from {name}", timeout=40)
+        prev = mint()
+        seen.append(prev)
+        s.shot(f"3-vitreus-{name}")
+    check(len(set(seen)) == 2, f"two wallpapers, two accents ({seen})")
+    report["owner_accents"] = seen
+
+
 def look_vitreus(s, package, victi_look):
     """Vitreus (the look package `package`): installed, applied, every
     surface opened and closed by its bindings, the lock VictiDE's, nothing
@@ -6798,6 +7011,8 @@ def look_vitreus(s, package, victi_look):
         helpers[name] = {"exit": r.returncode, "answer": (r.stdout + r.stderr).strip()[:160]}
     report["helpers_hyprctl"] = helpers
 
+    vitreus_daily_use(s, hypr, look_env, report)
+
     # At rest with the look: every process, its helpers too.
     s.say(VITREUS, "fact panel none")
     s.pointer(SIZE[0] // 2, SIZE[1] // 2)
@@ -6815,8 +7030,14 @@ def look_vitreus(s, package, victi_look):
     with open(os.path.join(s.out, "vitreus-report.json"), "w") as f:
         json.dump(report, f, indent=1)
 
-    # Reverted: VictiDE's shell back, nothing of the look left.
+    # Reverted: VictiDE's shell back, nothing of the look left. The Frame
+    # layout on first: the room its daemon held goes with it.
+    s.say(VITREUS, "emit bar_pick_pos 1")
+    s.until(lambda: all(o["usable_area"][0] - o["rect"][0] >= 40 for o in s.metator_state()["outputs"]),
+            "the frame's room before the revert", timeout=20)
     check(look_order(s, "revert") == "ok", "msg look revert")
+    s.until(lambda: all(o["usable_area"][0] == o["rect"][0] for o in s.metator_state()["outputs"]),
+            "the room Vitreus's frame held let go on revert", timeout=30)
     s.until(lambda: s.bar_layer() is not None, "VictiDE's bar back", timeout=90)
     s.until(lambda: look_status(s)["id"] == "victi", "VictiDE's own look applied again", timeout=90)
     s.until(lambda: look_status(s)["state"] == "applied", "VictiDE's own look through its trial", timeout=120)
