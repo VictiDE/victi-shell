@@ -124,6 +124,7 @@ wireplumber, pactl, wl-copy and wl-paste (wl-clipboard 2.2 or newer).
 """
 
 import json
+import re
 import os
 import shutil
 import signal
@@ -6794,6 +6795,46 @@ def vitreus_daily_use(s, hypr, look_env, report):
     s.say(VITREUS, "emit hy_gaps_set 0.5")
     time.sleep(2)
     check(mode() == "stacking", f"a change of another option keeps the mode ({mode()})")
+
+    # 1: the Settings entries that are VictiDE's do what they say (owner:
+    # "some functions of the settings disappeared"): Settings > Hyprland's
+    # rows write metator.toml and limen.toml (that one only), Idle's times
+    # shell.toml's [lock], and the Lock screen and Keybinds rows and
+    # Display's Apply open VictiDE's own Settings on their page.
+    conf = os.path.join(s.env["XDG_CONFIG_HOME"], "victi")
+
+    def conf_text(name):
+        try:
+            with open(os.path.join(conf, name)) as f:
+                return f.read()
+        except OSError:
+            return ""
+    limen_before = conf_text("limen.toml")
+    s.say(VITREUS, "emit hy_round_set 0.5")
+    s.until(lambda: "corner_radius = 15" in conf_text("metator.toml"), "Corner rounding written to metator.toml", timeout=15)
+    check(conf_text("limen.toml") == limen_before, "only the row moved is written (limen.toml as it was)")
+    s.say(VITREUS, "emit hy_toggle 3")
+    s.until(lambda: "natural_scroll = false" in conf_text("limen.toml"), "Natural scroll written to limen.toml", timeout=15)
+    s.say(VITREUS, "emit idle_set 13")
+    s.until(lambda: "idle_after = 7200" in conf_text("shell.toml"), "Idle's lock time written to shell.toml", timeout=15)
+    s.stand_in("victi-settings", f'echo "$@" >> {s.rt}/victi-settings.ran')
+    opened = len(s.ran("victi-settings"))
+    for i, page in ((2, "lock"), (3, "shortcuts")):
+        s.say(VITREUS, f"emit victi_page {i}")
+        s.until(lambda: len(s.ran("victi-settings")) > opened, f"VictiDE's Settings on {page}", timeout=15)
+        check(s.ran("victi-settings")[-1] == f"--page {page}", f"the row opens VictiDE's Settings > {page} ({s.ran('victi-settings')[-1]})")
+        opened = len(s.ran("victi-settings"))
+        time.sleep(1.6)
+    s.say(VITREUS, "emit disp_apply")
+    s.until(lambda: len(s.ran("victi-settings")) > opened, "VictiDE's Settings on displays", timeout=15)
+    check(s.ran("victi-settings")[-1] == "--page displays", "Display's Apply opens VictiDE's Settings > Displays")
+    check(panel(s) == "none", "Vitreus's panel put away for VictiDE's Settings")
+    s.stand_in("victi-settings", None)
+    s.say(VITREUS, "emit hy_round_set 0")
+    s.say(VITREUS, "emit hy_toggle 3")
+    s.say(VITREUS, "emit hy_gaps_set 0.1333")
+    s.until(lambda: "corner_radius = 0" in conf_text("metator.toml") and re.search(r"(?m)^gap = 8", conf_text("metator.toml")),
+            "the rows set back", timeout=15)
     s.say(VITREUS, "fact panel none")
     s.wm_action("set-mode", "scrolling")
 
