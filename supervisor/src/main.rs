@@ -31,6 +31,7 @@ mod metator;
 mod netagent;
 mod nightlight;
 mod notify;
+mod palette;
 mod picture;
 mod plan;
 mod policy;
@@ -108,6 +109,12 @@ victi-shell hold [--] COMMAND...
   any terminal. The updates' Update… runs
   victi-shell terminal -- victi-shell hold -- sudo pacman -Syu.
 
+victi-shell palette [--json-only] [--dark -1|0|1] [--glass] PICTURE
+  A colour scheme from a picture, as Iris (iris-colors) makes it, printed as
+  Iris's JSON (bg, surface, fg, dim, accent, red, green, yellow, dark): what
+  a shell look that takes its colours from the wallpaper runs in place of
+  Iris where Iris is not installed (src/palette.rs).
+
 victi-shell msg COMPONENT EVENT [VALUE]
   Tells the running shell something. For a key binding in metator.toml:
   spawn = [\"victi-shell\", \"msg\", \"launcher\", \"toggle\"].
@@ -179,6 +186,8 @@ enum Parsed {
     Terminal(Vec<String>),
     /// `hold [--] COMMAND...`: the command, then a key.
     Hold(Vec<String>),
+    /// `palette ARGS...`: Iris's command line.
+    Palette(Vec<String>),
     Help,
     Version,
 }
@@ -186,6 +195,9 @@ enum Parsed {
 fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
     if args.first().is_some_and(|a| a == "msg") {
         return Ok(Parsed::Msg(args[1..].to_vec()));
+    }
+    if args.first().is_some_and(|a| a == "palette") {
+        return Ok(Parsed::Palette(args[1..].to_vec()));
     }
     if args.first().is_some_and(|a| a == "terminal" || a == "hold") {
         let rest = &args[1..];
@@ -520,6 +532,16 @@ fn main() -> ExitCode {
         },
         Ok(Parsed::Terminal(command)) => terminal(&command),
         Ok(Parsed::Hold(command)) => hold::hold(&command),
+        Ok(Parsed::Palette(args)) => match palette::command(&args) {
+            Ok(json) => {
+                println!("{json}");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("victi-shell palette: {e}");
+                ExitCode::FAILURE
+            }
+        },
         Ok(Parsed::Help) => {
             println!("{HELP}");
             ExitCode::SUCCESS
