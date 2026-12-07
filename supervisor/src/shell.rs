@@ -100,6 +100,9 @@ pub struct Shell {
     /// (`victi-shell palette`, as Iris makes them): VictiDE's own surfaces
     /// that stay with the look (dialogs, the lock) take it too.
     look_accent: Mutex<Option<victi_config::Color>>,
+    /// Which look's wallpaper listener may still set it (a picture's colours
+    /// worked out after the look went must not).
+    accent_gen: std::sync::atomic::AtomicU64,
     bar_settings: Arc<Feed>,
     notification_settings: Arc<Feed>,
     /// Do not disturb for the notifications scene (`fact notif.dnd`): at
@@ -496,6 +499,7 @@ impl Shell {
             timing,
             theme: Arc::new(Feed::new(facts::theme_lines(&appearance))),
             look_accent: Mutex::new(None),
+            accent_gen: std::sync::atomic::AtomicU64::new(0),
             bar_settings: Arc::new(Feed::default()),
             notification_settings: Arc::new(Feed::new(facts::notification_lines(&config.notifications))),
             dnd: Arc::new(Feed::new(facts::dnd_lines(config.notifications.do_not_disturb))),

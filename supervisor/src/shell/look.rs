@@ -326,6 +326,7 @@ impl Shell {
     /// wallpaper program comes up with it.
     fn wallpaper_to_look(&self, now: bool) {
         let cmd = self.shell_run().map(|(_, r)| (r.wallpaper.clone(), r.env.clone()));
+        let generation = self.accent_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         let Some((cmd, env)) = cmd.filter(|(c, _)| !c.is_empty()) else {
             self.walls.set_listener(None);
             self.set_look_accent(None);
@@ -345,7 +346,9 @@ impl Shell {
                     let accent = crate::palette::of_picture(&picture, o)
                         .ok()
                         .and_then(|v| v["accent"].as_str().and_then(|h| h.parse::<victi_config::Color>().ok()));
-                    if let (Some(shell), Some(c)) = (me.upgrade(), accent) {
+                    if let (Some(shell), Some(c)) = (me.upgrade(), accent)
+                        && shell.accent_gen.load(std::sync::atomic::Ordering::SeqCst) == generation
+                    {
                         shell.set_look_accent(Some(c));
                     }
                 });
