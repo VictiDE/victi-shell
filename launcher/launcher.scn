@@ -74,6 +74,7 @@ scene Launcher {
     fact files.on = false           // the supervisor's: finding files is on
     text files.q = ""               // to the supervisor: "SEQ WORDS…", what is typed
     text files.req = ""             // to the supervisor: "SEQ open ROUND N", "SEQ reveal…", "SEQ copy…", "SEQ shown"
+    text launch.req = ""            // to the supervisor: "SEQ", an entry is started: the output this was opened on takes the focus first
     text files.hits = ""            // from the supervisor: the rows, JSON
     fact pathmode = false           // a path is typed: Tab completes it
     fact sel = 0

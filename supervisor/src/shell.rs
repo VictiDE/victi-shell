@@ -100,6 +100,9 @@ pub struct Shell {
     /// (`victi-shell palette`, as Iris makes them): VictiDE's own surfaces
     /// that stay with the look (dialogs, the lock) take it too.
     look_accent: Mutex<Option<victi_config::Color>>,
+    /// The output the launcher was last opened on: what it starts opens
+    /// there (`launch.req`), as what the dock starts opens on its output.
+    launcher_at: Mutex<Option<String>>,
     /// Which look's wallpaper listener may still set it (a picture's colours
     /// worked out after the look went must not).
     accent_gen: std::sync::atomic::AtomicU64,
@@ -499,6 +502,7 @@ impl Shell {
             timing,
             theme: Arc::new(Feed::new(facts::theme_lines(&appearance))),
             look_accent: Mutex::new(None),
+            launcher_at: Mutex::new(None),
             accent_gen: std::sync::atomic::AtomicU64::new(0),
             bar_settings: Arc::new(Feed::default()),
             notification_settings: Arc::new(Feed::new(facts::notification_lines(&config.notifications))),
@@ -1251,6 +1255,44 @@ impl Shell {
         Some(fresh.unwrap_or(known))
     }
 
+    /// Where the launcher is told to open (`text out.current` or
+    /// `out.here`), kept for what it starts (`Shell::launch_here`).
+    fn note_launcher_at(&self, target: &Target, lines: &[String]) {
+        if *target != Target::Launcher {
+            return;
+        }
+        let at = lines.iter().find_map(|l| {
+            l.strip_prefix("text out.current ")
+                .or_else(|| l.strip_prefix("text out.here "))
+                .map(|o| o.trim().to_owned())
+        });
+        if at.is_some() {
+            *self.launcher_at.lock().unwrap() = at;
+        }
+    }
+
+    /// The launcher starts a program (`launch.req`): the output it was
+    /// opened on takes the focus first, so the window opens there, not on
+    /// the output the keyboard was on (2026-12-07: programs opened
+    /// only on the second monitor).
+    fn launch_here(&self, _req: &str) {
+        let Some(o) = self.launcher_at.lock().unwrap().clone() else {
+            return;
+        };
+        let focused = self
+            .wm
+            .lock()
+            .unwrap()
+            .state
+            .as_ref()
+            .and_then(|s| s.focused_output().map(|f| f.name.clone()));
+        if focused.as_deref() != Some(o.as_str())
+            && let Err(e) = self.wm_act(&["focus-output".into(), o])
+        {
+            eprintln!("victi-shell: launcher: {e}");
+        }
+    }
+
     /// The lines of a summoning order, after `text out.current NAME`, so the
     /// scene opens where the person is now (`Order::Summon`).
     fn summon(&self, lines: Vec<String>) -> Vec<String> {
@@ -1349,14 +1391,21 @@ impl Shell {
                     .collect::<Vec<_>>()
                     .join("\n"))
             }
-            crate::control::Order::Say(target, lines) => match self.deliver(&target, &lines) {
-                0 => Err(format!("nothing runs for {target:?}")),
-                _ => Ok(String::new()),
-            },
-            crate::control::Order::Summon(target, lines) => match self.deliver(&target, &self.summon(lines)) {
-                0 => Err(format!("nothing runs for {target:?}")),
-                _ => Ok(String::new()),
-            },
+            crate::control::Order::Say(target, lines) => {
+                self.note_launcher_at(&target, &lines);
+                match self.deliver(&target, &lines) {
+                    0 => Err(format!("nothing runs for {target:?}")),
+                    _ => Ok(String::new()),
+                }
+            }
+            crate::control::Order::Summon(target, lines) => {
+                let lines = self.summon(lines);
+                self.note_launcher_at(&target, &lines);
+                match self.deliver(&target, &lines) {
+                    0 => Err(format!("nothing runs for {target:?}")),
+                    _ => Ok(String::new()),
+                }
+            }
             crate::control::Order::Wallpaper(order) => self.walls.order(&order),
             crate::control::Order::Screenshot(mode) => self.screenshot(mode),
             crate::control::Order::Session(action) if !self.session_offers(action) => Err(format!(
@@ -2331,7 +2380,9 @@ impl Shell {
                 None => Ok(()),
             },
             ["launcher"] => {
-                self.deliver(&Target::Launcher, &crate::control::here_lines(output, "open"));
+                let lines = crate::control::here_lines(output, "open");
+                self.note_launcher_at(&Target::Launcher, &lines);
+                self.deliver(&Target::Launcher, &lines);
                 Ok(())
             }
             ["pin", id] => self.pin(Pin::Add((*id).to_owned(), None)),
@@ -2862,10 +2913,14 @@ impl Shell {
             // row (`files.req`), two texts so a row opened as the field
             // empties on closing is not lost to the words' change.
             Kind::Launcher => Some(Follow {
-                prefixes: vec!["files.q".into(), "files.req".into()],
+                prefixes: vec!["files.q".into(), "files.req".into(), "launch.req".into()],
                 heard: Arc::new(move |line| {
                     let Some(shell) = me.upgrade() else { return };
-                    if let Some(v) = say::text_value(line, "files.q") {
+                    if let Some(v) = say::text_value(line, "launch.req") {
+                        if !v.is_empty() {
+                            shell.launch_here(&v);
+                        }
+                    } else if let Some(v) = say::text_value(line, "files.q") {
                         shell.files.query(&v);
                     } else if let Some(v) = say::text_value(line, "files.req")
                         && !v.is_empty()

@@ -242,18 +242,27 @@ end
 
 on("text:query", filter)
 
+local launch_seq = 0
+
 on("launch", function(i)
     local a = current[i + 1]
     if not a then
         return
     end
-    -- scaena starts every entry, with an activation token; one that runs in
-    -- a terminal opens in `[launcher] terminal`, which the supervisor gives
-    -- this scene as `--terminal`.
-    local done, err = pcall(sys.call, "apps.launch", a.exec)
-    if not done then
-        log("cannot launch", a.name, err)
-    end
+    -- The output this was opened on takes the focus first, so the window
+    -- opens there (the supervisor answers `launch.req`, as the dock's
+    -- `launch`). Then scaena starts the entry, with an activation token;
+    -- one that runs in a terminal opens in `[launcher] terminal`, which the
+    -- supervisor gives this scene as `--terminal`.
+    launch_seq += 1
+    text["launch.req"] = tostring(launch_seq)
+    local exec, name = a.exec, a.name
+    after(60, function()
+        local done, err = pcall(sys.call, "apps.launch", exec)
+        if not done then
+            log("cannot launch", name, err)
+        end
+    end)
     local h = history[a.id] or { n = 0, t = 0 }
     h.n = (h.n or 0) + 1
     h.t = os.time()
