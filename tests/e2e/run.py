@@ -6773,7 +6773,7 @@ def vitreus_daily_use(s, hypr, look_env, report):
     r = subprocess.run([hypr, "getoption", "general:layout"], env=look_env, capture_output=True, text=True, timeout=10)
     check(f"str: {now}" in r.stdout, f"general:layout is metator's mode ({r.stdout.strip()}, mode {now})")
     want = {"tiling": "1", "stacking": "2", "scrolling": "3"}
-    s.until(lambda: s.say(VITREUS, "get hy_layout").strip().split()[-1] == want[now],
+    s.until(lambda: float(s.say(VITREUS, "get hy_layout").strip().split()[-1] or 0) == float(want[now]),
             f"Vitreus's Layout row to show {now}", timeout=15)
     for i, m in (("2", "stacking"), ("3", "scrolling"), ("1", "tiling")):
         s.say(VITREUS, f"emit hy_layout_set {i}")
