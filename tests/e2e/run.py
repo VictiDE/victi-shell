@@ -3114,6 +3114,10 @@ def windows_clear_of_the_bar(s):
         s.wm_action("set-mode", mode)
         s.settle()
         time.sleep(1)
+        # A notification card of an earlier check lies over the windows by
+        # design while it is shown; the bar's and the dock's room is what is
+        # pressed for.
+        s.until(lambda: s.layer("victi-notifications") is None, "no notification card", timeout=60)
         bad, n = edge_presses(s, "edges")
         s.shot(f"6-victide-{mode}")
         check(n >= 12 and not bad, f"[{mode}] every edge of every window takes its own presses ({len(bad)}/{n}: {bad[:4]})")
