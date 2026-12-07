@@ -6701,8 +6701,8 @@ def vitreus_daily_use(s, hypr, look_env, report):
         s.chord("LeftMeta", "d")
         s.until(lambda: panel(s) == "launch", "Vitreus's launcher", timeout=20)
         time.sleep(1)
-        scr = s.say(VITREUS, "get panel_scr").strip().split()[-1]
-        want = "0" if name == "HEADLESS-1" else "1"
+        scr = float(s.say(VITREUS, "get panel_scr").strip().split()[-1] or -1)
+        want = 0.0 if name == "HEADLESS-1" else 1.0
         s.shot(f"5-vitreus-launcher-{name}")
         check(scr == want, f"Super+D with the pointer on {name} opens the launcher there (copy {scr}, want {want})")
         app = f"owner5-{name.lower()}"
