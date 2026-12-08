@@ -54,6 +54,7 @@ mod victi_version;
 mod say;
 mod scenefile;
 mod screenshot;
+mod settings;
 mod shell;
 mod updates;
 mod wallpaper;
@@ -418,7 +419,11 @@ fn run(cli: Cli) -> ExitCode {
     // `victi-shell msg`.
     let control = {
         let shell = shell.clone();
-        match control::listen(move |words| shell.answer(words)) {
+        let listener = shell.clone();
+        match control::listen(
+            move |words| shell.answer(words),
+            move |stream| listener.settings_listen(stream),
+        ) {
             Ok(path) => Some(path),
             Err(e) => {
                 eprintln!("victi-shell: {e}");

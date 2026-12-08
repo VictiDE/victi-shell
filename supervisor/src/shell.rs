@@ -188,6 +188,8 @@ pub struct Shell {
     keyboard: Mutex<Option<Keyboard>>,
     /// The night light's thread (`wl::gamma`), once there is a display.
     night: Mutex<Option<Arc<NightLight>>>,
+    /// The settings interface (`msg settings …`), made when first asked.
+    settings_iface: std::sync::OnceLock<Option<Arc<crate::settings::Settings>>>,
     /// The desktop widgets: the edit mode, the outputs, each one's feeds.
     desk: Mutex<desk::Desk>,
     /// The weather widget's figures (`wx.*`), and the thread that asks for them.
@@ -546,6 +548,7 @@ impl Shell {
             fault_notes: Mutex::new(Vec::new()),
             keyboard: Mutex::new(None),
             night: Mutex::new(None),
+            settings_iface: std::sync::OnceLock::new(),
             night_feed: Arc::new(Feed::new(night_lines(None))),
             locked: Mutex::new(false),
             lock_feed: Arc::new(Feed::new(crate::polkit::lock_lines(false))),
@@ -1304,10 +1307,120 @@ impl Shell {
         }
     }
 
+    /// The settings interface, made (and its files watched) the first time
+    /// it is asked for; none without a settings folder.
+    fn settings(&self) -> Result<Arc<crate::settings::Settings>, String> {
+        self.settings_iface
+            .get_or_init(|| {
+                let dir = self.paths.config_dir.clone()?;
+                let s = crate::settings::Settings::new(&dir);
+                s.watch(&dir);
+                Some(s)
+            })
+            .clone()
+            .ok_or_else(|| "no settings folder".to_owned())
+    }
+
+    /// `msg settings watch`: the connection is told every change.
+    pub fn settings_listen(&self, mut stream: std::os::unix::net::UnixStream) {
+        match self.settings() {
+            Ok(s) => {
+                s.set_look(self.shell_look_name());
+                s.listen(stream);
+            }
+            Err(e) => {
+                use std::io::Write;
+                let _ = writeln!(stream, "error {e}");
+            }
+        }
+    }
+
+    /// The name of the shell look applied, if one is.
+    fn shell_look_name(&self) -> Option<String> {
+        let l = self.look.lock().unwrap();
+        let a = l.applied.as_ref()?;
+        (a.look.manifest.look.kind == victi_config::look::Kind::Shell).then(|| a.look.manifest.look.name.clone())
+    }
+
+    /// A change of the settings asked by a shell look's own process is
+    /// refused when its manifest does not say it changes them (`[shell]
+    /// settings = true`, which `victi-look info` and the install dialog
+    /// show): what a look does with VictiDE's settings is said before it is
+    /// applied.
+    fn settings_change_allowed(&self) -> Result<(), String> {
+        let Some(token) = crate::control::caller_token() else {
+            return Ok(());
+        };
+        let l = self.look.lock().unwrap();
+        let Some(a) = l.applied.as_ref() else { return Ok(()) };
+        let mine = a.shell.as_ref().is_some_and(|s| s.token == token);
+        let says = a.look.manifest.shell.as_ref().is_some_and(|s| s.settings);
+        if mine && !says {
+            return Err(format!(
+                "the look {} does not say it changes VictiDE's settings ([shell] settings in its look.toml)",
+                a.look.manifest.look.name
+            ));
+        }
+        Ok(())
+    }
+
+    /// `msg settings …` (all but `watch`, which the socket hands over).
+    fn settings_order(&self, words: &[&str]) -> Result<String, String> {
+        if matches!(words.first(), Some(&("set" | "take" | "reset"))) {
+            self.settings_change_allowed()?;
+        }
+        match words {
+            [] => self.open_settings(None).map(|()| String::new()),
+            ["open"] => self.open_settings(None).map(|()| String::new()),
+            ["open", page] => self.open_settings(Some(page)).map(|()| String::new()),
+            ["set", "look", id] => {
+                if self.look_trial_on() {
+                    return Err("a look is being tried: wait until it is applied".into());
+                }
+                self.apply_look(id, look::From::Order)?;
+                Ok(serde_json::to_string(&self.look_row()).unwrap_or_default())
+            }
+            ["reset", "look"] => self.settings_order(&["set", "look", "victi"]),
+            ["get", "look"] => Ok(serde_json::to_string(&self.look_row()).unwrap_or_default()),
+            _ => {
+                let s = self.settings()?;
+                s.set_look(self.shell_look_name());
+                let out = s.answer(words)?;
+                // Appearance starts with the look.
+                if let ["rows", page] = words
+                    && victi_config::settings::catalog::Page::from_id(page)
+                        == Some(victi_config::settings::catalog::Page::Appearance)
+                    && let Ok(serde_json::Value::Array(mut rows)) = serde_json::from_str::<serde_json::Value>(&out)
+                {
+                    rows.insert(0, serde_json::to_value(self.look_row()).unwrap_or_default());
+                    return Ok(serde_json::Value::Array(rows).to_string());
+                }
+                Ok(out)
+            }
+        }
+    }
+
+    /// The look's row of Appearance, its choices the looks there are.
+    fn look_row(&self) -> victi_config::settings::iface::Row {
+        let list = self
+            .look_order(&crate::control::LookOrder::List)
+            .ok()
+            .and_then(|l| serde_json::from_str(&l).ok())
+            .unwrap_or(serde_json::Value::Null);
+        crate::settings::look_row(&list)
+    }
+
     /// An order from `victi-shell msg`.
     pub fn answer(&self, words: &[&str]) -> Result<String, String> {
         if let Some(r) = self.look_answers(words) {
             return r;
+        }
+        if let ["settings", sub, rest @ ..] = words
+            && matches!(*sub, "pages" | "rows" | "get" | "set" | "take" | "reset" | "open")
+        {
+            let mut w = vec![*sub];
+            w.extend_from_slice(rest);
+            return self.settings_order(&w);
         }
         match crate::control::parse(words)? {
             crate::control::Order::Memory(trim) => Ok(self.memory(trim)),

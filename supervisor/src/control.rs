@@ -527,9 +527,49 @@ pub fn socket_path() -> Result<PathBuf, String> {
     Ok(run.join(format!("victi-shell-{}.sock", crate::display::socket_display())))
 }
 
+thread_local! {
+    /// The `VICTI_LOOK_TOKEN` of the process that sent the order being
+    /// answered on this thread (a look's own processes carry it), if any.
+    static CALLER_TOKEN: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The look token of the process whose order is being answered (see
+/// [`CALLER_TOKEN`]): who asks for a change of the settings.
+pub fn caller_token() -> Option<String> {
+    CALLER_TOKEN.with(|t| t.borrow().clone())
+}
+
+/// The process at the other end of a connection, by the kernel's word
+/// (`SO_PEERCRED`), and its look token.
+fn peer_token(stream: &std::os::unix::net::UnixStream) -> Option<String> {
+    use std::os::fd::AsRawFd;
+    let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: a socket of ours and a ucred of the size given.
+    let r = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&raw mut cred).cast(),
+            &raw mut len,
+        )
+    };
+    if r != 0 || cred.pid <= 0 {
+        return None;
+    }
+    let env = std::fs::read(format!("/proc/{}/environ", cred.pid)).ok()?;
+    env.split(|b| *b == 0)
+        .find_map(|v| v.strip_prefix(b"VICTI_LOOK_TOKEN="))
+        .map(|t| String::from_utf8_lossy(t).into_owned())
+}
+
 /// Listens on the socket and answers each order with `answer`. A socket left
 /// by a supervisor that is gone is replaced; one that answers is not.
-pub fn listen(answer: impl Fn(&[&str]) -> Result<String, String> + Send + Sync + 'static) -> io::Result<PathBuf> {
+pub fn listen(
+    answer: impl Fn(&[&str]) -> Result<String, String> + Send + Sync + 'static,
+    watch: impl Fn(std::os::unix::net::UnixStream) + Send + Sync + 'static,
+) -> io::Result<PathBuf> {
     let path = socket_path().map_err(io::Error::other)?;
     if crate::sockpath::connect(&path).is_ok() {
         return Err(io::Error::other(format!(
@@ -541,14 +581,24 @@ pub fn listen(answer: impl Fn(&[&str]) -> Result<String, String> + Send + Sync +
     // However long the runtime directory (`sockpath`).
     let listener = crate::sockpath::bind(&path)?;
     let answer = std::sync::Arc::new(answer);
+    let watch = std::sync::Arc::new(watch);
     std::thread::Builder::new().name("control".into()).spawn(move || {
         for stream in listener.incoming().map_while(Result::ok) {
             let answer = answer.clone();
+            let watch = watch.clone();
             std::thread::spawn(move || {
+                let token = peer_token(&stream);
+                CALLER_TOKEN.with(|t| *t.borrow_mut() = token);
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
                 let Ok(mut writer) = stream.try_clone() else { return };
                 let mut line = String::new();
                 if BufReader::new(stream).read_line(&mut line).is_err() {
+                    return;
+                }
+                // `settings watch`: the connection stays open and is told
+                // each change (settings.rs).
+                if split(line.trim_end()).is_ok_and(|w| w == ["settings", "watch"]) {
+                    watch(writer);
                     return;
                 }
                 let reply = match split(line.trim_end()) {
@@ -572,6 +622,9 @@ pub fn listen(answer: impl Fn(&[&str]) -> Result<String, String> + Send + Sync +
 /// `victi-shell msg …`: sends the words, returns the reply (without `ok `),
 /// or the error.
 pub fn send(words: &[String]) -> Result<String, String> {
+    if words == ["settings", "watch"] {
+        return watch_lines(&mut io::stdout());
+    }
     let path = socket_path()?;
     let mut stream =
         crate::sockpath::connect(&path).map_err(|e| format!("no victi-shell answers on {}: {e}", path.display()))?;
@@ -579,7 +632,9 @@ pub fn send(words: &[String]) -> Result<String, String> {
         // A screenshot of the output answers once it is saved; a look once
         // every scene of it was checked.
         .set_read_timeout(Some(Duration::from_secs(
-            if words.first().is_some_and(|w| w == "look") {
+            if words.first().is_some_and(|w| w == "look")
+                || (words.first().is_some_and(|w| w == "settings") && words.get(2).is_some_and(|w| w == "look"))
+            {
                 180
             } else {
                 20
@@ -597,6 +652,28 @@ pub fn send(words: &[String]) -> Result<String, String> {
         Some(e) => Err(e.to_owned()),
         None => Ok(reply.strip_prefix("ok").unwrap_or(&reply).trim_start().to_owned()),
     }
+}
+
+/// `victi-shell msg settings watch`: every line the supervisor sends, as it
+/// comes, until it ends the connection (a look's logic reads them one by
+/// one: `spawn` in a scene's Luau).
+pub fn watch_lines(out: &mut dyn Write) -> Result<String, String> {
+    let path = socket_path()?;
+    let mut stream =
+        crate::sockpath::connect(&path).map_err(|e| format!("no victi-shell answers on {}: {e}", path.display()))?;
+    writeln!(stream, "settings watch").map_err(|e| e.to_string())?;
+    let mut lines = BufReader::new(stream).lines();
+    match lines.next() {
+        Some(Ok(first)) if first.starts_with("ok") => {}
+        Some(Ok(first)) => return Err(first.strip_prefix("error ").unwrap_or(&first).to_owned()),
+        _ => return Err("the supervisor ended the connection".into()),
+    }
+    for line in lines {
+        let line = line.map_err(|e| e.to_string())?;
+        writeln!(out, "{line}").map_err(|e| e.to_string())?;
+        out.flush().map_err(|e| e.to_string())?;
+    }
+    Ok(String::new())
 }
 
 #[cfg(test)]
@@ -900,18 +977,29 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         // SAFETY: only this test reads VICTI_SHELL_SOCKET.
         unsafe { std::env::set_var("VICTI_SHELL_SOCKET", dir.path().join("s.sock")) };
-        listen(|w| {
-            if w == ["ping"] {
-                Ok("pong".into())
-            } else {
-                Err(format!("no {}", w.join(" ")))
-            }
-        })
+        listen(
+            |w| {
+                if w == ["ping"] {
+                    Ok("pong".into())
+                } else {
+                    Err(format!("no {}", w.join(" ")))
+                }
+            },
+            // `settings watch`: told two changes, then the end.
+            |mut s| {
+                let _ = writeln!(s, "ok watching");
+                let _ = writeln!(s, "changed a {{}}");
+                let _ = writeln!(s, "changed b {{}}");
+            },
+        )
         .unwrap();
         assert_eq!(send(&["ping".into()]), Ok("pong".into()));
         assert_eq!(send(&["pang".into()]), Err("no pang".into()));
         assert_eq!(send(&["two words".into()]), Err("no two words".into()));
+        let mut out = Vec::new();
+        assert_eq!(watch_lines(&mut out), Ok(String::new()));
+        assert_eq!(String::from_utf8(out).unwrap(), "changed a {}\nchanged b {}\n");
         // A second supervisor does not take the socket.
-        assert!(listen(|_| Ok(String::new())).is_err());
+        assert!(listen(|_| Ok(String::new()), |_| {}).is_err());
     }
 }
