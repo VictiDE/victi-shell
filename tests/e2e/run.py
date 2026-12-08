@@ -20,8 +20,16 @@ driven through limen's debug socket like a person would, and photographed.
                                        skipped without it): installed,
                                        applied, its surfaces opened by their
                                        bindings, the lock VictiDE's, no PATH
-                                       leak, wake-ups at rest, reverted with
+                                       leak, wake-ups at rest; VictiDE's
+                                       settings in its Settings (every page
+                                       drawn, a row of each kind changed,
+                                       the file and the effect, VictiDE's
+                                       Settings window in step both ways);
+                                       reverted from its Settings with
                                        nothing left, a crash turned back;
+                                       VICTI_VITREUS_SETTINGS_SHOTS=NAME:
+                                       only pictures of its Settings' own
+                                       pages (OUTDIR/NAME-PAGE.png);
                                        with VICTI_E2E_PREFIX=D/usr (DESTDIR=D
                                        just install /usr), as installed: the
                                        programs and scenes from there, the
@@ -6765,8 +6773,9 @@ def vitreus_daily_use(s, hypr, look_env, report):
             s.wm_action("close-window", w["id"])
     time.sleep(2)
 
-    # 4: the mode keys stay metator's; Vitreus's Settings > Hyprland shows
-    # the mode and switches it.
+    # 4: the mode keys stay metator's, and the compat folder says the mode
+    # (Vitreus's Settings shows it as VictiDE's Windows page's row:
+    # vitreus_settings).
     def mode():
         return s.metator_state()["mode"]
     s.pointer(SIZE[0] // 2, SIZE[1] // 2)
@@ -6777,72 +6786,36 @@ def vitreus_daily_use(s, hypr, look_env, report):
     now = mode()
     r = subprocess.run([hypr, "getoption", "general:layout"], env=look_env, capture_output=True, text=True, timeout=10)
     check(f"str: {now}" in r.stdout, f"general:layout is metator's mode ({r.stdout.strip()}, mode {now})")
-    want = {"tiling": "1", "stacking": "2", "scrolling": "3"}
-    s.until(lambda: float(s.say(VITREUS, "get hy_layout").strip().split()[-1] or 0) == float(want[now]),
-            f"Vitreus's Layout row to show {now}", timeout=15)
-    for i, m in (("2", "stacking"), ("3", "scrolling"), ("1", "tiling")):
-        s.say(VITREUS, f"emit hy_layout_set {i}")
-        s.until(lambda: mode() == m, f"Vitreus's Layout row to switch to {m}", timeout=10)
-    s.say(VITREUS, "emit settings_toggle")
-    time.sleep(1)
-    s.say(VITREUS, "fact set_page pg_hypr")
-    time.sleep(2)
-    s.shot("4-vitreus-hyprland-page")
-    # A gap changed with the page sends every option again: the mode the
-    # keys chose since stays.
-    s.wm_action("set-mode", "stacking")
-    time.sleep(1)
-    s.say(VITREUS, "emit hy_gaps_set 0.5")
-    time.sleep(2)
-    check(mode() == "stacking", f"a change of another option keeps the mode ({mode()})")
+    s.wm_action("set-mode", "scrolling")
 
-    # 1: the Settings entries that are VictiDE's do what they say (owner:
-    # "some functions of the settings disappeared"): Settings > Hyprland's
-    # rows write metator.toml and limen.toml (that one only), Idle's times
-    # shell.toml's [lock], and the Lock screen and Keybinds rows and
-    # Display's Apply open VictiDE's own Settings on their page.
-    conf = os.path.join(s.env["XDG_CONFIG_HOME"], "victi")
-
-    def conf_text(name):
-        try:
-            with open(os.path.join(conf, name)) as f:
-                return f.read()
-        except OSError:
-            return ""
-    limen_before = conf_text("limen.toml")
-    s.say(VITREUS, "emit hy_round_set 0.5")
-    s.until(lambda: "corner_radius = 15" in conf_text("metator.toml"), "Corner rounding written to metator.toml", timeout=15)
-    check(conf_text("limen.toml") == limen_before, "only the row moved is written (limen.toml as it was)")
-    s.say(VITREUS, "emit hy_toggle 3")
-    s.until(lambda: "natural_scroll = false" in conf_text("limen.toml"), "Natural scroll written to limen.toml", timeout=15)
-    s.say(VITREUS, "emit idle_set 13")
-    s.until(lambda: "idle_after = 7200" in conf_text("shell.toml"), "Idle's lock time written to shell.toml", timeout=15)
+    # 1: Display's Apply hands the layout to VictiDE's Settings, whose own
+    # dialog keeps or reverts it (`victi-settings --try-displays`).
     s.stand_in("victi-settings", f'echo "$@" >> {s.rt}/victi-settings.ran')
     opened = len(s.ran("victi-settings"))
-    for i, page in ((2, "lock"), (3, "shortcuts")):
-        s.say(VITREUS, f"emit victi_page {i}")
-        s.until(lambda: len(s.ran("victi-settings")) > opened, f"VictiDE's Settings on {page}", timeout=15)
-        check(s.ran("victi-settings")[-1] == f"--page {page}", f"the row opens VictiDE's Settings > {page} ({s.ran('victi-settings')[-1]})")
-        opened = len(s.ran("victi-settings"))
-        time.sleep(1.6)
+    s.say(VITREUS, "emit settings_toggle")
+    s.until(lambda: panel(s) == "settings", "Vitreus's Settings", timeout=20)
+    s.say(VITREUS, "fact set_page pg_disp")
+    time.sleep(2)
+    # Another scale for the first output, then Apply.
+    s.say(VITREUS, "emit disp_pick_mon 0")
+    s.say(VITREUS, "emit disp_pick_scale 3")
+    time.sleep(0.5)
     s.say(VITREUS, "emit disp_apply")
-    s.until(lambda: len(s.ran("victi-settings")) > opened, "VictiDE's Settings on displays", timeout=15)
-    check(s.ran("victi-settings")[-1] == "--page displays", "Display's Apply opens VictiDE's Settings > Displays")
-    check(panel(s) == "none", "Vitreus's panel put away for VictiDE's Settings")
+    s.until(lambda: len(s.ran("victi-settings")) > opened, "VictiDE's Settings asked to try the displays", timeout=15)
+    tried = s.ran("victi-settings")[-1]
+    check(tried.startswith("--try-displays ") and "HEADLESS-1,on" in tried,
+          f"Display's Apply asks VictiDE's Settings to try the layout ({tried})")
     s.stand_in("victi-settings", None)
-    s.say(VITREUS, "emit hy_round_set 0")
-    s.say(VITREUS, "emit hy_toggle 3")
-    s.say(VITREUS, "emit hy_gaps_set 0.1333")
-    s.until(lambda: "corner_radius = 0" in conf_text("metator.toml") and re.search(r"(?m)^gap = 8", conf_text("metator.toml")),
-            "the rows set back", timeout=15)
     s.say(VITREUS, "fact panel none")
-    s.wm_action("set-mode", "scrolling")
 
     # 3: the colours follow the wallpaper chosen in VictiDE's Settings
     # (`msg wallpaper`): Vitreus shows it (awww) and takes its colours
     # (bin/iris, VictiDE's port of Iris where Iris is not installed).
     def mint():
         return tuple(s.say(VITREUS, f"get pal_mint_{c}").strip().split()[-1] for c in "rgb")
+    def shown():
+        return subprocess.run(["awww", "query"], env=look_env, capture_output=True, text=True).stdout
+    first = re.search(r"image: (\S+)", shown())
     seen, prev = [], mint()
     for name, rgb, acc in (("owner3-red", (60, 12, 16), (230, 120, 30)), ("owner3-blue", (10, 22, 60), (40, 200, 160))):
         pic = solid_png(os.path.join(s.out, name + ".png"), rgb, acc)
@@ -6855,6 +6828,464 @@ def vitreus_daily_use(s, hypr, look_env, report):
         s.shot(f"3-vitreus-{name}")
     check(len(set(seen)) == 2, f"two wallpapers, two accents ({seen})")
     report["owner_accents"] = seen
+    # The wallpaper it showed before, back: the pictures of its Settings
+    # that follow are not taken over a test picture's coloured band.
+    if first:
+        s.msg("wallpaper", "set", first.group(1))
+        s.until(lambda: first.group(1) in shown(), "Vitreus's own wallpaper back", timeout=30)
+
+
+# Vitreus's own pages of its Settings (rc2's had the Hyprland, Idle, Night
+# mode, Lock screen, Greeter and Keybinds pages; patch 0012 draws VictiDE's
+# pages in their place).
+VITREUS_OWN_PAGES = ("pg_wall", "pg_glass", "pg_disp", "pg_hypr", "pg_idle", "pg_night", "pg_lock", "pg_keys",
+                     "pg_greet", "pg_bar", "pg_ws", "pg_clock", "pg_theme", "pg_style", "pg_nt", "pg_vpn", "pg_sys",
+                     "pg_addons", "pg_about")
+
+
+def vget(s, name):
+    """A fact, text or property of Vitreus's scene, as it says it."""
+    return s.say(VITREUS, f"get {name}").strip()
+
+
+def vitreus_own_pages(s, prefix):
+    """Every page of Vitreus's own Settings it has (those `fact set_page`
+    takes), photographed as OUTDIR/PREFIX-PAGE.png."""
+    s.say(VITREUS, "fact panel none")
+    time.sleep(1)
+    s.say(VITREUS, "emit settings_toggle")
+    s.until(lambda: panel(s) == "settings", "Vitreus's Settings", timeout=20)
+    had = []
+    for p in VITREUS_OWN_PAGES:
+        s.say(VITREUS, f"fact set_page {p}")
+        time.sleep(1.5)
+        if vget(s, "set_page").split()[-1:] != [p]:
+            continue
+        s.shot(f"{prefix}-{p}")
+        had.append(p)
+    s.say(VITREUS, "fact panel none")
+    return had
+
+
+def vitreus_settings(s, report, run_dir):
+    """VictiDE's settings in Vitreus's Settings (patch 0012, `msg settings`):
+    every page of the interface in its sidebar, each drawn and photographed;
+    no setting twice; a row of each kind changed there, its file and its
+    effect checked (metator.toml, limen.toml, shell.toml, victi.toml, each
+    taken without logging in again); VictiDE's Settings window shows a
+    change made there and the row follows a change made in the window."""
+    conf = s.config
+
+    def conf_text(name):
+        try:
+            with open(os.path.join(conf, name)) as f:
+                return f.read()
+        except OSError:
+            return ""
+
+    # rc2's pages that were VictiDE's are gone: their settings are drawn once,
+    # from VictiDE's settings interface.
+    for gone in ("hyprland", "idle", "nightmode", "lockscreen", "greeter", "keybinds", "niri"):
+        check(not os.path.exists(os.path.join(run_dir, "pages", f"{gone}.plm")), f"Vitreus's {gone} page is gone")
+    # The earlier checks' windows go first: under the panel's glass they
+    # showed as a coloured block across the pages photographed here.
+    stubs = set()
+    for name, p in s.procs:
+        if name.startswith("stub-") and p.poll() is None:
+            stubs.add(name[len("stub-"):])
+            p.terminate()
+    s.until(lambda: not [w for w in s.windows() if w["app_id"] in stubs], "the earlier checks' windows gone", timeout=20)
+    pages = json.loads(s.msg("settings", "pages"))
+    rows_of = {p["id"]: json.loads(s.msg("settings", "rows", p["id"])) for p in pages}
+    ids = [r["id"] for rows in rows_of.values() for r in rows]
+    check(len(ids) == len(set(ids)), f"no setting on two pages ({len(ids)} rows, "
+          f"{sorted({i for i in ids if ids.count(i) > 1})[:6]} twice)")
+    report["settings_pages"] = {p["id"]: len(rows_of[p["id"]]) for p in pages}
+
+    s.say(VITREUS, "fact panel none")
+    time.sleep(1)
+    s.say(VITREUS, "emit settings_toggle")
+    s.until(lambda: panel(s) == "settings", "Vitreus's Settings", timeout=20)
+    s.until(lambda: vget(s, "vd_ok").endswith("true"), "VictiDE's pages in Vitreus's sidebar", timeout=30)
+    n = int(float(vget(s, "vd_n").split()[-1]))
+    check(n == min(len(pages), 18), f"every page of VictiDE's in the sidebar ({n} of {len(pages)})")
+    ats = {int(float(vget(s, f"vd_at_{g}").split()[-1])) for g in range(17)}
+    check(all(i in ats for i in range(n)), f"each of VictiDE's pages with its glyph (rows {sorted(ats)})")
+    def page_index(pid):
+        return next(i for i, p in enumerate(pages) if p["id"] == pid)
+
+    # The scene draws a page's rows in 16 slots, row r in slot r mod 16, for
+    # the rows round the part in view (logic/victi_settings.luau, `fill`).
+    base = []
+
+    def slot(i, field):
+        return vget(s, f"vd_rows.{i % 16 + base[0]}.{field}")
+
+    def drawn(i):
+        return slot(i, "idx").split()[-1:] == [str(i)]
+
+    def scroll_to(i):
+        y, h = 0, float(vget(s, "vd_h").split()[-1])
+        while y <= h:
+            s.say(VITREUS, f"fact vd_scroll_to {y}", f"emit vd_scrolled {y}")
+            time.sleep(0.3)
+            if drawn(i):
+                return
+            y += 200
+        raise Failure(f"row {i} never drawn")
+
+    def row(i, field):
+        """Row i of the page open, as drawn (scrolled to it if it is not)."""
+        if not drawn(i):
+            scroll_to(i)
+        return slot(i, field)
+
+    def open_page(pid):
+        i = page_index(pid)
+        if panel(s) != "settings":
+            s.say(VITREUS, "emit settings_toggle")
+            s.until(lambda: panel(s) == "settings", "Vitreus's Settings open again", timeout=20)
+        s.say(VITREUS, "fact set_page pg_victi", f"fact vd_sel {i}", f"emit vd_page {i}")
+        want = pages[i]["title"]
+        s.until(lambda: vget(s, "vd_title").endswith(want), f"VictiDE's {pid} page drawn", timeout=20)
+        rows = rows_of[pid]
+        if not base:
+            first = rows[0]["label"]
+            s.until(lambda: vget(s, "vd_rows.0.label").endswith(first) or vget(s, "vd_rows.1.label").endswith(first),
+                    "the first row drawn", timeout=20)
+            base.append(0 if vget(s, "vd_rows.0.label").endswith(first) else 1)
+        s.until(lambda: slot(0, "label").endswith(rows[0]["label"]) and drawn(0), f"the first row of {pid} drawn", timeout=20)
+
+    def walk(pid):
+        """Every row of the page drawn, scrolling down it: what each slot shows is its row's."""
+        rows, seen, bad = rows_of[pid], set(), []
+        h = float(vget(s, "vd_h").split()[-1])
+        y = 0
+        while True:
+            s.say(VITREUS, f"fact vd_scroll_to {y}", f"emit vd_scrolled {y}")
+            time.sleep(0.4)
+            for k in range(16):
+                name = f"vd_rows.{k + base[0]}"
+                if not vget(s, f"{name}.use").endswith("true"):
+                    continue
+                r = int(float(vget(s, f"{name}.idx").split()[-1]))
+                label = vget(s, f"{name}.label")
+                if r < len(rows) and label.endswith(rows[r]["label"]):
+                    seen.add(r)
+                else:
+                    bad.append((r, label))
+            if y >= h - 480:
+                break
+            y = min(y + 300, max(0, h - 480))
+        s.say(VITREUS, "fact vd_scroll_to 0", "emit vd_scrolled 0")
+        return seen, bad
+
+    # Every page walked, and photographed (the first screen of each).
+    for p in pages:
+        open_page(p["id"])
+        time.sleep(1)
+        s.shot(f"uset-after-{p['id']}")
+        h = float(vget(s, "vd_h").split()[-1])
+        if h > 640:
+            # and its next screen, for a long page
+            y = min(440, h - 480)
+            s.say(VITREUS, f"fact vd_scroll_to {y}", f"emit vd_scrolled {y}")
+            time.sleep(1)
+            s.shot(f"uset-after-{p['id']}-2")
+        seen, bad = walk(p["id"])
+        check(len(seen) == len(rows_of[p["id"]]) and not bad,
+              f"every row of {p['id']} drawn ({len(seen)} of {len(rows_of[p['id']])}; wrong: {bad[:3]})")
+    s.say(VITREUS, "fact panel none")
+    time.sleep(1)
+    report["vitreus_own_pages"] = vitreus_own_pages(s, "uset-after")
+
+    def index(pid, rid):
+        return next(i for i, r in enumerate(rows_of[pid]) if r["id"] == rid)
+
+    def live_row(rid):
+        return json.loads(s.msg("settings", "get", rid))
+
+    def logged(name):
+        try:
+            with open(os.path.join(s.out, f"{name}.log"), errors="replace") as f:
+                return f.read()
+        except OSError:
+            return ""
+
+    kinds = {}
+    # What did not hold, said at the end (the other kinds are still tried).
+    problems = []
+
+    def soft(ok, what, timeout=15):
+        try:
+            s.until(ok, what, timeout=timeout)
+            return True
+        except Failure as e:
+            problems.append(str(e))
+            print(f"  --  {e}", flush=True)
+            return False
+
+    # A choice side by side (metator.toml): the arrangement, taken at once.
+    open_page("windows")
+    i = index("windows", "wm_mode")
+    s.say(VITREUS, f"emit vd_pick {i * 10 + 1}")
+    s.until(lambda: re.search(r'(?m)^mode = "tiling"', conf_text("metator.toml")), "wm_mode written to metator.toml", timeout=15)
+    soft(lambda: s.metator_state()["mode"] == "tiling", "metator in the tiling arrangement, at once")
+    s.until(lambda: row(i, "sel").endswith("1"), "the row showing Tiling", timeout=10)
+    kinds["choice (side by side)"] = "wm_mode: metator.toml, metator tiles at once"
+
+    # A switch (metator.toml): focus follows the mouse, at once.
+    for k in range(2):
+        s.wm_action("focus-output", "HEADLESS-1")
+        s.window(f"uset-{k}", "2f4f8f" if k else "8f4f2f")
+    s.say(VITREUS, "fact panel none")
+    time.sleep(1)
+    i = index("windows", "follows_mouse")
+    s.say(VITREUS, f"emit vd_toggle {i}")
+    s.until(lambda: "follows_mouse = true" in conf_text("metator.toml"), "follows_mouse written to metator.toml", timeout=15)
+    time.sleep(1)
+    rects = {w["app_id"]: w["rect"] for w in s.windows() if w["app_id"].startswith("uset-")}
+    followed = True
+    for app in ("uset-1", "uset-0"):
+        x, y, w, h = rects[app][:4]
+        s.pointer(int(x + w / 2), int(y + h / 2))
+        if not soft(lambda: (s.metator_state().get("focus") or {}).get("app_id") == app,
+                    f"{app} focused by the pointer alone", timeout=10):
+            followed = False
+            s.shot("uset-follows-mouse")
+            print(f"  --  rects {rects}, under the pointer: {s.debug(f'under {int(x + w / 2)} {int(y + h / 2)}')}, "
+                  f"metator's focus {s.metator_state().get('focus')}", flush=True)
+            break
+    kinds["switch"] = "follows_mouse: metator.toml" + (", the pointer focuses at once" if followed else ", NOT followed")
+
+    # A slider (metator.toml): the windows' corners, drawn at once.
+    i = index("windows", "effects_corner_radius")
+    s.say(VITREUS, f"emit vd_slide {i * 1000 + 250}")
+    s.until(lambda: re.search(r"(?m)^corner_radius = 16", conf_text("metator.toml")), "the corners written to metator.toml", timeout=15)
+
+    def radii():
+        w = next((w for w in s.windows() if w["app_id"] == "uset-0"), {})
+        return (w.get("effects") or {}).get("radii")
+    soft(lambda: radii() and max(radii()) >= 15, "the window's corners round at once")
+    s.until(lambda: "16" in row(i, "shown"), "the slider's value shown", timeout=10)
+    kinds["slider"] = f"effects_corner_radius: metator.toml, limen draws radii {radii()}"
+    s.say(VITREUS, f"emit vd_reset {i}")
+    s.until(lambda: "corner_radius" not in conf_text("metator.toml"), "Reset takes the key out of the file", timeout=15)
+
+    # A switch (limen.toml): window animations, taken without logging in again.
+    page = next(p for p, rows in rows_of.items() if any(r["id"] == "motion_enabled" for r in rows))
+    open_page(page)
+    applied = logged("limen").count("settings applied")
+    i = index(page, "motion_enabled")
+    s.say(VITREUS, f"emit vd_toggle {i}")
+    s.until(lambda: re.search(r"(?m)^enabled = false", conf_text("limen.toml")), "motion_enabled written to limen.toml", timeout=15)
+    soft(lambda: logged("limen").count("settings applied") > applied, "limen to take limen.toml at once")
+    s.say(VITREUS, f"emit vd_reset {i}")
+    s.until(lambda: "enabled" not in conf_text("limen.toml"), "and back", timeout=15)
+    kinds["switch (limen.toml)"] = "motion_enabled: limen.toml, limen: settings applied"
+
+    # A command typed (shell.toml): the lock, run by the session's Lock at
+    # once (`msg session lock`: the session menu's and Vitreus's power
+    # menu's; Super+L is a binding of metator's that runs victi-lock itself).
+    open_page("lock")
+    i = index("lock", "lock_command")
+    s.say(VITREUS, f"emit vd_edit {i}")
+    s.until(lambda: vget(s, "vd_ed").endswith("true"), "the editor open", timeout=10)
+    s.say(VITREUS, "text vd_field victi-lock --from-vitreus", "emit vd_save")
+    s.until(lambda: re.search(r'(?m)^lock_command = \["victi-lock", "--from-vitreus"\]', conf_text("shell.toml")),
+            "lock_command written to shell.toml (as its words)", timeout=15)
+    s.say(VITREUS, "fact panel none")
+    time.sleep(1)
+    n0 = len(s.ran("victi-lock"))
+    s.msg("session", "lock")
+    if soft(lambda: len(s.ran("victi-lock")) > n0, "the session's Lock to lock", timeout=20):
+        soft(lambda: "--from-vitreus" in s.ran("victi-lock")[-1], f"the lock command set in Vitreus run at once ({s.ran('victi-lock')[-1:]})", timeout=1)
+    kinds["typed (words)"] = "lock_command: shell.toml, the session's Lock runs it at once"
+    open_page("lock")
+    s.say(VITREUS, f"emit vd_reset {i}")
+    s.until(lambda: "--from-vitreus" not in conf_text("shell.toml"), "the lock command reset", timeout=15)
+
+    # A value refused: why, under the row, nothing written.
+    before = conf_text("shell.toml")
+    page = next(p for p, rows in rows_of.items() if any(r["id"] == "idle_after" for r in rows))
+    open_page(page)
+    i = index(page, "idle_after")
+    s.say(VITREUS, f"emit vd_edit {i}", "text vd_field -5", "emit vd_save")
+    s.until(lambda: vget(s, "vd_ed_bad").endswith("true"), "the value refused", timeout=10)
+    check(conf_text("shell.toml") == before, f"a refused value writes nothing ({vget(s, 'vd_ed_msg')})")
+    s.say(VITREUS, "emit vd_cancel")
+
+    # What Vitreus has a control of its own for (its manifest's
+    # [shell.owns]): the row says which of its pages, and is a way there,
+    # not a second control. The accent, the font and the wallpaper: once.
+    open_page("appearance")
+    rows_of["appearance"] = json.loads(s.msg("settings", "rows", "appearance"))
+    owned = {r["id"]: r["owner"] for r in rows_of["appearance"] if r.get("owner")}
+    check(owned.get("accent") == "Theme" and owned.get("font") == "Theme" and owned.get("wp_path") == "Wallpaper"
+          and "wp_login_screen" not in owned, f"the accent, the font and the wallpaper are Vitreus's own pages' ({owned})")
+    i = index("appearance", "accent")
+    s.until(lambda: float(row(i, "kind").split()[-1]) == 6 and "Theme" in row(i, "shown"), "the accent row a way to Theme", timeout=10)
+    s.say(VITREUS, f"emit vd_open {i}")
+    s.until(lambda: vget(s, "set_page").endswith("pg_theme"), "the accent row opens Vitreus's Theme page", timeout=10)
+    time.sleep(2)
+    s.shot("uset-owned-theme")
+    open_page("appearance")
+    i = index("appearance", "wp_path")
+    s.say(VITREUS, f"emit vd_open {i}")
+    s.until(lambda: vget(s, "set_page").endswith("pg_wall"), "the wallpaper rows open Vitreus's Wallpaper page", timeout=10)
+    # The accent is still VictiDE's setting, set and read through the
+    # interface as any other (VictiDE's Settings window keeps its own row).
+    r = json.loads(s.msg("settings", "set", "accent", "#3f7fbf"))
+    check(r["owner"] == "Theme" and '"#3f7fbf"' in conf_text("victi.toml"), "the accent still written to victi.toml through the interface")
+    s.msg("settings", "reset", "accent")
+    kinds["owned"] = f"accent, font, wallpaper: Vitreus's {sorted(set(owned.values()))} pages; the rows open them"
+
+    # A choice stepped through (a list longer than three, or long names).
+    step = next(((p, j, r) for p, rows in rows_of.items() for j, r in enumerate(rows)
+                 if r["kind"] == "choice" and r["id"] != "look" and r["enabled"] and not r.get("owner")
+                 and (len(r["choices"]) > 3 or any(len(c["label"]) > 9 for c in r["choices"]))), None)
+    if step:
+        p, j, r = step
+        open_page(p)
+        s.say(VITREUS, f"emit vd_step {j * 10 + 1}")
+        s.until(lambda: live_row(r["id"])["value"] != r["value"], f"{r['id']} stepped to its next choice", timeout=15)
+        check(live_row(r["id"])["modified"] or live_row(r["id"])["value"] != r["default"], f"{r['id']} written to {r['file']}")
+        kinds["choice (stepped)"] = f"{r['id']}: {r['file']}"
+        s.say(VITREUS, f"emit vd_reset {j}")
+
+    # A shortcut (metator.toml): recorded from the keys pressed, metator obeys it at once.
+    open_page("shortcuts")
+    rows = rows_of["shortcuts"] = json.loads(s.msg("settings", "rows", "shortcuts"))
+    j = next(j for j, r in enumerate(rows) if r["kind"] == "binding" and "close" in (r["label"] + r["help"]).lower())
+    old = rows[j]
+    s.say(VITREUS, f"emit vd_edit {j}")
+    s.until(lambda: vget(s, "vd_rec").endswith("true"), "the shortcut's recorder", timeout=10)
+    s.chord("LeftCtrl", "LeftAlt", "k")
+    recorded = False
+    try:
+        s.until(lambda: vget(s, "vd_field").endswith("Ctrl+Alt+K"), "the keys recorded", timeout=5)
+        recorded = True
+    except Failure:
+        s.say(VITREUS, "text vd_field Ctrl+Alt+K")
+    s.say(VITREUS, "emit vd_save")
+    s.until(lambda: "Ctrl+Alt+K" in conf_text("metator.toml"), "the shortcut written to metator.toml", timeout=15)
+    s.say(VITREUS, "fact panel none")
+    time.sleep(1.5)
+    x, y, w, h = rects["uset-1"][:4]
+    s.click(int(x + w / 2), int(y + h / 2))
+    soft(lambda: (s.metator_state().get("focus") or {}).get("app_id") == "uset-1", "uset-1 focused by a click", timeout=10)
+    s.chord("LeftCtrl", "LeftAlt", "k")
+    soft(lambda: not windows_of(s, "uset-1"), "the new shortcut closes the window at once")
+    kinds["shortcut"] = f"{old['id']} ({old['label']}): metator.toml, metator obeys Ctrl+Alt+K at once" + \
+        ("" if recorded else " (typed: the keys did not reach the recorder)")
+    open_page("shortcuts")
+    rows = json.loads(s.msg("settings", "rows", "shortcuts"))
+    j = next(j for j, r in enumerate(rows) if r["id"] == old["id"])
+    s.say(VITREUS, f"emit vd_edit {j}", f"text vd_field {old['value'] or ''}", "emit vd_save")
+    s.until(lambda: "Ctrl+Alt+K" not in conf_text("metator.toml"), "the shortcut set back", timeout=15)
+
+    # The parts only VictiDE's Settings draws: one button, that opens it there.
+    s.stand_in("victi-settings", f'echo "$@" >> {s.rt}/victi-settings.ran')
+    hand = next(((p, j, r) for p, rows in rows_of.items() for j, r in enumerate(rows)
+                 if r["kind"] == "open" and r["id"] != "open:displays:arrangement" and not r.get("owner")), None)
+    if hand:
+        p, j, r = hand
+        opened = len(s.ran("victi-settings"))
+        open_page(p)
+        s.say(VITREUS, f"emit vd_open {j}")
+        s.until(lambda: len(s.ran("victi-settings")) > opened, f"{r['id']} to open VictiDE's Settings", timeout=15)
+        check(r["value"] in s.ran("victi-settings")[-1] and panel(s) == "none",
+              f"{r['id']} opens VictiDE's Settings on {r['value']} and the panel goes ({s.ran('victi-settings')[-1]})")
+        kinds["button (hand-off)"] = f"{r['id']}: victi-settings {s.ran('victi-settings')[-1]}"
+    s.stand_in("victi-settings", None)
+    open_page("displays")
+    i = index("displays", "open:displays:arrangement")
+    s.say(VITREUS, f"emit vd_open {i}")
+    s.until(lambda: vget(s, "set_page").endswith("pg_disp"), "Arrange opens Vitreus's own Display page", timeout=10)
+
+    # VictiDE's Settings window and the row, in step both ways (victi.toml).
+    settings_bin = os.environ.get("VICTI_SETTINGS") or os.path.join(ROOT, "victi-settings", "target", "release", "victi-settings")
+    if os.path.exists(settings_bin):
+        s.say(VITREUS, "fact panel none")
+        time.sleep(1)
+        log = os.path.join(s.out, "victi-settings.log")
+        s.spawn("victi-settings", [settings_bin, "--config-dir", conf, "--page", "appearance"],
+                env=dict(s.env, VICTI_SETTINGS_DEBUG_KEYS="1"))
+        s.until(lambda: any(w["app_id"] == "victi-settings" and w["focused"] for w in s.windows()), "VictiDE's Settings focused", timeout=60)
+
+        def said():
+            try:
+                return open(log, errors="replace").read()
+            except OSError:
+                return ""
+
+        def focus_scheme():
+            mark = len(said())
+            s.key("Right")
+            time.sleep(0.4)
+            for _ in range(8):
+                if "focus row scheme" in said()[mark:]:
+                    break
+                s.key("Down")
+                time.sleep(0.3)
+            return said()[mark:]
+        out = focus_scheme()
+        check("focus row scheme" in out, "the window's Style row focused")
+        open_page("appearance")
+        i = index("appearance", "scheme")
+        theirs = "light" if "shows scheme dark" in out.lower() else "dark"
+        s.say(VITREUS, f"emit vd_pick {i * 10 + (0 if theirs == 'light' else 1)}")
+        s.until(lambda: f'scheme = "{theirs}"' in conf_text("victi.toml"), f"Style {theirs} written to victi.toml", timeout=15)
+        s.say(VITREUS, "fact panel none")
+        s.until(lambda: "reloaded victi.toml" in said(), "VictiDE's Settings to read it at once", timeout=15)
+        mark = len(said())
+        s.key("Down")
+        time.sleep(0.4)
+        s.key("Up")
+        s.until(lambda: f"shows scheme {theirs}" in said()[mark:].lower(), f"VictiDE's Settings showing Style {theirs}", timeout=15)
+        s.shot("uset-app-follows-vitreus")
+        back = "dark" if theirs == "light" else "light"
+        s.key("Right" if back == "dark" else "Left")
+        s.until(lambda: f'scheme = "{back}"' in conf_text("victi.toml"), "the window setting it back", timeout=15)
+        s.until(lambda: row(i, "sel").endswith("1" if back == "dark" else "0"), "Vitreus's row following the window", timeout=15)
+        kinds["window and row in step"] = f"scheme: set {theirs} in Vitreus, shown by VictiDE's Settings; set {back} there, shown by Vitreus"
+        s.say(VITREUS, "emit settings_toggle")
+        time.sleep(1)
+        s.say(VITREUS, "fact set_page pg_victi")
+        time.sleep(2)
+        s.shot("uset-vitreus-follows-app")
+        s.say(VITREUS, "fact panel none")
+        w = next((w for w in s.windows() if w["app_id"] == "victi-settings"), None)
+        if w:
+            s.wm_action("close-window", str(w["id"]))
+    else:
+        print(f"  --  no victi-settings at {settings_bin}: the window's side not checked", flush=True)
+
+    for w in s.windows():
+        if w["app_id"].startswith("uset-"):
+            s.wm_action("close-window", str(w["id"]))
+    s.wm_action("set-mode", "scrolling")
+    report["settings_kinds"] = kinds
+    report["settings_problems"] = problems
+    for k, v in kinds.items():
+        print(f"  ..  {k}: {v}", flush=True)
+    check(not problems, f"every kind's change taken at once ({problems})")
+
+
+def vitreus_revert_in_settings(s):
+    """The Look row of VictiDE's Appearance page, in Vitreus's Settings: VictiDE's
+    own look chosen there; the panel goes first, then the look."""
+    rows = json.loads(s.msg("settings", "rows", "appearance"))
+    i = next(i for i, r in enumerate(rows) if r["id"] == "look")
+    j = next(j for j, c in enumerate(rows[i]["choices"]) if c["value"] == "victi")
+    pages = json.loads(s.msg("settings", "pages"))
+    k = next(k for k, p in enumerate(pages) if p["id"] == "appearance")
+    s.say(VITREUS, "emit settings_toggle")
+    s.until(lambda: panel(s) == "settings", "Vitreus's Settings", timeout=20)
+    s.say(VITREUS, "fact set_page pg_victi", f"fact vd_sel {k}", f"emit vd_page {k}")
+    time.sleep(2)
+    s.shot("uset-look-row")
+    s.say(VITREUS, f"emit vd_pick {i * 10 + j}")
 
 
 def look_vitreus(s, package, victi_look):
@@ -6900,6 +7331,11 @@ def look_vitreus(s, package, victi_look):
     exits = [l for l in log.splitlines() if l.startswith("victi-shell: look:") and ": exited" in l]
     check(not exits, f"none of its processes ended during the trial ({exits[:4]})")
     time.sleep(5)
+    if os.environ.get("VICTI_VITREUS_SETTINGS_SHOTS"):
+        # Only pictures of every page of its Settings, named by it.
+        prefix = os.environ["VICTI_VITREUS_SETTINGS_SHOTS"]
+        print(f"  pages photographed: {vitreus_own_pages(s, prefix)}", flush=True)
+        return
 
     def copies():
         n = 0
@@ -7057,6 +7493,7 @@ def look_vitreus(s, package, victi_look):
     report["helpers_hyprctl"] = helpers
 
     vitreus_daily_use(s, hypr, look_env, report)
+    vitreus_settings(s, report, run_dir)
 
     # At rest with the look: every process, its helpers too.
     s.say(VITREUS, "fact panel none")
@@ -7080,7 +7517,8 @@ def look_vitreus(s, package, victi_look):
     s.say(VITREUS, "emit bar_pick_pos 1")
     s.until(lambda: all(o["usable_area"][0] - o["rect"][0] >= 40 for o in s.metator_state()["outputs"]),
             "the frame's room before the revert", timeout=20)
-    check(look_order(s, "revert") == "ok", "msg look revert")
+    # From inside Vitreus's Settings: the Look row, VictiDE's own chosen.
+    vitreus_revert_in_settings(s)
     s.until(lambda: all(o["usable_area"][0] == o["rect"][0] for o in s.metator_state()["outputs"]),
             "the room Vitreus's frame held let go on revert", timeout=30)
     s.until(lambda: s.bar_layer() is not None, "VictiDE's bar back", timeout=90)
