@@ -4935,6 +4935,14 @@ def night_light(s):
     s.procs = [("shell-killed-night" if n == "shell" else n, p) for n, p in s.procs]
     os.replace(os.path.join(s.out, "shell.log"), os.path.join(s.out, "shell-killed-night.log"))
     s.until(lambda: ramps_of(s) == {}, "the ramps gone with the supervisor", timeout=10)
+    # Its scenes go with it (each has the supervisor's death as its own): the
+    # wallpaper, the bar and the dock leave limen's bare background until the
+    # next supervisor starts them (README, "Status and limits"). The two
+    # pictures compared are taken once they are gone and the screen holds
+    # still, so that they show the same thing: one before and one after the
+    # wallpaper went measured that, not the colours.
+    s.until(lambda: not any(s.layer(n) for n in AT_REST), "the supervisor's scenes gone with it", timeout=10)
+    s.settle()
     check(neutral(s, "HEADLESS-1", "killed"), "a supervisor killed leaves every output in its own colours")
     s.spawn("shell", argv)
     s.until(lambda: len([g for g in ramps_of(s).values() if g.get("ramp")]) == 2,
@@ -6579,11 +6587,20 @@ def looks(s):
     wake1 = min(shell_wakeups(s, 10) for _ in range(3))
     check(wake1 <= wake0 * 1.5 + 1.0, f"the shell at rest wakes as often with the look ({wake0:.1f}/s → {wake1:.1f}/s)")
 
+    # Applied over itself: revert still means before it was first applied.
+    check(look_order(s, "apply", "victi-classic") == "ok", "Victi Classic applied over itself")
+    s.until(lambda: look_status(s)["state"] == "applied", "the second trial to end", timeout=90)
+    st = look_status(s)
+    check(st["id"] == "victi-classic" and st["previous"] == "victi",
+          f"revert still goes back to VictiDE's own look ({st})")
+
     out = look_order(s, "revert")
     check(out == "ok", f"msg look revert ({out})")
     s.until(lambda: (s.bar_layer() or {}).get("exclusive_zone") == 46, "the islands back, keeping 46 px", timeout=60)
     s.until(lambda: look_status(s)["state"] == "applied", "VictiDE's own look applied again", timeout=90)
     check(look_status(s)["id"] == "victi", "reverted to VictiDE's own look")
+    st = look_status(s)
+    check(st["previous"] == "victi-classic", f"and revert would go back to Classic ({st})")
 
     # A look whose bar keeps failing in its first minute is turned back,
     # and the person is told why (the host's fault injection stands in for a
