@@ -7554,6 +7554,287 @@ def look_vitreus(s, package, victi_look):
     print("look vitreus: passed", flush=True)
 
 
+# ── the pointer at a mouse's report rate ────────────────────────
+
+def proc_name(pid, comm):
+    """A process's name for the tables: a scene's `--answer-as`, else its
+    command (`pleamar` is a look's scene run through the compat folder)."""
+    if comm in ("scaena", "pleamar"):
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                words = f.read().split(b"\0")
+            if b"--answer-as" in words:
+                return f"{comm} " + words[words.index(b"--answer-as") + 1].decode()
+            if b"--scene" in words:
+                return f"{comm} " + os.path.basename(words[words.index(b"--scene") + 1].decode())
+        except (OSError, IndexError):
+            pass
+    return comm
+
+
+def cpu_of(s):
+    """Every process of the session: name → (CPU ticks of its own threads,
+    of the card driver's threads, context switches of its own threads)."""
+    out = {}
+    for pid, comm in s.leftovers():
+        own = drv = ctx = 0
+        try:
+            for tid in os.listdir(f"/proc/{pid}/task"):
+                try:
+                    with open(f"/proc/{pid}/task/{tid}/stat") as f:
+                        st = f.read()
+                    name = st[st.index("(") + 1:st.rindex(")")]
+                    fields = st[st.rindex(")") + 2:].split()
+                    ticks = int(fields[11]) + int(fields[12])
+                    with open(f"/proc/{pid}/task/{tid}/status") as f:
+                        sw = dict(l.split(":", 1) for l in f if ":" in l)
+                    n = int(sw["voluntary_ctxt_switches"]) + int(sw["nonvoluntary_ctxt_switches"])
+                except (OSError, KeyError, ValueError):
+                    continue
+                if name.startswith(DRIVER_THREADS):
+                    drv += ticks
+                else:
+                    own += ticks
+                    ctx += n
+        except OSError:
+            continue
+        key = f"{proc_name(pid, comm)}[{pid}]"
+        out[key] = (own, drv, ctx, pid)
+    return out
+
+
+def load_sample(s):
+    return {"t": time.time(), "cpu": cpu_of(s), "wakes": s.debug("wakes"),
+            "feed": s.debug("test-feed-motion status")}
+
+
+def load_diff(a, b):
+    """What happened between two samples, a second: CPU % of each process
+    (its own threads, the driver's), its wake-ups, and limen's counters."""
+    dt = b["t"] - a["t"]
+    hz = os.sysconf("SC_CLK_TCK")
+    procs = {}
+    for k, (own, drv, ctx, pid) in b["cpu"].items():
+        if k not in a["cpu"]:
+            continue
+        o0, d0, c0, _ = a["cpu"][k]
+        procs[k] = {"cpu": round(100 * (own - o0) / hz / dt, 1), "driver_cpu": round(100 * (drv - d0) / hz / dt, 1),
+                    "wakes": round((ctx - c0) / dt, 1), "pid": pid}
+    wa, wb = a["wakes"], b["wakes"]
+    rate = lambda m0, m1: {k: round((v - m0.get(k, 0)) / dt, 1) for k, v in m1.items() if v != m0.get(k, 0)}
+    ra, rb = wa.get("render", {}), wb.get("render", {})
+    limen = {
+        "render": {k: round((rb[k] - ra.get(k, 0)) / dt, 1) for k in ("rendered", "unchanged", "draws", "pixels")
+                   if k in rb} | {k: bool(rb.get(k)) for k in ("material_pointer", "material_animated")},
+        "woke": rate(wa["woke"], wb["woke"]),
+        "counts": rate(wa.get("counts", {}), wb.get("counts", {})),
+        # Where in limen frames were asked for (`wakes::asked`).
+        "asked": rate(wa.get("frames_asked_by", {}), wb.get("frames_asked_by", {})),
+        "spent_ms": {k: round((v - wa.get("spent_ms", {}).get(k, 0)) / dt, 2) for k, v in wb.get("spent_ms", {}).items()},
+        "frames": {o["name"]: round((o["frames"] - next((p["frames"] for p in wa["outputs"] if p["name"] == o["name"]), o["frames"])) / dt, 1)
+                   for o in wb["outputs"]},
+    }
+    by_pid = {}
+    names = {v["pid"]: k for k, v in procs.items()}
+    for c in wb["clients"]:
+        before = next((x for x in wa["clients"] if x["id"] == c["id"]), None)
+        if before is None:
+            continue
+        who = names.get(c["pid"], f"pid {c['pid']}")
+        e = by_pid.setdefault(who, {"pointer_events": 0.0, "frame_asks": 0.0, "commits": 0.0})
+        for key in e:
+            e[key] += round((c.get(key, 0) - before.get(key, 0)) / dt, 1)
+    fa, fb = a["feed"], b["feed"]
+    feed = {"fed": round((fb["fed"] - fa["fed"]) / dt, 1), "dispatches": round((fb["dispatches"] - fa["dispatches"]) / dt, 1)}
+    return {"seconds": round(dt, 2), "procs": procs, "limen": limen, "clients": by_pid, "feed": feed}
+
+
+LOAD_PROCS = ("limen", "metator", "victi-shell", "scaena", "pleamar", "xwayland-satellite")
+
+
+def load_line(label, row):
+    """One row of the table: the processes that matter, then limen's own."""
+    procs = row["procs"]
+    parts = []
+    for k, v in sorted(procs.items()):
+        if not k.startswith(LOAD_PROCS) or (v["cpu"] < 0.5 and v["wakes"] < 5 and not k.startswith(("limen", "pleamar"))):
+            continue
+        parts.append(f"{k.split('[')[0]} {v['cpu']}%+{v['driver_cpu']}% {v['wakes']:.0f}w")
+    l = row["limen"]
+    c = l["counts"]
+    clients = ", ".join(f"{k.split('[')[0]} {v['pointer_events']:.0f}ev {v['frame_asks']:.0f}fr"
+                        for k, v in sorted(row["clients"].items()) if v["pointer_events"] or v["frame_asks"])
+    return (f"LOAD {label:34} fed {row['feed']['fed']:7.0f}/s in {row['feed']['dispatches']:6.0f} dispatches | "
+            + " | ".join(parts)
+            + f" | limen loop {l['woke'].get('loop', 0):.0f}/s hit-tests {c.get('hit-tests', 0):.0f}/s wm-updates {c.get('wm-updates', 0):.0f}/s"
+            + f" frames {l['frames']} rendered {l['render'].get('rendered', 0):.0f}/s"
+            + f" {l['render'].get('pixels', 0) / 1e6:.2f} Mpx/s flushes {c.get('pointer-flushes', 0):.0f}/s"
+            + f" material reads pointer {l['render'].get('material_pointer', False)}"
+            + f" spent ms/s {l['spent_ms']} | to clients: {clients}"
+            + " | asked " + ", ".join(f"{k.split('/')[-1]} {v:.0f}" for k, v in sorted(l.get("asked", {}).items(), key=lambda kv: -kv[1])[:4]))
+
+
+def scene_counts(s, scenes):
+    """Each scene's render counters (`frames`) and what kept it awake
+    (`awake`), as scaena says them."""
+    return {n: (s.say(n, "frames").strip(), s.say(n, "awake").strip()) for n in scenes}
+
+
+def frames_said(text):
+    """`painted N committed N ... rounds N` as numbers."""
+    w = text.split()
+    return {w[i]: int(w[i + 1]) for i in range(0, len(w) - 1, 2) if w[i + 1].isdigit()}
+
+
+def pointer_load(s, label, cases, rates=(0, 125, 1000, 8000), seconds=4.0, batch=1, scenes=()):
+    """Each case (name, x, y, radius, before): the pointer put at x, y, then
+    moved along a circle of that radius at each rate (motions a second,
+    from limen's test feed, `test-feed-motion`) for `seconds`, then left
+    still: a row while it moves and one at rest after it."""
+    rows = []
+    for name, x, y, radius, before in cases:
+        if before:
+            before()
+        for rate in rates:
+            s.debug(f"pointer {x + radius} {y}")
+            time.sleep(1.5)
+            said_a = scene_counts(s, scenes)
+            a = load_sample(s)
+            if rate:
+                s.debug(f"test-feed-motion {rate} {seconds} {radius} {batch}")
+                time.sleep(seconds + 0.2)
+            else:
+                time.sleep(seconds)
+            b = load_sample(s)
+            said_b = scene_counts(s, scenes)
+            for n in scenes:
+                fa, fb = frames_said(said_a[n][0]), frames_said(said_b[n][0])
+                dt = b["t"] - a["t"]
+                rates_ = {k: round((fb[k] - fa.get(k, 0)) / dt, 1) for k in ("rounds", "painted", "committed", "rests")
+                          if k in fb}
+                awake = said_b[n][1].split(" · its logic woken by:")[0]
+                print(f"SCENE {label} {name} {rate}/s {n}: {rates_} | {awake[-700:]}", flush=True)
+            time.sleep(1.0)
+            c = load_sample(s)
+            time.sleep(2.0)
+            d = load_sample(s)
+            moving, rest = load_diff(a, b), load_diff(c, d)
+            tag = f"{label} {name} {rate}/s"
+            print(load_line(tag, moving), flush=True)
+            if rate:
+                print(load_line(tag + " after", rest), flush=True)
+            rows.append({"label": label, "case": name, "rate": rate, "batch": batch, "moving": moving, "rest": rest,
+                         "feed_sum": b["feed"]["sum"]})
+    with open(os.path.join(s.out, f"pointer-load-{label}.json"), "w") as f:
+        json.dump(rows, f, indent=1)
+    return rows
+
+
+def vitreus_prepare(s, out):
+    """What a session with Vitreus needs before it starts: two 1920×1080
+    outputs, as its screenshots are; the trial shortened; the compat folder
+    (installed, or made of this build's programs); every hyprctl call it
+    makes logged with its answer (victi-hypr). Returns victi-look."""
+    globals()["SIZE"] = (1920, 1080)
+    s.env["VICTI_LOOK_TRIAL"] = "20"
+    if PREFIX:
+        # As installed: scaena finds the compat folder beside
+        # itself (PREFIX/lib/victi/compat/bin: pleamar, hyprctl,
+        # victi-hypr), the session's PATH has PREFIX/bin.
+        victi_look = installed("bin", "victi-look")
+        installed("lib", "victi", "compat", "bin", "victi-hypr")
+        for name in ("pleamar", "hyprctl"):
+            installed("lib", "victi", "compat", "bin", name)
+        print(f"  the installed layout: {PREFIX}", flush=True)
+    else:
+        victi_look = binary("VICTI_LOOK", "victi-session", "look", "target", "release", "victi-look")
+        hypr = binary("VICTI_HYPR", "victi-session", "compat", "hypr", "target", "release", "victi-hypr")
+        compat = os.path.join(s.rt, "compat-bin")
+        os.makedirs(compat)
+        os.symlink(s.scaena, os.path.join(compat, "pleamar"))
+        os.symlink(hypr, os.path.join(compat, "hyprctl"))
+        s.env["SCAENA_COMPAT_BIN"] = compat
+        s.extra_bin = {"victi-hypr": hypr, "victi-shell": s.shell}
+    s.env["VICTI_HYPR_LOG"] = os.path.join(out, "hyprctl-calls.log")
+    return victi_look
+
+
+def pointer_load_victide(s, seconds):
+    """VictiDE's own shell: two outputs (the second at 100 Hz), the pointer
+    over the wallpaper of each, the bar, a window, and two windows with
+    focus following the mouse off and on."""
+    s.debug("output-add 1280x720+1280+0:hz=100")
+    s.until(lambda: len(s.state()["outputs"]) == 2, "a second output")
+    s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=90)
+    s.wm_action("focus-workspace", "8")
+    time.sleep(3)
+    bar = s.bar_layer()["rect"]
+    cases = [
+        ("wallpaper-60Hz", 640, 420, 100, None),
+        ("wallpaper-100Hz", 1280 + 640, 420, 100, None),
+        ("bar", 640, bar[1] + bar[3] // 2, max(2, bar[3] // 2 - 6), None),
+    ]
+    # The dock, where it is shown: its magnification follows the pointer.
+    dock = s.layer(DOCK)
+    if dock is not None:
+        d = dock["rect"]
+        cases.append(("dock", d[0] + d[2] // 2, d[1] + d[3] * 2 // 3, max(2, min(d[2] // 4, d[3] // 4)), None))
+    pointer_load(s, "victide", cases, seconds=seconds)
+    s.window("victi-load-a", "30506f")
+    win = next(w for w in s.windows() if w["app_id"] == "victi-load-a")["rect"]
+    cx, cy = win[0] + win[2] // 2, win[1] + win[3] // 2
+    pointer_load(s, "victide-window", [("window", cx, cy, 100, None)], seconds=seconds)
+    s.window("victi-load-b", "6f3050")
+    s.settle()
+    ws = sorted((w["rect"] for w in s.windows() if w["app_id"].startswith("victi-load-") and w["visible"]), key=lambda r: r[0])
+    edge = (ws[0][0] + ws[0][2] + ws[1][0]) // 2 if len(ws) > 1 else cx
+    mid_y = ws[0][1] + ws[0][3] // 2
+    pointer_load(s, "victide-ffm-off", [("two-windows", edge, mid_y, 150, None)], seconds=seconds)
+    s.write_config("metator.toml", METATOR_TOML + "[focus]\nfollows_mouse = true\n")
+    time.sleep(3)
+    pointer_load(s, "victide-ffm-on", [("two-windows", edge, mid_y, 150, None)], seconds=seconds)
+    s.write_config("metator.toml", METATOR_TOML)
+    time.sleep(2)
+
+
+def pointer_load_vitreus(s, package, victi_look, seconds):
+    """Vitreus applied (its Frame layout), two 1920×1080 outputs, the second
+    at 100 Hz: the pointer over its desktop on each, its frame, its bar and a
+    window."""
+    s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=120)
+    r = subprocess.run([victi_look, "install", package, "--yes"], env=s.env, capture_output=True, text=True, timeout=120)
+    check(r.returncode == 0, f"victi-look install ({r.stderr.strip()[-400:]})")
+    check(look_order(s, "apply", VITREUS) == "ok", "msg look apply vitreus")
+    s.until(lambda: s.bar_layer() is None, "VictiDE's bar to go", timeout=60)
+    s.until(lambda: panel(s) != "", "Vitreus's scene to answer", timeout=180)
+    s.until(lambda: look_status(s)["state"] != "trial", "the trial to end", timeout=240)
+    s.say(VITREUS, "fact panel none")
+    s.say(VITREUS, "emit bar_pick_pos 1")
+    s.until(lambda: all(o["usable_area"][0] - o["rect"][0] >= 40 for o in s.metator_state()["outputs"]),
+            "the Frame layout's room", timeout=30)
+    s.wm_action("focus-workspace", "8")
+    time.sleep(5)
+    layers = [(l["namespace"], l["layer"], l["rect"], l.get("output")) for l in s.state()["layers"] if l.get("mapped")]
+    with open(os.path.join(s.out, "pointer-load-layers.json"), "w") as f:
+        json.dump(layers, f, indent=1)
+    for l in layers:
+        print(f"  layer {l}", flush=True)
+    usable = s.metator_state()["outputs"][0]["usable_area"]
+    for x, y in ((960, 540), (usable[0] // 2, 540), (960, usable[1] // 2), (1920 + 960, 540)):
+        print(f"  under {x},{y}: {s.debug(f'under {x} {y}')}", flush=True)
+    cases = [
+        ("desktop-60Hz", 960, 540, 150, None),
+        ("desktop-100Hz", 1920 + 960, 540, 150, None),
+        ("frame-left", max(4, usable[0] // 2), 540, max(2, usable[0] // 2 - 4), None),
+        ("frame-top", 960, max(4, usable[1] // 2), max(2, usable[1] // 2 - 4), None),
+    ]
+    pointer_load(s, "vitreus", cases, seconds=seconds, scenes=("vitreus",))
+    s.window("victi-load-a", "30506f")
+    win = next(w for w in s.windows() if w["app_id"] == "victi-load-a")["rect"]
+    pointer_load(s, "vitreus-window", [("window", win[0] + win[2] // 2, win[1] + win[3] // 2, 150, None)], seconds=seconds)
+    s.shot("pointer-load-vitreus")
+
+
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
@@ -7647,6 +7928,43 @@ def main():
             s.start()
             print("looks:", flush=True)
             looks(s)
+        elif "--pointer-load" in sys.argv:
+            at = sys.argv.index("--pointer-load")
+            seconds = float(sys.argv[at + 1]) if len(sys.argv) > at + 1 and not sys.argv[at + 1].startswith("-") else 4.0
+            # Material shaders stay on whatever lavapipe's speed; the
+            # cursor drawn into the frames, as on DRM without a cursor plane.
+            s.limen_extra = ["--material-budget", "1000", "--draw-cursor"]
+            # The renderer's work left out (`test-render stub`): what
+            # handling the pointer costs, apart from lavapipe's drawing.
+            stub = "--render-stub" in sys.argv
+            # `--primary-hz N`: the first output refreshes N times a second
+            # (a 240 Hz gaming monitor beside the 100 Hz second one).
+            hz = None
+            if "--primary-hz" in sys.argv:
+                hz = int(sys.argv[sys.argv.index("--primary-hz") + 1])
+            if "--with-vitreus" in sys.argv:
+                package = os.environ.get("VICTI_LOOK_VITREUS", "")
+                if not os.path.exists(package):
+                    print("pointer load: skipped (VICTI_LOOK_VITREUS names no package)", flush=True)
+                else:
+                    victi_look = vitreus_prepare(s, out)
+                    if hz:
+                        s.limen_extra += ["--outputs", f"{SIZE[0]}x{SIZE[1]}:hz={hz}"]
+                    s.start()
+                    if stub:
+                        s.debug("test-render stub")
+                    s.debug("output-add 1920x1080+1920+0:hz=100")
+                    s.until(lambda: len(s.state()["outputs"]) == 2, "a second output")
+                    print("pointer load with Vitreus:", flush=True)
+                    pointer_load_vitreus(s, package, victi_look, seconds)
+            else:
+                if hz:
+                    s.limen_extra += ["--outputs", f"{SIZE[0]}x{SIZE[1]}:hz={hz}"]
+                s.start()
+                if stub:
+                    s.debug("test-render stub")
+                print("pointer load:", flush=True)
+                pointer_load_victide(s, seconds)
         elif "--look-vitreus" in sys.argv:
             # Vitreus, the look package victi-session's looks/vitreus/build.sh
             # makes: named by VICTI_LOOK_VITREUS, else skipped (it is not
@@ -7656,28 +7974,7 @@ def main():
             if not os.path.exists(package):
                 print("look vitreus: skipped (VICTI_LOOK_VITREUS names no package)", flush=True)
             else:
-                globals()["SIZE"] = (1920, 1080)
-                s.env["VICTI_LOOK_TRIAL"] = "20"
-                if PREFIX:
-                    # As installed: scaena finds the compat folder beside
-                    # itself (PREFIX/lib/victi/compat/bin: pleamar, hyprctl,
-                    # victi-hypr), the session's PATH has PREFIX/bin.
-                    victi_look = installed("bin", "victi-look")
-                    hypr = installed("lib", "victi", "compat", "bin", "victi-hypr")
-                    for name in ("pleamar", "hyprctl"):
-                        installed("lib", "victi", "compat", "bin", name)
-                    print(f"  the installed layout: {PREFIX}", flush=True)
-                else:
-                    victi_look = binary("VICTI_LOOK", "victi-session", "look", "target", "release", "victi-look")
-                    hypr = binary("VICTI_HYPR", "victi-session", "compat", "hypr", "target", "release", "victi-hypr")
-                    compat = os.path.join(s.rt, "compat-bin")
-                    os.makedirs(compat)
-                    os.symlink(s.scaena, os.path.join(compat, "pleamar"))
-                    os.symlink(hypr, os.path.join(compat, "hyprctl"))
-                    s.env["SCAENA_COMPAT_BIN"] = compat
-                    s.extra_bin = {"victi-hypr": hypr, "victi-shell": s.shell}
-                # Every hyprctl call the look makes, with its answer (victi-hypr).
-                s.env["VICTI_HYPR_LOG"] = os.path.join(out, "hyprctl-calls.log")
+                victi_look = vitreus_prepare(s, out)
                 s.start()
                 s.debug("output-add 1920x1080+1920+0")
                 s.until(lambda: len(s.state()["outputs"]) == 2, "a second output")
