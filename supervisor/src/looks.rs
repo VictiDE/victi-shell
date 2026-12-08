@@ -644,9 +644,7 @@ pub fn revert_after(kept: Option<&str>, old: Option<&str>, new: &str) -> Option<
 /// the look kept, or VictiDE's own when none is (or the one kept is the
 /// one in use); `None` when that is the look in use already.
 pub fn revert_target(current: Option<&str>, kept: Option<&str>) -> Option<String> {
-    let target = kept
-        .filter(|k| Some(*k) != current)
-        .unwrap_or(look::DEFAULT_ID);
+    let target = kept.filter(|k| Some(*k) != current).unwrap_or(look::DEFAULT_ID);
     (Some(target) != current).then(|| target.to_owned())
 }
 

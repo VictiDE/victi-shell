@@ -1378,7 +1378,10 @@ impl Shell {
 
     /// `msg settings …` (all but `watch`, which the socket hands over).
     fn settings_order(&self, words: &[&str]) -> Result<String, String> {
-        if matches!(words.first(), Some(&("set" | "take" | "reset" | "add" | "remove" | "move"))) {
+        if matches!(
+            words.first(),
+            Some(&("set" | "take" | "reset" | "add" | "remove" | "move"))
+        ) {
             self.settings_change_allowed()?;
         }
         match words {
