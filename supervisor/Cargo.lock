@@ -1269,10 +1269,12 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 name = "victi-config"
 version = "0.3.0-dev"
 dependencies = [
+ "libc",
  "notify",
  "serde",
  "sha2",
  "toml",
+ "toml_edit",
 ]
 
 [[package]]
