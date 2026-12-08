@@ -762,13 +762,13 @@ fn set_key(t: &mut dyn toml_edit::TableLike, key: &str, v: toml_edit::Value) {
     }
 }
 
-/// shell.toml's text (`None`: no file yet, the commented default file is
-/// the start) with `edit` made, checked by victi-config before it is
+/// shell.toml's text (`None`: no file yet, a short header with `version`
+/// is the start) with `edit` made, checked by victi-config before it is
 /// returned. Every other table, and the comments, stay as they were.
 pub fn with_edit(text: Option<&str>, edit: &Edit) -> Result<String, String> {
     use toml_edit::{ArrayOfTables, DocumentMut, Item, Table};
-    use victi_config::ConfigFile;
-    let base = text.unwrap_or(victi_config::ShellConfig::DEFAULTS_TOML);
+    let fresh = victi_config::new_file_text::<victi_config::ShellConfig>();
+    let base = text.unwrap_or(&fresh);
     let mut doc: DocumentMut = base.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
     let root = doc.as_table_mut();
     if root.get("widgets").is_none() {
@@ -1351,11 +1351,12 @@ mod tests {
     }
 
     #[test]
-    fn a_first_widget_without_a_file_starts_from_the_commented_defaults() {
+    fn a_first_widget_without_a_file_writes_only_the_widget() {
         let a = item("note-1", "note", "HDMI-A-1", 32, 80, S);
         let out = with_edit(None, &Edit::Add(a)).unwrap();
-        assert!(out.contains("[widgets.weather]"));
-        assert!(out.contains("# The widgets themselves are [[widgets.item]] tables"));
+        assert!(!out.contains("[widgets.weather]"), "{out}");
+        assert!(out.contains("\nversion = 2\n"), "{out}");
+        assert!(out.contains("[[widgets.item]]"), "{out}");
         let c: victi_config::ShellConfig = victi_config::load_str(Path::new("shell.toml"), &out).unwrap();
         assert_eq!(c.widgets.items.len(), 1);
         assert_eq!(c.widgets.items[0].kind, "note");

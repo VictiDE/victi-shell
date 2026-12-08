@@ -304,12 +304,12 @@ pub fn pinned_after(list: &[String], change: &Pin) -> Result<Vec<String>, String
 /// shell.toml's text with `[dock] pinned` set to `list`: an edit of the
 /// document, so the person's comments, the order of the keys and every other
 /// table stay as they were (victi-settings edits the files the same way).
-/// Without a file, the commented default file is the start, as victi-settings
-/// does.
+/// Without a file, a short header with `version` is the start, as
+/// victi-settings does: the new file holds only the list.
 pub fn with_pinned(text: Option<&str>, list: &[String]) -> Result<String, String> {
     use toml_edit::{Array, DocumentMut, Item, Table, Value as EditValue};
-    use victi_config::ConfigFile;
-    let base = text.unwrap_or(victi_config::ShellConfig::DEFAULTS_TOML);
+    let fresh = victi_config::new_file_text::<victi_config::ShellConfig>();
+    let base = text.unwrap_or(&fresh);
     let mut doc: DocumentMut = base.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
     let root = doc.as_table_mut();
     if root.get("dock").is_none() {
@@ -1027,13 +1027,12 @@ mod tests {
         let out = with_pinned(Some("version = 1\n# hello\n[bar]\nheight = 32\n"), &["foot".into()]).unwrap();
         assert!(out.starts_with("version = 1\n# hello\n[bar]\nheight = 32\n"), "{out}");
         assert!(out.contains("[dock]\npinned = [\"foot\"]\n"), "{out}");
-        // No file: the commented defaults with the list.
+        // No file: the header, the version and the list, no default.
         let out = with_pinned(None, &["foot".into()]).unwrap();
         assert!(out.contains("pinned = [\"foot\"]"));
-        assert!(
-            out.contains("# The programs kept in the dock"),
-            "the comments of the default file stay"
-        );
+        assert!(out.contains("\nversion = 2\n"), "{out}");
+        assert!(!out.contains("# The programs kept in the dock"), "{out}");
+        assert!(out.lines().count() < 12, "{out}");
         // An empty list.
         assert!(with_pinned(Some(text), &[]).unwrap().contains("pinned = [] # keep"));
         // What victi-config refuses is not written.
