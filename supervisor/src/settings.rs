@@ -6,7 +6,7 @@
 //! | Order | Answer |
 //! |---|---|
 //! | `settings pages` | the pages, in order: `[{id, title, subtitle, icon, rows, elsewhere}]` |
-//! | `settings rows PAGE` | the page's rows: `[{id, page, section, kind, label, help, min, max, step, unit, decimals, choices, value, shown, default, modified, enabled, why, file, key, words}]` |
+//! | `settings rows PAGE` | the page's rows: `[{id, page, section, kind, label, help, min, max, step, unit, decimals, choices, value, shown, default, modified, enabled, why, file, key, words, owner}]` |
 //! | `settings get ID` | one row |
 //! | `settings set ID VALUE…` | the value set (the words joined by spaces), checked and written as Settings writes it: the row as it now is, or `error …` saying why not |
 //! | `settings take ID CHORD` | a shortcut given keys another one has: that one loses them |
@@ -74,12 +74,12 @@ impl Settings {
         w.extend(one::<ShellConfig>(dir, me));
     }
 
-    /// The name of the shell look applied (its notes on the pages).
-    pub fn set_look(&self, shell_look: Option<String>) {
+    /// The name of the shell look applied (its notes on the pages), and
+    /// what it has a control of its own for (`owner` on those rows).
+    pub fn set_look(&self, shell_look: Option<String>, owns: BTreeMap<String, String>) {
         let mut c = self.ctx.lock().unwrap();
-        if c.shell_look != shell_look {
-            c.shell_look = shell_look;
-        }
+        c.shell_look = shell_look;
+        c.owns = owns;
     }
 
     fn ctx(&self) -> Context {

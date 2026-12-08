@@ -1325,7 +1325,7 @@ impl Shell {
     pub fn settings_listen(&self, mut stream: std::os::unix::net::UnixStream) {
         match self.settings() {
             Ok(s) => {
-                s.set_look(self.shell_look_name());
+                s.set_look(self.shell_look_name(), self.shell_look_owns());
                 s.listen(stream);
             }
             Err(e) => {
@@ -1340,6 +1340,18 @@ impl Shell {
         let l = self.look.lock().unwrap();
         let a = l.applied.as_ref()?;
         (a.look.manifest.look.kind == victi_config::look::Kind::Shell).then(|| a.look.manifest.look.name.clone())
+    }
+
+    /// What the shell look applied has a control of its own for (its
+    /// `[shell.owns]`): the settings interface says so on those rows.
+    fn shell_look_owns(&self) -> std::collections::BTreeMap<String, String> {
+        let l = self.look.lock().unwrap();
+        l.applied
+            .as_ref()
+            .filter(|a| a.look.manifest.look.kind == victi_config::look::Kind::Shell)
+            .and_then(|a| a.look.manifest.shell.as_ref())
+            .map(|s| s.owns.clone())
+            .unwrap_or_default()
     }
 
     /// A change of the settings asked by a shell look's own process is
@@ -1384,7 +1396,7 @@ impl Shell {
             ["get", "look"] => Ok(serde_json::to_string(&self.look_row()).unwrap_or_default()),
             _ => {
                 let s = self.settings()?;
-                s.set_look(self.shell_look_name());
+                s.set_look(self.shell_look_name(), self.shell_look_owns());
                 let out = s.answer(words)?;
                 // Appearance starts with the look.
                 if let ["rows", page] = words
