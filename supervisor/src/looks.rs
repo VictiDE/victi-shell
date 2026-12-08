@@ -627,6 +627,29 @@ pub fn verdict(parts: &[(String, PartState, u32)], elapsed: Duration, window: Du
     None
 }
 
+// ── what revert goes back to ───────────────────────────────────────
+
+/// The look `revert` goes back to once `new` is applied over `old`, `kept`
+/// being what it went back to before: the look before `new` was first
+/// applied. Applying a look over itself (again, or a newer version) keeps
+/// it, so that revert never means the look in use.
+pub fn revert_after(kept: Option<&str>, old: Option<&str>, new: &str) -> Option<String> {
+    match old {
+        Some(o) if o != new => Some(o.to_owned()),
+        _ => kept.filter(|k| *k != new).map(str::to_owned),
+    }
+}
+
+/// What `look revert` applies with `current` in use and `kept` remembered:
+/// the look kept, or VictiDE's own when none is (or the one kept is the
+/// one in use); `None` when that is the look in use already.
+pub fn revert_target(current: Option<&str>, kept: Option<&str>) -> Option<String> {
+    let target = kept
+        .filter(|k| Some(*k) != current)
+        .unwrap_or(look::DEFAULT_ID);
+    (Some(target) != current).then(|| target.to_owned())
+}
+
 // ── the state kept between sessions ─────────────────────────────────
 
 /// `$XDG_STATE_HOME/victi/look-state.toml`: the previous look, looks that
@@ -873,7 +896,8 @@ pub fn bindings_back(text: &str, look: &str, ledger: &mut look::suggest::Ledger)
 
 /// victi.toml's text with `[look] id` set (comments and the rest kept).
 pub fn victi_toml_with_look(text: Option<&str>, id: &str) -> Result<String, String> {
-    let base = text.unwrap_or(<victi_config::SharedConfig as victi_config::ConfigFile>::DEFAULTS_TOML);
+    let fresh = victi_config::new_file_text::<victi_config::SharedConfig>();
+    let base = text.unwrap_or(&fresh);
     let mut doc: toml_edit::DocumentMut = base.parse().map_err(|e| format!("victi.toml: {e}"))?;
     set_path(&mut doc, "look.id", id.into())?;
     let new = doc.to_string();

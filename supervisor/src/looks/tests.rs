@@ -427,3 +427,31 @@ fn a_refused_scene_says_its_error_not_a_note() {
     assert_eq!(super::check_error("only a line\n"), "only a line");
     assert_eq!(super::check_error(""), "");
 }
+
+/// Revert means the look before the one in use was first applied: applying
+/// a look over itself keeps it; with nothing kept, VictiDE's own.
+#[test]
+fn revert_goes_back_to_before_the_look_was_first_applied() {
+    // victi, then vitreus, then vitreus again.
+    let k = revert_after(None, None, "victi");
+    assert_eq!(k, None);
+    let k = revert_after(k.as_deref(), Some("victi"), "vitreus");
+    assert_eq!(k.as_deref(), Some("victi"));
+    let k = revert_after(k.as_deref(), Some("vitreus"), "vitreus");
+    assert_eq!(k.as_deref(), Some("victi"), "a look over itself keeps what revert goes to");
+    assert_eq!(revert_target(Some("vitreus"), k.as_deref()).as_deref(), Some("victi"));
+    // Classic over vitreus, then revert: vitreus; and back again.
+    let k = revert_after(k.as_deref(), Some("vitreus"), "victi-classic");
+    assert_eq!(revert_target(Some("victi-classic"), k.as_deref()).as_deref(), Some("vitreus"));
+    // Nothing kept, or what is kept is the look in use (a state file of an
+    // older release): VictiDE's own; already VictiDE's own: nothing.
+    assert_eq!(revert_target(Some("vitreus"), None).as_deref(), Some("victi"));
+    assert_eq!(revert_target(Some("vitreus"), Some("vitreus")).as_deref(), Some("victi"));
+    assert_eq!(revert_target(Some("victi"), None), None);
+    assert_eq!(revert_target(Some("victi"), Some("victi")), None);
+    assert_eq!(revert_target(None, None).as_deref(), Some("victi"));
+    // The first look of a session keeps what the last session remembered
+    // (it is read from the state file then).
+    assert_eq!(revert_after(Some("victi-classic"), None, "vitreus").as_deref(), Some("victi-classic"));
+    assert_eq!(revert_after(Some("vitreus"), None, "vitreus"), None);
+}

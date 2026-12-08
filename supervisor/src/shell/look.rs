@@ -29,7 +29,16 @@ pub struct Trial {
 
 pub struct LookNow {
     pub applied: Option<Applied>,
+    /// What was in use before the last apply: what a trial that fails
+    /// puts back.
     previous: Option<Applied>,
+    /// What `look revert` goes back to: the look before the one in use was
+    /// first applied (`looks::revert_after`); `None` until a look is
+    /// applied over another in this session (the state file's then).
+    revert_to: Option<String>,
+    /// What `revert_to` was before the last apply that a trial may turn
+    /// back, given back when it does.
+    revert_saved: Option<Option<String>>,
     trial: Option<Trial>,
     state: &'static str,
     reason: String,
@@ -48,6 +57,8 @@ impl Default for LookNow {
         LookNow {
             applied: None,
             previous: None,
+            revert_to: None,
+            revert_saved: None,
             trial: None,
             state: "applied",
             reason: String::new(),
@@ -165,8 +176,15 @@ impl Shell {
             let mut l = self.look.lock().unwrap();
             let old = l.applied.take();
             let first = old.is_none();
-            if from != From::Rollback {
+            if from == From::Rollback {
+                if let Some(saved) = l.revert_saved.take() {
+                    l.revert_to = saved;
+                }
+            } else {
                 l.previous = old.clone();
+                let kept = l.revert_to.clone().or_else(|| state.previous.clone());
+                l.revert_saved = Some(l.revert_to.clone());
+                l.revert_to = looks::revert_after(kept.as_deref(), old.as_ref().map(|o| o.id()), &new_id);
             }
             l.applied = Some(applied);
             l.refused = None;
@@ -199,10 +217,8 @@ impl Shell {
         self.bindings_back(&new_id);
         if let Some(p) = state_path {
             let mut s = looks::State::load(&p);
-            let prev = self.look.lock().unwrap().previous.as_ref().map(|a| a.id().to_owned());
-            if prev.is_some() && from != From::Rollback {
-                s.previous = prev;
-            }
+            // What revert goes back to, for the next session too.
+            s.previous = self.look.lock().unwrap().revert_to.clone();
             if from == From::Order {
                 // Asked by hand: a failure remembered is forgotten.
                 s.failed.retain(|f| f.id != new_id);
@@ -633,13 +649,17 @@ impl Shell {
                 self.apply_look(id, From::Order).map(|()| "ok".to_owned())
             }
             LookOrder::Revert => {
-                let prev = {
-                    let l = self.look.lock().unwrap();
-                    l.previous.as_ref().map(|p| p.id().to_owned())
+                if self.look_trial_on() {
+                    return Err("a look is being tried: wait until it is applied".into());
                 }
-                .or_else(|| looks::State::path().and_then(|p| looks::State::load(&p).previous))
-                .ok_or("no previous look")?;
-                self.apply_look(&prev, From::Order).map(|()| "ok".to_owned())
+                let (current, kept) = {
+                    let l = self.look.lock().unwrap();
+                    (l.applied.as_ref().map(|a| a.id().to_owned()), l.revert_to.clone())
+                };
+                let kept = kept.or_else(|| looks::State::path().and_then(|p| looks::State::load(&p).previous));
+                let target = looks::revert_target(current.as_deref(), kept.as_deref())
+                    .ok_or("nothing to go back to: VictiDE's own look is in use")?;
+                self.apply_look(&target, From::Order).map(|()| "ok".to_owned())
             }
         }
     }
@@ -653,7 +673,14 @@ impl Shell {
             "version": a.map(|a| a.look.manifest.look.version.clone()),
             "kind": a.map(|a| a.look.manifest.look.kind.name()),
             "state": l.state,
-            "previous": l.previous.as_ref().map(|p| p.id().to_owned()),
+            // What revert goes back to.
+            "previous": looks::revert_target(
+                a.map(|a| a.id()),
+                l.revert_to
+                    .clone()
+                    .or_else(|| looks::State::path().and_then(|p| looks::State::load(&p).previous))
+                    .as_deref(),
+            ),
             "reason": if l.reason.is_empty() { None } else { Some(l.reason.clone()) },
             "tree": a.map(|a| a.tree.display().to_string()),
         })
