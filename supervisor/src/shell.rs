@@ -1378,7 +1378,7 @@ impl Shell {
 
     /// `msg settings …` (all but `watch`, which the socket hands over).
     fn settings_order(&self, words: &[&str]) -> Result<String, String> {
-        if matches!(words.first(), Some(&("set" | "take" | "reset"))) {
+        if matches!(words.first(), Some(&("set" | "take" | "reset" | "add" | "remove" | "move"))) {
             self.settings_change_allowed()?;
         }
         match words {
@@ -1428,7 +1428,10 @@ impl Shell {
             return r;
         }
         if let ["settings", sub, rest @ ..] = words
-            && matches!(*sub, "pages" | "rows" | "get" | "set" | "take" | "reset" | "open")
+            && matches!(
+                *sub,
+                "pages" | "rows" | "get" | "set" | "take" | "reset" | "open" | "add" | "remove" | "move"
+            )
         {
             let mut w = vec![*sub];
             w.extend_from_slice(rest);

@@ -97,6 +97,14 @@ impl Settings {
                 store.reload();
                 Ok(json(&iface::pages(&store, &ctx)))
             }
+            // An entry's page (`rules:2`), or a new one's with what is typed
+            // so far (`rules:new { app_id = "foot" }`).
+            ["rows", page, draft @ ..] if victi_config::settings::lists::is_record(page) => {
+                let draft = victi_config::settings::lists::draft(&draft.join(" "))?;
+                let mut store = self.store.lock().unwrap();
+                store.reload();
+                Ok(json(&victi_config::settings::lists::record_rows(&store, page, &draft, &ctx)?))
+            }
             ["rows", page] => {
                 let page = Page::from_id(page).ok_or_else(|| format!("no page {page}"))?;
                 let mut store = self.store.lock().unwrap();
@@ -128,6 +136,37 @@ impl Settings {
                 self.changed();
                 Ok(json(&r))
             }
+            ["add", id, value @ ..] => {
+                {
+                    let mut store = self.store.lock().unwrap();
+                    victi_config::settings::lists::add(&mut store, id, &value.join(" "))?;
+                }
+                eprintln!("victi-shell: settings: {id}: added");
+                self.changed();
+                Ok("ok".into())
+            }
+            ["remove", id, n] => {
+                let n: usize = n.parse().map_err(|_| format!("“{n}” is not a place in the list"))?;
+                {
+                    let mut store = self.store.lock().unwrap();
+                    victi_config::settings::lists::remove(&mut store, id, n)?;
+                }
+                eprintln!("victi-shell: settings: {id}: {n} taken out");
+                self.changed();
+                Ok("ok".into())
+            }
+            ["move", id, from, to] => {
+                let (Ok(from), Ok(to)) = (from.parse::<usize>(), to.parse::<usize>()) else {
+                    return Err("move ID FROM TO: places in the list, from 0".into());
+                };
+                {
+                    let mut store = self.store.lock().unwrap();
+                    victi_config::settings::lists::move_to(&mut store, id, from, to)?;
+                }
+                eprintln!("victi-shell: settings: {id}: {from} moved to {to}");
+                self.changed();
+                Ok("ok".into())
+            }
             ["reset", id] => {
                 let r = {
                     let mut store = self.store.lock().unwrap();
@@ -138,7 +177,7 @@ impl Settings {
                 Ok(json(&r))
             }
             _ => Err(
-                "settings: pages, rows PAGE, get ID, set ID VALUE, take ID CHORD, reset ID, watch, open [PAGE]".into(),
+                "settings: pages, rows PAGE, rows LIST:N, rows LIST:new {…}, get ID, set ID VALUE, take ID CHORD, reset ID, add LIST VALUE|{…}, remove LIST N, move LIST FROM TO, watch, open [PAGE]".into(),
             ),
         }
     }
