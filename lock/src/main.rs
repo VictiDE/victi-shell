@@ -581,7 +581,7 @@ fn run(
             look,
             base_scene: scene.clone(),
             appearance: theme::load(config_dir),
-            user: shown_user(&user),
+            user: shown_user(user),
             keep_warm: cli.keep_warm.unwrap_or_else(|| lock_config(config_dir).keep_warm_for()),
         };
         match client.lock(&settings, checker, triggers) {
