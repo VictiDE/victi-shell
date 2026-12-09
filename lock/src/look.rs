@@ -73,10 +73,11 @@ mod tests {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let dir = repo.join("looks/victi-classic");
         let classic = look::Look::load(&dir, look::Origin::System).unwrap();
-        for rel in [&classic.manifest.face.lock, &classic.manifest.face.greeter] {
-            let rel = rel.as_deref().expect("victi-classic has both faces");
+        use victi_config::look::manifest::FaceOf;
+        for which in [FaceOf::Lock, FaceOf::Greeter] {
+            let (rel, how) = classic.manifest.face_of(which).expect("victi-classic has both faces");
             let t = tempfile::tempdir().unwrap();
-            let checked = lf::check(&dir, rel).unwrap();
+            let checked = lf::check_declared(&dir, rel, how).unwrap();
             let p = lf::prepare(&dir, &checked, repo, &classic.manifest.style, t.path()).unwrap();
             let scene = pleamar::embed::Scene::load(
                 &p.scene,

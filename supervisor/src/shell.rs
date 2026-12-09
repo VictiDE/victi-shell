@@ -107,6 +107,9 @@ pub struct Shell {
     /// The style the shell look applied gave itself (`msg look style set`):
     /// its accent wins over the one worked out from the wallpaper.
     look_style: Mutex<Option<crate::lookstyle::Style>>,
+    /// The style told to the surfaces VictiDE draws for plugins under a
+    /// shell look (`ls_*` of lib/theme.scn).
+    look_style_feed: Arc<Feed>,
     /// The output the launcher was last opened on: what it starts opens
     /// there (`launch.req`), as what the dock starts opens on its output.
     launcher_at: Mutex<Option<String>>,
@@ -564,6 +567,12 @@ impl Shell {
             theme: Arc::new(Feed::new(facts::theme_lines(&appearance))),
             look_accent: Mutex::new(None),
             look_style: Mutex::new(None),
+            look_style_feed: Arc::new(Feed::new(
+                facts::theme_lines(&appearance)
+                    .into_iter()
+                    .chain(crate::lookstyle::scene_lines(None))
+                    .collect(),
+            )),
             launcher_at: Mutex::new(None),
             accent_gen: std::sync::atomic::AtomicU64::new(0),
             bar_settings: Arc::new(Feed::default()),
@@ -643,6 +652,12 @@ impl Shell {
             let shell = me.upgrade().ok_or("the shell is stopping")?;
             shell.plugin_asks(id, m, what, name, args)
         }));
+        // Where a plugin's popup goes under a shell look.
+        let me = Arc::downgrade(&shell);
+        shell.plugins.set_placer(Arc::new(move |x, y, body| {
+            let shell = me.upgrade()?;
+            shell.place_popup(x, y, body)
+        }));
         shell
     }
 
@@ -709,6 +724,22 @@ impl Shell {
             a.accent = c;
         }
         self.theme.set(facts::theme_lines(&a));
+        // What VictiDE draws for plugins (the desktop widgets, the popup
+        // under a shell look): in the shell look's style, its scheme and
+        // typeface among it, when it gave one.
+        let style = self.look_style();
+        if let Some(s) = &style {
+            a.scheme = match s.scheme {
+                crate::lookstyle::Scheme::Dark => victi_config::Scheme::Dark,
+                crate::lookstyle::Scheme::Light => victi_config::Scheme::Light,
+            };
+            if let Some(f) = &s.font {
+                a.font = f.family.clone();
+            }
+        }
+        let mut lines = facts::theme_lines(&a);
+        lines.extend(crate::lookstyle::scene_lines(style.as_ref()));
+        self.look_style_feed.set(lines);
     }
 
     /// The shell look's accent (None: the person's own again), for the
@@ -768,6 +799,10 @@ impl Shell {
         if accent.is_some() {
             self.set_look_accent(accent);
         }
+        // The plugins' popup and widgets restyled at once, and the widgets
+        // kept inside the look's room.
+        self.push_theme();
+        self.refresh_widgets();
     }
 
     /// The style the shell look applied gave, if any.
@@ -1065,7 +1100,7 @@ impl Shell {
 
     /// What plugins watch of the window manager's state, when it changed.
     fn tell_plugins_wm(&self) {
-        for what in ["windows", "workspaces", "outputs"] {
+        for what in ["windows", "workspaces", "outputs", "layout"] {
             if self.plugins.watched(what)
                 && let Ok(v) = self.plugin_read(what)
             {
@@ -1365,6 +1400,11 @@ impl Shell {
             format!("fact notif.count {}", v.0),
             format!("fact notif.dnd {}", v.1),
         ]);
+        drop(v);
+        if self.plugins.watched("notifications") {
+            self.plugins
+                .system_changed("notifications", &self.notifications_for_plugins());
+        }
     }
 
     // ── orders ──────────────────────────────────────────────────
@@ -1775,10 +1815,20 @@ impl Shell {
                     &Target::SessionMenu,
                     &self.summon(vec![format!("emit ask {}", action.index())]),
                 ) {
-                    0 => Err("the session menu is not running".into()),
+                    // A shell look that replaced the menu: its own power
+                    // menu, where the person confirms it as that look asks
+                    // (its `[shell.msg]` "session"), never nothing.
+                    0 => self
+                        .look_answers(&["session"])
+                        .unwrap_or_else(|| Err("the session menu is not running".into())),
                     _ => Ok(String::new()),
                 }
             }
+            crate::control::Order::SessionNow(action) if !self.session_offers(action) => Err(format!(
+                "{} is not among the actions of [session] in shell.toml",
+                action.word()
+            )),
+            crate::control::Order::SessionNow(action) => self.session_now(action),
             crate::control::Order::SessionLocked => {
                 self.session_locked();
                 self.set_locked(true);
@@ -2211,6 +2261,53 @@ impl Shell {
                     }
                 });
             }
+        }
+    }
+
+    /// `session ACTION now`: what a surface that asked already (a shell
+    /// look's power menu, held to confirm) has the session do, as the
+    /// menu's "do" does it, without a second question: log out through the
+    /// launcher, the rest through logind (interactive: its polkit questions
+    /// are VictiDE's dialog's). An inhibitor in the way is said in the log
+    /// and left to logind's rules, as the menu's "anyway" leaves it. The
+    /// answer waits for logind a few seconds: past them (a password being
+    /// asked) it says the action was asked, and the outcome goes to the log.
+    fn session_now(&self, action: Power) -> Result<String, String> {
+        if action == Power::Lock {
+            return self.lock_now().map(|()| String::new());
+        }
+        if matches!(
+            action,
+            Power::Suspend | Power::Hibernate | Power::Reboot | Power::Poweroff
+        ) {
+            let (_, inhibitors) = power::query();
+            for i in inhibitors.iter().filter(|i| i.blocks(action)) {
+                eprintln!(
+                    "victi-shell: session: {} asked past an inhibitor: {} ({}); logind decides",
+                    action.word(),
+                    if i.who.is_empty() { "a program" } else { &i.who },
+                    i.why
+                );
+            }
+        }
+        if matches!(action, Power::Suspend | Power::Hibernate) {
+            self.session_locked();
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let done = match action {
+                Power::Logout => power::logout(),
+                other => power::logind(other),
+            };
+            match &done {
+                Ok(()) => eprintln!("victi-shell: session: {} asked for (now)", action.word()),
+                Err(e) => eprintln!("victi-shell: session: {} (now): {e}", action.word()),
+            }
+            let _ = tx.send(done);
+        });
+        match rx.recv_timeout(Duration::from_secs(3)) {
+            Ok(done) => done.map(|()| String::new()),
+            Err(_) => Ok(format!("{} asked; the system is still answering", action.word())),
         }
     }
 
@@ -3240,6 +3337,7 @@ impl Shell {
             ],
             Kind::NetAgent => vec![self.theme.clone(), self.current_output.clone(), self.lock_feed.clone()],
             Kind::Component(_) => vec![self.theme.clone()],
+            Kind::PluginPopup => vec![self.look_style_feed.clone(), self.plugins.popup_feed.clone()],
             Kind::Host(_) | Kind::Look(_) => Vec::new(),
         }
     }
@@ -3402,6 +3500,7 @@ impl Shell {
                     }
                 }),
             }),
+            Kind::PluginPopup => Some(self.follow_text("pop.req", |s, v| s.plugins.popup_request(v))),
             Kind::Wallpaper(_) | Kind::Osd | Kind::Component(_) | Kind::Host(_) | Kind::Look(_) => None,
         }
     }
@@ -3836,7 +3935,7 @@ mod tests {
         assert!(t.elapsed() < Duration::from_secs(5));
     }
 
-    fn bare_shell(dir: &Path) -> Arc<Shell> {
+    pub(super) fn bare_shell(dir: &Path) -> Arc<Shell> {
         Shell::new(
             Paths {
                 scenes: dir.into(),

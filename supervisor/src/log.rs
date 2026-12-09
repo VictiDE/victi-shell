@@ -13,7 +13,24 @@
 //! lines carry the time of day (UTC, to the millisecond), to be read beside
 //! limen's.
 
+use std::io::Write;
 use std::sync::OnceLock;
+
+/// A line on stderr (the session's log), in one write: the crate's
+/// `eprintln!`. std's writes the pieces of its format one by one, unbuffered,
+/// and the scenes and the programs they start write to the same stderr: a
+/// line of theirs could land between two pieces of one of ours. A failed
+/// write is let go (std's would panic).
+pub fn line(args: std::fmt::Arguments) {
+    let _ = line_to(&mut std::io::stderr().lock(), args);
+}
+
+/// [`line`] to any writer: the text and its newline in one `write_all`.
+fn line_to(w: &mut impl Write, args: std::fmt::Arguments) -> std::io::Result<()> {
+    let mut text = args.to_string();
+    text.push('\n');
+    w.write_all(text.as_bytes())
+}
 
 /// Whether debug lines are said (`VICTI_SHELL_LOG=debug`).
 pub fn debug_on() -> bool {
@@ -53,6 +70,33 @@ macro_rules! debug {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A writer that keeps each `write` call apart.
+    #[derive(Default)]
+    struct Writes(Vec<Vec<u8>>);
+
+    impl Write for Writes {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.push(buf.to_vec());
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_line_is_one_write() {
+        let mut w = Writes::default();
+        let name = "look:entry";
+        let id = 4242;
+        line_to(&mut w, format_args!("victi-shell: {name}: started (pid {id})")).unwrap();
+        assert_eq!(w.0, [b"victi-shell: look:entry: started (pid 4242)\n".to_vec()]);
+        // std's own, for comparison: the same line in several writes.
+        let mut std_writes = Writes::default();
+        writeln!(std_writes, "victi-shell: {name}: started (pid {id})").unwrap();
+        assert!(std_writes.0.len() > 1, "{:?}", std_writes.0.len());
+    }
 
     #[test]
     fn the_level_is_read() {

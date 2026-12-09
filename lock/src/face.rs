@@ -1,18 +1,20 @@
 //! The look's face for the lock (victi-session's docs/looks.md, "Faces";
 //! victi-config's `look::face`): a scene of the look's, layout and style
-//! only, shown under the lock's own password field.
+//! only, for everything around the lock's own zone.
 //!
-//! The lock's own scene (`lock.scn`) always runs: its backdrop on the lock
-//! surface and its field on the card's subsurface. A face is layered in
-//! between, on a subsurface of its own per monitor, below the card: it
-//! draws the clock, the date, the avatar, the messages, the battery, the
-//! wallpaper's treatment, and it says where the field goes. It is given
-//! read-only facts and texts (victi-config's `LOCK_FACTS`, `LOCK_TEXTS`),
-//! never a key, never the pointer, never the count of what is typed; it
-//! cannot draw over the field, which is above it. Anything wrong with it
-//! takes it away and leaves the lock's own face, which was underneath all
-//! along: so a face that fails, hangs or is slow never leaves the screen
-//! unlocked or blank.
+//! The lock's own scene (`lock.scn`) always runs, and the session is locked
+//! and shown with it before any face starts. A face is drawn by a worker
+//! process of its own (src/facework.rs, shut in by src/facebox.rs, shown by
+//! src/facerelay.rs) on a subsurface per monitor, between the lock's
+//! backdrop and its zone: the zone (the field, what happened, Caps Lock and
+//! the layout) is the lock's, drawn last on its own opaque plate at the
+//! place the look chose from a fixed few (`[lock] anchor`). The face is
+//! told read-only facts and texts (victi-config's `LOCK_FACTS`,
+//! `LOCK_TEXTS`), never a key, never the pointer, never the count of what is
+//! typed, the failures or Caps Lock. Anything wrong with it takes it away and
+//! leaves the lock's own face, which is underneath all along: so a face that
+//! fails, hangs, is slow or eats memory never leaves the screen unlocked or
+//! blank, and the keyboard is the lock's throughout.
 //!
 //! **Warm.** The daemon checks and loads the face when the look changes
 //! (victi.toml's `[look] id`, the look's folder, watched with inotify:
@@ -36,17 +38,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use victi_config::look;
+use victi_config::look::{self, manifest::FaceOf};
 
-pub use crate::faceshow::{Face, Leftover, Running, check_main};
-
-/// The field's size at 11 pt, when a face does not ask for another.
-pub const FIELD: (f64, f64) = (312.0, 40.0);
-/// Where the field's centre is, as fractions of the monitor, when a face
-/// does not say.
-pub const FIELD_AT: (f64, f64) = (0.5, 0.62);
-/// Room round the field on the card's subsurface (its focus ring, the shake).
-pub const FIELD_MARGIN: i32 = 16;
+pub use crate::faceshow::{Face, battery, check_main};
 
 /// What a lock shows: the lock's scene (the look's restyled copy, or the
 /// lock's own) and the look's face, if it has one that passed.
@@ -82,14 +76,16 @@ impl Prepared {
 static PREPARED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// Prepares what the look in `config_dir`'s victi.toml asks of the lock:
-/// its style written into a copy of the lock's scene, and its face checked,
-/// copied, compiled. Anything that fails is said and left out: the lock's
-/// own scene and face are always there.
+/// its style written into a copy of the lock's scene, and its face (unless
+/// `[lock] follow_look` is off) checked, copied, compiled apart. Anything
+/// that fails is said and left out: the lock's own scene and face are
+/// always there.
 pub fn prepare(base: &Path, config_dir: Option<&Path>) -> Prepared {
     let id = config_dir
         .and_then(|d| victi_config::load_dir::<victi_config::SharedConfig>(d).ok())
         .map(|c| c.look.id)
         .unwrap_or_else(|| look::DEFAULT_ID.to_owned());
+    let follow = crate::lock_config(config_dir).follow_look;
     let mut out = Prepared::plain(base);
     out.look = id.clone();
     let l = match look::find(&id) {
@@ -99,7 +95,11 @@ pub fn prepare(base: &Path, config_dir: Option<&Path>) -> Prepared {
             return out;
         }
     };
-    if l.manifest.style.is_empty() && l.manifest.face.lock.is_none() {
+    let wants_face = follow && l.manifest.lock.face.is_some();
+    if !follow && l.manifest.lock.face.is_some() {
+        eprintln!("victi-lock: the look {id} has a face; the lock does not follow the look ([lock] follow_look)");
+    }
+    if l.manifest.style.is_empty() && !wants_face {
         return out;
     }
     let Some(runtime) = crate::control::runtime_dir() else {
@@ -121,10 +121,10 @@ pub fn prepare(base: &Path, config_dir: Option<&Path>) -> Prepared {
             Err(e) => eprintln!("victi-lock: the look's style is not used: {e}; the lock's own scene instead"),
         }
     }
-    if let (Some(rel), Some(look_dir)) = (&l.manifest.face.lock, &l.dir) {
-        match crate::faceshow::load(&id, look_dir, rel, root, &l.manifest.style, &dir.join("face")) {
+    if let (true, Some(look_dir)) = (wants_face, &l.dir) {
+        match crate::faceshow::load(&id, look_dir, &l.manifest, FaceOf::Lock, root, &dir.join("face")) {
             Ok(face) => {
-                face.request_said();
+                face.ready_said();
                 out.face = Some(Arc::new(face));
             }
             Err(e) => {
@@ -304,7 +304,7 @@ impl Warm {
             && let Some(d) = &l.dir
         {
             dirs.push(d.clone());
-            if let Some(rel) = &l.manifest.face.lock
+            if let Some(rel) = &l.manifest.lock.face
                 && let Some((folder, _)) = rel.rsplit_once('/')
             {
                 dirs.push(d.join(folder));
@@ -340,70 +340,5 @@ impl Warm {
                 self.watches.push((d, wd));
             }
         }
-    }
-}
-
-/// The battery for the face (`battery.present`, `battery.level`,
-/// `battery.charging`): the system's first battery that powers it (not a
-/// mouse's), from /sys/class/power_supply.
-pub fn battery() -> [(&'static str, String); 3] {
-    battery_in(Path::new("/sys/class/power_supply"))
-}
-
-fn battery_in(root: &Path) -> [(&'static str, String); 3] {
-    let read = |p: PathBuf| {
-        std::fs::read_to_string(p)
-            .map(|s| s.trim().to_owned())
-            .unwrap_or_default()
-    };
-    let mut found = None;
-    if let Ok(dir) = std::fs::read_dir(root) {
-        let mut names: Vec<PathBuf> = dir.flatten().map(|e| e.path()).collect();
-        names.sort();
-        for p in names {
-            if read(p.join("type")) == "Battery" && read(p.join("scope")) != "Device" && read(p.join("present")) != "0"
-            {
-                let level: u32 = read(p.join("capacity")).parse().unwrap_or(0);
-                let charging = matches!(read(p.join("status")).as_str(), "Charging" | "Full");
-                found = Some((level.min(100), charging));
-                break;
-            }
-        }
-    }
-    let (present, (level, charging)) = match found {
-        Some(f) => (true, f),
-        None => (false, (0, false)),
-    };
-    [
-        ("battery.present", present.to_string()),
-        ("battery.level", level.to_string()),
-        ("battery.charging", charging.to_string()),
-    ]
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_battery_is_the_systems_not_a_mouses() {
-        let t = tempfile::tempdir().unwrap();
-        let w = |p: &str, v: &str| {
-            let p = t.path().join(p);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(p, v).unwrap();
-        };
-        assert_eq!(battery_in(t.path())[0].1, "false");
-        w("AC/type", "Mains\n");
-        w("hidpp_battery_0/type", "Battery\n");
-        w("hidpp_battery_0/scope", "Device\n");
-        w("hidpp_battery_0/capacity", "12\n");
-        assert_eq!(battery_in(t.path())[0].1, "false");
-        w("BAT0/type", "Battery\n");
-        w("BAT0/capacity", "87\n");
-        w("BAT0/status", "Charging\n");
-        let b = battery_in(t.path());
-        assert_eq!(b[0].1, "true");
-        assert_eq!(b[1].1, "87");
-        assert_eq!(b[2].1, "true");
     }
 }

@@ -33,6 +33,10 @@ fn plugin(dir: &Path, perms: &str, main: &str) {
 
 impl Host {
     fn start(perms: &str, main: &str) -> Host {
+        Host::start_with(perms, main, &[])
+    }
+
+    fn start_with(perms: &str, main: &str, env: &[(&str, &str)]) -> Host {
         let t = tempfile::tempdir().unwrap();
         let dir = t.path().join("t");
         std::fs::create_dir(&dir).unwrap();
@@ -41,6 +45,7 @@ impl Host {
         let mut child = Command::new(EXE)
             .args(["plugin-host", "t"])
             .arg(&dir)
+            .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -286,6 +291,65 @@ end)
 }
 
 #[test]
+fn a_read_grant_does_not_give_control_and_each_kind_is_asked_of_the_shell() {
+    let mut h = Host::start(
+        "read = [\"battery\", \"volume\", \"network\", \"media\", \"notifications\", \"load\"]",
+        r#"
+local function try(f) local ok, e = pcall(f) return ok and "ok" or tostring(e) end
+victi.on("action", function(id)
+    if id == "set" then
+        for _, w in { "volume", "media", "notifications" } do
+            victi.log(w .. ": " .. try(function() victi.system.set(w, {}) end))
+        end
+    elseif id == "watch-load" then
+        victi.log("load: " .. try(function() victi.system.watch("load", function() end) end))
+    else
+        victi.system.get(id, function(v) victi.log(id .. " got " .. victi.json.encode(v)) end)
+        victi.system.watch(id, function(v) victi.log(id .. " changed") end)
+    end
+end)
+"#,
+    );
+    h.until_done(1);
+    let l = h.event("action", json!(["set"]));
+    let logs: Vec<String> = Host::of(&l, "log")
+        .iter()
+        .map(|v| v["text"].as_str().unwrap().to_owned())
+        .collect();
+    for w in ["volume", "media", "notifications"] {
+        assert!(
+            logs.iter()
+                .any(|t| t.starts_with(w) && t.contains(&format!("no permission to control \"{w}\""))),
+            "{logs:?}"
+        );
+    }
+    let l = h.event("action", json!(["watch-load"]));
+    assert!(
+        Host::of(&l, "log")[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("no changes to watch"),
+        "{l:?}"
+    );
+    for what in ["battery", "volume", "network", "media", "notifications"] {
+        let l = h.event("action", json!([what]));
+        let ask = &Host::of(&l, "ask")[0];
+        assert_eq!(
+            (ask["what"].as_str(), ask["name"].as_str()),
+            (Some("get"), Some(what)),
+            "{l:?}"
+        );
+        assert_eq!(Host::of(&l, "watch")[0]["what"], what, "{l:?}");
+        let n = h.send(json!({ "t": "answer", "q": ask["q"], "ok": true, "value": { "k": 1 } }));
+        let l = h.until_done(n);
+        assert_eq!(Host::of(&l, "log")[0]["text"], format!("{what} got {{\"k\":1}}"));
+        let n = h.send(json!({ "t": "event", "name": "system", "args": [what, { "k": 2 }] }));
+        let l = h.until_done(n);
+        assert_eq!(Host::of(&l, "log")[0]["text"], format!("{what} changed"));
+    }
+}
+
+#[test]
 fn a_question_for_the_shell_is_answered_as_a_call() {
     let mut h = Host::start(
         "read = [\"workspaces\"]",
@@ -325,6 +389,45 @@ end)
     assert_eq!(hits["n"], n);
     assert_eq!(hits["v"].as_array().unwrap().len(), 8);
     assert_eq!(hits["v"][0]["title"], "x1");
+}
+
+/// A provider that answers later (it reads something first) answers the
+/// query it was asked: its answer to words typed before is dropped, and
+/// each query is answered once.
+#[test]
+fn a_slow_provider_s_late_answer_to_older_words_is_dropped() {
+    let mut h = Host::start(
+        "",
+        r#"
+local waiting = {}
+victi.search(function(q, reply)
+    waiting[q] = reply
+end)
+victi.on("action", function(q)
+    waiting[q]({ { id = q, title = "for " .. q } })
+end)
+"#,
+    );
+    h.until_done(1);
+    let a = h.send(json!({ "t": "search", "q": "c" }));
+    let l = h.until_done(a);
+    assert!(Host::of(&l, "hits").is_empty(), "{l:?}");
+    let b = h.send(json!({ "t": "search", "q": "cl" }));
+    let l = h.until_done(b);
+    assert!(Host::of(&l, "hits").is_empty(), "{l:?}");
+    // The answer to "c" comes after "cl" was asked: dropped.
+    let l = h.event("action", json!(["c"]));
+    assert!(Host::of(&l, "hits").is_empty(), "{l:?}");
+    let l = h.event("action", json!(["cl"]));
+    let hits = Host::of(&l, "hits");
+    assert_eq!(hits.len(), 1, "{l:?}");
+    assert_eq!(
+        (hits[0]["n"].as_u64(), hits[0]["v"][0]["title"].as_str()),
+        (Some(b), Some("for cl"))
+    );
+    // Answered once.
+    let l = h.event("action", json!(["cl"]));
+    assert!(Host::of(&l, "hits").is_empty(), "{l:?}");
 }
 
 #[test]
@@ -418,4 +521,56 @@ fn check_compiles_every_luau_file() {
         .output()
         .unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// A granted program is looked for in the system's folders only, whatever
+/// PATH the session has, and runs with a minimal environment.
+#[test]
+fn a_program_is_the_system_s_and_runs_with_a_minimal_environment() {
+    let fake = tempfile::tempdir().unwrap();
+    let f = fake.path().join("echo");
+    std::fs::write(&f, "#!/bin/sh\necho FAKE\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:/usr/bin:/bin", fake.path().display());
+    let mut h = Host::start_with(
+        "run = [\"echo\", \"printenv\"]",
+        r#"
+victi.on("action", function(id)
+    if id == "echo" then victi.run({ "echo", "real" }, function(r) victi.log("echo: " .. r.out) end) end
+    if id == "env" then victi.run({ "printenv" }, function(r) victi.log("env: " .. r.out) end) end
+end)
+"#,
+        &[("PATH", path.as_str()), ("A_SECRET", "x")],
+    );
+    h.until_done(1);
+    h.event("action", json!(["echo"]));
+    let v = h.lines.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(v["text"].as_str().unwrap().trim(), "echo: real", "{v}");
+    h.event("action", json!(["env"]));
+    let v = h.lines.recv_timeout(Duration::from_secs(5)).unwrap();
+    let env = v["text"].as_str().unwrap();
+    assert!(
+        !env.contains("A_SECRET") && !env.contains(&fake.path().display().to_string()),
+        "{env}"
+    );
+    assert!(env.contains("PATH=/usr/local/bin:/usr/bin:/bin"), "{env}");
+}
+
+/// A plugin that logs without end fills no one's journal: 60 lines a
+/// minute, the rest counted.
+#[test]
+fn a_flood_of_log_lines_is_cut() {
+    let mut h = Host::start(
+        "",
+        r#"
+victi.on("action", function()
+    for i = 1, 5000 do victi.log("line " .. i) end
+end)
+"#,
+    );
+    h.until_done(1);
+    let l = h.event("action", json!(["flood"]));
+    let logs = Host::of(&l, "log");
+    assert_eq!(logs.len(), 60, "{}", logs.len());
 }

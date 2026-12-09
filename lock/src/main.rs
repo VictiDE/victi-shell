@@ -14,7 +14,11 @@ mod auth;
 mod clock;
 mod control;
 mod face;
+mod facebox;
+mod facerelay;
 mod faceshow;
+mod facewire;
+mod facework;
 mod keys;
 mod logind;
 mod look;
@@ -454,6 +458,10 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.len() == 2 && args[0] == "--check-face" {
         return face::check_main(Path::new(&args[1]));
+    }
+    // A face's worker (src/facework.rs), started by the lock itself.
+    if args.first().is_some_and(|a| a == "--face-worker") {
+        return facework::main(&args[1..]);
     }
     let cli = match parse_args(args) {
         Ok(Parsed::Run(cli)) => cli,

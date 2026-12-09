@@ -56,7 +56,10 @@
 //   can_suspend can_reboot can_poweroff large_text
 //   text clock_text, date_text, host_name
 //   face_on          a look's face is shown under the card (src/face.rs): the
-//                    clock and the date are its, not drawn here
+//                    clock and the date are its, not drawn here, and the
+//                    card is on its opaque plate always (never glass, which
+//                    would show the face through it), at the place the
+//                    look chose
 //   wall.kind        none | picture | color: the wallpaper of the person last
 //                    picked, as their session published it (none: the
 //                    backdrop below); text wall.file (a copy only the greeter
@@ -170,6 +173,8 @@ scene Greeter {
     // --plain-backdrop, --no-glass; README "A GPU fault").
     fact plain_backdrop = false
     fact no_glass = false
+    // Opaque plates instead of glass: asked for (--no-glass), or a face shown.
+    let solid = no_glass or face_on
     fact wall.kind: none | picture | color = none
     text wall.file = ""
     fact wall.r = 0
@@ -527,9 +532,9 @@ scene Greeter {
         // The list on its pane of glass (a plate with --no-glass); one
         // login with none: the backdrop shows round it.
         group {
-            show: in_list
-            group { show: not no_glass; CardGlass(cw, ch, radius_panel) }
-            box { from: 0, 0; size: cw, ch; corner: radius_panel; color: plate; show: no_glass }
+            show: in_list or face_on
+            group { show: not solid; CardGlass(cw, ch, radius_panel) }
+            box { from: 0, 0; size: cw, ch; corner: radius_panel; color: plate; show: solid }
             box { from: 0, 0; size: cw, ch; corner: radius_panel; stroke: border_w; color: fg
                   opacity: if(contrast_on, 100%, 16%) }
         }
@@ -647,8 +652,8 @@ scene Greeter {
                 // fills, as the lock's.
                 group {
                     move: pad, fy
-                    group { show: not no_glass; FieldGlass(fw, fh, radius_tile) }
-                    box { from: 0, 0; size: fw, fh; corner: radius_tile; color: plate; show: no_glass }
+                    group { show: not solid; FieldGlass(fw, fh, radius_tile) }
+                    box { from: 0, 0; size: fw, fh; corner: radius_tile; color: if(face_on, mix(plate, fg, 8%), plate); show: solid }
                     LitGlass(fw, fh, radius_tile, fill_now)
                 }
                 box { from: pad, fy; size: fw, fh; corner: radius_tile; stroke: border_w; color: fg; opacity: if(contrast_on, 100%, 0%) }

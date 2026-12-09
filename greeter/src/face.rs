@@ -1,19 +1,23 @@
 //! The look's face for the login screen: the face of the system look the
 //! administrator chose (src/choice.rs), layered between the login screen's
 //! backdrop and its card, as the lock layers its own (lock/src/face.rs; the
-//! running part, src/faceshow.rs of the lock, is compiled in here).
+//! lock's faceshow.rs, facework.rs, facebox.rs, facerelay.rs and
+//! facewire.rs are compiled in here).
 //!
 //! The login screen's own scene always runs: its backdrop, its card (the
 //! people, the question, the field, the buttons), its bar and menus. A face
 //! draws the clock, the date, the host's name, the wallpaper's treatment,
-//! and says where the card goes (`field_x`, `field_y`: the card's middle);
-//! it is told read-only facts and texts (victi-config's `GREETER_FACTS`,
-//! `GREETER_TEXTS`), never a key, never the pointer (its surface takes no
-//! input: a press goes to the backdrop below it, as without a face), never
-//! an answer typed. It is checked and loaded on a thread of its own as the
-//! login screen starts (a check in a process of its own, 3 s at most): the
-//! login screen's own face shows meanwhile, and stays if the face does not
-//! pass, is not the one chosen, fails or is slow.
+//! in a worker process of its own (the lock's box: no network, no program,
+//! no file but its own and the system's), run as the greeter's user as the
+//! login screen is. The card goes where the look chose (`[greeter] anchor`),
+//! drawn opaque above the face. The face is told read-only facts and texts
+//! (victi-config's `GREETER_FACTS`, `GREETER_TEXTS`), never a key, never
+//! the pointer, never who is picked, never an answer typed. It is checked
+//! and loaded on a thread of its own as the login screen starts (only a
+//! system look's, only root's and writable by nobody else, a check in a
+//! process of its own, 3 s at most): the login screen's own face shows
+//! meanwhile, and stays if the face does not pass, is not the one chosen,
+//! fails or is slow.
 
 use std::{
     io::Read,
@@ -23,7 +27,7 @@ use std::{
     sync::mpsc::{Receiver, channel},
 };
 
-pub use crate::faceshow::{Face, Leftover, Running};
+pub use crate::faceshow::Face;
 
 /// The face being checked and loaded.
 pub struct Loading {
@@ -79,12 +83,22 @@ fn load(config_dir: &Path, scene: &Path, dest: &Path) -> Result<Option<Face>, St
         .parent()
         .and_then(Path::parent)
         .ok_or("the login screen's scene is not in a folder of scenes")?;
-    let face = crate::faceshow::load(&choice.look, &dir, &rel, root, &l.manifest.style, dest)?;
+    let _ = rel;
+    let face = crate::faceshow::load(
+        &choice.look,
+        &dir,
+        &l.manifest,
+        victi_config::look::manifest::FaceOf::Greeter,
+        root,
+        dest,
+    )?;
     if face.hash() != choice.hash {
         return Err("its files changed while it was loaded".into());
     }
     face.still_as_checked()?;
-    face.request_said();
+    // Owned as it must be still, now its copy is made.
+    crate::choice::checked(&choice.look)?;
+    face.ready_said();
     Ok(Some(face))
 }
 
@@ -120,8 +134,8 @@ pub fn copy_dir(state_dir: &Path) -> PathBuf {
 
 /// What the face is told of what the login screen shows, from the scene's
 /// own values: the contract's names only (victi-config's `GREETER_FACTS`,
-/// `GREETER_TEXTS`), the person picked as `user_name` and `user_initials`,
-/// the phase as `busy` and `failed`. Nothing typed, nor its count.
+/// `GREETER_TEXTS`). Nothing typed, nor its count, nor who is picked, nor
+/// what happened.
 pub fn values(scene_values: &[crate::scene::Value]) -> Vec<(bool, String, String)> {
     use crate::scene::Value;
     let mut out = Vec::new();
@@ -131,24 +145,8 @@ pub fn values(scene_values: &[crate::scene::Value]) -> Vec<(bool, String, String
             Value::Text(n, v) => (true, n.as_str(), v.as_str()),
         };
         match name {
-            "phase" => {
-                out.push((
-                    false,
-                    "busy".into(),
-                    matches!(value, "waiting" | "starting" | "started").to_string(),
-                ));
-                out.push((
-                    false,
-                    "failed".into(),
-                    matches!(value, "failed" | "backoff").to_string(),
-                ));
-            }
-            "who.name" => out.push((true, "user_name".into(), value.into())),
-            "who.initials" => out.push((true, "user_initials".into(), value.into())),
-            "caps" | "layouts" | "layout_name" | "clock_text" | "date_text" | "host_name" | "wall.kind"
-            | "wall.file" | "wall.r" | "wall.g" | "wall.b" | "wall.contain" => {
-                out.push((text, name.into(), value.into()))
-            }
+            "layouts" | "layout_name" | "clock_text" | "date_text" | "host_name" | "wall.kind" | "wall.file"
+            | "wall.r" | "wall.g" | "wall.b" | "wall.contain" => out.push((text, name.into(), value.into())),
             _ => {}
         }
     }
@@ -182,7 +180,21 @@ mod tests {
             } else {
                 assert!(facts.contains(&name.as_str()), "{name} is not a fact of the contract");
             }
-            assert!(!["dots", "typed", "prompt", "secret"].contains(&name.as_str()));
+            assert!(
+                ![
+                    "dots",
+                    "typed",
+                    "prompt",
+                    "secret",
+                    "user_name",
+                    "busy",
+                    "failed",
+                    "caps",
+                    "phase",
+                    "message"
+                ]
+                .contains(&name.as_str())
+            );
         }
     }
 }

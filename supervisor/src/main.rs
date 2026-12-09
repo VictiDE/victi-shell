@@ -10,6 +10,19 @@
 //! what a bar asks for goes back to metator. `victi-shell msg` talks to a
 //! running supervisor. SIGTERM and SIGINT stop everything and exit.
 
+/// Every line the supervisor says on stderr goes there in one write (see
+/// [`log::line`]): this takes the place of std's `eprintln!` in the whole
+/// crate, which writes a line in pieces, between which a child's own output
+/// on the same stderr (the session's log) could land and tear the line.
+macro_rules! eprintln {
+    () => {
+        $crate::log::line(format_args!(""))
+    };
+    ($($t:tt)*) => {
+        $crate::log::line(format_args!($($t)*))
+    };
+}
+
 mod clipboard;
 mod control;
 mod copies;
@@ -443,6 +456,8 @@ fn run(cli: Cli) -> ExitCode {
             move |what, stream| {
                 if what == "plugin" {
                     listener.plugins.listen(stream);
+                } else if let Some(dir) = what.strip_prefix("plugin dev ") {
+                    listener.plugins.dev(dir, stream);
                 } else {
                     listener.settings_listen(stream);
                 }

@@ -1,7 +1,8 @@
 -- The tray: its icons, and the menu of the one asked for. A menu is a tree;
 -- a submenu is entered in place, with a row at the top to go back. The
 -- menu's sheet is also a plugin's (logic/plugins.luau): `shell.show_menu`
--- shows a flat menu whose choice goes to the function given.
+-- shows a menu (its submenus a row's `children`) whose choice goes to the
+-- function given.
 
 return function(shell)
     local items = {}
@@ -110,16 +111,16 @@ return function(shell)
         if not r or r.separator or r.enabled == false then
             return
         end
-        if chosen then
-            local f = chosen
-            fact.menu_open = false
-            f(r)
-        elseif r.back then
+        if r.back then
             table.remove(path)
             show(#path > 0 and path[#path].children or root)
         elseif type(r.children) == "table" and #r.children > 0 then
             path[#path + 1] = r
             show(r.children)
+        elseif chosen then
+            local f = chosen
+            fact.menu_open = false
+            f(r)
         else
             if owner then
                 pcall(sys.call, "tray.menu_click", owner.key, r.id)

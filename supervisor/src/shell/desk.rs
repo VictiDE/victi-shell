@@ -158,11 +158,17 @@ impl Shell {
         // The plugins whose widget is seen somewhere (they hear `open` and
         // `close` with "widget", so they work only while it is).
         let mut plugins_shown = std::collections::BTreeSet::new();
+        let room = self.widgets_room();
         for p in &places {
             let items = if config.enabled {
                 widgets::items_on(&config.items, &p.screen, &all)
             } else {
                 Vec::new()
+            };
+            let items = if room.is_some() {
+                widgets::plugin_items(items)
+            } else {
+                items
             };
             let layout = vec![
                 format!("text wid.gallery {gallery}"),
@@ -170,7 +176,10 @@ impl Shell {
                 format!("fact wx.allowed {}", config.weather.allowed()),
                 format!("fact wid.grid {}", config.grid),
                 format!("text wid.output {}", say::one_line(&widgets::identity(&p.screen, &all))),
-                format!("text wid.layout {}", widgets::layout_json(&items, p.bounds)),
+                format!(
+                    "text wid.layout {}",
+                    widgets::layout_json_in(&items, p.bounds, room.unwrap_or([0; 4]))
+                ),
             ];
             weather_shown |= items.iter().any(|i| i.kind == "weather") && (!p.covered || editing);
             if !p.covered || editing {
@@ -201,9 +210,15 @@ impl Shell {
         let editing = self.desk.lock().unwrap().editing;
         let places = self.widget_places();
         let all: Vec<Screen> = places.iter().map(|p| p.screen.clone()).collect();
+        let room = self.widgets_room();
         let mut out = Vec::new();
         for p in &places {
             let items = widgets::items_on(&config.items, &p.screen, &all);
+            let items = if room.is_some() {
+                widgets::plugin_items(items)
+            } else {
+                items
+            };
             if items.is_empty() && !editing {
                 continue;
             }
@@ -239,6 +254,19 @@ impl Shell {
                 None
             }
         }
+    }
+
+    /// Under a look that draws a shell of its own and does not keep
+    /// VictiDE's widgets: the room its bar takes (top, right, bottom, left;
+    /// none said, nothing), inside which VictiDE draws only the plugins'
+    /// widgets. `None` otherwise.
+    pub(super) fn widgets_room(&self) -> Option<[i64; 4]> {
+        let (_, run) = self.shell_run()?;
+        if crate::looks::shell_keeps(&run, "widgets") {
+            return None;
+        }
+        let room = self.look_style().and_then(|s| s.room);
+        Some(room.map_or([0; 4], |r| [r.top, r.right, r.bottom, r.left].map(|v| v.round() as i64)))
     }
 
     /// The edit mode on, off, or the other way.
@@ -502,7 +530,9 @@ impl Shell {
     /// What a widget scene is fed.
     pub(super) fn widgets_feeds(&self, output: &str) -> Vec<Arc<Feed>> {
         vec![
-            self.theme.clone(),
+            // The theme, in a shell look's style while one is applied (then
+            // only the plugins' widgets are drawn here).
+            self.look_style_feed.clone(),
             self.wm_feed(output),
             self.keyboard_feed.clone(),
             self.night_feed.clone(),

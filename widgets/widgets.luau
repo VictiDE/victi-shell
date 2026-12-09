@@ -660,14 +660,17 @@ local function take_plugins()
         row.ready = w ~= nil and (w.state == "running" or w.state == "starting") and #(w.rows or {}) > 0
         row.say = if w == nil then "Turn the plugin on in Settings, Plugins" else (SAY[w.state] or "")
         out[i] = row
-        if w ~= nil then
+        if row.ready then
             local cy, ch = -1, 0
+            local function place(x)
+                x.wi, x.ox, x.oy, x.ow, x.oh = i - 1, c.x, c.y, c.w, c.h
+            end
             for j, r in ipairs(w.rows or {}) do
                 if #prows >= 96 then
                     break
                 end
                 local x = table.clone(r)
-                x.wi = i - 1
+                place(x)
                 prows[#prows + 1] = x
                 pw_owner[#prows - 1] = { key = key, n = j - 1 }
                 if r.k == 14 then
@@ -677,14 +680,16 @@ local function take_plugins()
             for _, sg in ipairs(w.segs or {}) do
                 if #psegs < 512 then
                     local x = table.clone(sg)
-                    x.wi, x.cy, x.ch = i - 1, cy, ch
+                    place(x)
+                    x.cy, x.ch = cy, ch
                     psegs[#psegs + 1] = x
                 end
             end
             for _, m in ipairs(w.marks or {}) do
                 if #pmarks < 64 then
                     local x = table.clone(m)
-                    x.wi, x.cy, x.ch = i - 1, cy, ch
+                    place(x)
+                    x.cy, x.ch = cy, ch
                     pmarks[#pmarks + 1] = x
                 end
             end
@@ -694,6 +699,29 @@ local function take_plugins()
     model.pw_rows = prows
     model.pw_segs = psegs
     model.pw_marks = pmarks
+    -- Their pictures, into the four slots.
+    local n = 0
+    for _, m in ipairs(pmarks) do
+        if m.k == 4 and n < 4 then
+            text["pw_pic" .. n] = m.t or ""
+            fact["pw_p" .. n .. "wi"] = m.wi
+            fact["pw_p" .. n .. "ox"] = m.ox
+            fact["pw_p" .. n .. "oy"] = m.oy
+            fact["pw_p" .. n .. "ow"] = m.ow
+            fact["pw_p" .. n .. "oh"] = m.oh
+            fact["pw_p" .. n .. "cy"] = m.cy
+            fact["pw_p" .. n .. "ch"] = m.ch
+            fact["pw_p" .. n .. "x"] = m.x or 0
+            fact["pw_p" .. n .. "y"] = m.y or 0
+            fact["pw_p" .. n .. "w"] = m.w or 0
+            fact["pw_p" .. n .. "h"] = m.h or 0
+            fact["pw_p" .. n] = true
+            n += 1
+        end
+    end
+    for i = n, 3 do
+        fact["pw_p" .. i] = false
+    end
 end
 table.insert(after_layout, take_plugins)
 on("text:plugins.widgets", function(raw)

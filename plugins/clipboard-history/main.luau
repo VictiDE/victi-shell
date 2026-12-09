@@ -47,7 +47,7 @@ local function draw()
     end
     local items = {}
     for i, e in ipairs(entries) do
-        if i > opt("shown", 12) then
+        if i > math.min(opt("shown", 12), 30) then
             break
         end
         items[#items + 1] = { id = tostring(e.id), title = line(e.text), value = ago(e.when) }
@@ -99,31 +99,16 @@ victi.on("action", function(id, value)
     end
 end)
 
--- Search: the history is read when a search starts after a pause, and
--- matched here; an answer comes with the next keystroke's query.
+-- Search: the history is read when a search needs it (again after 5 s,
+-- as it moves on), and each query is answered through `reply` once it is:
+-- the words typed while it is read are answered when it comes, with what
+-- matches them, never the words before.
 local searched = {}
 local reading = false
-local last_read = 0
+local last_read = -1000
+local waiting = nil -- the newest query asked while the history is read
 
-victi.search(function(query)
-    local q = string.lower(query)
-    local words = string.match(q, "^clip%s+(.*)$")
-    if words == nil then
-        if not opt("everywhere", false) then
-            return {}
-        end
-        words = q
-    end
-    -- What was read a while ago is read again (the history moves on).
-    if victi.now() - last_read > 5 and not reading then
-        reading = true
-        read(function()
-            reading = false
-            last_read = victi.now()
-            searched = entries
-            entries = {}
-        end)
-    end
+local function matches(words)
     local out = {}
     for _, e in ipairs(searched) do
         local t = string.lower(e.text or "")
@@ -142,6 +127,38 @@ victi.search(function(query)
         end
     end
     return out
+end
+
+victi.search(function(query, reply)
+    local q = string.lower(query)
+    local words = string.match(q, "^clip%s+(.*)$")
+    if words == nil then
+        if not opt("everywhere", false) then
+            reply({})
+            return
+        end
+        words = q
+    end
+    if victi.now() - last_read <= 5 then
+        reply(matches(words))
+        return
+    end
+    waiting = { words = words, reply = reply }
+    if reading then
+        return
+    end
+    reading = true
+    read(function()
+        reading = false
+        last_read = victi.now()
+        searched = entries
+        entries = {}
+        local w = waiting
+        waiting = nil
+        if w then
+            w.reply(matches(w.words))
+        end
+    end)
 end)
 
 victi.on("result", function(id)

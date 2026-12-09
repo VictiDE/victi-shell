@@ -1,43 +1,28 @@
-//! A look's face while it is shown: shared by the lock (`victi-lock`) and
-//! the login screen (`victi-greeter`, which compiles this file in), so
-//! both load, check and run a face the same way (victi-session's
-//! docs/looks.md, "Faces"; victi-config's `look::face` for the rules).
+//! A look's face, checked and made ready: shared by the lock (`victi-lock`)
+//! and the login screen (`victi-greeter`, which compiles this file in), so
+//! both check and load a face the same way (victi-session's docs/looks.md,
+//! "Faces"; victi-config's `look::face` for the rules).
 //!
-//! **Loading** ([`load`]): the face's folder is checked as `victi-look
-//! verify` checks it, copied with the shell's `lib/` (restyled) into a
-//! folder of the program's own, compiled by a process of its own first
-//! (`PROGRAM --check-face SCENE`, at most [`CHECK_PATIENCE`], with limits on
-//! its time and memory: a scene that makes the compiler panic or loop takes
-//! that process down, not the program), then compiled here. What a face
-//! asks for (`field_x` …) is read from its compiled `let`s.
-//!
-//! **Running** ([`Running`]): a copy of the scene per monitor, told only
-//! the contract's facts and texts, given no key (`TextTo::Nothing`, and
-//! the programs never pass one), no pointer (its surface's input region is
-//! empty and no pointer event is passed), not exposed to assistive
-//! technology. A [`Watchdog`] asks each copy for a value every
-//! [`PROBE_EVERY`]: the render answers between frames, so frames slower
-//! than [`SLOW_FRAME`] three times in a row, or no answer in 2 s, are
-//! reported; so is a copy that stops. The program then takes the face away
-//! ([`Running::take_down`], which waits for nothing) and shows its own.
+//! [`load`] checks the face's folder as `victi-look verify` does (and that
+//! its motion is what it declares), copies it with the shell's `lib/`
+//! (restyled) into a folder of the program's own, and has it compiled by a
+//! process of its own (`PROGRAM --check-face SCENE`, at most
+//! [`CHECK_PATIENCE`], with limits on its time and memory). The program
+//! itself never compiles nor draws a face: a worker does
+//! (src/facework.rs, src/facerelay.rs).
 
 use std::{
-    collections::{BTreeMap, HashMap},
     io::Read,
-    os::fd::{AsRawFd, RawFd},
-    os::unix::net::UnixStream,
     path::{Path, PathBuf},
     process::{Command, ExitCode, Stdio},
-    sync::{
-        Arc, Mutex,
-        mpsc::{Receiver, RecvTimeoutError, Sender, channel},
-    },
     time::{Duration, Instant},
 };
 
-use pleamar::embed::{Event, Events, Host, Instance, Options, Scene, Sheet, SheetId, TextTo, View};
-use victi_config::look::{self, face as lf};
-use wayland_client::protocol::wl_surface::WlSurface;
+use pleamar::embed::{Options, Scene};
+use victi_config::look::{
+    self, face as lf,
+    manifest::{FaceOf, ScreenFace},
+};
 
 /// The program's name, for its log.
 fn program() -> String {
@@ -49,27 +34,16 @@ fn program() -> String {
 
 /// How long the face's scene may take to compile, in a process of its own.
 pub const CHECK_PATIENCE: Duration = Duration::from_secs(3);
-/// A face whose frames take longer than this, three times in a row, is
-/// taken away.
-pub const SLOW_FRAME: Duration = Duration::from_millis(500);
-/// How many slow frames in a row take it away.
-pub const SLOW_STRIKES: u32 = 3;
-/// How often a running face is asked whether it answers.
-pub const PROBE_EVERY: Duration = Duration::from_millis(400);
-/// How long after it starts a face is first asked (its first frame
-/// compiles its pipelines).
-pub const FIRST_PROBE_AFTER: Duration = Duration::from_millis(1500);
-/// A face that passed, compiled, its files in the program's own folder.
+/// A face that passed, its files in the program's own folder.
 pub struct Face {
-    pub compiled: Scene,
-    /// Where it asks for the field.
-    pub request: lf::Request,
     /// The look's id.
     pub id: String,
+    /// Where the program's zone goes, its size, whether the face moves.
+    pub how: ScreenFace,
     look_dir: PathBuf,
     /// The face's scene, in the look.
     rel: String,
-    copy: lf::Prepared,
+    pub copy: lf::Prepared,
 }
 
 impl Face {
@@ -77,7 +51,8 @@ impl Face {
     /// copy of them. A face edited in place since is refused (and checked
     /// again).
     pub fn still_as_checked(&self) -> Result<(), String> {
-        let now = lf::check(&self.look_dir, &self.rel).map_err(|e| format!("it no longer passes: {e}"))?;
+        let now = lf::check_declared(&self.look_dir, &self.rel, &self.how)
+            .map_err(|e| format!("it no longer passes: {e}"))?;
         if now.hash != self.copy.hash {
             return Err("it was changed since it was checked".into());
         }
@@ -97,57 +72,37 @@ impl Face {
         &self.copy.hash
     }
 
-    /// Says in the log where it asks for the program's part.
-    pub fn request_said(&self) {
-        let r = &self.request;
-        // As the scene said it (0.3, not 0.30000001192092896): the lets are f32.
-        let said = |v: Option<f64>| v.map_or("-".to_owned(), |v| format!("{}", v as f32));
+    /// Says in the log that it is ready, and where the program's zone goes.
+    pub fn ready_said(&self) {
         eprintln!(
-            "{}: the face of the look {} is ready; it asks for its place at {} {} ({} × {})",
+            "{}: the face of the look {} is ready; the zone at {} ({}), {}",
             program(),
             self.id,
-            said(r.x),
-            said(r.y),
-            said(r.w),
-            said(r.h)
+            self.how.anchor.name(),
+            self.how.size.name(),
+            self.how.motion.name()
         );
     }
 }
 
-/// Checks the face (`rel` in `look_dir`) as `victi-look verify` does, copies
-/// it with the shell's `lib/` into `dest`, has it compiled by a process of
-/// its own (`--check-face`, [`CHECK_PATIENCE`]), then compiles it here.
+/// Checks the face (`which` of the look in `look_dir`) as `victi-look
+/// verify` does, copies it with the shell's `lib/` into `dest`, and has it
+/// compiled by a process of its own (`--check-face`, [`CHECK_PATIENCE`]).
 pub fn load(
     id: &str,
     look_dir: &Path,
-    rel: &str,
+    manifest: &look::manifest::Manifest,
+    which: FaceOf,
     root: &Path,
-    style: &look::manifest::Style,
     dest: &Path,
 ) -> Result<Face, String> {
-    let checked = lf::check(look_dir, rel)?;
-    let copy = lf::prepare(look_dir, &checked, root, style, dest)?;
+    let (rel, how) = manifest.face_of(which).ok_or("the look has no such face")?;
+    let checked = lf::check_declared(look_dir, rel, how)?;
+    let copy = lf::prepare(look_dir, &checked, root, &manifest.style, dest)?;
     check_in_child(&copy.scene)?;
-    let path = copy.scene.clone();
-    let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        Scene::load(
-            &path,
-            Options {
-                reduced_motion: false,
-                hot_reload: false,
-            },
-        )
-    }));
-    let compiled = match loaded {
-        Ok(Ok(s)) => s,
-        Ok(Err(e)) => return Err(format!("it does not compile: {e}")),
-        Err(_) => return Err("its compiler panicked".into()),
-    };
-    let request = lf::Request::from_lets(lf::REQUEST_LETS.map(|n| compiled.let_value(n)));
     Ok(Face {
-        compiled,
-        request,
         id: id.to_owned(),
+        how: how.clone(),
         look_dir: look_dir.to_owned(),
         rel: rel.to_owned(),
         copy,
@@ -223,6 +178,17 @@ fn check_in_child(scene: &Path) -> Result<(), String> {
 /// `PROGRAM --check-face SCENE`: compiles the scene and exits 0 if it
 /// does (the program runs it before it loads a face, [`check_in_child`]).
 pub fn check_main(scene: &Path) -> ExitCode {
+    // In the face's box too (src/facebox.rs): its copy's folder (the face
+    // and the shell's `lib/`) and the system's files, nothing else.
+    if let Some(dest) = scene.parent().and_then(Path::parent)
+        && let Err(e) = crate::facebox::enter(&crate::facebox::Allowed {
+            face_dir: dest,
+            files: Vec::new(),
+        })
+    {
+        eprintln!("{}: cannot shut the check in: {e}", scene.display());
+        return ExitCode::FAILURE;
+    }
     #[cfg(debug_assertions)]
     if let Ok(src) = std::fs::read_to_string(scene) {
         // Stand-ins for a compiler that panics or never returns, which no
@@ -255,404 +221,67 @@ pub fn check_main(scene: &Path) -> ExitCode {
     }
 }
 
-// ── a face while it runs ─────────────────────────────────────────────
-
-/// Asks each running face, every [`PROBE_EVERY`], for a value: the render
-/// answers between frames, so a face whose frames take longer than
-/// [`SLOW_FRAME`] three times in a row, or that does not answer within 2 s,
-/// is reported (and taken away by the program).
-pub struct Watchdog {
-    stop: Option<Sender<()>>,
-    thread: Option<std::thread::JoinHandle<()>>,
-    instances: Arc<Mutex<Vec<Arc<Instance>>>>,
-    verdict: Receiver<String>,
-    wake: UnixStream,
+/// The battery for the face (`battery.present`, `battery.level`,
+/// `battery.charging`): the system's first battery that powers it (not a
+/// mouse's), from /sys/class/power_supply.
+pub fn battery() -> [(&'static str, String); 3] {
+    battery_in(Path::new("/sys/class/power_supply"))
 }
 
-impl Watchdog {
-    pub fn start() -> Result<Watchdog, String> {
-        let (stop_tx, stop_rx) = channel::<()>();
-        let (tx, verdict) = channel();
-        let (wake, ring) = UnixStream::pair().map_err(|e| e.to_string())?;
-        let _ = wake.set_nonblocking(true);
-        let instances: Arc<Mutex<Vec<Arc<Instance>>>> = Arc::default();
-        let watched = instances.clone();
-        let thread = std::thread::Builder::new()
-            .name("lock-face-watch".into())
-            .spawn(move || {
-                let started = Instant::now();
-                let mut strikes: Vec<u32> = Vec::new();
-                let mut wait = FIRST_PROBE_AFTER;
-                loop {
-                    match stop_rx.recv_timeout(wait) {
-                        Err(RecvTimeoutError::Timeout) => {}
-                        _ => return,
-                    }
-                    wait = PROBE_EVERY;
-                    let now: Vec<Arc<Instance>> = watched.lock().unwrap().clone();
-                    strikes.resize(now.len(), 0);
-                    for (k, inst) in now.iter().enumerate() {
-                        let t = Instant::now();
-                        let answer = inst.get("ow");
-                        let took = t.elapsed();
-                        let why = match answer {
-                            Err(pleamar::embed::Error::Stopped(e)) => Some(format!("it stopped answering ({e})")),
-                            _ if took > SLOW_FRAME => {
-                                strikes[k] += 1;
-                                (strikes[k] >= SLOW_STRIKES).then(|| {
-                                    format!(
-                                        "its frames took longer than {} ms {SLOW_STRIKES} times in a row ({} ms)",
-                                        SLOW_FRAME.as_millis(),
-                                        took.as_millis()
-                                    )
-                                })
-                            }
-                            _ => {
-                                strikes[k] = 0;
-                                None
-                            }
-                        };
-                        if let Some(why) = why {
-                            let _ = tx.send(format!(
-                                "{why}, {:.1} s after it started",
-                                started.elapsed().as_secs_f32()
-                            ));
-                            use std::io::Write;
-                            let _ = (&ring).write_all(&[1]);
-                            return;
-                        }
-                    }
-                }
-            })
-            .map_err(|e| e.to_string())?;
-        Ok(Watchdog {
-            stop: Some(stop_tx),
-            thread: Some(thread),
-            instances,
-            verdict,
-            wake,
-        })
-    }
-
-    pub fn watch(&self, inst: Arc<Instance>) {
-        self.instances.lock().unwrap().push(inst);
-    }
-
-    pub fn wake_fd(&self) -> RawFd {
-        self.wake.as_raw_fd()
-    }
-
-    /// Why the face must go, once the watchdog says so.
-    pub fn verdict(&self) -> Option<String> {
-        let mut b = [0u8; 8];
-        let _ = (&self.wake).read(&mut b);
-        self.verdict.try_recv().ok()
-    }
-
-    /// Stops it and waits for it (it is between two looks, or asking a
-    /// face that answers).
-    pub fn stop(mut self) {
-        self.stop.take();
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
-    }
-
-    /// Stops it without waiting (a face that may not answer for a while):
-    /// its thread lets go of the faces when it is done.
-    pub fn abandon(mut self) {
-        self.stop.take();
-        self.thread.take();
-        self.instances.lock().unwrap().clear();
-    }
-}
-
-// ── the face on the screen ───────────────────────────────────────────
-
-/// One monitor's copy of the face.
-struct Slot {
-    instance: Arc<Instance>,
-    /// What it was told, so only a change is sent.
-    sent: HashMap<(bool, String), String>,
-    sheet: Option<Sheet>,
-}
-
-/// The face while the lock or the login screen shows it: a copy of the
-/// scene per monitor (each draws one monitor, from its top left corner),
-/// on a subsurface of the monitor's surface, below the program's own parts. Each copy is told the contract's facts
-/// and texts (those its scene declares) and nothing else; none is given a
-/// key, the pointer, or assistive technology's ear (it is not exposed).
-pub struct Running {
-    pub face: Arc<Face>,
-    events: Events,
-    slots: Vec<Option<Slot>>,
-    /// The values every copy is told, as they are now.
-    values: BTreeMap<(bool, String), String>,
-    watchdog: Option<Watchdog>,
-}
-
-/// What is left of a face taken away: the sheets its render lets go of in
-/// its own time ([`Running::take_down`]), whose surfaces are destroyed only
-/// then.
-pub struct Leftover {
-    events: Events,
-    /// The sheets not let go of yet, by monitor slot.
-    pub waiting: Vec<(usize, SheetId)>,
-}
-
-impl Leftover {
-    pub fn events_fd(&self) -> RawFd {
-        self.events.as_raw_fd()
-    }
-
-    /// The sheets let go of since last asked.
-    pub fn let_go(&mut self) -> Vec<SheetId> {
-        let mut out = Vec::new();
-        for (_, e) in self.events.drain() {
-            if let Event::Detached { sheet } = e {
-                self.waiting.retain(|(_, s)| *s != sheet);
-                out.push(sheet);
-            }
-        }
-        out
-    }
-}
-
-impl Running {
-    /// For `slots` monitors at most (the program's own scene's).
-    pub fn new(face: Arc<Face>, slots: usize) -> Result<Running, String> {
-        Ok(Running {
-            face,
-            events: Events::new().map_err(|e| e.to_string())?,
-            slots: (0..slots).map(|_| None).collect(),
-            values: BTreeMap::new(),
-            watchdog: Some(Watchdog::start()?),
-        })
-    }
-
-    /// Tells every copy a value of the contract (if its scene declares it).
-    pub fn set(&mut self, text: bool, name: &str, value: &str) {
-        if !self.face.compiled.declares(name) {
-            return;
-        }
-        let key = (text, name.to_owned());
-        if self.values.get(&key).map(String::as_str) == Some(value) {
-            return;
-        }
-        self.values.insert(key, value.to_owned());
-        for slot in self.slots.iter_mut().flatten() {
-            tell(slot, text, name, value);
-        }
-    }
-
-    /// Tells monitor `k`'s copy a value of its own (its size, the field's place).
-    pub fn set_on(&mut self, k: usize, name: &str, value: &str) {
-        if !self.face.compiled.declares(name) {
-            return;
-        }
-        if let Some(Some(slot)) = self.slots.get_mut(k) {
-            tell(slot, false, name, value);
-        }
-    }
-
-    /// Starts monitor `k`'s copy, if it has none, and tells it everything.
-    pub fn ensure(&mut self, k: usize) -> Result<(), String> {
-        if k >= self.slots.len() || self.slots[k].is_some() {
-            return Ok(());
-        }
-        let instance = Arc::new(
-            self.face
-                .compiled
-                .start_in_background(&self.events)
-                .map_err(|e| e.to_string())?,
-        );
-        let mut slot = Slot {
-            instance,
-            sent: HashMap::new(),
-            sheet: None,
-        };
-        for ((text, name), value) in &self.values {
-            tell(&mut slot, *text, name, value);
-        }
-        if let Some(w) = &self.watchdog {
-            w.watch(slot.instance.clone());
-        }
-        self.slots[k] = Some(slot);
-        Ok(())
-    }
-
-    /// Shows monitor `k`'s copy on `surface`: no key reaches it, no pointer,
-    /// no input region of its own.
-    pub fn attach(
-        &mut self,
-        k: usize,
-        host: &Host,
-        surface: &WlSurface,
-        size: (u32, u32),
-        scale: f32,
-    ) -> Result<(), String> {
-        let Some(Some(slot)) = self.slots.get_mut(k) else {
-            return Err("no copy of the face for that monitor".into());
-        };
-        let sheet = slot
-            .instance
-            .attach(
-                host,
-                surface,
-                View {
-                    origin: (0.0, 0.0),
-                    size,
-                    scale,
-                    input_region: false,
-                    ..View::default()
-                },
-            )
-            .map_err(|e| e.to_string())?;
-        sheet.set_text_to(TextTo::Nothing);
-        slot.sheet = Some(sheet);
-        Ok(())
-    }
-
-    pub fn has_sheet(&self, k: usize) -> bool {
-        matches!(self.slots.get(k), Some(Some(Slot { sheet: Some(_), .. })))
-    }
-
-    /// A new size for monitor `k`'s copy.
-    pub fn resize(&self, k: usize, size: (u32, u32), scale: f32) {
-        if let Some(Some(Slot {
-            instance,
-            sheet: Some(sheet),
-            ..
-        })) = self.slots.get(k)
-        {
-            let _ = instance.change().size(sheet, size, scale).send();
-        }
-    }
-
-    /// Every copy shown has handed the compositor a frame.
-    pub fn presented(&self) -> bool {
-        let mut any = false;
-        for slot in self.slots.iter().flatten() {
-            match &slot.sheet {
-                Some(sheet) if sheet.presented().is_some() => any = true,
-                Some(_) => return false,
-                None => {}
-            }
-        }
-        any
-    }
-
-    pub fn fds(&self) -> Vec<RawFd> {
-        let mut out = vec![self.events.as_raw_fd()];
-        if let Some(w) = &self.watchdog {
-            out.push(w.wake_fd());
-        }
-        out
-    }
-
-    /// Why the face must go, if it must: it stopped, or it is too slow.
-    pub fn trouble(&mut self) -> Option<String> {
-        for (_, e) in self.events.drain() {
-            match e {
-                Event::Failed { error } => return Some(format!("it stopped ({error})")),
-                Event::ConnectionLost { error } => return Some(format!("it lost the connection ({error})")),
-                Event::OutOfMemory { .. } => return Some("the card has no memory for it".into()),
-                _ => {}
-            }
-        }
-        self.watchdog.as_ref().and_then(Watchdog::verdict)
-    }
-
-    /// Monitor `k` is gone: its copy stops (its surface may go once this returns).
-    pub fn remove(&mut self, k: usize) -> bool {
-        let Some(slot) = self.slots.get_mut(k).and_then(Option::take) else {
-            return true;
-        };
-        let let_go = match slot.sheet {
-            Some(sheet) => slot.instance.detach(sheet),
-            None => true,
-        };
-        reap(vec![slot.instance]);
-        let_go
-    }
-
-    /// The face is taken away (it failed, or is slow): nothing is waited
-    /// for here. Its sheets are let go of in the render's time, its copies
-    /// stopped on a thread of their own; the surfaces wait for
-    /// [`Leftover::let_go`].
-    pub fn take_down(mut self) -> Leftover {
-        if let Some(w) = self.watchdog.take() {
-            w.abandon();
-        }
-        let mut waiting = Vec::new();
-        let mut instances = Vec::new();
-        for (k, slot) in self.slots.drain(..).enumerate() {
-            let Some(slot) = slot else { continue };
-            if let Some(sheet) = slot.sheet {
-                waiting.push((k, sheet.id()));
-                slot.instance.detach_later(sheet);
-            }
-            instances.push(slot.instance);
-        }
-        reap(instances);
-        Leftover {
-            events: self.events,
-            waiting,
-        }
-    }
-
-    /// The lock is over: the sheets are let go of (each waited for, 2 s at
-    /// most), then the copies stopped. Returns the sheets whose render did
-    /// not let go in time: their surfaces must not be destroyed.
-    pub fn close(mut self) -> Vec<usize> {
-        if let Some(w) = self.watchdog.take() {
-            w.stop();
-        }
-        let mut kept = Vec::new();
-        let mut instances = Vec::new();
-        for (k, slot) in self.slots.drain(..).enumerate() {
-            let Some(slot) = slot else { continue };
-            if let Some(sheet) = slot.sheet
-                && !slot.instance.detach(sheet)
+fn battery_in(root: &Path) -> [(&'static str, String); 3] {
+    let read = |p: PathBuf| {
+        std::fs::read_to_string(p)
+            .map(|s| s.trim().to_owned())
+            .unwrap_or_default()
+    };
+    let mut found = None;
+    if let Ok(dir) = std::fs::read_dir(root) {
+        let mut names: Vec<PathBuf> = dir.flatten().map(|e| e.path()).collect();
+        names.sort();
+        for p in names {
+            if read(p.join("type")) == "Battery" && read(p.join("scope")) != "Device" && read(p.join("present")) != "0"
             {
-                kept.push(k);
-            }
-            instances.push(slot.instance);
-        }
-        // Closed here when nothing else holds them (the face answered):
-        // what scaena holds is let go of before the lock lets go of the card.
-        let mut left = Vec::new();
-        for i in instances {
-            match Arc::try_unwrap(i) {
-                Ok(i) => i.close(),
-                Err(i) => left.push(i),
+                let level: u32 = read(p.join("capacity")).parse().unwrap_or(0);
+                let charging = matches!(read(p.join("status")).as_str(), "Charging" | "Full");
+                found = Some((level.min(100), charging));
+                break;
             }
         }
-        reap(left);
-        kept
     }
+    let (present, (level, charging)) = match found {
+        Some(f) => (true, f),
+        None => (false, (0, false)),
+    };
+    [
+        ("battery.present", present.to_string()),
+        ("battery.level", level.to_string()),
+        ("battery.charging", charging.to_string()),
+    ]
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn tell(slot: &mut Slot, text: bool, name: &str, value: &str) {
-    let key = (text, name.to_owned());
-    if slot.sent.get(&key).map(String::as_str) == Some(value) {
-        return;
+    #[test]
+    fn the_battery_is_the_systems_not_a_mouses() {
+        let t = tempfile::tempdir().unwrap();
+        let w = |p: &str, v: &str| {
+            let p = t.path().join(p);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, v).unwrap();
+        };
+        assert_eq!(battery_in(t.path())[0].1, "false");
+        w("AC/type", "Mains\n");
+        w("hidpp_battery_0/type", "Battery\n");
+        w("hidpp_battery_0/scope", "Device\n");
+        w("hidpp_battery_0/capacity", "12\n");
+        assert_eq!(battery_in(t.path())[0].1, "false");
+        w("BAT0/type", "Battery\n");
+        w("BAT0/capacity", "87\n");
+        w("BAT0/status", "Charging\n");
+        let b = battery_in(t.path());
+        assert_eq!(b[0].1, "true");
+        assert_eq!(b[1].1, "87");
+        assert_eq!(b[2].1, "true");
     }
-    if text {
-        slot.instance.text(name, value);
-    } else {
-        slot.instance.fact(name, value);
-    }
-    slot.sent.insert(key, value.to_owned());
-}
-
-/// Stops copies of a face on a thread of their own (each waits for its
-/// render, 5 s at most): a face that does not answer never holds the lock.
-fn reap(instances: Vec<Arc<Instance>>) {
-    if instances.is_empty() {
-        return;
-    }
-    let _ = std::thread::Builder::new()
-        .name("lock-face-reap".into())
-        .spawn(move || drop(instances));
 }

@@ -3,7 +3,8 @@
 private runtime directory, a private session bus and a private sound server,
 driven through limen's debug socket like a person would, and photographed.
 
-    tests/e2e/run.py OUTDIR            the checks (exit status 1 on a failure)
+    tests/e2e/run.py OUTDIR            the checks (exit status 1 on a failure), the last a
+                                       look's face on the real lock (as with --looks, below)
     tests/e2e/run.py OUTDIR --gallery  the checks, then pictures of every
                                        surface in dark, light, high contrast
                                        and a large font
@@ -13,7 +14,11 @@ driven through limen's debug socket like a person would, and photographed.
                                        (VICTI_SHELL_HOST=off: a process each)
     tests/e2e/run.py OUTDIR --dock     only the dock's checks
     tests/e2e/run.py OUTDIR --looks    looks: Victi Classic applied live, reverted, one turned back;
-                                       then Planum (as --look-planum)
+                                       then a look with a moving face on the real lock (VICTI_LOCK,
+                                       else lock/target/debug/victi-lock built with `test-auth`):
+                                       locked, pictures, unlocked by typing while it moves, reverted,
+                                       the lock's own face (pictures OUTDIR/lockface-*.png);
+                                       approvals carried over; then Planum (as --look-planum)
     tests/e2e/run.py OUTDIR --look-planum
                                        Planum, the classic desktop: its panel on two outputs,
                                        the menu, tasks, tray, cards, notifications, Alt+Tab
@@ -27,7 +32,11 @@ driven through limen's debug socket like a person would, and photographed.
                                        the test's): nothing runs while none is on; approval asked
                                        for; an indicator, its popup, a search provider, a widget,
                                        a layout and a monitor rule; the look changed under them; a
-                                       hung plugin stopped with the bar answering; all off again
+                                       hung plugin stopped with the bar answering; the kit's test
+                                       plugin from the bar's keyboard (Tab, Shift+Tab, arrows,
+                                       Space, Enter, a field written in, Escape back to its
+                                       indicator), a canvas picture, a choice of five as a
+                                       drop-down, its files changed under it; all off again
                                        (pictures OUTDIR/plugins-*.png)
     tests/e2e/run.py OUTDIR --launch-output
                                        only where started programs open: two
@@ -44,7 +53,9 @@ driven through limen's debug socket like a person would, and photographed.
                                        victi-session's looks/vitreus/build.sh;
                                        skipped without it): installed,
                                        applied, its surfaces opened by their
-                                       bindings, the lock VictiDE's, no PATH
+                                       bindings, a plugin's tray item, popup
+                                       (in its style, restyled live) and
+                                       widget (inside its room), the lock VictiDE's, no PATH
                                        leak, wake-ups at rest; VictiDE's
                                        settings in its Settings (every page
                                        drawn, a row of each kind changed,
@@ -80,6 +91,17 @@ driven through limen's debug socket like a person would, and photographed.
     tests/e2e/run.py OUTDIR --widgets  only the desktop widgets' checks
                                        (pictures of a desktop with several
                                        in OUTDIR/widgets-*.png)
+    tests/e2e/run.py OUTDIR --legibility [victide|vitreus]
+                                       the desktop widgets' words over six
+                                       test wallpapers (bright and busy,
+                                       bright and flat, dark, half and half,
+                                       saturated, the stock light one), in
+                                       both schemes: the contrast of each
+                                       (WCAG) in OUTDIR/*-legibility.txt and
+                                       a picture of each case, nothing
+                                       failed; Vitreus's too in a session of
+                                       its own when VICTI_LOOK_VITREUS names
+                                       its package
     tests/e2e/run.py OUTDIR --glass-dim
                                        only the check that light words on
                                        a lightly tinted glass with `dim`
@@ -186,7 +208,7 @@ KEYS = {
     "a": 30, "b": 48, "c": 46, "d": 32, "e": 18, "f": 33, "g": 34, "h": 35, "i": 23, "j": 36,
     "k": 37, "l": 38, "m": 50, "n": 49, "o": 24, "p": 25, "q": 16, "r": 19, "s": 31, "t": 20,
     "u": 22, "v": 47, "w": 17, "x": 45, "y": 21, "z": 44, " ": 57,
-    "/": 53, "-": 12, "Grave": 41, "1": 2, "2": 3, "0": 11, "4": 5,
+    "/": 53, "-": 12, ".": 52, "Grave": 41, "1": 2, "2": 3, "0": 11, "4": 5,
     "Return": 28, "Escape": 1, "Up": 103, "Down": 108, "Left": 105, "Right": 106, "Tab": 15,
     "LeftMeta": 125, "LeftCtrl": 29, "LeftShift": 42, "LeftAlt": 56, "Delete": 111, "BackSpace": 14,
     "Caps_Lock": 58, "Num_Lock": 69,
@@ -4743,6 +4765,600 @@ def glass_contrast(s):
     check(fg_3_uses() == [], f"fg_3 on no island of the bar: {fg_3_uses()}")
 
 
+# ── the desktop widgets' words over any wallpaper ───────────────
+
+# WCAG 2's contrast for body text, and for large text (24 px, or 18.5 px
+# bold): the widgets' words, measured off limen's screenshot.
+LEGIBLE_BODY = 4.5
+LEGIBLE_LARGE = 3.0
+
+
+def legibility_wallpapers(folder, size, names=None):
+    """The test pictures the desktop widgets are measured over, made here
+    (nothing third-party), `size` each: a bright busy one (light blocks, fine
+    checks and dark strokes, as a busy photograph is under a blur), a bright
+    flat one, a dark one, one split down the middle into near-white and
+    near-black (a widget across the middle has both behind it), a saturated
+    rainbow; and VictiDE's own light picture (`stock-light`). Only `names`,
+    if given. Returns {name: path}."""
+    import colorsys
+    import random
+    from PIL import Image, ImageDraw
+    w, h = size
+    os.makedirs(folder, exist_ok=True)
+    out = {}
+
+    def want(name):
+        return names is None or name in names
+
+    def save(name, im):
+        path = os.path.join(folder, f"{name}.png")
+        im.save(path)
+        out[name] = path
+
+    if want("bright-busy"):
+        rnd = random.Random(23)
+        im = Image.new("RGB", size)
+        d = ImageDraw.Draw(im)
+        for y in range(0, h, 24):
+            for x in range(0, w, 24):
+                d.rectangle([x, y, x + 23, y + 23], fill=tuple(rnd.randint(165, 255) for _ in range(3)))
+        small = Image.new("L", (w // 3 + 1, h // 3 + 1))
+        small.putdata([45 * ((i + j) % 2) for j in range(small.height) for i in range(small.width)])
+        checks_ = small.resize((small.width * 3, small.height * 3), Image.NEAREST).crop((0, 0, w, h))
+        from PIL import ImageChops
+        im = ImageChops.subtract(im, Image.merge("RGB", (checks_, checks_, checks_)))
+        d = ImageDraw.Draw(im)
+        for _ in range(420):
+            x, y = rnd.randrange(w), rnd.randrange(h)
+            d.line([x, y, x + rnd.randint(-160, 160), y + rnd.randint(-160, 160)],
+                   fill=tuple(rnd.randint(20, 90) for _ in range(3)), width=rnd.choice((1, 2, 3)))
+        save("bright-busy", im)
+    if want("bright-flat"):
+        save("bright-flat", Image.new("RGB", size, (244, 244, 240)))
+    if want("dark"):
+        im = Image.new("RGB", (1, h))
+        im.putdata([(10 + 14 * j // h, 12 + 14 * j // h, 18 + 14 * j // h) for j in range(h)])
+        save("dark", im.resize(size))
+    if want("split"):
+        im = Image.new("RGB", size, (12, 12, 14))
+        ImageDraw.Draw(im).rectangle([0, 0, w // 2 - 1, h], fill=(246, 246, 244))
+        save("split", im)
+    if want("saturated"):
+        im = Image.new("RGB", (360, 1))
+        im.putdata([tuple(round(255 * c) for c in colorsys.hsv_to_rgb(i / 360, 1.0, 1.0)) for i in range(360)])
+        save("saturated", im.resize(size))
+    if want("stock-light"):
+        out["stock-light"] = os.path.join(REPO, "wallpapers", "victi-light.png")
+    return out
+
+
+def contrast_ratio(a, b):
+    return (max(a, b) + 0.05) / (min(a, b) + 0.05)
+
+
+def percentile(values, p):
+    values = sorted(values)
+    return values[min(len(values) - 1, max(0, round(p / 100 * (len(values) - 1))))]
+
+
+def words_contrast(im, box, pad=4):
+    """WCAG's contrast of the words in `box` (x, y, w, h in the picture's
+    pixels) over what is right round them. The words' colour is the box's
+    extreme away from that (its 99th percentile of relative luminance for
+    light words, the 1st for dark ones: the glyphs' cores, which carry the
+    text's own colour); the background is the 90th percentile of a ring
+    `pad` px wide round the box toward the words (the worst of a background
+    that is not even). Returns (ratio, words, background); a background as
+    light as light words (or as dark as dark ones) is 1:1."""
+    x, y, w, h = box
+    W, H = im.size
+    px = im.load()
+    inner, ring = [], []
+    for j in range(max(0, int(y - pad)), min(H, int(y + h + pad + 0.999))):
+        for i in range(max(0, int(x - pad)), min(W, int(x + w + pad + 0.999))):
+            lum = relative_luminance(px[i, j])
+            (inner if x <= i < x + w and y <= j < y + h else ring).append(lum)
+    if not inner or not ring:
+        return (0.0, 0.0, 0.0)
+    middle = percentile(ring, 50)
+    hi, lo = percentile(inner, 99), percentile(inner, 1)
+    if contrast_ratio(hi, middle) >= contrast_ratio(lo, middle):
+        back = percentile(ring, 90)
+        return ((hi + 0.05) / (back + 0.05) if hi > back else 1.0, hi, back)
+    back = percentile(ring, 10)
+    return ((back + 0.05) / (lo + 0.05) if back > lo else 1.0, lo, back)
+
+
+def strokes_contrast(im, ref, box, ring=6):
+    """The contrast of shapes found as what differs between two pictures
+    (`im` and `ref`, the same but for the shapes' colour) inside `box`
+    (x0, y0, x1, y1): the median luminance of those pixels in `im` against
+    the median of a ring `ring` px wide round them (2 px off). For glass
+    digits, which are no text: their own tint changed between the two
+    pictures marks exactly their strokes. Returns (ratio, strokes,
+    around, pixels)."""
+    from PIL import ImageChops, ImageFilter
+    a, b = im.crop(box), ref.crop(box)
+    diff = ImageChops.difference(a, b).convert("L").point(lambda v: 255 if v > 10 else 0)
+    near = diff.filter(ImageFilter.MaxFilter(5))
+    far = diff.filter(ImageFilter.MaxFilter(2 * (ring + 2) + 1))
+    pa, pd, pn, pf = a.load(), diff.load(), near.load(), far.load()
+    inside, around = [], []
+    for j in range(a.height):
+        for i in range(a.width):
+            if pd[i, j]:
+                inside.append(relative_luminance(pa[i, j]))
+            elif pf[i, j] and not pn[i, j]:
+                around.append(relative_luminance(pa[i, j]))
+    if len(inside) < 50 or not around:
+        return (0.0, 0.0, 0.0, len(inside))
+    m_in, m_out = percentile(inside, 50), percentile(around, 50)
+    return (contrast_ratio(m_in, m_out), m_in, m_out, len(inside))
+
+
+def month_kinds(today=None):
+    """The 42 days a calendar starting on Monday shows for this month, as
+    Vitreus's (desktopcards.luau): 0 another month, 1 a day, 2 today, 3 a
+    weekend day."""
+    import calendar as cal
+    import datetime
+    today = today or datetime.date.today()
+    lead = datetime.date(today.year, today.month, 1).weekday()
+    n_days = cal.monthrange(today.year, today.month)[1]
+    kinds = []
+    for i in range(42):
+        n = i - lead + 1
+        if n < 1 or n > n_days:
+            kinds.append(0)
+        elif n == today.day:
+            kinds.append(2)
+        else:
+            kinds.append(3 if i % 7 >= 5 else 1)
+    return kinds
+
+
+def vitreus_word_boxes(s):
+    """Where Vitreus's calendar and reminders (desktopcards.plm), system
+    monitor (desktopsysmon.plm) and sun clock (desktopsun.plm) write their
+    words on the screen, from their scenes' own layout and their cards'
+    places (each card's words are its zone's label, not told one by one):
+    (widget, what, words, box, threshold). The dimmed days of the months
+    either side and a reminder ticked off: 3:1."""
+    out = []
+    cal = s.zone("desktopcards", label="Move Calendar")
+    if cal:
+        x, y, w, h = cal["box"]
+        cw, top, rh = (w - 28) / 7, y + 96, (h - 96 - 18) / 6
+        out.append(("calendar", "title", "(month)", [x + 22, y + 20, 150, 24], LEGIBLE_LARGE))
+        out.append(("calendar", "secondary", "(week)", [x + 22, y + 51, 52, 14], LEGIBLE_BODY))
+        for q, day in enumerate(("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN")):
+            out.append(("calendar", "weekday", day, [x + 14 + q * cw + cw / 2 - 13, y + 78, 26, 12], LEGIBLE_BODY))
+        names = {0: "other month", 1: "day", 2: "today", 3: "weekend day"}
+        for i, k in enumerate(month_kinds()):
+            cx, cy = x + 14 + (i % 7) * cw + cw / 2, top + (i // 7) * rh + rh / 2
+            out.append(("calendar", names[k], str(i), [cx - 12, cy - 9, 24, 18], LEGIBLE_LARGE if k == 0 else LEGIBLE_BODY))
+    rem = s.zone("desktopcards", label="Move Reminders")
+    if rem:
+        x, y, w, h = rem["box"]
+        out.append(("reminders", "title", "Reminders", [x + 22, y + 20, 116, 24], LEGIBLE_LARGE))
+        out.append(("reminders", "secondary", "(count)", [x + 22, y + 51, 70, 14], LEGIBLE_BODY))
+        out.append(("reminders", "button", "clear done", [x + w - 62 - 33, y + 25, 66, 14], LEGIBLE_BODY))
+        for i, (words, need) in enumerate((("Water the plants", LEGIBLE_BODY), ("Call the bank", LEGIBLE_LARGE))):
+            ry = y + 96 + i * 34 + 14
+            out.append(("reminders", "item" if i == 0 else "item done", words, [x + 54, ry - 10, 8.2 * len(words), 20], need))
+    sysmon = s.zone("desktopsysmon", label="Move system")
+    if sysmon:
+        # (the card is drawn from (18, -2) in its own units; its gauges at
+        # 85, 200 and 315 with the graphics one, which the test host has)
+        ox, oy = sysmon["box"][0] - 18, sysmon["box"][1] + 2
+        for what, words, b, need in (("title", "(host)", [30, 21, 120, 19], LEGIBLE_BODY),
+                                     ("figure", "(cpu %)", [66, 80, 38, 16], LEGIBLE_BODY),
+                                     ("label", "CPU", [72, 101, 26, 9], LEGIBLE_BODY),
+                                     ("label", "MEMORY", [179, 101, 42, 9], LEGIBLE_BODY),
+                                     ("label", "NETWORK", [30, 165, 54, 14], LEGIBLE_BODY)):
+            out.append(("system", what, words, [ox + b[0], oy + b[1], b[2], b[3]], need))
+    sun = s.zone("desktopsun", label="Move sun clock")
+    if sun:
+        ox, oy = sun["box"][:2]
+        out.append(("sun clock", "time", "(now)", [ox + 16, oy + 222, 96, 30], LEGIBLE_LARGE))
+        for i, label in enumerate(("Sunrise", "Sunset", "Daylight")):
+            cx = 420 - 16 - (2.5 - i) * 84
+            out.append(("sun clock", "label", label, [ox + cx - 24, oy + 220, 48, 12], LEGIBLE_BODY))
+    return out
+
+
+def vitreus_digits(s):
+    """The box round Vitreus's desktop clock (its glass digits, style 0) on
+    the first output: x0, y0, x1, y1, or None."""
+    try:
+        fx, fy, hw, hh = (float(s.get("desktopclock", n)) for n in ("fx", "fy", "hw", "hh"))
+    except ValueError:
+        return None
+    return (max(0, int(fx - hw - 16)), max(0, int(fy - hh - 16)), min(SIZE[0], int(fx + hw + 16)), min(SIZE[1], int(fy + hh + 16)))
+
+
+def legibility_table(rows, path):
+    """rows: (look, scheme, wallpaper, widget, what, label, ratio, threshold).
+    Written as a table, the failures marked; returns the failures."""
+    lines = [f"{'look':<8} {'scheme':<8} {'wallpaper':<12} {'widget':<10} {'what':<12} {'words':<14} ratio   need"]
+    bad = []
+    for r in rows:
+        look, scheme, wp, widget, what, label, ratio, need = r
+        mark = "" if ratio >= need else "  << under"
+        if ratio < need:
+            bad.append(r)
+        lines.append(f"{look:<8} {scheme:<8} {wp:<12} {widget:<10} {what:<12} {label[:14]:<14} {ratio:5.2f}  {need:.1f}{mark}")
+    # Each widget's worst per wallpaper and scheme, for the summary.
+    worst = {}
+    for r in rows:
+        key = (r[0], r[1], r[2], r[3], r[4])
+        if key not in worst or r[6] < worst[key][6]:
+            worst[key] = r
+    lines.append("")
+    lines.append("worst of each kind:")
+    for key, r in sorted(worst.items()):
+        lines.append(f"{r[0]:<8} {r[1]:<8} {r[2]:<12} {r[3]:<10} {r[4]:<12} {r[6]:5.2f}  {r[7]:.1f}{'  << under' if r[6] < r[7] else ''}")
+    with open(path, "w") as f:
+        f.write("\n".join(lines) + "\n")
+    return bad
+
+
+def stable(read, seconds=3.0, timeout=45.0):
+    """Waits until `read()` gives the same answer for `seconds`."""
+    end = time.time() + timeout
+    last, since = read(), time.time()
+    while time.time() < end:
+        time.sleep(0.5)
+        now = read()
+        if now != last:
+            last, since = now, time.time()
+        elif time.time() - since >= seconds:
+            return now
+    return last
+
+
+def calm(s):
+    """Waits for limen to settle, if it does: with material shaders kept
+    on (`--legibility`) a look's glass that moves with time (Vitreus's
+    frame) keeps it busy, as on a graphics card."""
+    try:
+        s.settle()
+    except Failure:
+        pass
+
+
+def wallpaper_shown(s, name, spots=((330, 330), (1250, 690), (40, 600))):
+    """A picture of the screen taken once the wallpaper has stopped
+    changing (the look fades from the one before; a picture in the middle
+    of it is of neither): the colours at a few places no widget covers, two
+    pictures a second apart the same. The path of the last picture."""
+    from PIL import Image
+    last, path = None, None
+    for _ in range(30):
+        path = s.shot(name)
+        im = Image.open(path).convert("RGB")
+        now = [im.getpixel(p) for p in spots]
+        if last is not None and all(max(abs(a - b) for a, b in zip(p, q)) <= 2 for p, q in zip(now, last)):
+            return path
+        last = now
+        time.sleep(1)
+    return path
+
+
+def vitreus_widgets_placed(s):
+    """Vitreus's desktop widgets on before it starts (their scenes' own
+    files, as its Settings > Widgets leaves them): the calendar across the
+    middle of the first output, the reminders at its right, the clock in
+    the middle (its default), the system monitor bottom left, the sun clock
+    bottom right."""
+    data = s.env["XDG_DATA_HOME"]
+    files = {
+        "desktopcards": {"cal": {"shown": True, "gx": 11, "gy": 1, "monitor": "HEADLESS-1"},
+                         "rem": {"shown": True, "gx": 22, "gy": 0, "monitor": "HEADLESS-1"}, "grid": 2},
+        "desktopclock": {"shown": True, "use_12_hour": True, "size": 100, "style": 0, "position": "center",
+                         "gx": -1, "gy": -1, "monitor": "HEADLESS-1", "grid": 2},
+        "desktopsysmon": {"shown": True, "position": "bottom_left", "gx": -1, "gy": -1, "monitor": "HEADLESS-1",
+                          "clarity": 1, "grid": 2},
+        "desktopsun": {"shown": True, "position": "bottom_right", "gx": -1, "gy": -1, "monitor": "HEADLESS-1",
+                       "clarity": 1, "ip_at": 0},
+    }
+    for scene, cfg in files.items():
+        folder = os.path.join(data, "pleamar", scene)
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, f"{scene}.json"), "w") as f:
+            json.dump(cfg, f)
+    with open(os.path.join(data, "pleamar", "desktopcards", "desktopcards-todos.json"), "w") as f:
+        json.dump([{"t": "Water the plants", "done": 0}, {"t": "Call the bank", "done": 1}], f)
+
+
+def vitreus_look_env(s):
+    """The compat folder's hyprctl, the environment of the look's own
+    programs (its entry's) and its run folder."""
+    compat = os.path.join(PREFIX, "lib", "victi", "compat", "bin") if PREFIX else os.path.join(s.rt, "compat-bin")
+    env = environ_of(part_pid(s, "look:entry"))
+    look_env = dict(s.env, **{k: v for k, v in env.items() if k in ("PATH", "HYPRLAND_INSTANCE_SIGNATURE", "VICTI_LOOK_DIR", "VICTI_LOOK_TOKEN")})
+    return os.path.join(compat, "hyprctl"), look_env, env.get("VICTI_LOOK_DIR", "")
+
+
+def vitreus_start_cards(s, hypr, look_env, run_dir, write=True):
+    """The calendar and the reminders put on the desktop while Vitreus runs,
+    as its desktop editor's tiles do: their file written, their scene
+    started by its keeper through `hyprctl dispatch exec`."""
+    if write:
+        vitreus_widgets_placed(s)
+    keep = f"vitreus-keep {os.path.join(run_dir, 'desktopcards', 'desktopcards.plm')}"
+    r = subprocess.run([hypr, "dispatch", f'hl.dsp.exec_cmd("{keep}")'], env=look_env, capture_output=True, text=True, timeout=10)
+    check(r.returncode == 0, f"the calendar's scene started ({r.stdout.strip()} {r.stderr.strip()})")
+
+
+def vitreus_theme_index(s, theme):
+    """The place of a theme in Vitreus's list (its themes.json), for `emit theme_pick`."""
+    path = os.path.join(s.env["XDG_DATA_HOME"], "pleamar", VITREUS, "themes.json")
+    try:
+        themes = json.load(open(path))
+    except (OSError, ValueError):
+        return None
+    themes = themes.get("themes", themes) if isinstance(themes, dict) else themes
+    for i, t in enumerate(themes):
+        if isinstance(t, dict) and t.get("id") == theme:
+            return i
+    return None
+
+
+def vitreus_legibility(s, wallpapers, themes=("glass",), strict=True, tag="vitreus", panels=True):
+    """Vitreus's desktop widgets over each test picture (VictiDE's `msg
+    wallpaper set`, which the look shows with awww and takes its colours
+    from), in each of its themes: every word of the calendar, the
+    reminders, the system monitor and the sun clock, and the clock's glass
+    digits, measured off the screen (WCAG 2). Pictures OUT/TAG-THEME-WP.png;
+    the table OUT/TAG-legibility.txt. With `panels`, the plates of its
+    Control Center and its launcher too (`vitreus_panels_legibility`).
+    `strict`: the calendar's days, the clock's digits and the palette's ink
+    on those two surfaces must reach their thresholds (the bar's is
+    reported: its clock's pill takes the glass's highlight, a light band
+    Vitreus draws at the top of its glass)."""
+    from PIL import Image
+    folder = os.path.join(s.rt, "legibility-wallpapers")
+    pictures = legibility_wallpapers(folder, SIZE, wallpapers)
+    if not s.get("desktopcards", "cal_shown"):
+        # (Vitreus starts it a few seconds after itself when its file says
+        # so; not yet, or not at all: as its desktop editor would.)
+        time.sleep(8)
+        if not s.get("desktopcards", "cal_shown"):
+            vitreus_start_cards(s, *vitreus_look_env(s), write=False)
+    s.until(lambda: s.get("desktopcards", "cal_shown") in ("1", "true"), "Vitreus's calendar on the desktop", timeout=90)
+    s.until(lambda: s.get("desktopclock", "shown") in ("1", "true"), "Vitreus's clock on the desktop", timeout=60)
+    s.say(VITREUS, "fact panel none")
+    s.pointer(SIZE[0] - 5, SIZE[1] // 2)
+    rows = []
+    for theme in themes:
+        if theme != "glass":
+            k = vitreus_theme_index(s, theme)
+            if k is None:
+                print(f"  legibility: no theme {theme} in Vitreus's list", flush=True)
+                continue
+            s.say(VITREUS, f"emit theme_pick {k}")
+        else:
+            k = vitreus_theme_index(s, "glass")
+            if k is not None:
+                s.say(VITREUS, f"emit theme_pick {k}")
+        for wp in wallpapers:
+            s.msg("wallpaper", "set", pictures[wp])
+            time.sleep(3)
+            stable(lambda: (s.get("desktopcards", "pal_tint_r"), s.get("desktopcards", "pal_ink_r"),
+                            s.get("desktopclock", "pal_tint_r")), seconds=4)
+            calm(s)
+            path = wallpaper_shown(s, f"{tag}-{theme}-{wp}")
+            for scene in ("desktopcards", "desktopsysmon", "desktopsun"):
+                s.dump(f"{tag}-{theme}-{wp}-{scene}", scene)
+            im = Image.open(path).convert("RGB")
+            # (today's number on its disc: measured against the disc, not
+            # the card round it)
+            found = [(widget, what, words, words_contrast(im, box, pad=2 if what == "today" else 4)[0], need)
+                     for widget, what, words, box, need in vitreus_word_boxes(s)]
+            # The glass digits: tinted mint for a second picture, the
+            # difference is their strokes.
+            box = vitreus_digits(s)
+            if box:
+                s.say("desktopclock", "fact ghc 1", "fact gmc 1", "fact gsc 1")
+                time.sleep(1.5)
+                calm(s)
+                ref = Image.open(s.shot(f"{tag}-{theme}-{wp}-digits-marked")).convert("RGB")
+                s.say("desktopclock", "fact ghc 0", "fact gmc 0", "fact gsc 0")
+                time.sleep(1.5)
+                calm(s)
+                r, m_in, m_out, n = strokes_contrast(im, ref, box)
+                # Glass digits are paths: limen draws them with scaena's
+                # body glass, which it switches off when a frame of it is
+                # too slow (lavapipe at its usual budget); then they are
+                # blur strips, without the dim and lift they read by.
+                failed = s.get("desktopclock", "materials.failed") not in ("", "0")
+                found.append(("clock", "digits", f"{m_in:.2f}/{m_out:.2f}" + (" (strips)" if failed else ""), r,
+                              LEGIBLE_LARGE))
+            scheme = "light" if theme in ("milk",) else "dark"
+            rows += [(tag, scheme if theme == "glass" else theme, wp) + r for r in found]
+            if panels:
+                more = vitreus_panels_legibility(s, path, wp, theme, tag)
+                rows += more
+                found += [r[3:] for r in more]
+            print(f"  {theme} over {wp}: " + ", ".join(
+                f"{w_} {what} {min(r[3] for r in found if r[0] == w_ and r[1] == what):.2f}"
+                for w_, what in sorted({(r[0], r[1]) for r in found})), flush=True)
+    bad = legibility_table(rows, os.path.join(s.out, f"{tag}-legibility.txt"))
+    if strict:
+        for look, scheme, wp, widget, what, label, ratio, need in bad:
+            if widget == "clock" and label.endswith("(strips)"):
+                print(f"  clock digits over {wp} not checked: limen switched their glass off ({ratio:.2f}:1)", flush=True)
+            elif label.endswith("(no material)"):
+                print(f"  {widget} {what} over {wp} not checked: limen switched the bar's glass off ({ratio:.2f}:1)",
+                      flush=True)
+            elif widget == "calendar" and what in ("day", "weekend day", "today", "other month") or widget == "clock" \
+                    or what == "ink words" and widget != "bar":
+                check(False, f"{widget} {what} «{label}» over {wp} ({scheme}): {ratio:.2f}:1, {need}:1 needed")
+        check(any(r[3] == "calendar" for r in rows) and any(r[3] == "clock" for r in rows),
+              "the calendar's days and the clock's digits were measured")
+    return rows
+
+
+def vitreus_role(s, scene, name):
+    """A colour of Vitreus's palette as a scene of its has it (`pal_NAME_r`,
+    `_g`, `_b` facts): 0..255 sRGB, or None."""
+    try:
+        return tuple(round(float(s.get(scene, f"pal_{name}_{c}")) * 255) for c in "rgb")
+    except ValueError:
+        return None
+
+
+# Vitreus's surfaces with words on glass checked by `vitreus_panels_legibility`:
+# (name, how it opens, its `panel` fact once open).
+VITREUS_PANELS = [("control center", "emit controls_toggle", "controls"), ("launcher", "fact panel launch", "launch")]
+
+
+def vitreus_panels_legibility(s, im_path, wp, theme, tag):
+    """The plates under the words of Vitreus's Control Center and of its
+    launcher (a menu) over the wallpaper shown: each opened, and every
+    control its scene names there (its tiles, rows, sliders, buttons: the
+    words lie on them) measured off the screen, its plate what most of its
+    box is (the words cover little of it), the bar's below 70 px the bar.
+    Against the worst plate of each surface (the lightest under light words,
+    the darkest under dark ones), the contrast of the palette's words (ink, and faint for secondary and switched-off text) as
+    the scene has them. Rows as `vitreus_legibility`'s."""
+    from PIL import Image
+    ink, faint = vitreus_role(s, "desktopcards", "ink"), vitreus_role(s, "desktopcards", "faint")
+    rows = []
+    for name, how, want in VITREUS_PANELS:
+        s.say(VITREUS, "fact panel none")
+        time.sleep(1)
+        s.say(VITREUS, how)
+        try:
+            s.until(lambda: panel(s) == want, f"Vitreus's {name}", timeout=20)
+        except Failure as e:
+            print(f"  {name}: {e}", flush=True)
+            continue
+        time.sleep(2.5)
+        calm(s)
+        path = s.shot(f"{tag}-{theme}-{wp}-{name.replace(' ', '-')}")
+        s.dump(f"{tag}-{theme}-{wp}-{name.replace(' ', '-')}", VITREUS)
+        im = Image.open(path).convert("RGB")
+        px = im.load()
+        plates = []
+        # The plate: what most of a control's box is, the words being the
+        # lighter few (the darker few on a light theme's plates).
+        at = 0.35 if ink and relative_luminance(ink) > 0.18 else 0.65
+        for part in s.describe(VITREUS):
+            if part.get("size") != [SIZE[0], SIZE[1]]:
+                continue
+            def walk(nodes):
+                for n in nodes:
+                    b = n.get("box")
+                    if b and n.get("role") in ("button", "slider", "switch", "checkbox", "row", "item", "option") \
+                            and 100 <= b[2] < SIZE[0] * 0.8 and b[3] < SIZE[1] * 0.8:
+                        # (narrower ones are icons, switches and marks: no words lie on them)
+                        lums = sorted(relative_luminance(px[i, j])
+                                      for j in range(int(b[1]), min(SIZE[1], int(b[1] + b[3])), 2)
+                                      for i in range(int(b[0]), min(SIZE[0], int(b[0] + b[2])), 2))
+                        if lums:
+                            plates.append((lums[int(len(lums) * at)], "bar" if b[1] + b[3] <= 70 else name, n.get("label", "")))
+                    walk(n.get("children", []))
+            walk(part.get("nodes", []))
+        # The bar's glass is a material of the look's (waveglass.wgsl), with
+        # the dim its words read by; limen switches it off when a frame of
+        # it is too slow (lavapipe at its usual budget) and draws its own
+        # glass, without that dim.
+        off = " (no material)" if s.get(VITREUS, "materials.failed") not in ("", "0") else ""
+        for where in sorted({w for _, w, _ in plates}):
+            # The worst plate: the lightest under light words, the darkest under dark ones.
+            pick = max if at < 0.5 else min
+            worst = pick((p for p in plates if p[1] == where), key=lambda p: p[0])
+            for role, colour in (("ink", ink), ("faint", faint)):
+                if colour:
+                    L = relative_luminance(colour)
+                    r = (max(L, worst[0]) + 0.05) / (min(L, worst[0]) + 0.05)
+                    rows.append((tag, "dark" if theme == "glass" else theme, wp, where, f"{role} words",
+                                 (worst[2][:14] or "(control)") + off, r, LEGIBLE_BODY))
+        s.say(VITREUS, "fact panel none")
+        s.until(lambda: panel(s) == "none", f"{name} closed", timeout=20)
+    return rows
+
+
+def victide_word_boxes(label, b):
+    """Where VictiDE's large calendar and medium clock (widgets/types/
+    calendar.scn, clock.scn) write their words, as boxes round each (their
+    words are their zone's label, not told one by one): (widget, what,
+    words, box on the screen, threshold)."""
+    x, y, w, h = b
+    out = []
+    if label == "Calendar":
+        cw, ch = (w - 32) / 7, (h - 96) / 6
+        out.append(("calendar", "title", "(month)", [x + 16, y + 21, 90, 18], LEGIBLE_BODY))
+        for i in range(7):
+            out.append(("calendar", "weekday", "MTWTFSS"[i], [x + 16 + i * cw + cw / 2 - 7, y + 55, 14, 14], LEGIBLE_BODY))
+        names = {0: "other month", 1: "day", 2: "today", 3: "day"}
+        for i, k in enumerate(month_kinds()):
+            cx, cy = x + 16 + (i % 7) * cw + cw / 2, y + 80 + (i // 7) * ch + ch / 2
+            out.append(("calendar", names[k], str(i), [cx - 11, cy - 8, 22, 16], LEGIBLE_LARGE if k == 0 else LEGIBLE_BODY))
+    else:
+        digits = 64
+        out.append(("clock", "time", "(time)", [x + w * 0.12, y + h / 2 - 0.2 * digits - 0.45 * digits, w * 0.76, 0.9 * digits],
+                    LEGIBLE_LARGE))
+        out.append(("clock", "date", "(date)", [x + w * 0.2, y + h / 2 + 0.46 * digits - 9, w * 0.6, 18], LEGIBLE_BODY))
+    return out
+
+
+def victide_legibility(s, wallpapers, schemes=("dark", "light"), strict=True, tag="victide"):
+    """VictiDE's own desktop widgets (a large calendar and a clock, with the
+    date) over each test picture, in both schemes: every word measured off
+    the screen (WCAG 2). Pictures OUT/TAG-SCHEME-WP.png; the table
+    OUT/TAG-legibility.txt. `strict`: every word reaches its threshold."""
+    from PIL import Image
+    folder = os.path.join(s.rt, "legibility-wallpapers")
+    pictures = legibility_wallpapers(folder, SIZE, wallpapers)
+    s.wm_action("focus-workspace", "7")
+    for wid in [i["id"] for i in widget_items(s)]:
+        s.msg("widgets", "remove", wid)
+    cal = s.msg("widgets", "add", "calendar", "HEADLESS-1")
+    clock = s.msg("widgets", "add", "clock", "HEADLESS-1")
+    s.msg("widgets", "size", cal, "l")
+    s.until(lambda: s.zone(WIDGETS1, label="Calendar") is not None and s.zone(WIDGETS1, label="Clock") is not None,
+            "the calendar and the clock on the desktop", timeout=60)
+    # Across the middle of the output, where the split picture changes.
+    for wid, label, y in ((cal, "Calendar", 56), (clock, "Clock", 440)):
+        b = widget_box(s, WIDGETS1, label)
+        s.msg("widgets", "move", wid, str(round(SIZE[0] / 2 - b[2] / 2)), str(y))
+    time.sleep(1)
+    rows = []
+    for scheme in schemes:
+        s.write_config("victi.toml", f"version = 1\n[appearance]\nscheme = \"{scheme}\"\n")
+        for wp in wallpapers:
+            s.msg("wallpaper", "set", pictures[wp])
+            time.sleep(1)
+            calm(s)
+            path = wallpaper_shown(s, f"{tag}-{scheme}-{wp}")
+            s.dump(f"{tag}-{scheme}-{wp}", WIDGETS1)
+            im = Image.open(path).convert("RGB")
+            found = []
+            for label in ("Calendar", "Clock"):
+                b = widget_box(s, WIDGETS1, label)
+                if b is not None:
+                    for widget, what, word, box, need in victide_word_boxes(label, b):
+                        found.append((widget, what, word, words_contrast(im, box)[0], need))
+            rows += [(tag, scheme, wp) + r for r in found]
+            print(f"  {scheme} over {wp}: " + ", ".join(
+                f"{w_} {min(r[3] for r in found if r[0] == w_):.2f}" for w_ in sorted({r[0] for r in found})), flush=True)
+    s.write_config("victi.toml", "version = 1\n")
+    bad = legibility_table(rows, os.path.join(s.out, f"{tag}-legibility.txt"))
+    if strict:
+        for look, scheme, wp, widget, what, label, ratio, need in bad:
+            check(False, f"VictiDE's {widget} «{label}» over {wp} ({scheme}): {ratio:.2f}:1, {need}:1 needed")
+        check(any(r[3] == "calendar" for r in rows) and any(r[3] == "clock" for r in rows),
+              "VictiDE's calendar and clock were measured")
+    for wid in (cal, clock):
+        s.msg("widgets", "remove", wid)
+    s.msg("wallpaper", "reset")
+    return rows
+
+
 # ── the network's, Bluetooth's and the power's sheets ───────────
 
 FAKE_NM = ("org.freedesktop.NetworkManager", "org.pleamar.FakeNM")
@@ -6844,6 +7460,120 @@ end)
 """
 
 
+# The kit's own test plugin: every control the keyboard reaches, a field, a
+# canvas with a picture of its folder, a menu with a submenu and a
+# checkmark, a choice of five options (a drop-down in Settings), and its
+# own icon file (the tray's pixmap under a shell look).
+KIT_TOML = """[plugin]
+id = "e2e-kit"
+name = "Kit"
+version = "1.0.0"
+kind = "shell"
+icon = "note"
+
+[requires]
+api = 1
+
+[shell]
+main = "main.luau"
+provides = ["indicator", "applet", "widget"]
+
+[options.size]
+kind = "choice"
+label = "Size"
+default = "m"
+choices = [
+    { value = "xs", label = "Extra small" },
+    { value = "s", label = "Small" },
+    { value = "m", label = "Medium" },
+    { value = "l", label = "Large" },
+    { value = "xl", label = "Extra large" },
+]
+"""
+KIT_LUAU = """local kit = victi.kit
+local said, on = "-", false
+local function draw()
+    victi.indicator({ icon = "note", text = said, tooltip = "The kit's test", state = on and "active" or "normal",
+        menu = { { id = "one", label = "One" }, "-", { label = "More", items = { { id = "two", label = "Two", checked = on } } } } })
+    local body = {
+        kit.heading({ text = "Kit" }),
+        kit.toggle({ id = "t", label = "Switch", on = on }),
+        kit.button({ id = "b", label = "Press" }),
+        kit.field({ id = "f", placeholder = "Write here" }),
+        kit.canvas({ height = 64, items = {
+            { kind = "image", x = 0, y = 0, w = 0.3, h = 1, src = "icon.png" },
+            { kind = "line", points = { 0.35, 1, 1, 0 }, tone = "accent", width = 2 },
+        } }),
+    }
+    victi.popup(body)
+    victi.widget(body)
+end
+victi.on("action", function(id, v)
+    if id == "t" then on = v == true end
+    if id == "b" then said = "pressed" end
+    if id == "f" then said = "wrote " .. tostring(v) end
+    draw()
+end)
+victi.on("menu", function(id) said = "menu " .. id; draw() end)
+draw()
+"""
+
+
+# Every grant a shell part may ask, served by the session as it runs: each
+# read answered (`get KIND …` in the shell's log), each control done.
+GRANTS_TOML = """[plugin]
+id = "e2e-grants"
+name = "Grants"
+version = "1.0.0"
+kind = "shell"
+icon = "note"
+
+[requires]
+api = 1
+
+[shell]
+main = "main.luau"
+provides = ["indicator"]
+
+[permissions]
+read = ["windows", "outputs", "workspaces", "battery", "volume", "network", "media", "notifications", "load", "layout"]
+control = ["windows", "workspaces", "volume", "media", "notifications", "night-light"]
+"""
+GRANTS_LUAU = """victi.indicator({ icon = "note", text = "grants" })
+victi.on("action", function(id, v)
+    local kind, what = string.match(id, "^(%a+):(.+)$")
+    if kind == "get" then
+        victi.system.get(what, function(r) victi.log("get " .. what .. " " .. victi.json.encode(r)) end)
+    elseif kind == "set" then
+        local ok, e = pcall(function()
+            victi.system.set(what, victi.json.decode(v), function(r)
+                victi.log("set " .. what .. " answered " .. victi.json.encode(r))
+            end)
+        end)
+        victi.log("set " .. what .. " " .. (ok and "asked" or tostring(e)))
+    end
+end)
+"""
+
+
+def kit_icon_png(w=48, h=48):
+    """A small PNG (a mint disc on a dark square), written by hand."""
+    import struct
+    import zlib
+    rows = b""
+    for y in range(h):
+        rows += b"\0"
+        for x in range(w):
+            inside = (x - w / 2 + 0.5) ** 2 + (y - h / 2 + 0.5) ** 2 < (w * 0.4) ** 2
+            rows += bytes((158, 214, 189, 255) if inside else (27, 33, 39, 255))
+
+    def chunk(kind, data):
+        c = struct.pack(">I", len(data)) + kind + data
+        return c + struct.pack(">I", zlib.crc32(kind + data) & 0xffffffff)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
 def plugins_prepare(s):
     """The shipped plugins (plugins/) and the test's own folder as the
     system's; victi-plugin to approve them as a person would."""
@@ -6853,6 +7583,17 @@ def plugins_prepare(s):
         f.write(HANG_TOML)
     with open(os.path.join(own, "e2e-hang", "main.luau"), "w") as f:
         f.write(HANG_LUAU)
+    os.makedirs(os.path.join(own, "e2e-kit"))
+    for name, body in (("plugin.toml", KIT_TOML), ("main.luau", KIT_LUAU)):
+        with open(os.path.join(own, "e2e-kit", name), "w") as f:
+            f.write(body)
+    with open(os.path.join(own, "e2e-kit", "icon.png"), "wb") as f:
+        f.write(kit_icon_png())
+    os.makedirs(os.path.join(own, "e2e-grants"))
+    for name, body in (("plugin.toml", GRANTS_TOML), ("main.luau", GRANTS_LUAU)):
+        with open(os.path.join(own, "e2e-grants", name), "w") as f:
+            f.write(body)
+    s.kit_dir = os.path.join(own, "e2e-kit")
     s.env["VICTI_PLUGINS_SYSTEM"] = os.path.join(REPO, "plugins") + ":" + own
     s.victi_plugin = binary("VICTI_PLUGIN", "victi-session", "look", "target", "release", "victi-plugin")
 
@@ -6904,6 +7645,174 @@ def plugin_state(s, pid_id):
         return {}
 
 
+def bar_ring_to_plugin(s, BAR, key):
+    """The bar's keyboard ring on plugin `key`'s indicator (its stop, 30 on)."""
+    slot = next(i for i, it in enumerate(json.loads(s.get(BAR, "plugins.bar") or "[]")) if it.get("key") == key)
+    for _ in range(48):
+        at = s.get(BAR, "ring_at")
+        try:
+            if int(float(at)) == 30 + slot:
+                return True
+        except ValueError:
+            raise Failure(f"the bar does not say where its ring is ({at!r})")
+        s.key("Tab")
+    return False
+
+
+def plugins_grants(s, BAR):
+    """Each read grant answered by the running session, each control done:
+    a workspace switched to, a window focused and closed, do not disturb
+    and the night light turned on and off, the volume set (media's control
+    is the host's test's: there is no player here)."""
+    check(s.msg("plugin", "enable", "e2e-grants") == "", "e2e-grants turned on")
+    s.until(lambda: plugin_list(s)["e2e-grants"]["state"] == "running", "e2e-grants running", timeout=30)
+    log_path = os.path.join(s.out, "shell.log")
+
+    def said(prefix):
+        with open(log_path, errors="replace") as f:
+            lines = [l.split("plugin e2e-grants: ", 1)[1].strip() for l in f if "plugin e2e-grants: " in l]
+        return [l[len(prefix):].strip() for l in lines if l.startswith(prefix)]
+
+    def get(kind):
+        n = len(said(f"get {kind} "))
+        s.msg("plugin", "action", "e2e-grants", f"get:{kind}")
+        s.until(lambda: len(said(f"get {kind} ")) > n, f"the answer to get {kind}", timeout=15)
+        return json.loads(said(f"get {kind} ")[-1])
+
+    def set_(kind, args):
+        s.msg("plugin", "action", "e2e-grants", f"set:{kind}", json.dumps(args, separators=(",", ":")))
+
+    def done(kind, ok, what, timeout=15):
+        # Waits for the control's effect; a timeout says what the plugin was answered.
+        try:
+            s.until(ok, what, timeout=timeout)
+        except Failure as e:
+            raise Failure(f"{e}; the plugin was answered {(said(f'set {kind} answered ') or ['nothing'])[-1]}")
+
+    s.window("e2e-grants-win", "#406080")
+    answers = {}
+    for kind in ("windows", "outputs", "workspaces", "battery", "volume", "network", "media", "notifications", "load", "layout"):
+        v = get(kind)
+        answers[kind] = v
+        check(not (isinstance(v, dict) and "error" in v), f"read {kind}: answered ({json.dumps(v)[:160]})")
+    check(any(w.get("app_id") == "e2e-grants-win" for w in answers["windows"]), "the windows read are the session's")
+    check(any(o.get("name") == "HEADLESS-1" for o in answers["outputs"]), "the outputs read are the session's")
+    check("layout" in answers["layout"], f"the keyboard layout read ({answers['layout']})")
+
+    set_("workspaces", {"workspace": 2})
+    s.until(lambda: any(w["active"] and w["index"] == 2 for w in get("workspaces")), "control workspaces: switched to 2", timeout=15)
+    set_("workspaces", {"workspace": 1})
+    s.until(lambda: any(w["active"] and w["index"] == 1 for w in get("workspaces")), "and back to 1", timeout=15)
+    # The window's id as the plugin reads it (the window manager's).
+    win = next(w for w in answers["windows"] if w.get("app_id") == "e2e-grants-win")
+    s.window("e2e-grants-other", "#604080")
+    s.until(lambda: not any(w["app_id"] == "e2e-grants-win" and w.get("focused") for w in s.windows()), "another window focused")
+    set_("windows", {"window": win["id"], "action": "focus"})
+    s.until(lambda: any(w["app_id"] == "e2e-grants-win" and w.get("focused") for w in s.windows()), "control windows: focused", timeout=15)
+    set_("windows", {"window": win["id"], "action": "close"})
+    s.until(lambda: not any(w["app_id"] == "e2e-grants-win" for w in s.windows()), "control windows: closed", timeout=15)
+    # The other window closed the same way, so it is not left for what follows.
+    other = next(w for w in get("windows") if w.get("app_id") == "e2e-grants-other")
+    set_("windows", {"window": other["id"], "action": "close"})
+    s.until(lambda: not any(w["app_id"] == "e2e-grants-other" for w in s.windows()), "the other window closed", timeout=15)
+    set_("notifications", {"dnd": True})
+    s.until(lambda: s.get(BAR, "notif.dnd") == "true", "control notifications: do not disturb on", timeout=15)
+    set_("notifications", {"dnd": False})
+    s.until(lambda: s.get(BAR, "notif.dnd") == "false", "and off", timeout=15)
+    set_("night-light", {"on": True})
+    # "on (by hand)", or "on (by hand, until …)" where a schedule ends it.
+    done("night-light", lambda: "night light: on (by hand" in s.msg("night-light", "status"), "control night-light: on")
+    set_("night-light", {"on": False})
+    done("night-light", lambda: "night light: off (by hand" in s.msg("night-light", "status"), "and off")
+    if answers["volume"].get("present"):
+        set_("volume", {"volume": 0.31})
+        done("volume", lambda: abs(get("volume")["volume"] - 0.31) < 0.02, "control volume: set")
+    else:
+        print("  --  no sound output here: the volume's control not checked", flush=True)
+    s.msg("plugin", "disable", "e2e-grants")
+
+
+def plugins_kit(s, BAR):
+    """The kit's test plugin: a popup opened from the bar's keyboard path,
+    Tab and the arrows along its controls with the ring drawn, Enter and
+    Space pressing, a field written in and sent, Escape closing it with the
+    keyboard back on its indicator; a canvas picture; a choice of five as a
+    drop-down row; its files changed under it, stopped until approved."""
+    check(s.msg("plugin", "enable", "e2e-kit") == "", "e2e-kit turned on")
+    s.until(lambda: plugin_list(s)["e2e-kit"]["state"] == "running", "e2e-kit running", timeout=30)
+    s.until(lambda: "e2e-kit" in (s.get(BAR, "plugins.bar") or ""), "its indicator in the bar", timeout=30)
+    rows = json.loads(s.msg("settings", "rows", "plugin:e2e-kit"))
+    size = next((r for r in rows if r.get("id") == "plugin:e2e-kit:size"), None)
+    check(size is not None and size.get("kind") == "choice" and size.get("menu") is True,
+          f"a choice of five options is a drop-down row ({size and {k: size.get(k) for k in ('kind', 'menu')}})")
+
+    # The keyboard path: the bar, its ring on the indicator, Enter.
+    s.msg("bar", "focus")
+    s.until(lambda: s.get(BAR, "kb") == "true", "the bar to take the keyboard")
+    check(bar_ring_to_plugin(s, BAR, "e2e-kit"), "the ring on the kit's indicator")
+    s.key("Return")
+    s.until(lambda: s.get(BAR, "sheet") == "plg", "its popup opened from the keyboard", timeout=20)
+    s.until(lambda: float(s.get(BAR, "pk") or -1) >= 0, "the ring on its first control")
+    first = int(float(s.get(BAR, "pk")))
+    s.key("Tab")
+    s.until(lambda: int(float(s.get(BAR, "pk"))) != first, "Tab to the next control")
+    s.chord("LeftShift", "Tab")
+    s.until(lambda: int(float(s.get(BAR, "pk"))) == first, "Shift+Tab back")
+    time.sleep(1)
+    s.settle()
+    s.shot("plugins-kit-keyboard")
+    # Space on the switch: on, and the indicator says so (active).
+    s.key(" ")
+    s.until(lambda: '"state":"active"' in (s.get(BAR, "plugins.bar") or "").replace(" ", ""), "Space pressed the switch", timeout=10)
+    # Down to the button, Enter.
+    s.key("Down")
+    s.key("Return")
+    s.until(lambda: "pressed" in (s.get(BAR, "plugins.bar") or ""), "Enter pressed the button", timeout=10)
+    # Down to the field, Enter to write in it, words, Enter to send.
+    s.key("Down")
+    s.key("Return")
+    s.until(lambda: float(s.get(BAR, "pf") or -1) >= 0, "the field written in")
+    s.type("hello")
+    s.key("Left")
+    s.key("Left")
+    s.type("x")
+    time.sleep(0.5)
+    s.settle()
+    s.shot("plugins-kit-field")
+    s.key("Return")
+    s.until(lambda: "wrote helxlo" in (s.get(BAR, "plugins.bar") or ""), "the field's words sent as written", timeout=10)
+    time.sleep(1)
+    s.settle()
+    s.shot("plugins-kit-picture")
+    check(any("plugin-pictures" in (s.get(BAR, f"plg_pic{i}") or "") for i in range(4)),
+          "the canvas's picture is a file the shell keeps")
+    # Escape leaves the field, the popup still open; Escape again closes
+    # it, the keyboard back on its indicator.
+    if float(s.get(BAR, "pf") or -1) >= 0:
+        s.key("Escape")
+        s.until(lambda: float(s.get(BAR, "pf") or -1) < 0, "Escape left the field")
+        check(s.get(BAR, "sheet") == "plg", "the popup still open after leaving its field")
+    s.key("Escape")
+    s.until(lambda: s.get(BAR, "sheet") != "plg", "Escape closed the popup")
+    check(s.get(BAR, "kb") == "true" and bar_ring_to_plugin(s, BAR, "e2e-kit"),
+          "the keyboard back on its indicator")
+    s.key("Escape")
+    s.until(lambda: s.get(BAR, "kb") == "false", "Escape gives the keyboard back")
+
+    # Its files changed under it: stopped there and then.
+    pid = plugin_state(s, "e2e-kit").get("pid")
+    with open(os.path.join(s.kit_dir, "main.luau"), "a") as f:
+        f.write("\n-- changed\n")
+    s.until(lambda: plugin_list(s)["e2e-kit"]["state"] == "needs-approval", "a changed plugin stopped", timeout=10)
+    st = plugin_state(s, "e2e-kit")
+    check("approve again" in (st.get("why") or ""), f"marked to be approved again ({st.get('why')})")
+    s.until(lambda: not os.path.exists(f"/proc/{pid}"), "its process gone", timeout=10)
+    r = subprocess.run([s.victi_plugin, "approve", "e2e-kit"], env=s.env, capture_output=True, text=True, timeout=20)
+    check(r.returncode == 0, "approved again")
+    s.msg("plugin", "restart", "e2e-kit")
+    s.until(lambda: plugin_list(s)["e2e-kit"]["state"] == "running", "running again once approved", timeout=30)
+
+
 def plugins(s):
     BAR = "victi-bar-HEADLESS-1"
     s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=90)
@@ -6924,7 +7833,7 @@ def plugins(s):
                                      capture_output=True, text=True, timeout=20).stdout)
     check(info["clipboard_history"] is True and any("CAN READ EVERYTHING YOU COPY" in p["what"] for p in info["permissions"]),
           "the clipboard history's permission is said in capitals")
-    for pid in ("system-monitor", "calculator", "clipboard-history", "centred-master", "monitor-rules", "e2e-hang"):
+    for pid in ("system-monitor", "calculator", "clipboard-history", "centred-master", "monitor-rules", "e2e-hang", "e2e-kit", "e2e-grants"):
         r = subprocess.run([s.victi_plugin, "approve", pid], env=s.env, capture_output=True, text=True, timeout=20)
         check(r.returncode == 0, f"victi-plugin approve {pid} ({r.stderr.strip()})")
 
@@ -6962,7 +7871,10 @@ def plugins(s):
     # The calculator: a search provider, in the launcher under the programs.
     check(s.msg("plugin", "enable", "calculator") == "", "calculator turned on")
     s.until(lambda: plugin_list(s)["calculator"]["state"] == "running", "calculator running", timeout=30)
-    hits = json.loads(s.msg("plugin", "search", "2+3*4"))
+    found = json.loads(s.msg("plugin", "search", "2+3*4"))
+    check(found.get("q") == "2+3*4", f"the answer names its words ({found.get('q')!r})")
+    hits = found["hits"]
+    check(all(h.get("plugin") and h.get("activate") for h in hits), f"each hit with its plugin and its order ({hits})")
     check(any("14" in h.get("title", "") for h in hits), f"2+3*4 is 14 ({hits})")
     s.msg("launcher", "toggle")
     s.until(lambda: (s.layer("victi-launcher") or {}).get("keyboard_interactivity") == "exclusive", "the launcher")
@@ -6986,6 +7898,9 @@ def plugins(s):
     check(rates.get("calculator", 9) <= 0.2 and rates.get("clipboard-history", 9) <= 0.2,
           f"an idle plugin wakes nothing ({rates})")
     check(rates.get("system-monitor", 9) <= 3, f"the system monitor wakes about at its floor ({rates})")
+
+    plugins_kit(s, BAR)
+    plugins_grants(s, BAR)
 
     # The look changes under them: nothing of a plugin starts again.
     before = {pid: plugin_state(s, pid).get("pid") for pid in ("system-monitor", "calculator")}
@@ -7052,7 +7967,7 @@ def plugins(s):
     s.shot("plugins-hung")
 
     # All off: nothing of them runs, the shell at rest as before.
-    for pid in ("e2e-hang", "monitor-rules", "centred-master", "clipboard-history", "calculator", "system-monitor"):
+    for pid in ("e2e-hang", "e2e-kit", "e2e-grants", "monitor-rules", "centred-master", "clipboard-history", "calculator", "system-monitor"):
         s.msg("plugin", "disable", pid)
     s.until(lambda: plugin_hosts(s) == [], "no plugin process once all are off", timeout=30)
     s.until(lambda: s.zone(BAR, name="p_hit") is None, "no plugin module in the bar", timeout=30)
@@ -7076,6 +7991,82 @@ def plugins(s):
 
 def look_status(s):
     return json.loads(s.msg("look", "status"))
+
+
+def frames_at_rest(s, seconds=2.0):
+    """Frames limen drew a second over `seconds`."""
+    a, t0 = s.state()["frames"], time.monotonic()
+    time.sleep(seconds)
+    return (s.state()["frames"] - a) / (time.monotonic() - t0)
+
+
+def workspace_switch(s, label, down, up):
+    """Switching workspace is one transition (metator, `[motion] workspace`
+    of limen.toml): every frame limen draws while the shown workspace goes
+    down shows, down the window's middle column, the window that leaves
+    and the one that comes at once, a constant distance apart (one sheet),
+    then the one that came alone; at rest limen draws nothing. `down` and
+    `up` switch (metator's socket, or the look's own way). A look whose
+    bar draws at rest (a clock with seconds, a meter) is held to what it
+    draws before the switch."""
+    from PIL import Image
+    A, B = (0xa3, 0xf0, 0x5a), (0x5a, 0x7f, 0xf0)
+    a, b = f"ws-{label}-a", f"ws-{label}-b"
+
+    def shown(app):
+        return any(w["app_id"] == app and w["visible"] for w in s.windows())
+    s.window(a, "a3f05a")
+    down()
+    s.until(lambda: not shown(a), f"{label}: the empty workspace below")
+    s.window(b, "5a7ff0")
+    up()
+    s.until(lambda: shown(a), f"{label}: back up")
+    s.settle()
+    time.sleep(1)
+    s.settle()
+    win = next(w for w in s.windows() if w["app_id"] == a)["rect"]
+    # The output the window is on (where the switch is): its frames.
+    cx, cy = win[0] + win[2] // 2, win[1] + win[3] // 2
+    out = next(o for o in s.state()["outputs"]
+               if o["rect"][0] <= cx < o["rect"][0] + o["rect"][2] and o["rect"][1] <= cy < o["rect"][1] + o["rect"][3])
+    output = out["name"]
+    x = int((cx - out["rect"][0]) * out.get("scale", 1))
+    before = frames_at_rest(s)
+    s.debug("record-frames")
+    t0 = time.monotonic()
+    down()
+    s.until(lambda: not shown(a), f"{label}: the switch down")
+    s.settle()
+    took = time.monotonic() - t0
+    time.sleep(0.5)
+    s.settle()
+    d = os.path.join(s.out, f"switch-{label}")
+    frames = [f for f in s.debug(f"recorded-frames {d}")["frames"] if f.get("output", output) == output]
+    both, gaps, last = 0, [], None
+    for f in frames:
+        with Image.open(f["path"]) as im:
+            col = list(im.convert("RGB").crop((x, 0, x + 1, im.height)).getdata())
+            im_h = im.height
+        ra = [y for y, p in enumerate(col) if near(p, A, 4)]
+        rb = [y for y, p in enumerate(col) if near(p, B, 4)]
+        if ra and rb:
+            both += 1
+            # Measured where neither edge can be under the bar or a dock.
+            if 120 <= ra[-1] < im_h - 160 and 120 <= rb[0] < im_h - 160:
+                gaps.append(rb[0] - ra[-1])
+        last = (ra, rb)
+    print(f"  {label}: {len(frames)} frames of {output} in {took:.2f} s ({len(frames) / max(took, 0.01):.0f}/s), "
+          f"{both} with both workspaces, gaps {sorted(set(gaps))}", flush=True)
+    check(both > 0, f"{label}: frames on the way show both workspaces")
+    check(not gaps or max(gaps) - min(gaps) <= 3, f"{label}: the two workspaces move as one ({sorted(set(gaps))})")
+    check(last is not None and not last[0] and last[1], f"{label}: the last frame shows the new workspace alone")
+    rate = frames_at_rest(s)
+    print(f"  {label}: {rate:.2f} frames/s at rest ({before:.2f} before the switch)", flush=True)
+    check(rate < before + 1.0, f"{label}: nothing more drawn at rest than before ({before:.2f} → {rate:.2f} frames/s)")
+    for name, p in s.procs:
+        if name in (f"stub-{a}", f"stub-{b}") and p.poll() is None:
+            p.terminate()
+    s.until(lambda: not any(w["app_id"] in (a, b) for w in s.windows()), f"{label}: its windows closed")
 
 
 def look_order(s, *words):
@@ -8122,6 +9113,288 @@ def _planum_nodes(s, scene):
     return out
 
 
+
+# A parts look of the test's own in a system folder of its own (the
+# package's place): VictiDE's session menu under another name, so that it
+# runs as VictiDE's does. Its versions are builds of it a package update
+# brings: 1.1.0 other files asking no more, 1.2.0 asking for an extra program.
+GLASS = "e2e-glass"
+
+
+def glass_build(s, version, run=()):
+    d = os.path.join(s.rt, "test-looks", GLASS)
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(os.path.join(d, "session"))
+    runs = ", ".join(f'"{r}"' for r in run)
+    with open(os.path.join(d, "look.toml"), "w") as f:
+        f.write(f'[look]\nid = "{GLASS}"\nname = "Glass"\nversion = "{version}"\nauthor = "Test"\nkind = "parts"\n'
+                f'[parts.session]\nscene = "session/session.scn"\nservices = ["clock"]\nrun = [{runs}]\n'
+                f'why = "the session menu, the same"\n')
+    for name in ("session.scn", "session.luau"):
+        with open(os.path.join(REPO, "session", name)) as f:
+            text = f.read()
+        with open(os.path.join(d, "session", name), "w") as f:
+            f.write(text + f"\n{'--' if name.endswith('.luau') else '//'} {GLASS} {version}\n")
+
+
+def looks_prepare(s):
+    """The shipped looks and the test's own folder as the system's."""
+    glass_build(s, "1.0.0")
+    s.env["VICTI_LOOKS_SYSTEM"] = os.path.join(REPO, "looks") + ":" + os.path.join(s.rt, "test-looks")
+    s.victi_look = binary("VICTI_LOOK", "victi-session", "look", "target", "release", "victi-look")
+
+
+def supervisor_again(s, tag):
+    """The supervisor ended and started again: the person's next session,
+    as far as the look is concerned (victi.toml names it)."""
+    argv = next(p.args for n, p in s.procs if n == "shell")
+    for n, p in [(n, p) for n, p in s.procs if n == "shell"]:
+        p.kill()
+        p.wait(10)
+    s.procs = [(f"shell-{tag}" if n == "shell" else n, p) for n, p in s.procs]
+    os.replace(os.path.join(s.out, "shell.log"), os.path.join(s.out, f"shell-{tag}.log"))
+    s.until(lambda: s.bar_layer() is None, "the bar gone with the supervisor", timeout=20)
+    s.spawn("shell", argv)
+    s.until(lambda: s.bar_layer() is not None, "the bar back", timeout=90)
+    s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=90)
+
+
+def approvals_file(s):
+    try:
+        with open(os.path.join(s.env["XDG_STATE_HOME"], "victi", "look-approvals.toml")) as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def look_approvals(s):
+    """A system look the person approved, its files replaced by its package:
+    a build asking no more is carried over at the next start (recorded with
+    where it came from); one asking for an extra program is not run: VictiDE's
+    own shell, one notification whose button opens Settings' Appearance
+    page, `msg look status` and Settings' card saying what was added."""
+    s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=90)
+    r = subprocess.run([s.victi_look, "approve", GLASS], env=s.env, capture_output=True, text=True, timeout=120)
+    check(r.returncode == 0, f"victi-look approve {GLASS} ({(r.stdout + r.stderr).strip()[-300:]})")
+    check(look_order(s, "apply", GLASS) == "ok", f"msg look apply {GLASS}")
+    s.until(lambda: look_status(s)["state"] == "applied", "the trial to end", timeout=120)
+    st = look_status(s)
+    check(st["id"] == GLASS and st.get("carried_from") is None, f"Glass 1.0.0 applied as approved ({st})")
+
+    # 1.1.0: other files, the same asks. Carried over at the next start.
+    glass_build(s, "1.1.0")
+    supervisor_again(s, "glass-1.1")
+    s.until(lambda: look_status(s)["id"] == GLASS, "Glass applied at the start", timeout=90)
+    st = look_status(s)
+    check(st["version"] == "1.1.0" and st.get("carried_from") == "1.0.0",
+          f"1.1.0 asks for no more: carried over from 1.0.0 ({st})")
+    a = approvals_file(s)
+    check('version = "1.1.0"' in a and 'carried_from = "1.0.0"' in a and "carried_hash" in a,
+          f"the carry recorded in the person's approvals file ({a.strip()[:400]})")
+    with open(os.path.join(s.out, "shell.log"), errors="replace") as f:
+        check("approval carried over" in f.read(), "the log says the approval was carried over")
+
+    # 1.2.0: it would also run jq. Not run; the person told once.
+    glass_build(s, "1.2.0", run=("jq",))
+    s.stand_in("victi-settings", f'echo "$@" >> {s.rt}/victi-settings.ran')
+    s.msg("notifications", "clear")
+    supervisor_again(s, "glass-1.2")
+    s.until(lambda: look_status(s)["state"] == "refused", "Glass 1.2.0 refused", timeout=90)
+    st = look_status(s)
+    check(st["id"] == "victi", f"VictiDE's own shell runs instead ({st['id']})")
+    check(st.get("added") == ["runs jq"] and st.get("allowed") == "1.1.0",
+          f"msg look status says what was added and what was allowed ({st})")
+    check("asks for more than 1.1.0" in (st.get("reason") or ""), f"and why ({st.get('reason')})")
+    s.until(lambda: s.layer("victi-notifications") is not None, "a notification saying so", timeout=90)
+    s.until(lambda: s.zone("victi-notifications", label="Show in Settings") is not None, "its button", timeout=20)
+    time.sleep(4)
+    s.settle()
+    s.shot("looks-refused-notice")
+    layer = s.layer("victi-notifications")
+    button = s.zone("victi-notifications", label="Show in Settings")
+    s.click(*centre(button["box"], (layer["rect"][0], layer["rect"][1])))
+    s.until(lambda: "--page appearance" in s.ran("victi-settings"), "the button to open Settings on Appearance", timeout=20)
+    s.until(lambda: s.layer("victi-notifications") is None, "the notification gone once acted on")
+    s.stand_in("victi-settings", None)
+
+    # Told once: the start after says nothing more.
+    supervisor_again(s, "glass-1.2-again")
+    s.until(lambda: look_status(s)["state"] == "refused", "still refused", timeout=90)
+    time.sleep(8)
+    with open(os.path.join(s.out, "shell.log"), errors="replace") as f:
+        log = f.read()
+    check("telling the person" not in log, "told once: not again at the next start")
+    check(s.layer("victi-notifications") is None, "no second notification")
+
+    # Settings' card: what was added, as the notification said.
+    settings = os.environ.get("VICTI_SETTINGS") or os.path.join(ROOT, "victi-settings", "target", "release", "victi-settings")
+    if not os.path.exists(settings):
+        print(f"  Settings' card: skipped ({settings} not built)", flush=True)
+    else:
+        env = dict(s.env, VICTI_SHELL_BIN=s.shell, VICTI_LOOK=s.victi_look)
+        p = subprocess.Popen([settings, "--page", "appearance", "--config-dir", s.config], env=env,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        said = []
+        import threading
+        threading.Thread(target=lambda: [said.append(l.strip()) for l in p.stdout], daemon=True).start()
+        try:
+            want = f"look card {GLASS} refused added runs jq"
+            s.until(lambda: want in said, "Settings' card saying what was added", timeout=60)
+            # The card found by its name, for the picture.
+            time.sleep(2)
+            s.chord("LeftCtrl", "f")
+            s.type("glass")
+            time.sleep(2)
+            s.settle()
+            s.shot("looks-refused-settings-search")
+            # The second result, the look's card, on its page.
+            for k in ("Down", "Down", "Return"):
+                s.key(k)
+                time.sleep(0.5)
+            time.sleep(2)
+            s.settle()
+            s.shot("looks-refused-settings")
+        finally:
+            p.terminate()
+            p.wait(10)
+            with open(os.path.join(s.out, "settings-looks.txt"), "w") as f:
+                f.write("\n".join(said) + "\n")
+
+    # Allowed again: applied, and the approval is 1.2.0's own.
+    r = subprocess.run([s.victi_look, "approve", GLASS], env=s.env, capture_output=True, text=True, timeout=120)
+    check(r.returncode == 0 and "runs jq" in r.stdout, f"approved again, saying what it asks ({r.stdout.strip()[-300:]})")
+    check(look_order(s, "apply", GLASS) == "ok", "applied again")
+    s.until(lambda: look_status(s)["state"] == "applied", "the trial to end", timeout=120)
+    st = look_status(s)
+    check(st["id"] == GLASS and st["version"] == "1.2.0" and not st.get("added"), f"Glass 1.2.0 in use ({st})")
+    check(look_order(s, "apply", "victi") == "ok", "VictiDE's own look again")
+    s.until(lambda: look_status(s)["id"] == "victi", "VictiDE's own look", timeout=90)
+    print("look approvals: passed", flush=True)
+
+
+# ── a look's face on the real lock ─────────────────────────────────────
+
+LOCKFACE_PASSWORD = "lockface"
+
+LOCKFACE_LOOK = """[look]
+id = "e2e-face"
+name = "E2E face"
+version = "1.0.0"
+kind = "style"
+
+[lock]
+face = "face/lock.scn"
+anchor = "left-third"
+motion = "continuous"
+"""
+
+# A face that moves: a dark wash over the lock's backdrop, the time, and a
+# square that sweeps along the top (it reads `time`, so it says
+# `motion = "continuous"`).
+LOCKFACE_SCENE = """language 0.9
+import "../lib/tokens.scn"
+scene E2EFace {
+    surface { size: full, full }
+    include "../lib/theme.scn"
+    fact ow = 0
+    fact oh = 0
+    fact zone.x = 0
+    fact zone.y = 0
+    fact zone.w = 0
+    fact zone.h = 0
+    text clock_text = ""
+    box { from: 0, 0; size: ow, oh; color: #203a5c }
+    box { from: 80 + (ow - 240) * (0.5 + 0.5 * sin(time * 3)), 40; size: 80, 80; corner: 8; color: #f0c040 }
+    text clock_text { at: ow * 2 / 3, oh / 2; anchor: center center; size: 72; color: #ffffff; family: font }
+}
+"""
+
+
+class LockDaemon:
+    """The real victi-lock's daemon (a debug build with `test-auth`), on the
+    session's limen, with its stdout lines kept."""
+
+    def __init__(self, s):
+        lock = binary("VICTI_LOCK", os.path.basename(REPO), "lock", "target", "debug", "victi-lock")
+        self.socket = os.path.join(s.rt, "victi-lock-e2e-face.sock")
+        env = dict(s.env, VICTI_LOCK_TEST_PASSWORD=LOCKFACE_PASSWORD, VICTI_LOCK_SOCKET=self.socket)
+        self.p = s.spawn("victi-lock-daemon", [lock, "--daemon", "--idle-after", "86400",
+                                               "--scene", os.path.join(REPO, "lock", "lock.scn"),
+                                               "--config-dir", s.config], env=env, keep_stdout=True)
+        self.lines = []
+        import threading
+        threading.Thread(target=lambda: [self.lines.append(l.strip()) for l in self.p.stdout], daemon=True).start()
+        s.until(lambda: os.path.exists(self.socket), "the lock daemon's socket", timeout=60)
+
+    def count(self, line):
+        return sum(1 for l in self.lines if l == line)
+
+    def lock(self):
+        import socket as sk
+        c = sk.socket(sk.AF_UNIX, sk.SOCK_STREAM)
+        c.settimeout(30)
+        c.connect(self.socket)
+        c.sendall(b"lock\n")
+        answer = c.makefile().readline().strip()
+        c.close()
+        return answer
+
+
+def lock_face(s):
+    """A look with a face applied: the real lock locks with its own face
+    first, then shows the look's, moving, around its own zone; the password
+    typed while the face moves unlocks; the look reverted, the next lock
+    has the lock's own face again."""
+    looks_dir = os.path.join(s.env["XDG_DATA_HOME"], "victi", "looks", "e2e-face")
+    os.makedirs(os.path.join(looks_dir, "face"), exist_ok=True)
+    with open(os.path.join(looks_dir, "look.toml"), "w") as f:
+        f.write(LOCKFACE_LOOK)
+    with open(os.path.join(looks_dir, "face", "lock.scn"), "w") as f:
+        f.write(LOCKFACE_SCENE)
+    d = LockDaemon(s)
+    s.until(lambda: d.count("face none") + d.count("face ready") >= 1, "the lock to prepare VictiDE's own look", timeout=60)
+    out = look_order(s, "apply", "e2e-face")
+    check(out == "ok", f"msg look apply e2e-face ({out})")
+    s.until(lambda: look_status(s)["state"] == "applied", "the look applied (its trial over)", timeout=120)
+    s.until(lambda: d.count("face ready") >= 1, "the lock to prepare the look's face", timeout=90)
+    check(True, "applying the look prepares its face in the lock")
+
+    check(d.lock() == "locked", "the lock locks")
+    s.until(lambda: d.count("shown") == 1, "the lock's own picture", timeout=60)
+    s.until(lambda: d.count("face shown") == 1, "the look's face", timeout=60)
+    check(d.lines.index("shown") < d.lines.index("face shown"), "locked with the lock's own face first, then the look's")
+    a = s.shot("lockface-1-face")
+    time.sleep(0.4)
+    b = s.shot("lockface-2-face-moving")
+    check(open(a, "rb").read() != open(b, "rb").read(), "the face moves")
+    # Typed while it moves: the lock's field, the unlock.
+    s.type(LOCKFACE_PASSWORD[:3])
+    time.sleep(0.3)
+    s.shot("lockface-3-typing")
+    s.type(LOCKFACE_PASSWORD[3:])
+    s.key("Return")
+    s.until(lambda: d.count("unlocked") == 1, "the unlock, typed while the face moves", timeout=60)
+    check("face fallback" not in d.lines, "the face was not dropped")
+    s.shot("lockface-4-unlocked")
+
+    out = look_order(s, "revert")
+    check(out == "ok", f"msg look revert ({out})")
+    s.until(lambda: look_status(s)["state"] == "applied", "VictiDE's own look applied again", timeout=120)
+    s.until(lambda: d.lines[-1:] == ["face none"], "the lock to prepare VictiDE's own look again", timeout=60)
+    check(d.lock() == "locked", "the lock locks again")
+    s.until(lambda: d.count("shown") == 2, "the lock's own picture", timeout=60)
+    time.sleep(1.5)
+    s.shot("lockface-5-builtin")
+    check(d.count("face shown") == 1, "the built-in face after the revert")
+    s.type(LOCKFACE_PASSWORD)
+    s.key("Return")
+    s.until(lambda: d.count("unlocked") == 2, "the unlock", timeout=60)
+    d.p.terminate()
+    import shutil
+    shutil.rmtree(looks_dir)
+    print("lock face: passed", flush=True)
+
+
 # ── Vitreus as a shell look (victi-session's looks/vitreus) ─────────────
 
 VITREUS = "vitreus"
@@ -8365,6 +9638,315 @@ def vget(s, name):
     return s.say(VITREUS, f"get {name}").strip()
 
 
+# Vitreus's session buttons: the Power window of its control centre
+# (Super+Escape through [shell.msg] "session"), each tile held as a person
+# holds it (Vitreus acts on a tile held for 0.7 s, its one confirmation).
+POWER_TILES = {0: "Lock", 1: "Sleep", 2: "Log out", 3: "Restart", 4: "Power off"}
+
+
+def vitreus_zone_at(s, name, output=None):
+    """A zone of Vitreus's scene by name, its centre on the desktop: in the
+    copy of the scene on `output`, else in the one that shows its panel
+    (`panel_scr`; each copy's surface covers its output)."""
+    parts = s.describe(VITREUS)
+    if output is None:
+        output = copy_name(s, vget(s, "panel_scr").split()[-1]) or "HEADLESS-1"
+    rect = next(o["rect"] for o in s.metator_state()["outputs"] if o["name"] == output)
+    copy = copy_on(s, output)
+
+    def walk(nodes):
+        for n in nodes:
+            if n.get("name", "").split("#")[0] == name and n.get("role") != "text":
+                yield n
+            yield from walk(n.get("children", []))
+    # One part a copy, named for it: "main (screen N)".
+    found = [(p.get("name", ""), n) for p in parts for n in walk(p.get("nodes", []))]
+    if not found:
+        return None
+    node = next((n for name, n in found if copy is not None and name.endswith(f"(screen {copy})")), found[0][1])
+    return centre(node["box"], (rect[0], rect[1]))
+
+
+def hold_at(s, x, y, seconds, shot=None):
+    """The left button held at (x, y) for `seconds` (a picture taken
+    half-way, if named), then let go."""
+    s.pointer(int(x), int(y))
+    time.sleep(0.2)
+    s.debug(f"button {BTN_LEFT} press")
+    time.sleep(seconds / 2)
+    if shot:
+        s.shot(shot)
+    time.sleep(seconds / 2)
+    s.debug(f"button {BTN_LEFT} release")
+
+
+def vitreus_session_buttons(s, report):
+    """Every session button of Vitreus pressed as a person presses it: the
+    control centre's Power window opened by Super+Escape, each tile held
+    with the pointer; the dashboard's power card; the launcher's Suspend
+    and Lock session typed and chosen with Enter; `msg session reboot` and
+    victi-hypr's `exec` of the session's words. Each leads to VictiDE's own
+    request: the lock program, the (fake) logind's call, SIGTERM to the
+    (stand-in) session launcher; never to `systemctl` or `loginctl` run by
+    the look (stand-ins here: nothing on this machine is ever asked).
+    Log out last: it ends the stand-in launcher. Pictures of the Power
+    window, a tile half-held, the dashboard's card and a refusal."""
+    first = "HEADLESS-1"
+    rect = next(o["rect"] for o in s.metator_state()["outputs"] if o["name"] == first)
+    mid = (rect[0] + rect[2] // 2, rect[1] + rect[3] // 2)
+    for name in ("systemctl", "loginctl"):
+        s.stand_in(name, f'echo "$@" >> {s.rt}/{name}.ran')
+    out = report.setdefault("session_buttons", {})
+    log_at = len(open(os.path.join(s.out, "shell.log"), errors="replace").read())
+
+    def shell_log():
+        with open(os.path.join(s.out, "shell.log"), errors="replace") as f:
+            return f.read()[log_at:]
+
+    def seen(ok, what, timeout=20):
+        try:
+            s.until(ok, what, timeout=timeout)
+            return True
+        except Failure as e:
+            print(f"  --  {e}", flush=True)
+            return False
+
+    def logind_calls(name):
+        return sum(1 for l in s.logind_lines if l.startswith(f"call {name} "))
+
+    def power_window(by_key_only=False):
+        s.say(VITREUS, "fact panel none")
+        s.until(lambda: panel(s) == "none", "Vitreus's panels closed", timeout=20)
+        s.pointer(*mid)
+        time.sleep(0.5)
+        s.chord("LeftMeta", "Escape")
+        is_open = lambda: panel(s) == "controls" and vget(s, "panel_sub").endswith("powview")
+        ok = seen(is_open, "Super+Escape to open Vitreus's Power window")
+        if not ok and not by_key_only:
+            # (An older package opened by its two facts can miss: the
+            # buttons are still tried, the window opened by hand.)
+            out.setdefault("Super+Escape missed; opened by hand", 0)
+            out["Super+Escape missed; opened by hand"] += 1
+            s.say(VITREUS, "fact panel controls")
+            time.sleep(0.8)
+            s.say(VITREUS, "fact panel_sub powview")
+            seen(is_open, "the Power window opened by hand")
+        time.sleep(1.6)
+        return ok or (not by_key_only and is_open())
+
+    def expect(what):
+        """What a request of each kind leaves behind, read before the press."""
+        n_lock = len(s.ran("victi-lock"))
+        n = {k: logind_calls(k) for k in ("Suspend", "Reboot", "PowerOff")}
+        n_sys = len(s.ran("systemctl")) + len(s.ran("loginctl"))
+        return {
+            "lock": lambda: len(s.ran("victi-lock")) > n_lock,
+            "suspend": lambda: logind_calls("Suspend") > n["Suspend"],
+            "reboot": lambda: logind_calls("Reboot") > n["Reboot"],
+            "poweroff": lambda: logind_calls("PowerOff") > n["PowerOff"],
+            "logout": lambda: s.launcher.poll() is not None,
+            "system": lambda: len(s.ran("systemctl")) + len(s.ran("loginctl")) > n_sys,
+        }
+
+    def outcome(e, want, label):
+        """Waits for `want`; says what came instead."""
+        got = seen(e[want], f"{label}: VictiDE's {want}", timeout=15)
+        extra = []
+        if e["system"]():
+            extra.append(f"the look ran {(s.ran('systemctl') + s.ran('loginctl'))[-1:]}")
+        out[label] = "ok" if got and not extra else ("; ".join(extra) or "nothing happened")
+        check(got and not extra, f"{label} leads to VictiDE's {want} ({out[label]})")
+        return got
+
+    # The Power window, its tiles where they are drawn.
+    opened = power_window(by_key_only=True)
+    out["Super+Escape opens the Power window"] = "ok" if opened else "no"
+    check(opened, "Super+Escape opens Vitreus's Power window")
+    s.shot("vitreus-session-01-power-window")
+    s.dump("vitreus-session-power-window", VITREUS)
+    # The keyboard: the window has it (Escape closes it), and opened again
+    # by the same key it is the Power window again.
+    s.key("Escape")
+    closed = seen(lambda: panel(s) == "none", "Escape to close the Power window", timeout=5)
+    out["Escape closes it"] = "ok" if closed else "no (the window has no keyboard)"
+    check(closed, "Escape closes the Power window opened by Super+Escape (it has the keyboard)")
+    again = power_window(by_key_only=True)
+    out["Super+Escape again opens the Power window"] = "ok" if again else "no"
+    check(again, "Super+Escape opens the Power window again after it was closed")
+    # Right twice: the ring on Sleep; Return held: suspended.
+    if again:
+        s.key("Right")
+        time.sleep(0.3)
+        out["after Right"] = [vget(s, n) for n in ("pw_kf", "pw_kd", "panel_sub", "showing_sub", "panel")]
+        s.key("Right")
+        ring = seen(lambda: vget(s, "pw_kf").split()[-1:] in (["1"], ["1.0"]), "Right twice to put the ring on Sleep", timeout=5)
+        time.sleep(0.6)
+        s.shot("vitreus-session-07-keyboard-ring-on-sleep")
+        e = expect("suspend")
+        s.debug(f"key {KEYS['Return']} press")
+        time.sleep(0.5)
+        s.shot("vitreus-session-08-keyboard-return-held")
+        time.sleep(0.6)
+        s.debug(f"key {KEYS['Return']} release")
+        if ring:
+            outcome(e, "suspend", "Power window: Return held on Sleep")
+        else:
+            out["Power window: Return held on Sleep"] = f"no ring ({vget(s, 'pw_kf')})"
+            check(False, "the keyboard's ring on Sleep")
+            # Return alone, the ring put there by the scene's fact.
+            s.say(VITREUS, "fact pw_kf 1")
+            time.sleep(0.5)
+            e = expect("suspend")
+            s.debug(f"key {KEYS['Return']} press")
+            time.sleep(1.1)
+            s.debug(f"key {KEYS['Return']} release")
+            out["Return held, the ring set by a fact"] = "suspended" if seen(e["suspend"], "Return held on Sleep", timeout=10) else "nothing"
+        # Return let go early does nothing.
+        if power_window():
+            s.key("Right")
+            e = expect("lock")
+            s.debug(f"key {KEYS['Return']} press")
+            time.sleep(0.3)
+            s.debug(f"key {KEYS['Return']} release")
+            time.sleep(2)
+            out["Power window: Return let go early on Lock"] = "nothing (as meant)" if not e["lock"]() else "locked"
+            check(not e["lock"](), "Return let go before 0.7 s does nothing")
+
+    for i, want in ((1, "suspend"), (3, "reboot"), (4, "poweroff"), (0, "lock")):
+        label = f"Power window: {POWER_TILES[i]} held"
+        if not power_window():
+            out[label] = "the window did not open"
+            check(False, label)
+            continue
+        at = vitreus_zone_at(s, f"pw_t{i}")
+        if at is None:
+            out[label] = "no such tile"
+            check(False, f"{label}: the tile is drawn")
+            continue
+        under = s.debug(f"under {int(at[0])} {int(at[1])}")
+        out[label + " (under)"] = under
+        e = expect(want)
+        hold_at(s, *at, 1.0, shot=f"vitreus-session-02-held-{POWER_TILES[i].lower().replace(' ', '-')}" if i in (1, 4) else None)
+        outcome(e, want, label)
+        seen(lambda: panel(s) == "none", "the window to close once the tile shattered", timeout=10)
+    # A short press does nothing (each tile acts only once held).
+    power_window()
+    at = vitreus_zone_at(s, "pw_t4")
+    e = expect("poweroff")
+    if at:
+        s.click(int(at[0]), int(at[1]))
+        time.sleep(2.5)
+    out["Power window: Power off clicked, not held"] = "nothing (as meant)" if not e["poweroff"]() else "powered off"
+    check(not e["poweroff"](), "a click on Power off without holding it does nothing")
+
+    # A refusal is said: poweroff left out of [session] actions.
+    s.write_config("shell.toml", SHELL_TOML + '[session]\nactions = ["lock", "logout", "suspend", "reboot"]\n')
+    time.sleep(2)
+    if power_window():
+        at = vitreus_zone_at(s, "pw_t4")
+        e = expect("poweroff")
+        hold_at(s, *at, 1.0)
+        time.sleep(3)
+        s.shot("vitreus-session-03-refused")
+        refused = not e["poweroff"]() and "not among the actions" in json.dumps(s.describe(VITREUS))
+        out["Power off refused by [session] actions"] = "said in a notification" if refused else "not said"
+        check(refused, "Power off left out of [session] actions: nothing done, and Vitreus's notification says why")
+    s.write_config("shell.toml", SHELL_TOML)
+    time.sleep(2)
+
+    # The dashboard's power card: the power button slides the session row in.
+    s.say(VITREUS, "fact panel none")
+    s.say(VITREUS, "emit dash_toggle")
+    if seen(lambda: vget(s, "dash_open").endswith("true"), "the dashboard"):
+        time.sleep(1.5)
+        pb = vitreus_zone_at(s, "dsh_pb")
+        if pb:
+            s.click(int(pb[0]), int(pb[1]))
+            seen(lambda: vget(s, "dsh_pw").endswith("true"), "the dashboard's session row")
+            time.sleep(1.2)
+            s.shot("vitreus-session-04-dashboard-card")
+            # dsh_po.$o, labelled with what each does.
+            nodes = []
+            def walk(ns):
+                for n in ns:
+                    if n.get("name", "").split("#")[0].startswith("dsh_po") and n.get("role") != "text":
+                        nodes.append(n)
+                    walk(n.get("children", []))
+            for p in s.describe(VITREUS):
+                walk(p.get("nodes", []))
+            sleep = next((n for n in nodes if n.get("label") == "Sleep"), None)
+            if sleep:
+                e = expect("suspend")
+                hold_at(s, *centre(sleep["box"], (rect[0], rect[1])), 1.0, shot="vitreus-session-05-dashboard-held")
+                outcome(e, "suspend", "Dashboard: Sleep held")
+            else:
+                out["Dashboard: Sleep held"] = "no Sleep button"
+                check(False, "the dashboard's Sleep button")
+        if vget(s, "dash_open").endswith("true"):
+            s.say(VITREUS, "emit dash_toggle")
+
+    # The launcher, from the keyboard: Suspend, and Lock session.
+    # (Words only those entries have: "Settings: Lock & power" has the others.)
+    # (Its commands are a mode of their own: ">" first, as its chips say.)
+    for query, want in (("suspend standby", "suspend"), ("lock session secure", "lock")):
+        s.say(VITREUS, "fact panel none")
+        s.pointer(*mid)
+        time.sleep(0.3)
+        s.chord("LeftMeta", "d")
+        if seen(lambda: panel(s) == "launch", "the launcher"):
+            time.sleep(1)
+            s.chord("LeftShift", ".")
+            s.type(query)
+            time.sleep(1.2)
+            s.shot(f"vitreus-session-09-launcher-{query.split()[0]}")
+            out[f"Launcher: {query!r} typed"] = vget(s, "lq")
+            e = expect(want)
+            s.key("Return")
+            outcome(e, want, f"Launcher: {query!r} and Enter")
+
+    # VictiDE's own order without `now`: the look's own Power window opens,
+    # nothing is done before it is held there.
+    s.say(VITREUS, "fact panel none")
+    time.sleep(1)
+    e = expect("reboot")
+    r = subprocess.run([s.shell, "msg", "session", "reboot"], env=s.env, capture_output=True, text=True, timeout=10)
+    opens = seen(lambda: panel(s) == "controls" and vget(s, "panel_sub").endswith("powview"),
+                 "msg session reboot to open Vitreus's Power window", timeout=10)
+    out["msg session reboot"] = (f"exit {r.returncode} {r.stderr.strip()[:120]}; "
+                                 + ("opens Vitreus's Power window" if opens else "nothing opens")
+                                 + ("; rebooted at once" if e["reboot"]() else ""))
+    check(r.returncode == 0 and opens and not e["reboot"](), f"msg session reboot opens Vitreus's own Power window ({out['msg session reboot']})")
+    s.say(VITREUS, "fact panel none")
+
+    # victi-hypr: a Hyprland shell's `exec` of the session's words.
+    entry = part_pid(s, "look:entry")
+    look_env = dict(s.env, **{k: v for k, v in environ_of(entry).items()
+                              if k in ("PATH", "HYPRLAND_INSTANCE_SIGNATURE", "VICTI_LOOK_DIR", "VICTI_LOOK_TOKEN")})
+    hypr = shutil.which("hyprctl", path=look_env["PATH"])
+    for cmd, want in (("systemctl poweroff", "poweroff"), ("hyprlock", "lock"), ("loginctl lock-session", "lock")):
+        e = expect(want)
+        r = subprocess.run([hypr, "dispatch", "exec", cmd], env=look_env, capture_output=True, text=True, timeout=10)
+        outcome(e, want, f"hyprctl dispatch exec {cmd}")
+    check("asked past an inhibitor: Firefox" in shell_log(), "the restart past Firefox's inhibitor is said in the log")
+
+    # Log out, last: held on the Power window, the session launcher is told
+    # to end (SIGTERM), as VictiDE's session menu tells it.
+    label = "Power window: Log out held"
+    if power_window():
+        at = vitreus_zone_at(s, "pw_t2")
+        e = expect("logout")
+        hold_at(s, *at, 1.0, shot="vitreus-session-06-held-log-out")
+        if outcome(e, "logout", label):
+            check(s.launcher.returncode == -signal.SIGTERM, f"log out sends SIGTERM to the session launcher ({s.launcher.returncode})")
+    else:
+        out[label] = "the window did not open"
+        check(False, label)
+    with open(os.path.join(s.out, "vitreus-session.json"), "w") as f:
+        json.dump(out, f, indent=1)
+    for k, v in out.items():
+        print(f"  {k}: {v}", flush=True)
+
+
 def vitreus_own_pages(s, prefix):
     """Every page of Vitreus's own Settings it has (those `fact set_page`
     takes), photographed as OUTDIR/PREFIX-PAGE.png."""
@@ -8426,7 +10008,15 @@ def vitreus_settings(s, report, run_dir):
     s.until(lambda: vget(s, "vd_ok").endswith("true"), "VictiDE's pages in Vitreus's sidebar", timeout=30)
     n = int(float(vget(s, "vd_n").split()[-1]))
     check(n == min(len(pages), 18), f"every page of VictiDE's in the sidebar ({n} of {len(pages)})")
-    ats = {int(float(vget(s, f"vd_at_{g}").split()[-1])) for g in range(17)}
+    ats = {int(float(vget(s, f"vd_at_{g}").split()[-1])) for g in range(18)}
+    # Every page the settings interface lists has a glyph in the sidebar
+    # (its own, or the generic one for an icon Vitreus has none for), and
+    # every icon VictiDE gives its pages is one Vitreus draws.
+    glyphs = int(float(vget(s, "vd_glyphs").split()[-1]))
+    generic = int(float(vget(s, "vd_generic").split()[-1]))
+    check(glyphs == n, f"every page in the sidebar has a glyph ({glyphs} of {n})")
+    icons = sorted({p.get("icon", "") for p in pages[:n]})
+    check(generic == 0, f"each page its own glyph, none the generic one ({generic}; VictiDE's icons {icons})")
     check(all(i in ats for i in range(n)), f"each of VictiDE's pages with its glyph (rows {sorted(ats)})")
     def page_index(pid):
         return next(i for i, p in enumerate(pages) if p["id"] == pid)
@@ -8855,6 +10445,122 @@ def vitreus_settings(s, report, run_dir):
     check(not problems, f"every kind's change taken at once ({problems})")
 
 
+def vitreus_plugins(s, report):
+    """A plugin under Vitreus, with no patch to either: its indicator a tray
+    item on both outputs (title, its own picture as pixels, its menu with a
+    submenu), a press opening its popup drawn by VictiDE in Vitreus's style
+    at the press, inside the room, away from the bar; a theme change
+    restyling the open popup; Escape and a press outside closing it; its
+    widget inside the room under Vitreus's panels; disabled, the item, the
+    popup and the widget gone."""
+    POP = "victi-plugpop"
+    for pid in ("e2e-kit",):
+        r = subprocess.run([s.victi_plugin, "approve", pid], env=s.env, capture_output=True, text=True, timeout=20)
+        check(r.returncode == 0, f"victi-plugin approve {pid} ({r.stderr.strip()})")
+    check(s.msg("plugin", "enable", "e2e-kit") == "", "e2e-kit turned on under Vitreus")
+    s.until(lambda: plugin_list(s)["e2e-kit"]["state"] == "running", "e2e-kit running", timeout=30)
+
+    def items(prefix="Kit"):
+        out = []
+
+        def walk(nodes):
+            for n in nodes:
+                if (n.get("label") or "").startswith(prefix) and n.get("role") != "text":
+                    yield n
+                yield from walk(n.get("children", []))
+        for p in s.describe(VITREUS):
+            m = re.search(r"screen (\d+)", p.get("name", ""))
+            k = int(m.group(1)) if m else 0
+            out += [(k, n["box"]) for n in walk(p.get("nodes", [])) if not n.get("off_view") and n.get("active", True)]
+        return sorted(out)
+    s.say(VITREUS, "fact panel none")
+    s.until(lambda: len({k for k, _ in items()}) >= 2, "its tray item on both outputs", timeout=60)
+    check(True, f"the plugin's item in Vitreus's tray on both outputs ({items()})")
+    s.shot("vitreus-plugin-tray")
+
+    def style():
+        return json.loads(s.msg("look", "style"))
+    packed = lambda c: int(c.lstrip("#"), 16)
+    k, box = items()[0]
+    at = centre(box, (SIZE[0] * k, 0))
+    s.click(*at)
+    s.until(lambda: s.get(POP, "pop.key") == "e2e-kit" and s.get(POP, "shown") == "true", "its popup open", timeout=20)
+    st = style()
+    check(int(float(s.get(POP, "ls_fg"))) == packed(st["colors"]["fg"])
+          and int(float(s.get(POP, "ls_surface_0"))) == packed(st["colors"]["surface_0"]),
+          "the popup is in Vitreus's colours")
+    check(float(s.get(POP, "ls_r_panel")) == float(st["radius"]["panel"]), "and its corners")
+    y = float(s.get(POP, "pop.y"))
+    check(y >= st["room"]["top"], f"under Vitreus's bar, inside the room ({y} >= {st['room']['top']})")
+    pic = s.get(POP, "plg_pic0")
+    report["popup_picture"] = {"path": pic, "shown": s.get(POP, "plg_p0"), "exists": os.path.exists(pic),
+                               "box": [s.get(POP, f"plg_p0{c}") for c in "xywh"]}
+    check(os.path.exists(pic) and s.get(POP, "plg_p0") == "true", f"its canvas's picture given to the popup ({report['popup_picture']})")
+    time.sleep(1.5)
+    s.settle()
+    s.shot("vitreus-plugin-popup")
+    # The keyboard in it: Tab along, Space presses the switch.
+    s.key("Tab")
+    s.until(lambda: float(s.get(POP, "pk") or -1) >= 0, "the ring in the popup")
+    # A theme change restyles it while it is open.
+    data = os.path.join(s.env["XDG_DATA_HOME"], "pleamar", "vitreus")
+    themes = json.load(open(os.path.join(data, "themes.json")))["themes"]
+    retro = next(i for i, t in enumerate(themes) if t.get("id") == "retro")
+    s.say(VITREUS, f"emit theme_pick {retro}")
+    s.until(lambda: style().get("shape") == "retro", "Retro's style told", timeout=30)
+    s.until(lambda: int(float(s.get(POP, "ls_fg"))) == packed(style()["colors"]["fg"]), "the open popup restyled", timeout=10)
+    check(s.get(POP, "scheme") in ("light", "1"), f"in Retro's scheme ({s.get(POP, 'scheme')})")
+    time.sleep(1.5)
+    s.settle()
+    s.shot("vitreus-plugin-popup-retro")
+    s.key("Escape")
+    s.until(lambda: s.get(POP, "shown") == "false", "Escape closed it")
+    # A press on the item again opens it; a second press closes it.
+    s.click(*at)
+    s.until(lambda: s.get(POP, "shown") == "true", "opened again")
+    s.say(VITREUS, "fact panel none")
+    s.click(*at)
+    s.until(lambda: s.get(POP, "shown") == "false", "a second press closed it")
+    s.say(VITREUS, f"emit theme_pick 0")
+    s.until(lambda: style().get("shape") == "glass", "Glass again", timeout=30)
+
+    # Its widget: inside the room, below the look's panels.
+    wid = s.msg("widgets", "add", "plugin:e2e-kit", "HEADLESS-1")
+    check(wid.startswith("plugin"), f"a widget of the plugin ({wid!r})")
+    WID = "victi-widgets-HEADLESS-1"
+    def placed():
+        # Read whole: the scene's text may be asked while it is set.
+        try:
+            lay = json.loads(s.get(WID, "wid.layout") or "")
+        except ValueError:
+            return None
+        return next((x for x in lay if isinstance(x, dict) and x.get("kind") == "plugin:e2e-kit"), None)
+    # The widgets' scene may be started again as the new kind comes: the
+    # place kept from the read that found it.
+    found = {}
+    s.until(lambda: found.setdefault("w", placed()) is not None or found.pop("w"), "the widget's scene", timeout=60)
+    w = found["w"]
+    room = style()["room"]
+    check(w["y"] >= room["top"] and w["x"] >= room["left"], f"the widget inside the room ({w['x']}, {w['y']}; {room})")
+    s.until(lambda: s.layer(WID) is not None, f"the widgets' surface ({s.mapped_layers()})", timeout=30)
+    lw = s.layer(WID)
+    check(lw.get("layer") in ("background", "bottom"), f"on the desktop's level, under the look's panels ({lw.get('layer')})")
+    time.sleep(3)
+    s.settle()
+    s.shot("vitreus-plugin-widget")
+    report["plugin_widget"] = w
+
+    # Disabled: the item, the popup and the widget go.
+    s.click(*at)
+    s.until(lambda: s.get(POP, "shown") == "true", "its popup open before it goes")
+    s.msg("plugin", "disable", "e2e-kit")
+    s.until(lambda: not items(), "its tray item gone", timeout=30)
+    s.until(lambda: "pop" not in s.msg("status") or s.get(POP, "shown") != "true", "its popup gone", timeout=30)
+    s.until(lambda: "plugin:e2e-kit" not in (s.get(WID, "plugins.widgets") or ""), "its widget's content gone", timeout=30)
+    s.msg("widgets", "remove", wid)
+    check(True, "disabled: the item, the popup and the widget are gone")
+
+
 def vitreus_style(s, report):
     """Vitreus tells VictiDE its style (its patch 0031, `msg look style`):
     its palette in VictiDE's roles, its glass, corners, typeface and the
@@ -9082,6 +10788,163 @@ def vitreus_tray(s, report):
     check(True, "an item made active again comes back")
 
 
+
+def vitreus_workspaces(s, report):
+    """Workspaces as VictiDE has them (dynamic: each output its own, an
+    empty one at the end, empty ones gone) in Vitreus's bar (its patch
+    0050): each copy shows its own output's, the trailing empty one too,
+    the shown one marked; a click, the wheel and Super+N switch; a workspace
+    emptied goes from the bar; fixed and dynamic switched live, no window
+    lost; every bar layout photographed in dynamic mode."""
+    def marks():
+        """Each copy's workspace marks (copy = output, in order): numbers."""
+        out = {}
+
+        def walk(nodes):
+            for n in nodes:
+                if re.fullmatch(r"Workspace \d+", n.get("label") or "") and n.get("role") != "text":
+                    yield n
+                yield from walk(n.get("children", []))
+        for p in s.describe(VITREUS):
+            m = re.search(r"screen (\d+)", p.get("name", ""))
+            k = int(m.group(1)) if m else 0
+            for n in walk(p.get("nodes", [])):
+                if not n.get("off_view") and n.get("active", True):
+                    out.setdefault(k, {})[int(n["label"].split()[1])] = n["box"]
+        return out
+
+    def outputs():
+        return sorted(s.metator_state()["outputs"], key=lambda o: o["rect"][0])
+
+    def truth():
+        """What metator has: each output's number of workspaces, and the
+        place of the one it shows."""
+        return [(len(o["workspaces"]), next(i + 1 for i, w in enumerate(o["workspaces"]) if w["active"]))
+                for o in outputs()]
+
+    def shown():
+        m = marks()
+        return [(len(m.get(k, {})), int(float(s.get(VITREUS, f"wsd.{k}.act") or 0))) for k in range(len(outputs()))]
+
+    def agree(what):
+        s.until(lambda: shown() == truth(), f"{what}: the bar shows each output's workspaces", timeout=30)
+        return truth()
+
+    def click(k, place):
+        """A click on a mark once the bar has come to rest under the pointer
+        (the module grows where the pointer is, moving the marks)."""
+        s.pointer(*centre(marks()[k][place], (SIZE[0] * k, 0)))
+        last = None
+        for _ in range(20):
+            time.sleep(0.4)
+            box = marks()[k][place]
+            if box == last:
+                break
+            last = box
+        s.click(*centre(box, (SIZE[0] * k, 0)))
+
+    def wins():
+        return sorted(w["app_id"] for w in s.metator_state()["windows"])
+
+    s.say(VITREUS, "fact panel none")
+    s.say(VITREUS, "emit bar_pick_pos 0")
+    s.msg("settings", "set", "fixed_workspaces", "0")
+    s.until(lambda: s.get(VITREUS, "ws_dyn") == "true", "Vitreus to take dynamic workspaces", timeout=30)
+    for w in list(s.metator_state()["windows"]):
+        s.wm_action("close-window", w["id"])
+    s.until(lambda: not s.metator_state()["windows"], "no windows", timeout=20)
+    first, second = (o["name"] for o in outputs())
+    t = agree("at the start")
+    check(t == [(1, 1), (1, 1)], f"an empty workspace on each output, one mark each ({t})")
+
+    # A window on the first output: its workspace, and the empty one after it.
+    s.wm_action("focus-output", first)
+    s.window("ws-a", "2f5f8f")
+    t = agree("a window on the first output")
+    check(t == [(2, 1), (1, 1)], f"the first output: its window's workspace and the empty one ({t})")
+    s.settle()
+    s.shot("vitreus-ws-01-one-window")
+    # A click on the trailing empty one shows it; Super+1 goes back.
+    click(0, 2)
+    s.until(lambda: truth()[0][1] == 2, "a click on the empty mark shows it", timeout=20)
+    agree("after the click")
+    s.window("ws-b", "8f2f5f")
+    t = agree("a window on the second workspace")
+    check(t[0] == (3, 2), f"three on the first output now, the second shown ({t})")
+    s.chord("LeftMeta", "1")
+    s.until(lambda: truth()[0][1] == 1, "Super+1 shows the first output's first", timeout=20)
+    agree("after Super+1")
+    # The wheel over a mark: the next one, and back.
+    box = marks()[0][1]
+    s.pointer(*centre(box))
+    s.debug("axis vertical 15")
+    s.until(lambda: truth()[0][1] == 2, "the wheel down shows the next", timeout=20)
+    s.debug("axis vertical -15")
+    s.until(lambda: truth()[0][1] == 1, "the wheel up the one before", timeout=20)
+    # The first emptied while another is shown: it goes, from the bar too.
+    click(0, 2)
+    s.until(lambda: truth()[0][1] == 2, "the second shown", timeout=20)
+    for n, p in [(n, p) for n, p in s.procs if n == "stub-ws-a"]:
+        p.terminate()
+        p.wait(10)
+    s.until(lambda: "ws-a" not in wins(), "ws-a closed", timeout=20)
+    t = agree("a workspace emptied")
+    check(t[0] == (2, 1), f"the emptied workspace gone: ws-b's first, the empty one after ({t})")
+
+    # The second output: its own marks, its own clicks.
+    s.wm_action("focus-output", second)
+    s.window("ws-c", "2f8f5f")
+    t = agree("a window on the second output")
+    check(t == [(2, 1), (2, 1)], f"each output its own workspaces ({t})")
+    click(1, 2)
+    s.until(lambda: truth()[1][1] == 2, "a click on the second output's empty mark shows it there", timeout=20)
+    check(truth()[0][1] == 1, "and the first output keeps its own")
+    agree("after a click on the second output")
+    before = wins()
+
+    # Every bar layout, in dynamic mode, on both outputs.
+    names = {0: "island", 1: "frame-left", 2: "frame-right", 3: "frame-top", 4: "frame-bottom", 5: "notches"}
+    pictures = {}
+    for pos, name in names.items():
+        s.say(VITREUS, f"emit bar_pick_pos {pos}")
+        time.sleep(4)
+        agree(f"[{name}]")
+        s.pointer(SIZE[0] - 5, SIZE[1] // 2)
+        time.sleep(1)
+        s.settle()
+        pictures[name] = os.path.basename(s.shot(f"vitreus-ws-layout-{name}"))
+        # A click works in each layout.
+        for place in (2, 1):
+            click(0, place)
+            s.until(lambda: truth()[0][1] == place, f"[{name}] a click on the first output's mark {place}", timeout=20)
+    report["workspace_layouts"] = pictures
+    s.say(VITREUS, "emit bar_pick_pos 0")
+    time.sleep(3)
+
+    # Fixed ten, live: the windows stay; dynamic again: as before.
+    s.msg("settings", "set", "fixed_workspaces", "10")
+    s.until(lambda: s.get(VITREUS, "ws_dyn") == "false", "Vitreus to take ten fixed workspaces", timeout=30)
+    s.until(lambda: sum(len(o["workspaces"]) for o in outputs()) == 10, "ten workspaces in all", timeout=30)
+    check(wins() == before, f"no window lost going fixed ({wins()})")
+    time.sleep(2)
+    s.settle()
+    s.shot("vitreus-ws-02-fixed")
+    m = marks()
+    check(all(m.get(k) for k in range(2)), f"marks on both outputs in fixed mode ({ {k: sorted(v) for k, v in m.items()} })")
+    s.msg("settings", "set", "fixed_workspaces", "0")
+    s.until(lambda: s.get(VITREUS, "ws_dyn") == "true", "Vitreus back to dynamic workspaces", timeout=30)
+    check(wins() == before, f"no window lost going dynamic ({wins()})")
+    t = agree("dynamic again")
+    check(all(n >= 2 for n, _ in t), f"each output its windows' workspaces and the empty one ({t})")
+    s.settle()
+    s.shot("vitreus-ws-03-dynamic-again")
+    report["workspaces"] = {"dynamic_again": t}
+    for name in ("ws-b", "ws-c"):
+        for n, p in [(n, p) for n, p in s.procs if n == f"stub-{name}"]:
+            p.terminate()
+            p.wait(10)
+
+
 def vitreus_revert_in_settings(s):
     """The Look row of VictiDE's Appearance page, in Vitreus's Settings: VictiDE's
     own look chosen there; the panel goes first, then the look."""
@@ -9142,13 +11005,21 @@ def look_vitreus(s, package, victi_look):
     check(not exits, f"none of its processes ended during the trial ({exits[:4]})")
     time.sleep(5)
     only = os.environ.get("VICTI_VITREUS_ONLY", "")
+    if os.environ.get("VICTI_VITREUS_SESSION_ONLY"):
+        only = (only + ",session").strip(",")
     if only:
-        # Only the checks named (`style`, `tray`, separated by commas), for a
-        # quicker run of one of them.
+        # Only the checks named (`style`, `tray`, `session`, separated by
+        # commas), for a quicker run of one of them.
         if "style" in only.split(","):
             vitreus_style(s, report)
         if "tray" in only.split(","):
             vitreus_tray(s, report)
+        if "session" in only.split(","):
+            vitreus_session_buttons(s, report)
+        if "ws" in only.split(","):
+            vitreus_workspaces(s, report)
+        if "plugins" in only.split(","):
+            vitreus_plugins(s, report)
         with open(os.path.join(s.out, "vitreus-report.json"), "w") as f:
             json.dump(report, f, indent=1)
         return
@@ -9292,6 +11163,13 @@ def look_vitreus(s, package, victi_look):
           "nor the look's token or Hyprland's instance")
     os.kill(app, signal.SIGTERM)
 
+    # Switching workspace as Vitreus does (hyprctl, answered by victi-hypr
+    # with metator's actions): drawn once, by metator, as for every look.
+    def hypr_workspace(where):
+        r = subprocess.run([hypr, "dispatch", "workspace", where], env=look_env, capture_output=True, text=True, timeout=10)
+        check(r.returncode == 0, f"hyprctl dispatch workspace {where} ({r.stdout.strip()} {r.stderr.strip()})")
+    workspace_switch(s, "vitreus", lambda: hypr_workspace("e+1"), lambda: hypr_workspace("e-1"))
+
     # The hyprctl calls of Vitreus's bin/ helpers (vitreus-view, -keep,
     # -report), as they make them, answered by victi-hypr: what each gets.
     a = next((w.get("address") for w in json.loads(subprocess.run([hypr, "-j", "clients"], env=look_env, capture_output=True,
@@ -9315,8 +11193,25 @@ def look_vitreus(s, package, victi_look):
 
     vitreus_style(s, report)
     vitreus_tray(s, report)
+    vitreus_workspaces(s, report)
+    vitreus_plugins(s, report)
     vitreus_daily_use(s, hypr, look_env, report)
     vitreus_settings(s, report, run_dir)
+    # The session's buttons; Log out last, which ends the stand-in launcher.
+    vitreus_session_buttons(s, report)
+
+    # Its desktop widgets read over a bright, a dark and a split picture:
+    # the calendar's days and the clock's digits at WCAG's thresholds.
+    print("look vitreus: the widgets' legibility", flush=True)
+    # (on an empty workspace: the checks above leave windows, one of them
+    # over the calendar)
+    s.wm_action("focus-output", "HEADLESS-1")
+    s.wm_action("focus-workspace", "5")
+    time.sleep(1)
+    vitreus_start_cards(s, hypr, look_env, run_dir)
+    vitreus_legibility(s, ["bright-flat", "dark", "split"], strict=True)
+    s.msg("wallpaper", "reset")
+    s.wm_action("focus-workspace", "1")
 
     # At rest with the look: every process, its helpers too.
     s.say(VITREUS, "fact panel none")
@@ -9765,10 +11660,20 @@ def main():
         elif "--looks" in sys.argv:
             # The trial is shortened: three times this, a minute by default.
             s.env["VICTI_LOOK_TRIAL"] = "10"
-            s.env["VICTI_LOOKS_SYSTEM"] = os.path.join(REPO, "looks")
+            looks_prepare(s)
             s.start()
             print("looks:", flush=True)
             looks(s)
+            print("lock face:", flush=True)
+            lock_face(s)
+            print("look approvals:", flush=True)
+            look_approvals(s)
+            print("switching workspace under Victi Classic:", flush=True)
+            s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=90)
+            check(look_order(s, "apply", "victi-classic") == "ok", "Victi Classic applied for the switch")
+            s.until(lambda: (s.bar_layer() or {}).get("exclusive_zone") == 38, "Classic's bar", timeout=60)
+            workspace_switch(s, "classic", lambda: s.wm_action("switch-workspace-down"),
+                             lambda: s.wm_action("switch-workspace-up"))
             print("look planum:", flush=True)
             look_planum(s)
         elif "--plugins" in sys.argv:
@@ -9863,6 +11768,7 @@ def main():
                 print("look vitreus: skipped (VICTI_LOOK_VITREUS names no package)", flush=True)
             else:
                 victi_look = vitreus_prepare(s, out)
+                plugins_prepare(s)
                 s.start()
                 s.debug("output-add 1920x1080+1920+0")
                 s.until(lambda: len(s.state()["outputs"]) == 2, "a second output")
@@ -9878,6 +11784,38 @@ def main():
             s.start()
             print("text on glass:", flush=True)
             glass_contrast(s)
+        elif "--legibility" in sys.argv:
+            # The desktop widgets' words over every test picture, in every
+            # scheme: a table (OUT/*-legibility.txt) and a picture of each
+            # case, nothing failed. VictiDE's own, then (in a session of its
+            # own, if VICTI_LOOK_VITREUS names the package) Vitreus's;
+            # `--legibility victide` or `vitreus` for one.
+            at = sys.argv.index("--legibility")
+            only = sys.argv[at + 1] if len(sys.argv) > at + 1 and not sys.argv[at + 1].startswith("-") else None
+            every = ["bright-busy", "bright-flat", "dark", "split", "saturated", "stock-light"]
+            # Material shaders stay on whatever lavapipe's speed, as on a
+            # graphics card that keeps to limen's budget.
+            s.limen_extra = ["--material-budget", "1000"]
+            if only in (None, "victide"):
+                s.start()
+                print("legibility, VictiDE's widgets:", flush=True)
+                victide_legibility(s, every, strict=False)
+            package = os.environ.get("VICTI_LOOK_VITREUS", "")
+            if only in (None, "vitreus") and os.path.exists(package):
+                if only is None:
+                    s.stop()
+                    s = Session(os.path.join(out, "vitreus"))
+                    s.limen_extra = ["--material-budget", "1000"]
+                victi_look = vitreus_prepare(s, s.out)
+                vitreus_widgets_placed(s)
+                s.start()
+                s.debug("output-add 1920x1080+1920+0")
+                s.until(lambda: len(s.state()["outputs"]) == 2, "a second output")
+                vitreus_apply(s, package, victi_look)
+                print("legibility, Vitreus's widgets:", flush=True)
+                vitreus_legibility(s, every, themes=("glass", "milk"), strict=False)
+            elif only in (None, "vitreus"):
+                print("legibility with Vitreus: skipped (VICTI_LOOK_VITREUS names no package)", flush=True)
         else:
             s.start()
             print("checks:", flush=True)
@@ -9898,8 +11836,15 @@ def main():
             supervisor_killed(s)
             print("Caps Lock and Num Lock:", flush=True)
             lock_keys(s)
+            print("the desktop widgets' legibility:", flush=True)
+            victide_legibility(s, ["bright-flat", "dark", "split"], strict=True)
             print("launch output:", flush=True)
             launch_output(s)
+            print("switching workspace:", flush=True)
+            workspace_switch(s, "victide", lambda: s.wm_action("switch-workspace-down"),
+                             lambda: s.wm_action("switch-workspace-up"))
+            print("lock face:", flush=True)
+            lock_face(s)
     except Failure as e:
         failed = e
         try:
