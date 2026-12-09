@@ -77,6 +77,9 @@ struct Wm {
     cycle: Option<crate::dock::Cycle>,
     /// Each output's share for its dock.
     dock_feeds: HashMap<String, Arc<Feed>>,
+    /// Each output's windows for a look's panel with task buttons (one
+    /// whose scene declares `text wm.windows`).
+    task_feeds: HashMap<String, Arc<Feed>>,
     /// The size each output's dock says it has at rest (width, height).
     dock_boxes: HashMap<String, (f64, f64)>,
 }
@@ -394,8 +397,12 @@ fn span(d: Duration) -> String {
     }
 }
 
-/// The Settings pages a bar's status sheet may open.
-const BAR_SETTINGS_PAGES: [&str; 3] = ["network", "bluetooth", "power"];
+/// Whether a bar may open Settings on that page: one Settings knows
+/// (its id, title or another name of it, as `victi-settings --page` takes
+/// them). Opening Settings is all a bar's link does.
+fn bar_settings_page(page: &str) -> bool {
+    victi_config::settings::catalog::Page::from_id(page).is_some()
+}
 
 /// What of a bar is traced at debug: its calendar, its tray menu, its
 /// tooltip and its status sheets opening and closing (`fact cal_open true` …).
@@ -972,6 +979,13 @@ impl Shell {
                         .or_insert_with(|| Arc::new(Feed::default()))
                         .set(lines);
                 }
+                for name in &names {
+                    let lines = vec![format!("text wm.windows {}", s.taskbar(name))];
+                    wm.task_feeds
+                        .entry(name.clone())
+                        .or_insert_with(|| Arc::new(Feed::default()))
+                        .set(lines);
+                }
                 wm.seen.observe(s);
                 for name in &names {
                     let lines = Shell::dock_lines(s, name, &wm.seen, wm.dock_boxes.get(name).copied());
@@ -1006,6 +1020,9 @@ impl Shell {
                 wm.state = None;
                 for feed in wm.feeds.values() {
                     feed.set(vec!["fact wm.present false".into()]);
+                }
+                for feed in wm.task_feeds.values() {
+                    feed.set(vec!["text wm.windows []".into()]);
                 }
                 self.osd_covered.set(osd_covered_lines(false));
                 // Without metator a dock shows what is kept in it and the
@@ -1056,6 +1073,17 @@ impl Shell {
             .clone()
     }
 
+    /// One output's windows for a look's taskbar (`text wm.windows`).
+    fn task_feed(&self, output: &str) -> Arc<Feed> {
+        self.wm
+            .lock()
+            .unwrap()
+            .task_feeds
+            .entry(output.to_owned())
+            .or_insert_with(|| Arc::new(Feed::new(vec!["text wm.windows []".into()])))
+            .clone()
+    }
+
     fn wm_feed(&self, output: &str) -> Arc<Feed> {
         self.wm
             .lock()
@@ -1078,6 +1106,10 @@ impl Shell {
             ("wm", [action, args @ ..]) => {
                 if !metator::BAR_ACTIONS.contains(action) {
                     eprintln!("victi-shell: a bar asked for '{action}', which bars may not ask for");
+                    return;
+                }
+                if !metator::window_action_ok(action, args) {
+                    eprintln!("victi-shell: a bar asked for '{action}' without naming its window: {request}");
                     return;
                 }
                 let Some(path) = metator::socket_path() else { return };
@@ -1125,9 +1157,39 @@ impl Shell {
                 }
             }
             // A status sheet's link: Settings on its page.
-            ("settings", [page]) if BAR_SETTINGS_PAGES.contains(page) => {
+            ("settings", [page]) if bar_settings_page(page) => {
                 if let Err(e) = self.open_settings(Some(page)) {
                     eprintln!("victi-shell: the bar's settings link: {e}");
+                }
+            }
+            ("settings", []) => {
+                if let Err(e) = self.open_settings(None) {
+                    eprintln!("victi-shell: the bar's settings link: {e}");
+                }
+            }
+            // A panel's application menu: the session's actions, as `msg
+            // session ACTION` takes them (the lock through victi-lock, the
+            // others through the session menu, which asks first).
+            ("session", [action]) if Power::parse(action).is_some() => {
+                let (me, action) = (self.me.clone(), (*action).to_owned());
+                // logind and the lock: never on the follower's thread.
+                std::thread::spawn(move || {
+                    if let Some(shell) = me.upgrade()
+                        && let Err(e) = shell.answer(&["session", &action])
+                    {
+                        eprintln!("victi-shell: the bar's session button: {e}");
+                    }
+                });
+            }
+            // A taskbar's context menu: kept in [dock] pinned, or not.
+            ("pin", [app]) | ("unpin", [app]) if !app.is_empty() && !app.starts_with('-') => {
+                let change = if *target == "pin" {
+                    crate::dock::Pin::Add((*app).to_owned(), None)
+                } else {
+                    crate::dock::Pin::Remove((*app).to_owned())
+                };
+                if let Err(e) = self.pin(change) {
+                    eprintln!("victi-shell: the bar's {target} {app}: {e}");
                 }
             }
             ("updates", [what @ ("run" | "later")]) => {
@@ -2914,17 +2976,26 @@ impl Shell {
 
     // ── the groups ──────────────────────────────────────────────
 
-    fn feeds_for(&self, kind: &Kind) -> Vec<Arc<Feed>> {
+    fn feeds_for(&self, kind: &Kind, scene: &Path) -> Vec<Arc<Feed>> {
         match kind {
-            Kind::Bar(Some(output)) => vec![
-                self.theme.clone(),
-                self.bar_settings.clone(),
-                self.relay.clone(),
-                self.wm_feed(output),
-                self.keyboard_feed.clone(),
-                self.night_feed.clone(),
-                self.updates_feed.clone(),
-            ],
+            Kind::Bar(Some(output)) => {
+                let mut feeds = vec![
+                    self.theme.clone(),
+                    self.bar_settings.clone(),
+                    self.relay.clone(),
+                    self.wm_feed(output),
+                    self.keyboard_feed.clone(),
+                    self.night_feed.clone(),
+                    self.updates_feed.clone(),
+                ];
+                // A look's panel with task buttons: its output's windows,
+                // and [dock]'s settings for what is kept in it.
+                if scenefile::declares(scene, "text", "wm.windows") {
+                    feeds.push(self.task_feed(output));
+                    feeds.push(self.dock_settings.clone());
+                }
+                feeds
+            }
             Kind::Bar(None) => vec![
                 self.theme.clone(),
                 self.bar_settings.clone(),
@@ -3126,7 +3197,7 @@ impl Shell {
                 _ => Vec::new(),
             },
             say_name: p.say_name.clone(),
-            feeds: self.feeds_for(&p.kind),
+            feeds: self.feeds_for(&p.kind, &p.scene),
             inbox: self.inbox_for(&p.key),
             follow: self.follow_for(&p.kind),
             hosted: p.host.clone(),
