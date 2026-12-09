@@ -1,0 +1,123 @@
+// Planum's kit: the few pieces every part of the look is drawn with. The
+// panel's plate; a card (what opens from the panel or the desktop: a
+// popup's body); a row's veil (under the pointer, pressed, chosen); a
+// heading; a separator; a slider's track; a letter tile for a program with
+// no icon. Every colour, corner and size comes from VictiDE's theme
+// (lib/theme.scn: the scheme, the accent, high contrast, the text size)
+// and the tokens below, so a look's `[style.tokens]` and the person's
+// appearance settings reach all of it. A scene imports this after
+// lib/tokens.scn and includes lib/theme.scn.
+//
+// The rows a card lists (headings, items, switches, sliders, separators,
+// links, notes) are drawn from data by the panel (bar/parts/cards.scn):
+// these are their pieces.
+
+language 0.9
+
+library Planum {
+    // ── colours ──────────────────────────────────────────────────
+    // The panel and the cards: a little apart from the windows' own
+    // surfaces, solid. High contrast takes the theme's solid plate.
+    let pl_panel_dark = #1f2329
+    let pl_panel_light = #e8ebef
+    let pl_card_dark = #262a31
+    let pl_card_light = #f9fafb
+    // The colours in use follow the scheme, so they are worked out in the
+    // scene after lib/theme.scn (bar/bar.scn: pl_panel, pl_card, pl_hover,
+    // pl_press, pl_sel).
+
+    // ── sizes ────────────────────────────────────────────────────
+    // A 6 px corner on everything that opens; 4 px on what is pressed.
+    let pl_radius = 6
+    let pl_radius_sm = 4
+    // Icon sizes on an 8 px grid: small (tray, indicators, menus), medium
+    // (the application list), large (the menu's header).
+    let pl_icon_s = 22
+    let pl_icon_m = 32
+    let pl_icon_l = 48
+    // The gap the panel keeps between its groups.
+    let pl_gap = 4
+    // How wide the show-desktop sliver at the panel's far end is.
+    let pl_sliver = 10
+    // A card's inside margin, and its rows' heights (times the text size).
+    let pl_pad = 8
+    let pl_row = 36
+    let pl_row_small = 30
+
+    // ── pieces ───────────────────────────────────────────────────
+    // The panel's plate: solid, or lightly translucent with blur where the
+    // compositor draws glass (`clear` 0 to 1), with a hairline on the side
+    // that faces the windows (`top`: the panel is at the top).
+    component PanelPlate(w: number, h: number, clear: number = 0, top: bool = false) {
+        size: w, h
+        body {
+            color: pl_panel
+            glass: 100% * clear * if(contrast_on, 0, 1)
+            frost: frost_glass
+            tint: 84%
+            dim: 0%
+            lift: 0%
+            // A flat pane: no bright rim, no bend at its edge.
+            highlight: 0%
+            mirror: 0%
+            refraction: 0%
+            dispersion: 0%
+            box { from: 0, 0; size: w, h }
+        }
+        box { from: 0, if(top, h - border_w, 0); size: w, border_w; color: edge; opacity: if(contrast_on, 100%, 12%) }
+    }
+
+    // A card: solid, a 6 px corner, a hairline and a short shadow (keep
+    // 12 px of room round it).
+    component Card(w: number, h: number) {
+        size: w, h
+        body {
+            color: pl_card
+            shadow: 0, 4, 12, if(contrast_on, 0%, 30%)
+            border: border_w, edge_line
+            box { from: 0, 0; size: w, h; corner: pl_radius }
+        }
+    }
+
+    // What is under the pointer, pressed or chosen, behind a row or a
+    // button: a veil of the text colour, or the accent when chosen.
+    component Veil(w: number, h: number, hover: number = 0, press: number = 0, sel: number = 0, radius: number = 4) {
+        size: w, h
+        box { from: 0, 0; size: w, h; corner: radius; color: fg; opacity: min(hover * pl_hover + press * pl_press, 30%) * (1 - sel) }
+        box { from: 0, 0; size: w, h; corner: radius; color: accent; opacity: sel * pl_sel }
+        box { from: 0.5, 0.5; size: w - 1, h - 1; corner: radius; stroke: border_w; color: if(contrast_on, fg, accent)
+              opacity: sel * if(contrast_on, 100%, 50%) }
+    }
+
+    // A heading over a group of rows.
+    component Heading(words: text, w: number, h: number) {
+        size: w, h
+        text words { at: 8, h / 2 + 2; anchor: left center; size: size_small; weight: weight_strong; family: font; color: fg_2
+                     width: w - 16; lines: 1 }
+    }
+
+    // A line across a card, in the middle of 9 px.
+    component Rule(w: number) {
+        size: w, 9
+        box { from: 8, 4; size: w - 16, border_w; color: edge; opacity: edge_alpha }
+    }
+
+    // A slider's track, `level` 0 to 1, 4 px high with a round knob; `quiet`
+    // (muted) greys the fill.
+    component Track(w: number, h: number, level: number, quiet: bool = false, hover: number = 0) {
+        size: w, h
+        let lv = clamp(level, 0, 1)
+        box { from: 0, h / 2 - 2; size: w, 4; corner: 2; color: fg; opacity: if(contrast_on, 45%, 16%) }
+        box { from: 0, h / 2 - 2; size: max(w * lv, 4), 4; corner: 2; color: if(quiet, fg_3, if(contrast_on, fg, accent)) }
+        ellipse { at: w * lv, h / 2; radius: 6 + hover; color: if(contrast_on, fg, pl_card) }
+        ellipse { at: w * lv, h / 2; radius: 6 + hover; stroke: 1.5; color: if(quiet, fg_3, if(contrast_on, fg, accent)) }
+    }
+
+    // A program with no icon of its own: its initial on a tile.
+    component Initial(letter: text, s: number) {
+        size: s, s
+        box { from: 0, 0; size: s, s; corner: pl_radius_sm; color: accent; opacity: if(contrast_on, 0%, 30%) }
+        box { from: 0.5, 0.5; size: s - 1, s - 1; corner: pl_radius_sm; stroke: border_w; color: fg; opacity: if(contrast_on, 100%, 0%) }
+        text letter { at: s / 2, s / 2; anchor: center; size: s * 0.55; weight: weight_strong; family: font; color: fg }
+    }
+}

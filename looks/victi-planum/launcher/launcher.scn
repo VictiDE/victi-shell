@@ -1,0 +1,35 @@
+// Planum's launcher part: no window of its own. The application menu is a
+// card of the panel (bar/parts/menu.scn); `victi-shell msg launcher toggle`
+// (the launcher's shortcut) comes here, and this scene tells the panel of
+// the output the person is on, or of the output named
+// (`msg launcher toggle OUTPUT`), to open or close its menu. What the
+// shell's launcher is fed (the theme, the output, the files found) is
+// declared so that it is taken, and not used.
+
+language 0.9
+import "../lib/tokens.scn"
+
+scene PlanumLauncher {
+    surface {
+        size: 1, 1
+        anchor: top_left
+        level: background
+        keyboard: none
+        open: false
+    }
+
+    // `say:victi-bar-*`: the panels, one per output, and no other scene.
+    permissions { services: "say:victi-bar-*" }
+
+    include "../lib/theme.scn"
+
+    text out.current = ""           // the supervisor's: the output the person is on
+    text out.here = ""              // the output an `…_here` order names
+    fact files.on = false
+    text files.hits = ""
+    event toggle ->
+    event open ->
+    event close ->
+    event toggle_here ->
+    event open_here ->
+}

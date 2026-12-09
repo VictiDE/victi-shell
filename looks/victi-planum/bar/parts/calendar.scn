@@ -1,0 +1,90 @@
+// The calendar under the clock: the date in full, the month with its two
+// arrows, and its weeks from Monday (logic/clock.luau fills `days`). The
+// wheel and Left and Right go from month to month, Home back to this one.
+
+part Calendar {
+    model days max 42 { n: number; out: bool; today: bool }
+    text cal.title = ""
+    text cal.wd.0 = "Mo"
+    text cal.wd.1 = "Tu"
+    text cal.wd.2 = "We"
+    text cal.wd.3 = "Th"
+    text cal.wd.4 = "Fr"
+    text cal.wd.5 = "Sa"
+    text cal.wd.6 = "Su"
+    event cal_step ->               // (±1)
+    event cal_reset ->
+
+    let cell_w = round(36 * ui)
+    let cell_h = round(30 * ui)
+    let kw = 7 * cell_w + 2 * pl_pad + 8
+    let head_h = round(52 * ui)
+    let nav_h = round(34 * ui)
+    let kh = head_h + nav_h + cell_h + 6 * cell_h + 2 * pl_pad + 4
+    let kx = clamp(round(pop_from - kw / 2), 6, W - kw - 6)
+    let ky = if(top_edge, P + 6, H - P - 6 - kh)
+    let gx = kx + pl_pad + 4
+
+    group {
+        show: pop == cal
+        group { move: kx, ky; Card(kw, kh) }
+        zone box cal_box { from: kx, ky; size: kw, kh; corner: pl_radius; role: region; label: cal.today; active: pop == cal }
+        on scroll cal_box { emit cal_step(if(wheel > 0, -1, 1)) }
+        // The date in full.
+        text cal.today { at: kx + pl_pad + 8, ky + pl_pad + head_h / 2; anchor: left center; size: size_title; weight: weight_medium
+                         family: font; color: fg; width: kw - 2 * pl_pad - 16; lines: 1 }
+        box { from: kx + pl_pad, ky + pl_pad + head_h - 1; size: kw - 2 * pl_pad, border_w; color: edge; opacity: edge_alpha }
+        // The month and its arrows.
+        group {
+            move: kx + pl_pad, ky + pl_pad + head_h
+            text cal.title { at: 8, nav_h / 2; anchor: left center; size: size_body; weight: weight_medium; family: font; color: fg }
+            group {
+                move: kw - 2 * pl_pad - 2 * nav_h, 2
+                Veil(nav_h, nav_h - 4, prev_hit.hover, prev_hit.pressed, 0, pl_radius_sm)
+                group { move: round((nav_h - 16 * ui) / 2), round((nav_h - 4 - 16 * ui) / 2); IconChevron(round(16 * ui), fg, -1) }
+                zone box prev_hit { from: 0, 0; size: nav_h, nav_h - 4; corner: pl_radius_sm; cursor: pointer; role: button; label: "Previous month"; active: pop == cal }
+                on press prev_hit { emit cal_step(-1) }
+            }
+            group {
+                move: kw - 2 * pl_pad - nav_h, 2
+                Veil(nav_h, nav_h - 4, next_hit.hover, next_hit.pressed, 0, pl_radius_sm)
+                group { move: round((nav_h - 16 * ui) / 2), round((nav_h - 4 - 16 * ui) / 2); IconChevron(round(16 * ui), fg, 1) }
+                zone box next_hit { from: 0, 0; size: nav_h, nav_h - 4; corner: pl_radius_sm; cursor: pointer; role: button; label: "Next month"; active: pop == cal }
+                on press next_hit { emit cal_step(1) }
+            }
+        }
+        // The days of the week.
+        group {
+            move: gx, ky + pl_pad + head_h + nav_h
+            text cal.wd.0 { at: cell_w * 0.5, cell_h / 2; anchor: center; size: size_caption; family: font; color: fg_3 }
+            text cal.wd.1 { at: cell_w * 1.5, cell_h / 2; anchor: center; size: size_caption; family: font; color: fg_3 }
+            text cal.wd.2 { at: cell_w * 2.5, cell_h / 2; anchor: center; size: size_caption; family: font; color: fg_3 }
+            text cal.wd.3 { at: cell_w * 3.5, cell_h / 2; anchor: center; size: size_caption; family: font; color: fg_3 }
+            text cal.wd.4 { at: cell_w * 4.5, cell_h / 2; anchor: center; size: size_caption; family: font; color: fg_3 }
+            text cal.wd.5 { at: cell_w * 5.5, cell_h / 2; anchor: center; size: size_caption; family: font; color: fg_3 }
+            text cal.wd.6 { at: cell_w * 6.5, cell_h / 2; anchor: center; size: size_caption; family: font; color: fg_3 }
+        }
+        // The weeks.
+        grid {
+            at: gx, ky + pl_pad + head_h + nav_h + cell_h
+            columns: 7
+            width: 7 * cell_w
+            for d in days {
+                group {
+                    size: cell_w, cell_h
+                    box { from: 2, 1; size: cell_w - 4, cell_h - 2; corner: pl_radius_sm; color: if(contrast_on, fg, accent)
+                          opacity: if(d.today, if(contrast_on, 100%, 85%), 0%) }
+                    text "{d.n}" { at: cell_w / 2, cell_h / 2; anchor: center; size: size_small; family: font; tabular: true
+                                   weight: if(d.today, weight_strong, weight_regular)
+                                   color: if(d.today, on_accent, fg); opacity: if(d.out, 40%, 100%) }
+                }
+            }
+        }
+    }
+
+    on key Left while pop == cal { emit cal_step(-1) }
+    on key Right while pop == cal { emit cal_step(1) }
+    on key Up while pop == cal { emit cal_step(-1) }
+    on key Down while pop == cal { emit cal_step(1) }
+    on key Home while pop == cal { emit cal_reset }
+}

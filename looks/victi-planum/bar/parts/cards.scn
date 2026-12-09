@@ -1,0 +1,162 @@
+// The cards that open from the panel (every one but the calendar and the
+// application menu): a list of rows the logic writes into the model `ap`
+// (logic/cards.luau builds each card's rows: the volume, the network,
+// Bluetooth, the battery and power profile, the keyboard layout, a tray
+// item's menu, the hidden tray items, a task's menu, a program's windows).
+//
+// A row's `kind`: 0 a heading; 1 an item (a glyph, a label, a second line
+// in `detail` (`two` when there is one), a tick when `chosen`); 2 a switch (`on`); 3 a slider
+// (`level` 0 to 1, its glyph pressed mutes, `on` not muted); 4 a separator;
+// 5 a link (to Settings, with an arrow); 6 a note; 7 a menu item (a tick
+// when `on`, an arrow when `level` > 0: a submenu). `glyph` is drawn before
+// the label: 1 the speaker, 2 the microphone, 3 Wi-Fi (`detail` aside,
+// strength in `level` for items), 4 wired, 5 Bluetooth, 6 a device, 7 the
+// battery, 8 a power profile, 9 the keyboard, 10 airplane mode, 11 a
+// window, 13 close, 14 a workspace, 15 a gear, 16 a lock, 20 `icon`, an
+// icon of the theme. `active` false greys a row and it cannot be pressed.
+//
+// A press on a row is `ap_press(i)`, the right button `ap_alt(i)`, a
+// slider's drag `ap_set(i + v)` (v below 1). The keys: Up and Down move
+// (`ap_move`), Left and Right step a slider or a choice (`ap_side`), Enter
+// presses, Escape closes.
+
+part Cards {
+    model ap max 28 { kind: number; label: text; detail: text; two: bool; level: number; on: bool; glyph: number; active: bool = true
+                      chosen: bool; icon: image 32, 32 }
+    fact ap_w = 320                 // the card's width at the default text size (the logic's)
+    fact ap_sel = -1                // the row the keys are on
+    fact ap_keyed = false           // a key has moved in the card
+    text ap_title = ""              // what the card is, read out
+    event ap_press ->               // (i)
+    event ap_alt ->                 // (i)
+    event ap_set ->                 // (i + v)
+    event ap_move ->                // (±1)
+    event ap_side ->                // (±1)
+
+    let cw = round(ap_w * max(ui, 1))
+    let rw = cw - 2 * pl_pad
+    let gs = round(20 * ui)
+    let ap_room = max(H - P - 24 - 2 * pl_pad, 80)
+    let ap_view = min(aplist.content, ap_room)
+    let ch = ap_view + 2 * pl_pad
+    let at_point = pop_y >= 0
+    let cx = clamp(round(if(at_point, pop_from, pop_from - cw / 2)), 6, W - cw - 6)
+    let cy = if(at_point, clamp(pop_y, if(top_edge, P + 6, 6), H - if(top_edge, 0, P) - 6 - ch),
+                if(top_edge, P + 6, H - P - 6 - ch))
+    on change pop { ap_keyed = false; aplist.scroll: 0 }
+
+    group {
+        show: pop == card
+        group { move: cx, cy; Card(cw, ch) }
+        zone box card_hit { from: cx, cy; size: cw, ch; corner: pl_radius; role: menu; label: ap_title; active: pop == card }
+        column aplist {
+            at: cx + pl_pad, cy + pl_pad
+            view: rw, ap_view
+            for r in ap {
+                group {
+                    let rh = if(r.kind == 4, 9, round(pick(r.kind, pl_row_small, pl_row, pl_row, 44, 9, pl_row, 40, pl_row_small) * ui))
+                    let presses = (r.kind == 1 or r.kind == 2 or r.kind == 5 or r.kind == 7) and r.active
+                    let has_glyph = r.glyph > 0 and r.kind != 0 and r.kind != 4 and r.kind != 6
+                    let lx = if(has_glyph, 8 + gs + 10, 8 + if(r.kind == 7, 18, 0))
+                    let keyed = ap_keyed and ap_sel == r.index
+                    size: rw, if(r.kind == 4, 9, round(pick(r.kind, pl_row_small, pl_row, pl_row, 44, 9, pl_row, 40, pl_row_small) * ui))
+                    Veil(rw, rh, card_row_hit.hover * if(presses, 1, 0), card_row_hit.pressed * if(presses, 1, 0),
+                         if(r.chosen and r.kind == 1, 0.6, 0) + if(keyed, 0.4, 0), pl_radius_sm) { show: r.kind != 0 and r.kind != 4 and r.kind != 6 }
+                    Heading(r.label, rw, rh) { show: r.kind == 0 }
+                    Rule(rw) { show: r.kind == 4 }
+                    text r.label { at: 8, rh / 2; anchor: left center; size: size_caption; family: font; color: fg_2; width: rw - 16; lines: 2
+                                   show: r.kind == 6 }
+                    // The glyph.
+                    group {
+                        move: 8, if(r.kind == 3, 6, round((rh - gs) / 2))
+                        show: has_glyph
+                        opacity: if(r.active, 100%, 45%)
+                        IconSpeaker(gs, fg, r.level, not r.on) { show: r.glyph == 1 }
+                        IconMic(gs, fg, not r.on) { show: r.glyph == 2 }
+                        IconWifi(gs, fg, r.level) { show: r.glyph == 3 }
+                        IconWired(gs, fg) { show: r.glyph == 4 }
+                        IconBluetooth(gs, fg, r.on, false) { show: r.glyph == 5 }
+                        IconDevice(gs, fg, r.level) { show: r.glyph == 6 }
+                        IconBattery(gs, fg, r.level, r.on, tone_danger) { show: r.glyph == 7 }
+                        IconProfile(gs, fg, r.level) { show: r.glyph == 8 }
+                        IconKeyboard(gs, fg) { show: r.glyph == 9 }
+                        IconAirplane(gs, fg) { show: r.glyph == 10 }
+                        IconWindow(gs, fg) { show: r.glyph == 11 }
+                        IconClose(gs, fg) { show: r.glyph == 13 }
+                        IconDisplay(gs, fg) { show: r.glyph == 14 }
+                        IconGear(gs, fg) { show: r.glyph == 15 }
+                        IconSecure(gs, fg) { show: r.glyph == 16 }
+                        image r.icon { at: 0, 0; size: gs, gs; show: r.glyph == 20 }
+                    }
+                    // A menu item's tick.
+                    group {
+                        move: 6, round((rh - 14 * ui) / 2)
+                        show: r.kind == 7 and r.on
+                        IconTick(round(14 * ui), if(contrast_on, fg, accent))
+                    }
+                    // The label, and its second line.
+                    column {
+                        at: lx, rh / 2
+                        anchor: left middle
+                        show: r.kind == 1 or r.kind == 2 or r.kind == 5 or r.kind == 7
+                        opacity: if(r.active, 100%, 45%)
+                        text r.label { size: size_small; family: font; color: fg; width: rw - lx - 56 * ui; lines: 1
+                                       weight: if(r.chosen, weight_medium, weight_regular) }
+                        text r.detail { size: size_caption; family: font; color: fg_3; width: rw - lx - 56 * ui; lines: 1
+                                        show: r.two and r.kind != 7 }
+                    }
+                    // On the right: a choice's tick, a link's arrow, a submenu's arrow.
+                    group {
+                        move: rw - 8 - round(16 * ui), round((rh - 16 * ui) / 2)
+                        IconTick(round(16 * ui), if(contrast_on, fg, accent)) { show: r.kind == 1 and r.chosen }
+                        IconChevron(round(16 * ui), fg_3, 1) { show: r.kind == 5 or (r.kind == 7 and r.level > 0) }
+                    }
+                    text r.detail { at: rw - 8, rh / 2; anchor: right center; size: size_caption; family: font; color: fg_3; tabular: true
+                                    show: r.kind == 7 and r.two }
+                    zone box card_row_hit { from: 0, 0; size: rw, rh; corner: pl_radius_sm; cursor: if(presses, pointer, default)
+                                       role: item; label: r.label; selected: keyed; checked: if(r.kind == 7, if(r.on, 1, 0), -1)
+                                       active: presses and pop == card }
+                    on press card_row_hit { emit ap_press(r.index) }
+                    on press right card_row_hit { emit ap_alt(r.index) }
+                    // A switch on the right.
+                    group {
+                        move: rw - 8 - round(switch_w * ui), round((rh - switch_h * ui) / 2)
+                        show: r.kind == 2
+                        Switch(r.on, ap_press, r.index, r.label, 0)
+                    }
+                    // A slider: its label above, the track under it, the value at its end.
+                    group {
+                        show: r.kind == 3
+                        let tx = 8 + gs + 12
+                        let tw = rw - tx - 52 * ui
+                        text r.label { at: tx, 4; size: size_caption; family: font; color: fg_2; width: tw; lines: 1 }
+                        group { move: tx, rh - 22; Track(tw, 18, r.level, not r.on, track_hit.hover) }
+                        text "{round(r.level * 100)} %" { at: rw - 8, rh - 13; anchor: right center; size: size_caption; family: font
+                                                          tabular: true; color: fg_2 }
+                        zone box glyph_hit { from: 4, 2; size: gs + 8, gs + 8; corner: pl_radius_sm; cursor: pointer; role: toggle
+                                             label: "Mute {r.label}"; checked: if(r.on, 0, 1); active: r.kind == 3 and pop == card }
+                        on press glyph_hit { emit ap_press(r.index) }
+                        zone box track_hit { from: tx - 6, rh - 26; size: tw + 12, 26; cursor: pointer; role: slider; label: r.label
+                                             value: "{round(r.level * 100)} %"; active: r.kind == 3 and pop == card and r.active }
+                        on press track_hit { emit ap_set(r.index + clamp((local.x - tx) / tw, 0, 0.999)) }
+                        on drag track_hit { emit ap_set(r.index + clamp((local.x - tx) / tw, 0, 0.999)) }
+                        on scroll track_hit { ap_sel = r.index; emit ap_side(if(wheel > 0, 1, -1)) }
+                    }
+                }
+            }
+        }
+        // Where the list is, while there is more than fits.
+        box { from: cx + cw - 4, cy + pl_pad + ap_view * aplist.scroll / max(aplist.content, 1)
+              size: 2, ap_view * ap_view / max(aplist.content, 1); corner: 1; color: fg
+              opacity: if(aplist.content > ap_view + 1, 30%, 0) }
+    }
+
+    on key Down while pop == card { ap_keyed = true; emit ap_move(1) }
+    on key Up while pop == card { ap_keyed = true; emit ap_move(-1) }
+    on key Tab while pop == card { ap_keyed = true; emit ap_move(1) }
+    on key Shift+Tab while pop == card { ap_keyed = true; emit ap_move(-1) }
+    on key Right while pop == card { emit ap_side(1) }
+    on key Left while pop == card { emit ap_side(-1) }
+    on key Return while pop == card and ap_sel >= 0 { emit ap_press(ap_sel) }
+    on key space while pop == card and ap_sel >= 0 { emit ap_press(ap_sel) }
+}

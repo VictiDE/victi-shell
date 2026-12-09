@@ -1,0 +1,249 @@
+// The application menu: a card over the panel's left end. At its top the
+// person's name and the search field, which has the keyboard as soon as
+// the menu opens; on the left the categories (Favourites: the programs kept
+// on the panel; all applications; the desktop entries' own categories), on
+// the right the chosen category's programs; at the bottom Settings and the
+// session's buttons (lock, log out, sleep, restart, shut down: the lock
+// through victi-lock, the others through VictiDE's session menu, which
+// asks first).
+//
+// Typing searches every source the logic has (logic/menu.luau: the
+// applications, then Settings' pages) and lists what matches, by source.
+// Up and Down choose, Left and Right go through the categories while
+// nothing is typed, Enter opens, Escape empties the field, then closes. A
+// star on a program's row keeps it in Favourites (and on the panel), or
+// not. A program opens on this output: the press is on this output's
+// surface, which scaena says to it (`VICTI_LAUNCH_OUTPUT`).
+
+part Menu {
+    model cats max 16 { name: text; icon: image 32, 32; glyph: number }
+    model mrows max 64 { name: text; detail: text; two: bool; icon: image 48, 48; has_icon: bool; initial: text; kind: number
+                         fav: bool }
+    text mq = ""                    // what is typed
+    fact mcat = 0                   // the category shown
+    fact msel = 0                   // the row chosen
+    fact msel_top = 0               // where the chosen row starts in the list, and its height (the logic's)
+    fact msel_h = 0
+    fact msearch = false            // something is typed
+    fact m_hint = -1                // the session button under the pointer
+    text me.name = ""
+    text me.initial = ""
+    text m_empty = ""               // what an empty list says
+    event menu_launch ->            // (i)
+    event menu_cat ->               // (c)
+    event menu_cat_step ->          // (±1)
+    event menu_fav ->               // (i)
+    event menu_session ->           // (0 lock, 1 log out, 2 sleep, 3 restart, 4 shut down)
+    event menu_settings ->
+    event menu_escape ->
+    event menu_step ->              // (±1)
+    event menu_open ->                 // the launcher's order (launcher/launcher.luau)
+    event menu_close ->
+
+    let mw = round(min(640 * ui, W - 12))
+    let mh = round(min(540 * ui, H - P - 12))
+    let mx0 = 6
+    let my0 = if(top_edge, P + 6, H - P - 6 - mh)
+    let m_head_h = round(64 * ui)
+    let foot_h = round(52 * ui)
+    let cat_w = round(min(200 * ui, mw * 0.34))
+    let body_h = mh - m_head_h - foot_h
+    let list_x = cat_w + pl_pad
+    let list_w = mw - list_x - pl_pad
+    // The categories fit the column: rows as tall as the panel's rows, lower
+    // when the desktop entries name many categories (down to 26 px).
+    let cat_h = round(max(26 * ui, min(pl_row * ui, (body_h - 2 * pl_pad) / max(cats.count, 1))))
+    let row_h = round(48 * ui)
+    let av = round(40 * ui)
+    let fh = round(34 * ui)
+    let fx = av + 2 * pl_pad + 8 + round(min(me_m.width, 160 * ui)) + 16
+    measure me_m
+    on change pop while pop == menu { focus mq }
+    on change pop while pop != menu { blur }
+    on change msel { mlist.scroll: clamp(mlist.scroll, msel_top + msel_h - (body_h - 2 * pl_pad), msel_top) }
+    on change mcat { mlist.scroll: 0 }
+    on change msearch { mlist.scroll: 0 }
+
+    group {
+        show: pop == menu
+        group { move: mx0, my0; Card(mw, mh) }
+        zone box menu_box { from: mx0, my0; size: mw, mh; corner: pl_radius; role: region; label: "Applications"; active: pop == menu }
+
+        // ── the head: who, and the search field ──────────────────
+        group {
+            move: mx0, my0
+            ellipse { at: pl_pad + 8 + av / 2, m_head_h / 2; radius: av / 2; color: accent; opacity: if(contrast_on, 0%, 85%) }
+            ellipse { at: pl_pad + 8 + av / 2, m_head_h / 2; radius: av / 2 - 0.5; stroke: border_w; color: fg; opacity: if(contrast_on, 100%, 0%) }
+            text me.initial { at: pl_pad + 8 + av / 2, m_head_h / 2; anchor: center; size: size_title; weight: weight_strong; family: font
+                              color: if(contrast_on, fg, on_accent) }
+            text me.name { at: av + 2 * pl_pad + 8, m_head_h / 2; anchor: left center; size: size_body; weight: weight_medium; family: font
+                           color: fg; width: 160 * ui; lines: 1; measure: me_m }
+            // The field.
+            box { from: fx, (m_head_h - fh) / 2; size: mw - fx - pl_pad - 8, fh; corner: pl_radius_sm; color: if(scheme == light, #ffffff, #1a1d22)
+                  opacity: if(contrast_on, 0%, 100%) }
+            box { from: fx + 0.5, (m_head_h - fh) / 2 + 0.5; size: mw - fx - pl_pad - 9, fh - 1; corner: pl_radius_sm; stroke: border_w
+                  color: if(contrast_on, fg, accent); opacity: if(contrast_on, 100%, 70%) }
+            group { move: fx + 8, round((m_head_h - 18 * ui) / 2); IconSearch(round(18 * ui), fg_2) }
+        }
+        input mq {
+            // An input's size is read once: it does not follow the text size.
+            at: mx0 + fx + 8 + 18 * ui + 8, my0 + m_head_h / 2 - 10
+            width: mw - fx - pl_pad - 8 - 18 * ui - 24
+            size: 14
+            color: fg
+            family: font
+            placeholder: "Search…"
+            selection: accent
+            label: "Search applications and settings"
+        }
+        box { from: mx0, my0 + m_head_h; size: mw, border_w; color: edge; opacity: edge_alpha }
+
+        // ── the categories ───────────────────────────────────────
+        column mcats {
+            at: mx0 + pl_pad, my0 + m_head_h + pl_pad
+            view: cat_w - pl_pad, body_h - 2 * pl_pad
+            opacity: if(msearch, 45%, 100%)
+            for c in cats {
+                group {
+                    size: cat_w - pl_pad, cat_h
+                    let on = mcat == c.index and not msearch
+                    Veil(cat_w - pl_pad, cat_h, cat_hit.hover, cat_hit.pressed, if(on, 1, 0), pl_radius_sm)
+                    group {
+                        move: 8, round((cat_h - pl_icon_s * ui) / 2)
+                        image c.icon { at: 0, 0; size: round(pl_icon_s * ui), round(pl_icon_s * ui); show: c.glyph == 0 }
+                        IconApps(round(pl_icon_s * ui), fg) { show: c.glyph == 2 }
+                        // Favourites: a star of our own.
+                        path { at: round(pl_icon_s * ui) / 2, round(pl_icon_s * ui) / 2; stroke: 1.4; color: fg; show: c.glyph == 1
+                               move 0, -9 * ui; line 2.6 * ui, -3 * ui; line 8.6 * ui, -2.8 * ui; line 4 * ui, 1.4 * ui
+                               line 5.4 * ui, 7.6 * ui; line 0, 4.4 * ui; line -5.4 * ui, 7.6 * ui; line -4 * ui, 1.4 * ui
+                               line -8.6 * ui, -2.8 * ui; line -2.6 * ui, -3 * ui; close }
+                    }
+                    text c.name { at: 8 + round(pl_icon_s * ui) + 10, cat_h / 2; anchor: left center; size: size_small; family: font; color: fg
+                                  weight: if(on, weight_medium, weight_regular); width: cat_w - pl_pad - 26 - pl_icon_s * ui; lines: 1 }
+                    zone box cat_hit { from: 0, 0; size: cat_w - pl_pad, cat_h; corner: pl_radius_sm; cursor: pointer; role: tab; label: c.name
+                                       selected: on; active: pop == menu }
+                    on press cat_hit { emit menu_cat(c.index) }
+                    on hover cat_hit for 250ms while not msearch { emit menu_cat(c.index) }
+                }
+            }
+        }
+        box { from: mx0 + cat_w, my0 + m_head_h + pl_pad; size: border_w, body_h - 2 * pl_pad; color: edge; opacity: edge_alpha }
+
+        // ── the programs ─────────────────────────────────────────
+        zone box list_wheel { from: mx0 + list_x, my0 + m_head_h; size: list_w, body_h; role: list; label: "Programs"; active: pop == menu }
+        column mlist {
+            at: mx0 + list_x, my0 + m_head_h + pl_pad
+            view: list_w, body_h - 2 * pl_pad
+            for r in mrows {
+                group {
+                    let rh = if(r.kind == 2, round(28 * ui), row_h)
+                    let on = msel == r.index and r.kind != 2
+                    size: list_w, if(r.kind == 2, round(28 * ui), row_h)
+                    Veil(list_w, rh, row_hit.hover * if(r.kind == 2, 0, 1), row_hit.pressed, if(on, 1, 0), pl_radius_sm) { show: r.kind != 2 }
+                    text r.name { at: 8, rh / 2 + 3; anchor: left center; size: size_caption; weight: weight_strong; family: font; color: fg_3
+                                  show: r.kind == 2 }
+                    group {
+                        show: r.kind != 2
+                        group {
+                            move: 8, round((rh - pl_icon_m * ui) / 2)
+                            image r.icon { at: 0, 0; size: round(pl_icon_m * ui), round(pl_icon_m * ui); show: r.has_icon }
+                            Initial(r.initial, round(pl_icon_m * ui)) { show: not r.has_icon and r.kind == 0 }
+                            group { move: round(6 * ui), round(6 * ui); show: r.kind == 1; IconGear(round(20 * ui), fg) }
+                        }
+                        column {
+                            at: 8 + round(pl_icon_m * ui) + 12, rh / 2
+                            anchor: left middle
+                            text r.name { size: size_small; weight: weight_medium; family: font; color: fg; width: list_w - 80 * ui; lines: 1 }
+                            text r.detail { size: size_caption; family: font; color: fg_3; width: list_w - 80 * ui; lines: 1; show: r.two }
+                        }
+                    }
+                    zone box row_hit { from: 0, 0; size: list_w, rh; corner: pl_radius_sm; cursor: if(r.kind == 2, default, pointer); role: item
+                                       label: r.name; selected: on; active: pop == menu and r.kind != 2 }
+                    on enter row_hit while r.kind != 2 { msel = r.index }
+                    on press row_hit { emit menu_launch(r.index) }
+                    // A program's star: kept in Favourites, or not.
+                    group {
+                        show: r.kind == 0 and (r.fav or row_hit.hover > 0.5 or star_hit.hover > 0.5 or on)
+                        move: list_w - round(30 * ui), round((rh - 22 * ui) / 2)
+                        Veil(round(22 * ui), round(22 * ui), star_hit.hover, star_hit.pressed, 0, pl_radius_sm)
+                        path { at: round(11 * ui), round(11 * ui); stroke: 1.2; color: if(r.fav, if(contrast_on, fg, accent), fg_3)
+                               move 0, -7 * ui; line 2 * ui, -2.4 * ui; line 6.7 * ui, -2.2 * ui; line 3.1 * ui, 1.1 * ui
+                               line 4.2 * ui, 5.9 * ui; line 0, 3.4 * ui; line -4.2 * ui, 5.9 * ui; line -3.1 * ui, 1.1 * ui
+                               line -6.7 * ui, -2.2 * ui; line -2 * ui, -2.4 * ui; close }
+                        zone box star_hit { from: 0, 0; size: round(22 * ui), round(22 * ui); corner: pl_radius_sm; cursor: pointer; role: toggle
+                                            label: if(r.fav, "Remove {r.name} from Favourites", "Add {r.name} to Favourites"); checked: if(r.fav, 1, 0)
+                                            active: pop == menu and r.kind == 0 }
+                        on press star_hit { emit menu_fav(r.index) }
+                    }
+                }
+            }
+        }
+        text m_empty { at: mx0 + list_x + list_w / 2, my0 + m_head_h + body_h / 2; anchor: center; size: size_body; family: font; color: fg_3
+                       show: mrows.count == 0 }
+        // Where the list is, while there is more than fits.
+        box { from: mx0 + mw - 5, my0 + m_head_h + pl_pad + (body_h - 2 * pl_pad) * mlist.scroll / max(mlist.content, 1)
+              size: 2, (body_h - 2 * pl_pad) * (body_h - 2 * pl_pad) / max(mlist.content, 1); corner: 1; color: fg
+              opacity: if(mlist.content > body_h - 2 * pl_pad + 1, 30%, 0) }
+
+        // ── the foot: Settings and the session ───────────────────
+        group {
+            move: mx0, my0 + mh - foot_h
+            box { from: 0, 0; size: mw, border_w; color: edge; opacity: edge_alpha }
+            let bh = round(36 * ui)
+            let by0 = round((foot_h - bh) / 2)
+            group {
+                move: pl_pad, by0
+                Veil(set_row.width + 20, bh, set_hit.hover, set_hit.pressed, 0, pl_radius_sm)
+                row set_row {
+                    at: 10, bh / 2
+                    anchor: left middle
+                    gap: 8
+                    align: center
+                    IconGear(round(18 * ui), fg)
+                    text "Settings" { size: size_small; family: font; color: fg }
+                }
+                zone box set_hit { from: 0, 0; size: set_row.width + 20, bh; corner: pl_radius_sm; cursor: pointer; role: button
+                                   label: "Settings"; active: pop == menu }
+                on press set_hit { emit menu_settings }
+            }
+            text pick(clamp(m_hint, 0, 4), "Lock", "Log out", "Sleep", "Restart", "Shut down") {
+                at: mw - pl_pad - 5 * (bh + 4) - 8, foot_h / 2; anchor: right center; size: size_small; family: font; color: fg_2
+                show: m_hint >= 0 }
+            row {
+                at: mw - pl_pad, foot_h / 2
+                anchor: right middle
+                gap: 4
+                repeat k in 0..5 {
+                    group {
+                        size: bh, bh
+                        Veil(bh, bh, s_hit.hover, s_hit.pressed, 0, pl_radius_sm)
+                        group {
+                            move: round((bh - 20 * ui) / 2), round((bh - 20 * ui) / 2)
+                            IconLock(round(20 * ui), fg) { show: k == 0 }
+                            IconLogout(round(20 * ui), fg) { show: k == 1 }
+                            IconMoon(round(20 * ui), fg) { show: k == 2 }
+                            IconRestart(round(20 * ui), fg) { show: k == 3 }
+                            IconPower(round(20 * ui), fg) { show: k == 4 }
+                        }
+                        zone box s_hit { from: 0, 0; size: bh, bh; corner: pl_radius_sm; cursor: pointer; role: button
+                                         label: pick(k, "Lock", "Log out", "Sleep", "Restart", "Shut down"); active: pop == menu }
+                        on press s_hit { emit menu_session(k) }
+                        on enter s_hit { m_hint = k }
+                        on leave s_hit { m_hint = -1 }
+                    }
+                }
+            }
+        }
+    }
+
+    // ── keys ─────────────────────────────────────────────────────
+    on key Down while pop == menu { emit menu_step(1) }
+    on key Up while pop == menu { emit menu_step(-1) }
+    on key Tab while pop == menu { emit menu_step(1) }
+    on key Shift+Tab while pop == menu { emit menu_step(-1) }
+    on key Right while pop == menu and not msearch { emit menu_cat_step(1) }
+    on key Left while pop == menu and not msearch { emit menu_cat_step(-1) }
+    on submit mq while pop == menu { emit menu_launch(msel) }
+    on key Escape while pop == menu { emit menu_escape }
+    on scroll list_wheel { mlist.scroll: clamp(mlist.scroll - wheel * row_h, 0, max(mlist.content - body_h + 2 * pl_pad, 0)) }
+}

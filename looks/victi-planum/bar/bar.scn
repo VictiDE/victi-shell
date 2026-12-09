@@ -1,0 +1,204 @@
+// Planum's panel: one strip along the bottom (or the top) of every output,
+// the whole width, 44 px at the default sizes. From the left: the
+// application menu's button; the programs kept and running as task buttons
+// (an icon and a title, grouped by program, the active one marked); the
+// workspaces of its output as small cells (metator's, made as they are
+// needed, the empty one at the end included); the tray (status
+// notifier items; those that say they are passive behind an arrow); the
+// indicators (the keyboard layout, notifications, Bluetooth, the network,
+// the volume, the battery), each with its own card; the clock and the date
+// on two lines, with a calendar; a sliver at the far end that shows the
+// desktop.
+//
+// It runs as the shell's bar part (a look's `[parts.bar]`): one process
+// per output (`--screen OUTPUT`), fed what the shell's bar is fed (see
+// victi-shell's bar/bar.scn: the theme, `bar_edge`, `bar_h`, the modules'
+// places, the clock's format, metator's share of this output, the
+// keyboard, the bell, the pending updates), and, because it declares `text
+// wm.windows` here in its own file, its output's windows and [dock]'s
+// settings (the supervisor's taskbar feed; `[dock] pinned` is what the
+// panel keeps). The panel's room is the islands' height of `[bar] height`
+// and a gap either side: Planum's gap is 7 px, so the default 30 px makes
+// the classic 44 px panel, and a larger text size a taller one.
+//
+// The surface is the whole output, transparent, and takes presses only
+// where something is drawn (the panel, an open card). A card opens above
+// the panel (below it at the top) on the same surface, one at a time; while
+// one is open, a press anywhere else closes it. The application menu is one
+// of those cards (parts/menu.scn): its button opens it, and so does
+// `victi-shell msg launcher toggle` through Planum's launcher part, which
+// tells the panel of the output the person is on (`emit menu_toggle`).
+//
+// What fills the indicators and the cards is data: the logic writes the
+// models `inds` (one entry per indicator; a kind the panel draws a glyph
+// for, or an icon of the theme) and `ap` (a card's rows: headings, items,
+// switches, sliders, separators, links, notes), so another entry or card is
+// a few lines of logic and no new drawing (bar.luau).
+//
+// Nothing moves at rest: the clock's logic wakes once a minute (once a
+// second only when its format shows seconds), the springs rest, the
+// network scans only while its card is open.
+
+language 0.9
+import "../lib/tokens.scn"
+import "../lib/materials.scn"
+import "../lib/glass.scn"
+import "../lib/controls.scn"
+import "../lib/icons.scn"
+import "../lib/glyphs.scn"
+import "planum.scn"
+
+scene Planum {
+    surface {
+        size: full, full
+        anchor: bar_edge
+        level: top
+        reserve: 44                 // @bar-height
+        keyboard: exclusive while pop != none
+    }
+
+    permissions {
+        services: "audio", "audio.*", "battery", "network", "network.wifi", "network.airplane", "network.scan", "network.connect", "network.disconnect", "bluetooth", "bluetooth.power", "bluetooth.connect", "bluetooth.disconnect", "power", "power.profile", "tray", "tray.*", "apps", "apps.launch", "env"
+    }
+
+    include "../lib/theme.scn"
+
+    // Planum's colours as the scheme has them (bar/planum.scn has their
+    // dark and light values): the panel and the cards, solid; a row under
+    // the pointer, pressed, chosen (the accent, faint). High contrast takes
+    // the theme's solid plate.
+    let pl_panel = if(contrast_on, solid_plate, if(scheme == light, pl_panel_light, pl_panel_dark))
+    let pl_card = if(contrast_on, solid_plate, if(scheme == light, pl_card_light, pl_card_dark))
+    let pl_hover = if(contrast_on, 0%, if(scheme == light, 7%, 8%))
+    let pl_press = if(contrast_on, 0%, 14%)
+    let pl_sel = if(contrast_on, 100%, if(scheme == light, 16%, 24%))
+
+    // ── what the supervisor says (the shell's bar feeds) ─────────
+    fact bar_edge: top | bottom = bottom
+    fact bar_h = 30
+    fact place.workspaces: off | left | center | right = left
+    fact place.title: off | left | center | right = left
+    fact place.clock: off | left | center | right = right
+    fact place.tray: off | left | center | right = right
+    fact place.battery: off | left | center | right = right
+    fact place.network: off | left | center | right = right
+    fact place.volume: off | left | center | right = right
+    fact place.night_light: off | left | center | right = right
+    fact order.workspaces = 0
+    fact order.title = 0
+    fact order.clock = 0
+    fact order.tray = 0
+    fact order.battery = 0
+    fact order.network = 0
+    fact order.volume = 0
+    fact order.night_light = 0
+    text clock.format = "%H:%M"
+    fact clock.show_date = true
+    fact notif.enabled = true
+    fact notif.count = 0
+    fact notif.dnd = false
+    fact session.button = true
+    fact player.ok = false
+    fact nl.ok = false
+    fact nl.on = false
+    text nl.tip = ""
+    fact upd.count = 0
+    fact upd.shown = false
+    fact upd.more = 0
+    text upd.list = "[]"
+    text upd.note = ""
+    fact capture.active = false
+    fact wm.present = false
+    text wm.state = ""
+    fact kbd.many = false
+    fact kbd.caps = false
+    text kbd.label = ""
+    text kbd.name = ""
+    event kb_enter                  // `victi-shell msg bar kb_enter`: the menu opens
+    // The taskbar feed: this output's windows (JSON), and [dock]'s settings.
+    text wm.windows = "[]"
+    text dock.pinned = "[]"
+    fact dock.icon = 44
+    fact dock.mag = 1
+    fact dock.hide: under_windows | always | never = under_windows
+    fact dock.launcher = true
+    // No `text osd.line`: the on-screen display shows its own (VictiDE's,
+    // in the look's colours), since this panel does not take the order.
+
+    // Planum's own switches (look.toml `[options]`, shown in Settings,
+    // Appearance; the supervisor says them as `opt.NAME`).
+    fact opt.task_titles = true
+    fact opt.pager = true
+    fact opt.translucent = false
+
+    // What the panel asks of the shell: "SEQ TARGET WORDS…" (bar.luau).
+    text shell.req = ""
+
+    // ── measures ─────────────────────────────────────────────────
+    let W = screen.width
+    let H = screen.height
+    let top_edge = bar_edge == top
+    // The panel's height: the room the supervisor reserves.
+    let P = bar_h + 2 * island_gap
+    let py = if(top_edge, 0, H - P)
+    // What is pressed on the panel: 3 px inside its edges.
+    let item_h = P - 6
+    let item_y = py + 3
+    // Icons on an 8 px grid: 22 in the tray and the indicators, 24 on a task
+    // (both grow with the text size and stay inside the panel).
+    let ic_s = round(min(pl_icon_s * ui, item_h - 8))
+    let ic_t = round(min(24 * ui, item_h - 6))
+    let slot_w = ic_s + 12
+
+    // The card that is open (one at a time), and the x it opens from.
+    fact pop: none | menu | cal | card = none
+    fact pop_what: none | vol | net | bt | pwr | kbd | upd | trayitem | extra | task | wins | desk = none   // which list card
+    fact pop_from = 0
+    // A card opened at a point rather than from the panel (the desktop's
+    // menu): its top there and its left at `pop_from`; -1 for the others.
+    fact pop_y = -1
+    event desk_menu ->              // (x × 10000 + y): the wallpaper's right press
+    let open = pop != none
+    event pop_close ->
+    on kb_enter { emit menu_toggle }
+
+    // ── the panel ────────────────────────────────────────────────
+    group {
+        move: 0, py
+        PanelPlate(W, P, if(opt.translucent, 1, 0), top_edge)
+    }
+
+    // A press anywhere but the panel and the card closes the card and goes
+    // no further, as a menu's grab does. Declared before the panel's own
+    // zones, so a press on another button of the panel opens its card.
+    zone box away { from: 0, 0; size: W, H; role: button; label: "Close"; active: open }
+    on press away { emit pop_close }
+    on press right away { emit pop_close }
+    on press middle away { emit pop_close }
+    zone box panel_hit { from: 0, py; size: W, P; role: region; label: "Panel" }
+    on press panel_hit while open { emit pop_close }
+
+    // ── the menu's button ────────────────────────────────────────
+    // A neutral glyph (a grid of squares), never a logo.
+    event menu_toggle ->
+    group {
+        move: 0, item_y
+        Veil(P, item_h, menu_btn.hover, menu_btn.pressed, if(pop == menu, 1, 0), pl_radius_sm)
+        group {
+            move: round((P - ic_t) / 2), round((item_h - ic_t) / 2)
+            IconApps(ic_t, fg)
+        }
+        zone box menu_btn { from: 0, 0; size: P, item_h; corner: pl_radius_sm; cursor: pointer; role: button; label: "Applications"
+                            expanded: if(pop == menu, 1, 0) }
+        on press menu_btn { emit menu_toggle }
+    }
+
+    include "parts/right.scn"
+    include "parts/tasks.scn"
+    include "parts/cards.scn"
+    include "parts/calendar.scn"
+    include "parts/menu.scn"
+    include "parts/tip.scn"
+
+    on key Escape while open and pop != menu { emit pop_close }
+}

@@ -1,0 +1,136 @@
+# Planum: a classic desktop. One opaque panel along the bottom of every
+# screen (an application menu, task buttons with titles, the tray, the
+# indicators and a two-line clock), cards that open from it, square-ish
+# pieces with a 6 px corner, solid colours from VictiDE's appearance
+# settings, and windows that stack, with their title centred and their
+# buttons on the right. Its own scenes are the panel (bar/), the
+# launcher's order (launcher/: the menu is the panel's) and the wallpaper
+# (VictiDE's, with the desktop's menu); everything else is VictiDE's own,
+# restyled by the tokens below. Its name, as shown, is
+# `name` here and nowhere else.
+
+[look]
+id = "victi-planum"
+name = "Planum"
+version = "1.0.0"
+author = "VictiDE"
+licence = "GPL-3.0-only"
+description = "A classic desktop: one panel along the bottom with an application menu, task buttons, the tray and a clock; stacking windows."
+kind = "parts"
+
+[requires]
+victide = ">=0.3.0"
+language = "0.9"
+
+# ── its own parts ────────────────────────────────────────────────
+
+[parts.bar]
+scene = "bar/bar.scn"
+services = ["audio", "audio.*", "battery", "network", "network.wifi", "network.airplane", "network.scan", "network.connect", "network.disconnect", "bluetooth", "bluetooth.power", "bluetooth.connect", "bluetooth.disconnect", "power", "power.profile", "tray", "tray.*", "apps", "apps.launch", "env"]
+run = []
+network = false
+why = "The panel: the application menu, task buttons for the programs kept and running, the tray, the indicators with their cards, the clock and the calendar."
+
+[parts.launcher]
+scene = "launcher/launcher.scn"
+services = ["say:victi-bar-*"]
+run = []
+network = false
+why = "The launcher's shortcut opens the panel's application menu on the screen the pointer is on."
+
+[parts.wallpaper]
+scene = "wallpaper/wallpaper.scn"
+services = ["say:victi-bar-*"]
+run = []
+network = false
+why = "VictiDE's wallpaper, with the desktop's menu on a right press: it asks the panel of its output to open the menu there."
+
+# ── its own switches (Settings, Appearance, while it is applied) ──
+
+[options.task_titles]
+label = "Titles on task buttons"
+help = "Off: the panel shows only the programs' icons"
+default = true
+
+[options.pager]
+label = "Workspaces on the panel"
+help = "The workspaces of the panel's screen, the empty one at the end included"
+default = true
+
+[options.translucent]
+label = "See-through panel"
+help = "The panel lets the wallpaper show through instead of being solid"
+default = false
+
+# ── VictiDE's own parts, restyled ────────────────────────────────
+
+[style.tokens]
+# The panel: 30 px islands and a 7 px gap either side make 44 px.
+island_gap = 7
+# A 6 px corner on what opens, 4 px on what is pressed.
+radius_md = 4
+radius_lg = 6
+radius_xl = 6
+radius_panel = 6
+radius_inner = 4
+radius_tile = 6
+radius_island = 6
+radius_button = 4
+radius_switch = 6
+radius_knob = 4
+radius_widget = 8
+# The window frames: the program's icon at the left of the title bar.
+frame_app_icon = 1
+frame_border = 1
+
+[style.glass]
+# Notifications, the on-screen display and the session menu are solid, or
+# nearly: more of their own colour, none of the compositor's dim.
+tint_island_on = "90%"
+tint_dock_on = "90%"
+tint_sheet_on = "94%"
+tint_note_on = "94%"
+tint_panel_on = "94%"
+tint_launcher_on = "94%"
+dim_island_on = "0%"
+dim_sheet_on = "0%"
+dim_launcher_on = "0%"
+lift_island_on = "0%"
+lift_sheet_on = "0%"
+lift_launcher_on = "0%"
+
+[style.colors]
+surface_0 = { dark = "#262a31", light = "#f9fafb" }
+edge_line = { dark = "#3a4049", light = "#c6ccd4" }
+
+[style.palette]
+# The window frames: a calm title bar a little apart from the panel; the
+# focused window's border stays the accent of VictiDE's appearance settings.
+surface = { dark = "#23272d", light = "#eceff2" }
+border_inactive = { dark = "#2e333a", light = "#c9ced5" }
+
+# ── offered, never applied by themselves ─────────────────────────
+
+[[suggest]]
+file = "metator.toml"
+key = "mode"
+value = "stacking"
+why = "Planum's windows stack and overlap, each where it was put, as on a classic desktop."
+
+[[suggest]]
+file = "shell.toml"
+key = "bar.position"
+value = "bottom"
+why = "Planum's panel sits along the bottom of the screen."
+
+[[suggest]]
+file = "shell.toml"
+key = "notifications.position"
+value = "bottom-right"
+why = "Notifications come up at the bottom right, just above the panel."
+
+[[suggest]]
+file = "shell.toml"
+key = "dock.enabled"
+value = false
+why = "Planum's panel has the task buttons, so a dock is not needed."
