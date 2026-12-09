@@ -101,6 +101,18 @@ impl Shell {
     }
 
     /// victi.toml, now and whenever it changes.
+    /// The applied look's options as its scenes are told them.
+    pub(crate) fn push_look_options(&self) {
+        let lines = {
+            let l = self.look.lock().unwrap();
+            l.applied
+                .as_ref()
+                .map(|a| super::look_option_lines(&a.look.manifest.options, a.id(), l.shared.as_ref()))
+                .unwrap_or_default()
+        };
+        self.look_options.set(lines);
+    }
+
     pub fn set_shared(&self, shared: SharedConfig) {
         // The plugins first: nothing runs for those that are off.
         self.plugins.configure(&shared.plugins);
@@ -137,6 +149,7 @@ impl Shell {
             }
             self.push_palette();
         }
+        self.push_look_options();
     }
 
     fn approvals() -> Approvals {
@@ -240,6 +253,7 @@ impl Shell {
         if from == From::Order {
             self.write_look_id(&new_id)?;
         }
+        self.push_look_options();
         eprintln!("victi-shell: look {new_id} ({name}) applied");
         self.wake();
         Ok(())

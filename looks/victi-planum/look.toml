@@ -1,0 +1,201 @@
+# Planum: a classic desktop. One panel along the bottom of every screen,
+# flush with the edge (an application menu, the workspaces, the
+# programs' icons, the tray, the indicators and a two-line clock), popups
+# that open from it, nearly square corners, flat highlight fills, neutral greys
+# and a sky-blue highlight, and windows that stack, with their title
+# centred and their buttons on the right. Its own scenes are the panel
+# (bar/), the launcher's order (launcher/: the menu is the panel's) and
+# the wallpaper (VictiDE's, with a calm generated picture of its own and
+# the desktop's menu); everything else is VictiDE's own, restyled by the
+# tokens below. Its name, as shown, is `name` here and nowhere else.
+
+[look]
+id = "victi-planum"
+name = "Planum"
+version = "1.0.0"
+author = "VictiDE"
+licence = "GPL-3.0-only"
+description = "A classic desktop: one panel along the bottom with an application menu, the workspaces, the programs' icons, the tray and a clock; stacking windows."
+kind = "parts"
+
+[requires]
+victide = ">=0.3.0"
+language = "0.9"
+
+# ── its own parts ────────────────────────────────────────────────
+
+[parts.bar]
+scene = "bar/bar.scn"
+services = ["audio", "audio.*", "battery", "network", "network.wifi", "network.airplane", "network.scan", "network.connect", "network.disconnect", "bluetooth", "bluetooth.power", "bluetooth.connect", "bluetooth.disconnect", "power", "power.profile", "tray", "tray.*", "apps", "apps.launch", "env"]
+run = []
+network = false
+why = "The panel: the application menu, task buttons for the programs kept and running, the tray, the indicators with their cards, the clock and the calendar."
+
+[parts.launcher]
+scene = "launcher/launcher.scn"
+services = ["say:victi-bar-*"]
+run = []
+network = false
+why = "The launcher's shortcut opens the panel's application menu on the screen the pointer is on."
+
+[parts.wallpaper]
+scene = "wallpaper/wallpaper.scn"
+services = ["say:victi-bar-*"]
+run = []
+network = false
+why = "VictiDE's wallpaper with a calm generated picture of Planum's own, and the desktop's menu on a right press: it asks the panel of its output to open the menu there."
+
+# ── its own switches (Settings, Appearance, while it is applied) ──
+
+[options.task_titles]
+label = "Titles on task buttons"
+help = "Off: the task manager shows only the programs' icons"
+default = false
+
+[options.pager]
+label = "Workspaces on the panel"
+help = "The workspaces of the panel's screen, the empty one at the end included"
+default = true
+
+[options.floating]
+label = "Floating panel"
+help = "The panel floats a little off the edge, and settles against it while a window reaches it"
+default = false
+
+[options.translucent]
+label = "See-through panel"
+help = "The panel lets the wallpaper show through, blurred, instead of being solid"
+default = false
+
+# ── VictiDE's own parts, restyled ────────────────────────────────
+
+[style.tokens]
+# The panel: 30 px islands and a 7 px gap either side make 44 px.
+island_gap = 7
+# Corners are nearly square, one radius per class; raise a class by
+# raising its lines together. Planum's own pieces read the first token of
+# each class, VictiDE's pieces it keeps read the others.
+# The window: its frame's corners (metator rounds all four alike).
+radius_lg = 3
+# A surface: popups, menus, tooltips, notifications, the switcher, the
+# panel's corners while it floats (2 px more).
+radius_panel = 3
+radius_xl = 3
+radius_widget = 3
+radius_island = 3
+# A control: buttons, fields, list highlights, pager and task cells,
+# switches (small tracks, not pills).
+radius_button = 2
+radius_sm = 2
+radius_md = 2
+radius_inner = 2
+radius_tile = 2
+radius_switch = 2
+radius_knob = 2
+radius_meter = 2
+radius_mark = 2
+# A notification: 380 px wide.
+note_width = 380
+# The window frames: a 30 px title bar, its title in the regular weight,
+# the program's icon at its left, a round plate under the close button
+# only, a hairline round the window, solid in the window colour. metator
+# draws the frames from the shell's installed scenes, not from a look's
+# copy, so of these only the palette below reaches them for now; the
+# tokens take effect once metator draws a look's frames.
+frame_title_height = 30
+frame_title_weight = 400
+frame_title_weight_active = 400
+frame_button_round = 1
+frame_solid = 1
+frame_app_icon = 1
+frame_border = 1
+
+[style.glass]
+# Everything of VictiDE's shell that Planum keeps (notifications and
+# their centre, the on-screen display, the session menu, the clipboard)
+# is solid: nothing of the compositor's dim or lift, no rim light.
+tint_island_on = "100%"
+tint_dock_on = "100%"
+tint_sheet_on = "100%"
+tint_note_on = "100%"
+tint_panel_on = "100%"
+tint_launcher_on = "100%"
+dim_island_on = "0%"
+dim_sheet_on = "0%"
+dim_launcher_on = "0%"
+lift_island_on = "0%"
+lift_sheet_on = "0%"
+lift_launcher_on = "0%"
+highlight_island = "0%"
+# And no glass at all: the window colour, solid.
+glass_opaque = 1
+
+[style.colors]
+# Neutral cool greys (docs/look-planum.md, "Design rules"): the window
+# colour, the view colour (lists and fields), the text and the
+# secondary text, the outline, the three tones.
+fg = { dark = "#fcfcfc", light = "#232629" }
+fg_2 = { dark = "#a1a9b1", light = "#707d8a" }
+fg_3 = { dark = "#a1a9b1", light = "#707d8a" }
+edge_line = { dark = "#4d5257", light = "#bcc0c4" }
+bg = { dark = "#202326", light = "#eff0f1" }
+surface_0 = { dark = "#1b1e20", light = "#fcfcfc" }
+surface_1 = { dark = "#2a2e32", light = "#eff0f1" }
+surface_2 = { dark = "#31363b", light = "#e3e5e7" }
+tone_danger = { dark = "#da4453", light = "#da4453" }
+tone_warning = { dark = "#f67400", light = "#f67400" }
+tone_success = { dark = "#27ae60", light = "#27ae60" }
+frame_surface = { dark = "#2a2e32", light = "#eff0f1" }
+
+[style.palette]
+# The window frames: the title bar in the window colour, a neutral
+# hairline round every window (none of the highlight on the focused one).
+surface = { dark = "#2a2e32", light = "#eff0f1" }
+text = { dark = "#fcfcfc", light = "#232629" }
+border_active = { dark = "#151719", light = "#a9adb1" }
+border_inactive = { dark = "#1d2022", light = "#c3c6c9" }
+urgent = { dark = "#da4453", light = "#da4453" }
+
+# ── offered, never applied by themselves ─────────────────────────
+
+[[suggest]]
+file = "victi.toml"
+key = "appearance.accent"
+value = "#3daee9"
+why = "Planum's highlight is a clear sky blue; the accent you choose replaces it everywhere."
+
+[[suggest]]
+file = "victi.toml"
+key = "appearance.font"
+value = ""
+why = "Planum's text is in the system's own interface font (fontconfig's sans), in place of VictiDE's."
+
+[[suggest]]
+file = "shell.toml"
+key = "wallpaper.mode"
+value = "generated"
+why = "Planum's own wallpaper: a calm blend with a few faint planes, painted for the screen in the light and the dark scheme."
+
+[[suggest]]
+file = "metator.toml"
+key = "mode"
+value = "stacking"
+why = "Planum's windows stack and overlap, each where it was put, as on a classic desktop."
+
+[[suggest]]
+file = "shell.toml"
+key = "bar.position"
+value = "bottom"
+why = "Planum's panel sits along the bottom of the screen."
+
+[[suggest]]
+file = "shell.toml"
+key = "notifications.position"
+value = "bottom-right"
+why = "Notifications come up at the bottom right, just above the panel."
+
+[[suggest]]
+file = "shell.toml"
+key = "dock.enabled"
+value = false
+why = "Planum's panel has the task buttons, so a dock is not needed."

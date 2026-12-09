@@ -24,15 +24,19 @@ for f in $files; do
     if grep -q '^[[:space:]]*scene[[:space:]]' "$f"; then
         target=$f
         case $f in
-        ./looks/*/face/*.scn)
+        ./looks/*/*/*.scn)
             # A look's face is compiled beside the shell's lib/, in a copy
-            # (lock/src/faceshow.rs): checked the same way.
+            # (lock/src/faceshow.rs), and a look's part runs in the look's
+            # tree, its folder beside lib/ (supervisor/src/looks.rs): both
+            # are checked the same way.
             look=$(echo "$f" | cut -d/ -f3)
-            rm -rf "$faces/$look"
-            mkdir -p "$faces/$look"
-            cp -R "looks/$look/face" "$faces/$look/face"
-            ln -s "$PWD/lib" "$faces/$look/lib"
-            target="$faces/$look/face/$(basename "$f")"
+            part=$(echo "$f" | cut -d/ -f4)
+            if [ ! -d "$faces/$look/$part" ]; then
+                mkdir -p "$faces/$look"
+                cp -R "looks/$look/$part" "$faces/$look/$part"
+                [ -e "$faces/$look/lib" ] || ln -s "$PWD/lib" "$faces/$look/lib"
+            fi
+            target="$faces/$look/$part/$(basename "$f")"
             ;;
         esac
         if out=$("$scaena" --check "$target" 2>&1); then
@@ -78,6 +82,24 @@ else
     echo "FAIL  bar height: token '$token', reserve '$reserve' must be equal"
     status=1
 fi
+
+# A look's own bar keeps its room the same way: its `reserve:` line is
+# marked once, and the room it says is its islands' 30 px and twice its
+# `island_gap` (the token as the look sets it, else the shell's).
+for scene in looks/*/bar/bar.scn; do
+    [ -f "$scene" ] || continue
+    look=$(echo "$scene" | cut -d/ -f2)
+    marks=$(grep -c 'reserve:.*// @bar-height' "$scene")
+    gap=$(sed -n 's/^island_gap[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p' "looks/$look/look.toml")
+    [ -n "$gap" ] || gap=$(sed -n 's/^[[:space:]]*let island_gap[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p' lib/tokens.scn)
+    reserve=$(sed -n 's/^[[:space:]]*reserve:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$scene")
+    if [ "$marks" = 1 ] && [ "$reserve" = $((30 + 2 * gap)) ]; then
+        echo "ok    $look's bar: its reserve ($reserve) carries @bar-height and is 30 + 2 × $gap"
+    else
+        echo "FAIL  $look's bar: $marks reserve lines carry @bar-height (1 needed), reserve '$reserve' should be 30 + 2 × $gap"
+        status=1
+    fi
+done
 
 # The dock's surface and its icons' size take plain numbers too: the
 # supervisor writes its sizes into the lines marked @dock-height,
@@ -128,6 +150,38 @@ else
     echo "FAIL  polkit: the scenes that declare the polkit service are '$holders'; only ./polkit/polkit.scn may"
     status=1
 fi
+
+# A look's part hears in its logic only the events its scenes declare with
+# `->` (scaena: the others stay in the scene): every `on("NAME", …)` of a
+# part's logic needs `event NAME ->` in that part's scenes.
+for part in looks/*/*/; do
+    ls "$part"*.luau >/dev/null 2>&1 || continue
+    names=$(grep -rhoE 'on\("[a-z_0-9]+"' --include='*.luau' "$part" | sed 's/on("//; s/"//' | sort -u)
+    missing=""
+    for n in $names; do
+        [ "$n" = frame ] && continue
+        grep -rqE "^[[:space:]]*event $n([[:space:]]*\(.*\))?[[:space:]]*->" --include='*.scn' "$part" || missing="$missing $n"
+    done
+    if [ -z "$missing" ]; then
+        echo "ok    ${part%/}: every event its logic hears is declared with ->"
+    else
+        echo "FAIL  ${part%/}: its logic listens to events its scenes keep to themselves (declare them with ->):$missing"
+        status=1
+    fi
+done
+
+# A zone's name says which zone a press or an agent means: within one part
+# of a look (its scene and the files it includes) no two zones share one.
+for part in looks/*/*/; do
+    dups=$(cat "$part"*.scn "$part"parts/*.scn 2>/dev/null | grep -oE 'zone[[:space:]]+(box|circle|path)[[:space:]]+[a-z_0-9]+' |
+        awk '{print $3}' | sort | uniq -d | tr '\n' ' ')
+    if [ -z "$dups" ]; then
+        echo "ok    ${part%/}: its zones' names are its own"
+    else
+        echo "FAIL  ${part%/}: zone names used twice: $dups"
+        status=1
+    fi
+done
 
 echo "$checked scene(s) checked"
 exit $status

@@ -76,10 +76,21 @@ impl Settings {
 
     /// The name of the shell look applied (its notes on the pages), and
     /// what it has a control of its own for (`owner` on those rows).
-    pub fn set_look(&self, shell_look: Option<String>, owns: BTreeMap<String, String>) {
+    /// With the applied look's own switches (`look_option:NAME` rows of
+    /// Appearance), if it has any.
+    pub fn set_look(
+        &self,
+        shell_look: Option<String>,
+        owns: BTreeMap<String, String>,
+        options: Option<(String, BTreeMap<String, victi_config::look::manifest::LookOption>)>,
+    ) {
         let mut c = self.ctx.lock().unwrap();
         c.shell_look = shell_look;
         c.owns = owns;
+        c.look_options = None;
+        if let Some((id, o)) = options {
+            *c = c.clone().with_look_options(&id, &o);
+        }
     }
 
     fn ctx(&self) -> Context {

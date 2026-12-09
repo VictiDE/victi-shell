@@ -128,6 +128,10 @@ pub struct WindowGeom {
     /// Maximized: a tiled one is drawn above the other tiles of its layout.
     #[serde(deserialize_with = "field::maximized")]
     pub maximized: bool,
+    /// It asks for attention (xdg-activation from another client, an
+    /// urgency hint): a taskbar marks it until it takes focus.
+    #[serde(deserialize_with = "field::urgent")]
+    pub urgent: bool,
     /// The `id` of its workspace.
     #[serde(deserialize_with = "field::workspace_id")]
     pub workspace_id: Option<u64>,
@@ -160,6 +164,7 @@ impl Default for WindowGeom {
             minimized: false,
             fullscreen: false,
             maximized: false,
+            urgent: false,
             workspace_id: None,
             pid: None,
             focused_at: 0,
@@ -581,6 +586,68 @@ impl State {
         json!({ "workspaces": workspaces, "focus": focus, "mode": self.mode }).to_string()
     }
 
+    /// What one output's taskbar is told (a look's panel that declares
+    /// `text wm.windows`): the windows on this output, in metator's order,
+    /// each with its id, app id, title, whether it has the focus, is
+    /// minimized or asks for attention, the place of its workspace on the
+    /// output (`ws`, 0 if unknown) and whether that workspace is shown.
+    /// With one output (or none named), every window. Compact JSON.
+    pub fn taskbar(&self, output: &str) -> String {
+        let focus = self.focus.as_ref().map(|f| f.window.as_str());
+        let one = self.outputs.len() <= 1;
+        let windows: Vec<Value> = self
+            .windows
+            .iter()
+            .filter(|w| one || w.output == output)
+            .map(|w| {
+                let ws = self
+                    .outputs
+                    .iter()
+                    .find(|o| o.name == w.output)
+                    .and_then(|o| o.workspaces.iter().find(|x| Some(x.id) == w.workspace_id));
+                json!({
+                    "id": w.window,
+                    "app_id": w.app_id,
+                    "title": w.title,
+                    "focused": Some(w.window.as_str()) == focus,
+                    "minimized": w.minimized,
+                    "urgent": w.urgent,
+                    "ws": ws.map_or(0, |x| x.index),
+                    "shown": ws.is_none_or(|x| x.active),
+                    "edge": self.at_edge(w),
+                })
+            })
+            .collect();
+        Value::Array(windows).to_string()
+    }
+
+    /// Which edge of its output's usable area a window on screen reaches
+    /// (`"top"`, `"bottom"`, `"both"`), or `""`: a panel along that edge
+    /// that floats off it can settle against it while the window is there.
+    /// Maximized and fullscreen windows reach both. It changes only when a
+    /// window reaches an edge or leaves it, not while it moves.
+    fn at_edge(&self, w: &WindowGeom) -> &'static str {
+        if !w.visible || w.minimized {
+            return "";
+        }
+        if w.maximized || w.fullscreen {
+            return "both";
+        }
+        let Some(r) = w.rect else { return "" };
+        let Some(o) = self.outputs.iter().find(|o| o.name == w.output) else {
+            return "";
+        };
+        let u = o.usable_area.unwrap_or(o.rect);
+        let top = r[1] <= u[1] + 2.0;
+        let bottom = r[1] + r[3] >= u[1] + u[3] - 2.0;
+        match (top, bottom) {
+            (true, true) => "both",
+            (true, false) => "top",
+            (false, true) => "bottom",
+            (false, false) => "",
+        }
+    }
+
     /// The actions that give `output` the focus, from the one that has it:
     /// metator moves the focus one output left or right at a time, so this
     /// counts the outputs in between, by their left edges.
@@ -617,14 +684,33 @@ pub fn unknown_action(e: &io::Error) -> bool {
 }
 
 /// The actions a bar may ask for. Anything else from a scene is refused: a
-/// bar has no business spawning programs or closing windows.
-pub const BAR_ACTIONS: [&str; 5] = [
+/// bar has no business spawning programs. A taskbar's (`focus-window`,
+/// `minimize-window`, `close-window`, `move-window-to-workspace`) act on one
+/// window named by its id, as the dock's and a Wayland taskbar's requests
+/// do (`window_action_ok`): never on whatever has the focus.
+pub const BAR_ACTIONS: [&str; 9] = [
     "focus-workspace",
     "switch-workspace-up",
     "switch-workspace-down",
     "toggle-mode",
     "switch-layout",
+    "focus-window",
+    "minimize-window",
+    "close-window",
+    "move-window-to-workspace",
 ];
+
+/// Whether a bar's action, with its words, names its window where it acts on
+/// one: `focus-window ID`, `minimize-window ID`, `close-window ID`,
+/// `move-window-to-workspace WS --window ID`. The other actions pass.
+pub fn window_action_ok(action: &str, args: &[&str]) -> bool {
+    let id = |s: &str| !s.is_empty() && !s.starts_with('-');
+    match action {
+        "focus-window" | "minimize-window" | "close-window" => matches!(args, [w] if id(w)),
+        "move-window-to-workspace" => matches!(args, [ws, "--window", w] if id(ws) && id(w)),
+        _ => true,
+    }
+}
 
 /// Whether an action is about the focused output's workspaces (and so needs
 /// that output focused first).
@@ -1113,6 +1199,95 @@ mod tests {
         assert_eq!(hdmi["workspaces"][0]["urgent"], true);
         assert!(hdmi["focus"].is_null(), "the focused window is on the other output");
         assert!(!s.share("DP-1").contains('\n'));
+    }
+
+    #[test]
+    fn each_taskbar_gets_its_outputs_windows() {
+        let mut s = state();
+        s.windows = vec![
+            WindowGeom {
+                window: "limen-window-7".into(),
+                app_id: "foot".into(),
+                title: "~".into(),
+                output: "DP-1".into(),
+                workspace_id: Some(0),
+                ..WindowGeom::default()
+            },
+            WindowGeom {
+                window: "limen-window-8".into(),
+                app_id: "firefox".into(),
+                title: "News".into(),
+                output: "DP-1".into(),
+                workspace_id: Some(3),
+                minimized: true,
+                urgent: true,
+                ..WindowGeom::default()
+            },
+            WindowGeom {
+                window: "limen-window-9".into(),
+                app_id: "mpv".into(),
+                output: "HDMI-A-1".into(),
+                workspace_id: Some(1),
+                ..WindowGeom::default()
+            },
+        ];
+        let dp: Value = serde_json::from_str(&s.taskbar("DP-1")).unwrap();
+        assert_eq!(dp.as_array().unwrap().len(), 2, "only this output's windows");
+        assert_eq!(
+            dp[0],
+            json!({ "id": "limen-window-7", "app_id": "foot", "title": "~", "focused": true,
+                    "minimized": false, "urgent": false, "ws": 1, "shown": true, "edge": "" })
+        );
+        assert_eq!(dp[1]["ws"], 2);
+        assert_eq!(dp[1]["shown"], false, "its workspace is not shown");
+        assert_eq!(dp[1]["minimized"], true);
+        assert_eq!(dp[1]["urgent"], true);
+        // The edges of the usable area a window on screen reaches.
+        let usable = s.outputs[0].usable_area.unwrap_or(s.outputs[0].rect);
+        s.windows[0].visible = true;
+        s.windows[0].rect = Some([usable[0] + 100.0, usable[1] + 300.0, 400.0, usable[3] - 300.0]);
+        let dp: Value = serde_json::from_str(&s.taskbar("DP-1")).unwrap();
+        assert_eq!(dp[0]["edge"], "bottom");
+        s.windows[0].rect = Some([usable[0] + 100.0, usable[1] + 100.0, 400.0, 300.0]);
+        let dp: Value = serde_json::from_str(&s.taskbar("DP-1")).unwrap();
+        assert_eq!(dp[0]["edge"], "", "a window in the middle reaches no edge");
+        s.windows[0].maximized = true;
+        let dp: Value = serde_json::from_str(&s.taskbar("DP-1")).unwrap();
+        assert_eq!(dp[0]["edge"], "both");
+        s.windows[0].minimized = true;
+        let dp: Value = serde_json::from_str(&s.taskbar("DP-1")).unwrap();
+        assert_eq!(dp[0]["edge"], "", "minimized: on no edge");
+        let hdmi: Value = serde_json::from_str(&s.taskbar("HDMI-A-1")).unwrap();
+        assert_eq!(hdmi[0]["app_id"], "mpv");
+        assert_eq!(hdmi[0]["focused"], false);
+        // One output: every window.
+        s.outputs.truncate(1);
+        assert_eq!(
+            serde_json::from_str::<Value>(&s.taskbar("DP-1"))
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+    }
+
+    #[test]
+    fn a_bars_window_actions_name_their_window() {
+        assert!(window_action_ok("focus-window", &["limen-window-3"]));
+        assert!(window_action_ok("close-window", &["limen-window-3"]));
+        assert!(!window_action_ok("close-window", &[]), "never the focused window's");
+        assert!(!window_action_ok("minimize-window", &["--all"]));
+        assert!(window_action_ok(
+            "move-window-to-workspace",
+            &["2", "--window", "limen-window-3"]
+        ));
+        assert!(!window_action_ok("move-window-to-workspace", &["2"]));
+        assert!(!window_action_ok(
+            "move-window-to-workspace",
+            &["2", "--window", "w", "--follow"]
+        ));
+        assert!(window_action_ok("focus-workspace", &["2"]));
     }
 
     #[test]

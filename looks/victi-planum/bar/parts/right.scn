@@ -1,0 +1,196 @@
+// The panel's ends: at the left, after the launcher, the workspace pager;
+// at the right, from the right, the peek strip, the clock and the date,
+// the indicators and the tray with its arrow for the hidden items. The
+// task manager (parts/tasks.scn) takes what is between.
+//
+// The indicators are the model `inds`, one entry each, written by the
+// logic (logic/indicators.luau): `kind` says which glyph the panel draws
+// (1 the keyboard layout, its `label`; 2 the bell; 3 Bluetooth; 4 Wi-Fi,
+// `level` its strength; 5 wired; 6 offline; 7 the volume, `level` 0 to 1,
+// `on` not muted; 8 the battery, `level` its percent, `on` charging; 9 an
+// icon of the theme, `icon`; 10 updates; 11 the night light; 12 the screen
+// being shared or recorded; 13 the power mode, `level` 0 to 2). A press
+// is `ind_press(i)`, the middle button `ind_middle(i)`, the wheel
+// `ind_scroll(10 i ± 1)`: what they do is the logic's, by the entry's
+// `key`.
+
+part Right {
+    model ws max 16 { n: number; active: bool; occupied: bool; urgent: bool; last: bool }
+    model tray_items max 10 { key: text; icon: image 48, 48; title: text }
+    model tray_hidden max 16 { key: text; icon: image 48, 48; title: text }
+    model inds max 12 { key: text; kind: number; label: text; tip: text; level: number; on: bool; badge: number; icon: image 32, 32
+                       has_sym: bool; symi: image 32, 32 }
+    text clock_text = ""
+    text date_text = ""
+    text cal.today = ""
+    event tray_activate ->          // (k)
+    event tray_secondary ->         // (k)
+    event tray_menu ->              // (k)
+    event tray_scroll ->            // (10 k ± 1)
+    event hidden_toggle ->
+    event ind_press ->              // (i)
+    event ind_middle ->             // (i)
+    event ind_scroll ->             // (10 i ± 1)
+    event cal_toggle ->
+    event show_desktop ->
+    event go_ws ->                  // (n)
+    event ws_scroll ->              // (±1)
+    event tip_for ->                // (100 + i: an indicator, 200 + k: a tray item, 300 + t: a task)
+    event tip_off ->
+
+    // ── where each piece goes ────────────────────────────────────
+    // From the right: the peek strip, the clock, the indicators, the tray
+    // with its arrow. From the left, after the launcher: the pager. The
+    // task manager (parts/tasks.scn) takes what is between.
+    let sliver_x = pr - pl_sliver
+    measure clock_m
+    measure date_m
+    let clock_w = round(max(clock_m.width, if(clock.show_date, date_m.width, 0)) + 2 * pl_pad)
+    let clock_x = sliver_x - clock_w - pl_gap
+    // The keyboard layout's entry is as wide as its two or three letters.
+    let kbd_on = kbd.many
+    let kbd_w = round(max(slot_w, 30 * ui + 8))
+    let ind_w = inds.count * slot_w + if(kbd_on, kbd_w - slot_w, 0)
+    let ind_x = clock_x - pl_gap - ind_w
+    let exp_on = tray_hidden.count > 0
+    let exp_w = if(exp_on, slot_w, 0)
+    let tray_w = tray_items.count * slot_w + exp_w
+    let tray_x = ind_x - tray_w
+    let right_x = tray_x - pl_pad
+    let pg_on = opt.pager and ws.count > 0
+    let pg_ch = item_h - 12
+    let pg_cw = round(pg_ch * min(max(W / max(H, 1), 1.25), 1.9))
+    let pg_w = if(pg_on, ws.count * (pg_cw + 2) - 2, 0)
+    let pg_x = px0 + P + pl_gap
+    let left_x = if(pg_on, pg_x + pg_w + pl_pad, pg_x)
+
+    // ── the pager ────────────────────────────────────────────────
+    // Plain rectangles in the window colour with a hairline; the one shown
+    // filled with the highlight, faint, and lined with it; one asking for
+    // attention lined with the neutral tone. The number in small type.
+    row pager {
+        at: pg_x, item_y + 6
+        gap: 2
+        show: pg_on
+        for w in ws {
+            group {
+                size: pg_cw, pg_ch
+                box { from: 0, 0; size: pg_cw, pg_ch; corner: pl_radius_sm; color: pl_view; opacity: if(contrast_on, 0%, 60%) }
+                box { from: 0, 0; size: pg_cw, pg_ch; corner: pl_radius_sm; color: pl_hl
+                      opacity: if(w.active, pl_sel, pl_hover * ws_hit.hover) }
+                box { from: 0.5, 0.5; size: pg_cw - 1, pg_ch - 1; corner: pl_radius_sm; stroke: border_w
+                      color: if(w.urgent, tone_warning, if(w.active, pl_hl, fg)); opacity: if(w.urgent or w.active, 100%, pl_line_a * 1.5) }
+                text "{w.n}" { at: pg_cw / 2, pg_ch / 2; anchor: center; size: size_caption; tabular: true; family: font
+                               weight: weight_regular; color: fg; opacity: if(w.occupied or w.active, 90%, 45%) }
+                zone box ws_hit { from: 0, 0; size: pg_cw, pg_ch; corner: pl_radius_sm; cursor: pointer; role: tab
+                                  label: if(w.last, "Workspace {w.n}, empty", "Workspace {w.n}"); selected: w.active }
+                on press ws_hit { emit go_ws(w.n) }
+                on scroll ws_hit { emit ws_scroll(if(wheel > 0, -1, 1)) }
+            }
+        }
+    }
+
+    // ── the tray ─────────────────────────────────────────────────
+    // 22 px icons, 4 px apart; the items that ask to stay passive behind
+    // an arrow pointing away from the edge.
+    group {
+        move: tray_x, item_y
+        show: tray_w > 0
+        group {
+            show: exp_on
+            Veil(exp_w, item_h, exp_hit.hover, exp_hit.pressed, if(pop == card and pop_what == extra, 1, 0), pl_radius_sm)
+            path { at: exp_w / 2, item_h / 2; stroke: 1.5; color: fg; opacity: 80%
+                   move -4, if(top_edge, -2, 2); line 0, if(top_edge, 2, -2); line 4, if(top_edge, -2, 2) }
+            zone box exp_hit { from: 0, 0; size: exp_w, item_h; corner: pl_radius_sm; cursor: pointer; role: button
+                               label: "Hidden icons"; expanded: if(pop == card and pop_what == extra, 1, 0) }
+            on press exp_hit { pop_from = pointer.x; emit hidden_toggle }
+        }
+        row {
+            at: exp_w, 0
+            for t in tray_items {
+                group {
+                    size: slot_w, item_h
+                    Veil(slot_w, item_h, tray_hit.hover, tray_hit.pressed, 0, pl_radius_sm)
+                    image t.icon { at: (slot_w - ic_s) / 2, (item_h - ic_s) / 2; size: ic_s, ic_s }
+                    zone box tray_hit { from: 0, 0; size: slot_w, item_h; corner: pl_radius_sm; cursor: pointer; role: button; label: t.title }
+                    on press tray_hit { emit tip_off; emit tray_activate(t.index) }
+                    on press middle tray_hit { emit tray_secondary(t.index) }
+                    on press right tray_hit { pop_from = pointer.x; emit tip_off; emit tray_menu(t.index) }
+                    on scroll tray_hit { emit tray_scroll(t.index * 10 + if(wheel > 0, 1, -1)) }
+                    on hover tray_hit for 700ms while not open { tip_x = pointer.x; emit tip_for(200 + t.index) }
+                    on leave tray_hit { emit tip_off }
+                }
+            }
+        }
+    }
+
+    // ── the indicators ───────────────────────────────────────────
+    // The icon theme's symbolic icons in the text colour (`sym`, the
+    // logic's); the panel's own glyph only for an entry without one.
+    row indicators {
+        at: ind_x, item_y
+        for i in inds {
+            group {
+                let iw = if(i.kind == 1, kbd_w, slot_w)
+                let gx = round((iw - ic_s) / 2)
+                let gy = round((item_h - ic_s) / 2)
+                let own = not i.has_sym
+                size: if(i.kind == 1, kbd_w, slot_w), item_h
+                Veil(iw, item_h, ind_hit.hover, ind_hit.pressed, 0, pl_radius_sm)
+                // 1: the keyboard layout, its letters.
+                text i.label { at: iw / 2, item_h / 2; anchor: center; size: size_small; weight: weight_regular; family: font; color: fg
+                               show: i.kind == 1 }
+                image i.symi { at: gx, gy; size: ic_s, ic_s; tint: fg; show: not own }
+                group { move: gx, gy; show: own and i.kind == 2; IconBell(ic_s, fg, i.on) }
+                // Unread notifications: a small square of the highlight at the bell's corner.
+                box { from: gx + ic_s - 6, gy + 1; size: 6, 6; corner: 1; color: pl_hl; show: i.kind == 2 and i.badge > 0 }
+                group { move: gx, gy; show: own and i.kind == 3; IconBluetooth(ic_s, fg, i.on, i.level < 0.5) }
+                group { move: gx, gy; show: own and i.kind == 4; IconWifi(ic_s, fg, i.level) }
+                group { move: gx, gy; show: own and i.kind == 5; IconWired(ic_s, fg) }
+                group { move: gx, gy; show: own and i.kind == 6; IconOffline(ic_s, fg_2) }
+                group { move: gx, gy; show: own and i.kind == 7; IconSpeaker(ic_s, fg, i.level, not i.on) }
+                group { move: gx, gy; show: own and i.kind == 8; IconBattery(ic_s, fg, i.level, i.on, tone_danger) }
+                image i.icon { at: gx, gy; size: ic_s, ic_s; show: i.kind == 9 }
+                group { move: gx, gy; show: own and i.kind == 10; IconUpdates(ic_s, fg) }
+                group { move: gx, gy; show: own and i.kind == 11; IconNightLight(ic_s, fg, i.on) }
+                group { move: gx, gy; show: i.kind == 12; IconRecord(ic_s, tone_danger) }
+                group { move: gx, gy; show: own and i.kind == 13; IconProfile(ic_s, fg, i.level) }
+                zone box ind_hit { from: 0, 0; size: iw, item_h; corner: pl_radius_sm; cursor: pointer; role: button; label: i.tip }
+                on press ind_hit { pop_from = pointer.x; emit tip_off; emit ind_press(i.index) }
+                on press middle ind_hit { emit ind_middle(i.index) }
+                on scroll ind_hit { emit ind_scroll(i.index * 10 + if(wheel > 0, 1, -1)) }
+                on hover ind_hit for 700ms while not open { tip_x = pointer.x; emit tip_for(100 + i.index) }
+                on leave ind_hit { emit tip_off }
+            }
+        }
+    }
+
+    // ── the clock ────────────────────────────────────────────────
+    // The time over the date, centred, the regular weight.
+    group {
+        move: clock_x, item_y
+        Veil(clock_w, item_h, clock_hit.hover, clock_hit.pressed, if(pop == cal, 1, 0), pl_radius_sm)
+        column {
+            at: clock_w / 2, item_h / 2
+            anchor: center middle
+            align: center
+            gap: 0
+            text clock_text { size: if(clock.show_date, size_body, size_body * 1.1); weight: weight_regular; family: font; color: fg; tabular: true
+                              measure: clock_m }
+            text date_text { size: size_small; weight: weight_regular; family: font; color: fg; show: clock.show_date; measure: date_m }
+        }
+        zone box clock_hit { from: 0, 0; size: clock_w, item_h; corner: pl_radius_sm; cursor: pointer; role: button
+                             label: cal.today; expanded: if(pop == cal, 1, 0) }
+        on press clock_hit { pop_from = pointer.x; emit tip_off; emit cal_toggle }
+    }
+
+    // ── peek at the desktop ──────────────────────────────────────
+    // A narrow strip at the far end, seen only under the pointer.
+    group {
+        move: sliver_x, py
+        box { from: 1, 4; size: pl_sliver - 2, P - 8; corner: pl_radius_sm; color: pl_hl
+              opacity: pl_hover * sliver_hit.hover + (pl_press - pl_hover) * sliver_hit.pressed }
+        zone box sliver_hit { from: 0, 0; size: pl_sliver, P; cursor: pointer; role: button; label: "Show the desktop" }
+        on press sliver_hit { emit pop_close; emit show_desktop }
+    }
+}

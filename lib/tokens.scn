@@ -82,6 +82,11 @@ library Tokens {
     let bar_height        = 46   // island_h + 2 * island_gap: also written out in bar/bar.scn's surface reserve, which takes no names
     let frame_border      = 1.5   // width of the line round a window frame
     let frame_title_height = 24   // the thin strip with the title
+    let frame_app_icon    = 0     // 1: the program's icon at the title bar's left (a look's)
+    let frame_title_weight = 500  // the title's weight on a window without the focus
+    let frame_title_weight_active = 600   // and with it
+    let frame_button_round = 0    // 1: the close button lights a round plate, 2: every title-bar button does (a look's)
+    let frame_solid = 0           // 1: the title bar is its palette's colour, solid, not glass (a look's)
     let focus_ring_width  = 2
     let focus_ring_gap    = 1     // space between a thing and its focus ring
     let field_height      = 40    // a text field, at the default font size

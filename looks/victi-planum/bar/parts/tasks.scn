@@ -1,0 +1,87 @@
+// The task buttons: the programs kept on the panel (`[dock] pinned`) and
+// the ones with windows on this output, one button per program, in the
+// order they were kept, then in the order they came (logic/tasks.luau).
+// Each shows its icon (the theme's generic one for a program without),
+// and with the option `task_titles` the title of its newest window. A
+// running one has a line of the highlight on the panel's edge side; the
+// one with the focus a faint fill of it too; one that asks for attention
+// the neutral tone behind it; several windows of one program show how
+// many.
+//
+// A press: start a kept one; bring back or minimise a program's only window
+// (minimise it if it has the focus); list a program's windows when it has
+// several. The middle button closes its window, the wheel goes through the
+// panel's windows, the right button opens its menu (keep, close, move to a
+// workspace). What each does is the logic's.
+
+part Tasks {
+    model tasks max 24 { key: text; title: text; icon: image 48, 48; has_icon: bool; initial: text; n: number; active: bool
+                         minimized: bool; urgent: bool; running: bool }
+    fact tasks_run = 0              // how many of them are running (the logic's)
+    fact tasks_kept = 0             // how many are kept and not running
+    event task_press ->             // (t)
+    event task_middle ->            // (t)
+    event task_menu ->              // (t)
+    event task_scroll ->            // (±1)
+
+    let tk_x0 = left_x
+    let tk_room = max(right_x - tk_x0, 0)
+    // Icons only (the default): 48 px cells with 32 px icons. With titles:
+    // up to 200 px, a 22 px icon and the title.
+    let tk_icon_w = round(max(48 * ui, item_h + 6))
+    let tk_w = if(opt.task_titles,
+                  clamp(floor((tk_room - tasks_kept * (tk_icon_w + 2)) / max(tasks_run, 1)) - 2, tk_icon_w, round(200 * ui)),
+                  tk_icon_w)
+    // The running line, on the side of the panel's edge.
+    let tk_line = if(top_edge, 0, item_h - 2)
+
+    group {
+        clip box { from: tk_x0, item_y; size: tk_room, item_h }
+        row {
+            at: tk_x0, item_y
+            gap: 2
+            for t in tasks {
+                group {
+                    let tw = if(t.running, tk_w, tk_icon_w)
+                    let titled = opt.task_titles and t.running
+                    let ix = if(titled, 8, round((tw - ic_t) / 2))
+                    let iy = round((item_h - ic_t) / 2)
+                    size: if(t.running, tk_w, tk_icon_w), item_h
+                    // Attention: the neutral tone behind it until it takes the focus.
+                    box { from: 0, 0; size: tw, item_h; corner: pl_radius_sm; color: tone_warning
+                          opacity: if(t.urgent and not t.active, 45%, 0%) }
+                    // The active one: a faint fill of the highlight; hover and press on top.
+                    Veil(tw, item_h, task_hit.hover, task_hit.pressed, if(t.active, 0.6, 0), pl_radius_sm)
+                    // Running: a line of the highlight along the panel's edge side.
+                    box { from: 3, tk_line; size: tw - 6, 2; corner: 0; color: pl_hl
+                          opacity: if(t.running, if(t.active, 100%, 70%), 0%) }
+                    group {
+                        move: ix, iy
+                        opacity: if(t.minimized and not t.active, 55%, 100%)
+                        image t.icon { at: 0, 0; size: ic_t, ic_t; show: t.has_icon }
+                        image generic_app { at: 0, 0; size: ic_t, ic_t; show: not t.has_icon }
+                    }
+                    // Several windows: how many, small, at the icon's corner.
+                    group {
+                        show: t.n > 1
+                        box { from: ix + ic_t - 9, iy + ic_t - 10; size: 14, 13; corner: pl_radius_sm; color: pl_win }
+                        box { from: ix + ic_t - 8.5, iy + ic_t - 9.5; size: 13, 12; corner: pl_radius_sm; stroke: 1; color: fg; opacity: 45% }
+                        text "{t.n}" { at: ix + ic_t - 2, iy + ic_t - 3.5; anchor: center; size: 8.5; weight: weight_regular; family: font
+                                       tabular: true; color: fg }
+                    }
+                    text t.title { at: ix + ic_t + 6, item_h / 2; anchor: left center; size: size_body; family: font; lines: 1
+                                   width: max(tw - ix - ic_t - 14, 0); color: fg; weight: weight_regular
+                                   opacity: if(t.minimized and not t.active, 65%, 100%); show: titled }
+                    zone box task_hit { from: 0, 0; size: tw, item_h; corner: pl_radius_sm; cursor: pointer; role: tab
+                                        label: if(t.running, t.title, "{t.title}, not running"); selected: t.active }
+                    on press task_hit { pop_from = pointer.x; emit tip_off; emit task_press(t.index) }
+                    on press middle task_hit { emit tip_off; emit task_middle(t.index) }
+                    on press right task_hit { pop_from = pointer.x; emit tip_off; emit task_menu(t.index) }
+                    on scroll task_hit { emit task_scroll(if(wheel > 0, -1, 1)) }
+                    on hover task_hit for 700ms while not open { tip_x = pointer.x; emit tip_for(300 + t.index) }
+                    on leave task_hit { emit tip_off }
+                }
+            }
+        }
+    }
+}

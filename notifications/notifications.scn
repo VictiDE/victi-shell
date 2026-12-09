@@ -28,7 +28,9 @@
 // in the centre) and `notif.dnd`, and shows them on the bars' bell.
 //
 // The surface is larger than the stack, for the cards' shadows and swipes,
-// and is only open while a popup shows; closed, scaena unmaps it.
+// and is only open while a popup shows; closed, scaena unmaps it. 660 px
+// tall: it fits above or below a bar or panel of up to 50 px on a screen
+// 720 px tall, so a stack at a bottom corner is never under a panel there.
 
 language 0.9
 import "../lib/tokens.scn"
@@ -45,7 +47,7 @@ scene Notifications {
     // set then. Closed (`open:` false) scaena takes the layer
     // surface off the screen, so nothing of it covers the windows.
     surface {
-        size: 520, 720
+        size: 520, 660
         anchor: corner
         level: overlay
         margin: 4
@@ -133,7 +135,7 @@ scene Notifications {
 
     // ── measures ─────────────────────────────────────────────────
     let surf_w = 520
-    let surf_h = 720
+    let surf_h = 660
     let card_w = round(min(note_width * max(ui, 1), surf_w - 2 * space_6))
     let right_side = corner == top_right or corner == bottom_right
     let bottom_side = corner == bottom_left or corner == bottom_right
