@@ -8211,7 +8211,8 @@ def arrange_planum(s, bar1, shot):
     ok, said = arrange_settings(s, "add", "arrange:panel_end", "pager", "0")
     check(ok, f"Planum's pager to the end ({said})")
     s.until(lambda: fact_is(s, bar1, "arr.pager", 200), "the panel told its pager is at the end")
-    z = s.still_zone(bar1, label="Workspace 1")
+    # Its first cell (said "Workspace 1, empty" while it is the only one).
+    z = s.still_zone(bar1, name="ws_hit")
     check(z is not None and z["box"][0] > SIZE[0] // 2, f"the pager drawn at the panel's end ({z and z['box']})")
     time.sleep(0.8)
     shot("22-arrange-pager-moved")
