@@ -65,11 +65,14 @@ local function row_of(k)
     return rows[k // 8 + 1]
 end
 
+local shown_key = "" -- whose popup is shown (another one starts afresh)
+
 local function show()
     local key = text["pop.key"] or ""
     local p = popups[key]
     local open = key ~= "" and (text["pop.screen"] or "") ~= "" and p ~= nil
     if not open then
+        shown_key = ""
         rows = {}
         model.plg_rows = {}
         model.plg_segs = {}
@@ -95,10 +98,12 @@ local function show()
     if fact.pf >= 0 and (rows[fact.pf + 1] == nil or rows[fact.pf + 1].k ~= 10) then
         fact.pf = -1
     end
-    if not fact.shown then
+    if not fact.shown or key ~= shown_key then
         fact.shown = true
+        shown_key = key
         -- The keyboard is on its first control from the start: the popup
         -- has the keyboard while it is open.
+        fact.pf = -1
         fact.pk = stops()[1] or -1
     end
 end

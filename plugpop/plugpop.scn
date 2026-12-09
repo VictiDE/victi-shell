@@ -198,7 +198,9 @@ scene PluginPopup {
               color: fg; opacity: if(pop_list.content > view_h + 1, 28%, 0) }
     }
 
-    on change shown { sk_on = false; pk = -1; pf = -1; pop_list.scroll: 0 }
+    // Opened, the logic puts the keyboard on the first control (plugpop.luau).
+    on change shown { pop_list.scroll: 0 }
+    on change shown while not shown { sk_on = false; pk = -1; pf = -1 }
     on key Down while shown { sk_on = true; emit plg_key(1) }
     on key Up while shown { sk_on = true; emit plg_key(-1) }
     on key Tab while shown { sk_on = true; emit plg_key(1) }
