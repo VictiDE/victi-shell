@@ -7282,6 +7282,7 @@ def vitreus_session_buttons(s, report):
         out["after Right"] = [vget(s, n) for n in ("pw_kf", "pw_kd", "panel_sub", "showing_sub", "panel")]
         s.key("Right")
         ring = seen(lambda: vget(s, "pw_kf").split()[-1:] in (["1"], ["1.0"]), "Right twice to put the ring on Sleep", timeout=5)
+        time.sleep(0.6)
         s.shot("pow22-07-keyboard-ring-on-sleep")
         e = expect("suspend")
         s.debug(f"key {KEYS['Return']} press")
