@@ -356,16 +356,42 @@ mod tests {
             );
         }
         let c = manifest("control = [\"windows\", \"workspaces\"]");
-        for args in [
-            json!({ "window": "1; rm", "action": "close" }),
-            json!({ "window": 4, "action": "move", "workspace": "x y" }),
+        // A window is named by the id the `windows` read gives, and only one
+        // the window manager has is passed on to it.
+        let e = shell
+            .plugin_asks(
+                "g",
+                &c,
+                "set",
+                "windows",
+                &json!({ "window": "limen-window-7", "action": "close" }),
+            )
+            .unwrap_err();
+        assert!(e.contains("no window manager"), "{e}");
+        shell.wm.lock().unwrap().state = Some(crate::metator::State {
+            windows: vec![crate::metator::WindowGeom {
+                window: "limen-window-7".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        for (args, why) in [
+            (
+                json!({ "window": "1; rm", "action": "close" }),
+                "windows: no window 1; rm",
+            ),
+            (json!({ "window": "", "action": "close" }), "windows: {"),
+            (
+                json!({ "window": "limen-window-7", "action": "move", "workspace": "x y" }),
+                "windows: {",
+            ),
+            (
+                json!({ "window": "limen-window-7", "action": "explode" }),
+                "windows: no action",
+            ),
         ] {
-            assert!(
-                shell
-                    .plugin_asks("g", &c, "set", "windows", &args)
-                    .unwrap_err()
-                    .contains("windows: {")
-            );
+            let e = shell.plugin_asks("g", &c, "set", "windows", &args).unwrap_err();
+            assert!(e.contains(why), "{args}: {e}");
         }
         assert!(
             shell
