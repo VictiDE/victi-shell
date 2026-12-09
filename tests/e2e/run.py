@@ -5897,12 +5897,59 @@ def features(s):
     screenshot(s)
     print("clipboard:", flush=True)
     clipboard(s)
+    print("Shift+Tab in the launcher, the clipboard history and the screenshot tool:", flush=True)
+    shift_tab(s)
     print("dock:", flush=True)
     dock(s)
     print("night light:", flush=True)
     night_light(s)
     print("log out:", flush=True)
     logout(s)
+
+def shift_tab(s):
+    """Shift+Tab pressed on the keyboard (which xkb calls ISO_Left_Tab) is
+    what each scene's `on key Shift+Tab` hears: the launcher's selection
+    back, the clipboard history's round to its last entry, the screenshot
+    tool to the next output."""
+    def sel(scene):
+        return int(float(s.get(scene, "sel") or -1))
+    s.msg("launcher", "open")
+    s.keyboard_on("victi-launcher", "the launcher with the keyboard")
+    s.type("dock")
+    time.sleep(1.5)  # the rows for “dock”: Dock A, B, C, Tool, Tray App
+    s.until(lambda: sel("victi-launcher") == 0, "the first row chosen")
+    s.key("Tab")
+    s.until(lambda: sel("victi-launcher") == 1, "Tab to the second row")
+    s.chord("LeftShift", "Tab")
+    s.until(lambda: sel("victi-launcher") == 0, "Shift+Tab back to the first (launcher)")
+    s.key("Escape")
+    s.until(lambda: s.layer("victi-launcher") is None, "the launcher closed")
+
+    s.wl("wl-copy", "shift tab one")
+    s.wl("wl-copy", "shift tab two")
+    s.until(lambda: int(s.get(CLIP, "clip.count") or 0) >= 2, "two entries in the history")
+    s.msg("clipboard")
+    s.keyboard_on(CLIP, "the clipboard history with the keyboard")
+    s.until(lambda: sel(CLIP) == 0, "its first entry chosen")
+    s.chord("LeftShift", "Tab")
+    s.until(lambda: sel(CLIP) >= 1, "Shift+Tab round to its last entry (clipboard history)")
+    s.key("Escape")
+    s.until(lambda: s.layer(CLIP) is None, "the clipboard history closed")
+
+    s.debug(f"output-add 1280x720+{SIZE[0]}+0")
+    s.until(lambda: len(s.state()["outputs"]) == 2, "a second output")
+    s.pointer(SIZE[0] // 2, SIZE[1] // 2)
+    s.msg("screenshot", "region")
+    s.keyboard_on(SHOT, "the screenshot tool with the keyboard")
+    first = s.on_output(SHOT)
+    s.chord("LeftShift", "Tab")
+    s.until(lambda: s.on_output(SHOT) not in (None, first), f"Shift+Tab to the next output (screenshot tool, from {first})")
+    s.key("Escape")
+    s.until(lambda: s.layer(SHOT) is None, "the screenshot tool closed")
+    for o in [o["name"] for o in s.state()["outputs"] if o["name"] != "HEADLESS-1"]:
+        s.debug(f"output-remove {o}")
+    s.until(lambda: len(s.state()["outputs"]) == 1, "back to one output")
+
 
 THEMES = [
     ("dark", "version = 1\n[appearance]\nscheme = \"dark\"\n"),

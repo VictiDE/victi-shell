@@ -202,9 +202,7 @@ scene PluginPopup {
     on key Down while shown { sk_on = true; emit plg_key(1) }
     on key Up while shown { sk_on = true; emit plg_key(-1) }
     on key Tab while shown { sk_on = true; emit plg_key(1) }
-    // Shift+Tab is ISO_Left_Tab under xkb: both said.
     on key Shift+Tab while shown { sk_on = true; emit plg_key(-1) }
-    on key Shift+ISO_Left_Tab while shown { sk_on = true; emit plg_key(-1) }
     on key Right while shown { sk_on = true; emit plg_key(2) }
     on key Left while shown { sk_on = true; emit plg_key(-2) }
     on key Return while shown and pk >= 0 { emit plg_key(0) }
