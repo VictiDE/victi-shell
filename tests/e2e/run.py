@@ -162,7 +162,8 @@ process with that runtime directory is still alive.
 It also fails, and kills the process at once, when limen's or the
 shell's resident size (victi-shell with every process under it) goes past
 its ceiling, looked at every second: VICTI_E2E_MAX_LIMEN_MIB and
-VICTI_E2E_MAX_SHELL_MIB, 4096 each. The peaks are said at the end.
+VICTI_E2E_MAX_SHELL_MIB, 4096 each. The peaks are said at the end;
+each second's sizes are in OUT/memory.tsv (time, limen, the shell, in MiB).
 A part a mode cannot run here (the Vitreus package not named, victi-look
 or victi-settings not built) says `SKIPPED: WHAT: WHY` at once and again
 at the end; with VICTI_TEST_STRICT=1 the run then fails.
@@ -392,6 +393,7 @@ class MemoryGuard:
     def sample(self):
         alive = [(n, p.pid) for n, p in list(self.s.procs) if p.poll() is None]
         kids = None
+        now = {"limen": 0, "shell": 0}
         for name, pid in alive:
             if name == "limen":
                 what, pids = "limen", [pid]
@@ -406,6 +408,7 @@ class MemoryGuard:
             else:
                 continue
             mib = sum(self.rss(q) for q in pids)
+            now[what] = mib
             self.peak[what] = max(self.peak[what], mib)
             if mib > MAX_RSS_MIB[what]:
                 line = f"{what} at {mib} MiB resident, over the ceiling of {MAX_RSS_MIB[what]} MiB"
@@ -416,6 +419,10 @@ class MemoryGuard:
                         os.kill(q, signal.SIGKILL)
                     except OSError:
                         pass
+        # Each second's sizes, by the clock (OUT/memory.tsv), to set beside
+        # the log's lines.
+        with open(os.path.join(self.s.out, "memory.tsv"), "a") as f:
+            f.write(f"{time.strftime('%H:%M:%S')}\t{now['limen']}\t{now['shell']}\n")
 
     def run(self):
         while not self.stopped.wait(1.0):
