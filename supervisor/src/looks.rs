@@ -125,15 +125,32 @@ pub fn gate(l: &Look, scaena_level: Option<look::Level>, approvals: &Approvals) 
         return Err(format!("{} {why}", m.look.name));
     }
     let Some(dir) = &l.dir else { return Ok(None) };
-    let found = look::scan::check_dir(dir, m)?;
+    // A look this VictiDE's checks refuse as it is installed (made for an
+    // older one): said so, with what helps. Its approval is kept: it is
+    // of the look's files, which did not change.
+    let found = look::scan::check_dir(dir, m).map_err(|e| {
+        format!(
+            "{} {} as installed does not pass this VictiDE's checks ({e}): it needs a newer {} package",
+            m.look.name, m.look.version, m.look.name
+        )
+    })?;
     if m.look.kind != LookKind::Style {
         let lines = found.asks.lines();
         match approvals.standing(m.look.id.as_str(), &m.look.version, &found.hash, &lines) {
             Standing::Approved => {}
             _ => {
+                // Approved before, these files not: the look's files changed
+                // (an update of VictiDE alone never asks again).
+                let changed = approvals.approval.iter().any(|a| a.id == m.look.id);
                 return Err(format!(
-                    "{} runs logic and is not approved as it is now: allow what it asks in Settings, Appearance, Look (or victi-look approve {})",
-                    m.look.name, m.look.id
+                    "{} runs logic and is not approved as it is now{}: allow what it asks in Settings, Appearance, Look (or victi-look approve {})",
+                    m.look.name,
+                    if changed {
+                        " (its files changed since it was approved)"
+                    } else {
+                        ""
+                    },
+                    m.look.id
                 ));
             }
         }

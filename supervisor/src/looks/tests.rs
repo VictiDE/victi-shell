@@ -112,6 +112,76 @@ fn a_parts_look_replaces_its_part_folder() {
     assert!(gate(&l, None, &a).is_err());
 }
 
+/// A look that runs logic, approved by an older VictiDE, then VictiDE
+/// updated (here: one that reads the look's commands otherwise, as
+/// 0.3.0-rc.4 did) with the look's files untouched: still approved. A
+/// change of its files asks again.
+#[test]
+fn an_update_of_victide_keeps_the_approval_of_an_unchanged_look() {
+    let t = tempfile::tempdir().unwrap();
+    let ldir = t.path().join("aurora");
+    fs::create_dir_all(ldir.join("parts/bar")).unwrap();
+    fs::write(
+        ldir.join("look.toml"),
+        "[look]\nid = \"aurora\"\nname = \"Aurora\"\nversion = \"1.0.0\"\nkind = \"parts\"\n[parts.bar]\nscene = \"parts/bar/bar.scn\"\nservices = [\"clock\"]\nrun = [\"foot\", \"sh\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        ldir.join("parts/bar/bar.scn"),
+        "scene Bar { permissions { services: \"clock\" } }\n",
+    )
+    .unwrap();
+    fs::write(
+        ldir.join("parts/bar/bar.luau"),
+        "spawn('t=$(command -v foot); exec \"$t\"')\n",
+    )
+    .unwrap();
+    let l = Look::load(&ldir, look::Origin::User).unwrap();
+    let f = look::scan::check_dir(&ldir, &l.manifest).unwrap();
+    // The approvals file as the older VictiDE wrote it: the same files'
+    // hash, its own reading of what they ask (a command line's first word
+    // taken for a program).
+    let mut old_lines: std::collections::BTreeSet<String> = f.asks.lines();
+    old_lines.retain(|x| x != "run sh");
+    old_lines.insert("run t=$(command".into());
+    assert_ne!(old_lines, f.asks.lines(), "the two readings differ");
+    let state = t.path().join("state/look-approvals.toml");
+    let mut older = Approvals::default();
+    older.record("aurora", "1.0.0", &f.hash, old_lines, None);
+    older.save(&state).unwrap();
+    // The updated VictiDE reads that file at its first session.
+    let a = Approvals::load(&state);
+    assert_eq!(gate(&l, None, &a).unwrap(), Some(f.hash.clone()));
+    // A file of the look changed: asked again, and said why.
+    fs::write(
+        ldir.join("parts/bar/bar.luau"),
+        "spawn('t=$(command -v foot); exec \"$t\" -e top')\n",
+    )
+    .unwrap();
+    let e = gate(&l, None, &a).unwrap_err();
+    assert!(e.contains("not approved") && e.contains("its files changed"), "{e}");
+}
+
+/// A look this VictiDE cannot run as installed says that a newer package
+/// of it is needed.
+#[test]
+fn a_look_made_for_an_older_victide_asks_for_its_newer_package() {
+    let t = tempfile::tempdir().unwrap();
+    let d = t.path().join("past");
+    fs::create_dir_all(&d).unwrap();
+    fs::write(
+        d.join("look.toml"),
+        "[look]\nid = \"past\"\nname = \"Past\"\nversion = \"1.0.0\"\nkind = \"style\"\n[requires]\nvictide = \"<0.1\"\n",
+    )
+    .unwrap();
+    let l = Look::load(&d, look::Origin::User).unwrap();
+    let e = gate(&l, None, &Approvals::default()).unwrap_err();
+    assert!(
+        e.starts_with("Past was made for VictiDE <0.1") && e.contains("needs a newer package"),
+        "{e}"
+    );
+}
+
 #[test]
 fn a_look_needing_a_newer_victide_is_not_applied() {
     let t = tempfile::tempdir().unwrap();
