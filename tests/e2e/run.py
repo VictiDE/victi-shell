@@ -10811,11 +10811,36 @@ def vitreus_settings(s, report, run_dir):
     def drawn(i):
         return slot(i, "idx").split()[-1:] == [str(i)]
 
+    def number(name):
+        try:
+            return float(vget(s, name).split()[-1])
+        except (ValueError, IndexError):
+            return None
+    # The logic says when the slots hold the rows round a scroll
+    # (`vd_filled`) and how many rows the page has laid out (`vd_laid`,
+    # patch 0046): waited on, as long as the machine's load asks, in place
+    # of a fixed pause that a busy machine outran (a page read short of its
+    # rows). A package without them: the pause.
+    signals = number("vd_filled") is not None
+
+    def patience():
+        try:
+            return max(1.0, os.getloadavg()[0] / (os.cpu_count() or 1))
+        except OSError:
+            return 1.0
+
+    def scrolled(y):
+        s.say(VITREUS, f"fact vd_scroll_to {y}", f"emit vd_scrolled {y}")
+        if signals:
+            s.until(lambda: number("vd_filled") == float(y), f"the rows round {y} in their slots",
+                    timeout=20 * patience())
+        else:
+            time.sleep(0.4)
+
     def scroll_to(i):
         y, h = 0, float(vget(s, "vd_h").split()[-1])
         while y <= h:
-            s.say(VITREUS, f"fact vd_scroll_to {y}", f"emit vd_scrolled {y}")
-            time.sleep(0.3)
+            scrolled(y)
             if drawn(i):
                 return
             y += 200
@@ -10831,17 +10856,21 @@ def vitreus_settings(s, report, run_dir):
         i = page_index(pid)
         if panel(s) != "settings":
             s.say(VITREUS, "emit settings_toggle")
-            s.until(lambda: panel(s) == "settings", "Vitreus's Settings open again", timeout=20)
+            s.until(lambda: panel(s) == "settings", "Vitreus's Settings open again", timeout=20 * patience())
         s.say(VITREUS, "fact set_page pg_victi", f"fact vd_sel {i}", f"emit vd_page {i}")
         want = pages[i]["title"]
-        s.until(lambda: vget(s, "vd_title").endswith(want), f"VictiDE's {pid} page drawn", timeout=20)
+        s.until(lambda: vget(s, "vd_title").endswith(want), f"VictiDE's {pid} page drawn", timeout=20 * patience())
         rows = rows_of[pid]
         if not base:
             first = rows[0]["label"]
             s.until(lambda: vget(s, "vd_rows.0.label").endswith(first) or vget(s, "vd_rows.1.label").endswith(first),
-                    "the first row drawn", timeout=20)
+                    "the first row drawn", timeout=20 * patience())
             base.append(0 if vget(s, "vd_rows.0.label").endswith(first) else 1)
-        s.until(lambda: slot(0, "label").endswith(rows[0]["label"]) and drawn(0), f"the first row of {pid} drawn", timeout=20)
+        s.until(lambda: slot(0, "label").endswith(rows[0]["label"]) and drawn(0), f"the first row of {pid} drawn",
+                timeout=20 * patience())
+        if signals:
+            n = len(shown(rows))
+            s.until(lambda: number("vd_laid") == n, f"VictiDE's {pid} page laid out ({n} rows)", timeout=20 * patience())
 
     def walk(pid):
         """Every row of the page drawn, scrolling down it: what each slot shows is its row's."""
@@ -10849,8 +10878,7 @@ def vitreus_settings(s, report, run_dir):
         h = float(vget(s, "vd_h").split()[-1])
         y = 0
         while True:
-            s.say(VITREUS, f"fact vd_scroll_to {y}", f"emit vd_scrolled {y}")
-            time.sleep(0.4)
+            scrolled(y)
             for k in range(16):
                 name = f"vd_rows.{k + base[0]}"
                 if not vget(s, f"{name}.use").endswith("true"):
@@ -10864,7 +10892,7 @@ def vitreus_settings(s, report, run_dir):
             if y >= h - 480:
                 break
             y = min(y + 300, max(0, h - 480))
-        s.say(VITREUS, "fact vd_scroll_to 0", "emit vd_scrolled 0")
+        scrolled(0)
         return seen, bad
 
     # Every page walked, and photographed (the first screen of each).
@@ -10876,7 +10904,7 @@ def vitreus_settings(s, report, run_dir):
         if h > 640:
             # and its next screen, for a long page
             y = min(440, h - 480)
-            s.say(VITREUS, f"fact vd_scroll_to {y}", f"emit vd_scrolled {y}")
+            scrolled(y)
             time.sleep(1)
             s.shot(f"uset-after-{p['id']}-2")
         seen, bad = walk(p["id"])
@@ -10904,7 +10932,7 @@ def vitreus_settings(s, report, run_dir):
     # What did not hold, said at the end (the other kinds are still tried).
     problems = []
 
-    def soft(ok, what, timeout=15):
+    def soft(ok, what, timeout=15 * patience()):
         try:
             s.until(ok, what, timeout=timeout)
             return True
@@ -10917,7 +10945,7 @@ def vitreus_settings(s, report, run_dir):
     open_page("windows")
     i = index("windows", "wm_mode")
     s.say(VITREUS, f"emit vd_pick {i * 10 + 1}")
-    s.until(lambda: re.search(r'(?m)^mode = "tiling"', conf_text("metator.toml")), "wm_mode written to metator.toml", timeout=15)
+    s.until(lambda: re.search(r'(?m)^mode = "tiling"', conf_text("metator.toml")), "wm_mode written to metator.toml", timeout=15 * patience())
     soft(lambda: s.metator_state()["mode"] == "tiling", "metator in the tiling arrangement, at once")
     s.until(lambda: row(i, "sel").endswith("1"), "the row showing Tiling", timeout=10)
     kinds["choice (side by side)"] = "wm_mode: metator.toml, metator tiles at once"
@@ -10930,7 +10958,7 @@ def vitreus_settings(s, report, run_dir):
     time.sleep(1)
     i = index("windows", "follows_mouse")
     s.say(VITREUS, f"emit vd_toggle {i}")
-    s.until(lambda: "follows_mouse = true" in conf_text("metator.toml"), "follows_mouse written to metator.toml", timeout=15)
+    s.until(lambda: "follows_mouse = true" in conf_text("metator.toml"), "follows_mouse written to metator.toml", timeout=15 * patience())
     time.sleep(1)
     rects = {w["app_id"]: w["rect"] for w in s.windows() if w["app_id"].startswith("uset-")}
     followed = True
@@ -10949,7 +10977,7 @@ def vitreus_settings(s, report, run_dir):
     # A slider (metator.toml): the windows' corners, drawn at once.
     i = index("windows", "effects_corner_radius")
     s.say(VITREUS, f"emit vd_slide {i * 1000 + 250}")
-    s.until(lambda: re.search(r"(?m)^corner_radius = 16", conf_text("metator.toml")), "the corners written to metator.toml", timeout=15)
+    s.until(lambda: re.search(r"(?m)^corner_radius = 16", conf_text("metator.toml")), "the corners written to metator.toml", timeout=15 * patience())
 
     def radii():
         w = next((w for w in s.windows() if w["app_id"] == "uset-0"), {})
@@ -10958,7 +10986,7 @@ def vitreus_settings(s, report, run_dir):
     s.until(lambda: "16" in row(i, "shown"), "the slider's value shown", timeout=10)
     kinds["slider"] = f"effects_corner_radius: metator.toml, limen draws radii {radii()}"
     s.say(VITREUS, f"emit vd_reset {i}")
-    s.until(lambda: "corner_radius" not in conf_text("metator.toml"), "Reset takes the key out of the file", timeout=15)
+    s.until(lambda: "corner_radius" not in conf_text("metator.toml"), "Reset takes the key out of the file", timeout=15 * patience())
 
     # A switch (limen.toml): window animations, taken without logging in again.
     page = next(p for p, rows in rows_of.items() if any(r["id"] == "motion_enabled" for r in rows))
@@ -10966,10 +10994,10 @@ def vitreus_settings(s, report, run_dir):
     applied = logged("limen").count("settings applied")
     i = index(page, "motion_enabled")
     s.say(VITREUS, f"emit vd_toggle {i}")
-    s.until(lambda: re.search(r"(?m)^enabled = false", conf_text("limen.toml")), "motion_enabled written to limen.toml", timeout=15)
+    s.until(lambda: re.search(r"(?m)^enabled = false", conf_text("limen.toml")), "motion_enabled written to limen.toml", timeout=15 * patience())
     soft(lambda: logged("limen").count("settings applied") > applied, "limen to take limen.toml at once")
     s.say(VITREUS, f"emit vd_reset {i}")
-    s.until(lambda: "enabled" not in conf_text("limen.toml"), "and back", timeout=15)
+    s.until(lambda: "enabled" not in conf_text("limen.toml"), "and back", timeout=15 * patience())
     kinds["switch (limen.toml)"] = "motion_enabled: limen.toml, limen: settings applied"
 
     # A command typed (shell.toml): the lock, run by the session's Lock at
@@ -10981,17 +11009,17 @@ def vitreus_settings(s, report, run_dir):
     s.until(lambda: vget(s, "vd_ed").endswith("true"), "the editor open", timeout=10)
     s.say(VITREUS, "text vd_field victi-lock --from-vitreus", "emit vd_save")
     s.until(lambda: re.search(r'(?m)^lock_command = \["victi-lock", "--from-vitreus"\]', conf_text("shell.toml")),
-            "lock_command written to shell.toml (as its words)", timeout=15)
+            "lock_command written to shell.toml (as its words)", timeout=15 * patience())
     s.say(VITREUS, "fact panel none")
     time.sleep(1)
     n0 = len(s.ran("victi-lock"))
     s.msg("session", "lock")
-    if soft(lambda: len(s.ran("victi-lock")) > n0, "the session's Lock to lock", timeout=20):
+    if soft(lambda: len(s.ran("victi-lock")) > n0, "the session's Lock to lock", timeout=20 * patience()):
         soft(lambda: "--from-vitreus" in s.ran("victi-lock")[-1], f"the lock command set in Vitreus run at once ({s.ran('victi-lock')[-1:]})", timeout=1)
     kinds["typed (words)"] = "lock_command: shell.toml, the session's Lock runs it at once"
     open_page("lock")
     s.say(VITREUS, f"emit vd_reset {i}")
-    s.until(lambda: "--from-vitreus" not in conf_text("shell.toml"), "the lock command reset", timeout=15)
+    s.until(lambda: "--from-vitreus" not in conf_text("shell.toml"), "the lock command reset", timeout=15 * patience())
 
     # A value refused: why, under the row, nothing written.
     before = conf_text("shell.toml")
@@ -11036,7 +11064,7 @@ def vitreus_settings(s, report, run_dir):
         p, j, r = step
         open_page(p)
         s.say(VITREUS, f"emit vd_step {j * 10 + 1}")
-        s.until(lambda: live_row(r["id"])["value"] != r["value"], f"{r['id']} stepped to its next choice", timeout=15)
+        s.until(lambda: live_row(r["id"])["value"] != r["value"], f"{r['id']} stepped to its next choice", timeout=15 * patience())
         check(live_row(r["id"])["modified"] or live_row(r["id"])["value"] != r["default"], f"{r['id']} written to {r['file']}")
         kinds["choice (stepped)"] = f"{r['id']}: {r['file']}"
         s.say(VITREUS, f"emit vd_reset {j}")
@@ -11057,7 +11085,7 @@ def vitreus_settings(s, report, run_dir):
     except Failure:
         s.say(VITREUS, "text vd_field Ctrl+Alt+K")
     s.say(VITREUS, "emit vd_save")
-    s.until(lambda: "Ctrl+Alt+K" in conf_text("metator.toml"), "the shortcut written to metator.toml", timeout=15)
+    s.until(lambda: "Ctrl+Alt+K" in conf_text("metator.toml"), "the shortcut written to metator.toml", timeout=15 * patience())
     s.say(VITREUS, "fact panel none")
     time.sleep(1.5)
     x, y, w, h = rects["uset-1"][:4]
@@ -11071,12 +11099,12 @@ def vitreus_settings(s, report, run_dir):
     rows = shown(json.loads(s.msg("settings", "rows", "shortcuts")))
     j = next(j for j, r in enumerate(rows) if r["id"] == old["id"])
     s.say(VITREUS, f"emit vd_edit {j}", f"text vd_field {old['value'] or ''}", "emit vd_save")
-    s.until(lambda: "Ctrl+Alt+K" not in conf_text("metator.toml"), "the shortcut set back", timeout=15)
+    s.until(lambda: "Ctrl+Alt+K" not in conf_text("metator.toml"), "the shortcut set back", timeout=15 * patience())
 
     # A shortcut added: it alone is marked changed (not a default that does
     # the same thing as another), and its own page removes it (patch 0018).
     s.msg("settings", "add", "bindings", '{ action = "spawn", chord = "Ctrl+Alt+J", command = "true" }')
-    s.until(lambda: "Ctrl+Alt+J" in conf_text("metator.toml"), "the added shortcut written", timeout=15)
+    s.until(lambda: "Ctrl+Alt+J" in conf_text("metator.toml"), "the added shortcut written", timeout=15 * patience())
     open_page("shortcuts")
     rows_of["shortcuts"] = json.loads(s.msg("settings", "rows", "shortcuts"))
     rows = shown(rows_of["shortcuts"])
@@ -11086,7 +11114,7 @@ def vitreus_settings(s, report, run_dir):
     scroll_to(j)
     # in view, not only among the rows drawn round it
     y = max(0, float(slot(j, "y").split()[-1]) - 300)
-    s.say(VITREUS, f"fact vd_scroll_to {y}", f"emit vd_scrolled {y}")
+    scrolled(y)
     time.sleep(1)
     s.shot("uset-after-shortcuts-added")
     record = rows[j]["record"]
@@ -11094,13 +11122,13 @@ def vitreus_settings(s, report, run_dir):
     fields = json.loads(s.msg("settings", "rows", record))
     k = len(fields) + 1
     s.until(lambda: drawn(1) and "\u2039" in slot(0, "label") and slot(1, "label").endswith(fields[0]["label"]),
-            "the added shortcut's own page", timeout=15)
+            "the added shortcut's own page", timeout=15 * patience())
     scroll_to(k)
-    s.until(lambda: slot(k, "label").endswith("Remove this shortcut"), "Remove on the shortcut's own page", timeout=15)
+    s.until(lambda: slot(k, "label").endswith("Remove this shortcut"), "Remove on the shortcut's own page", timeout=15 * patience())
     time.sleep(1)
     s.shot("uset-after-shortcut-own-page-remove")
     s.say(VITREUS, f"emit vd_open {k}")
-    s.until(lambda: "Ctrl+Alt+J" not in conf_text("metator.toml"), "the added shortcut removed from its own page", timeout=15)
+    s.until(lambda: "Ctrl+Alt+J" not in conf_text("metator.toml"), "the added shortcut removed from its own page", timeout=15 * patience())
     rows_of["shortcuts"] = json.loads(s.msg("settings", "rows", "shortcuts"))
     check(not any(r.get("modified") for r in shown(rows_of["shortcuts"]) if r["kind"] == "binding"),
           "after its removal no shortcut is marked changed")
@@ -11111,7 +11139,7 @@ def vitreus_settings(s, report, run_dir):
     j = next(j for j, r in enumerate(shown(rows_of["rules"])) if r["kind"] == "records")
     s.say(VITREUS, f"emit vd_open {j}")
     s.until(lambda: drawn(0) and "\u2039" in slot(0, "label") and slot(0, "label").endswith("Window rules"),
-            "a new window rule's page", timeout=15)
+            "a new window rule's page", timeout=15 * patience())
     time.sleep(1)
     s.shot("uset-after-rule-new")
     fields = {r["id"].split(":")[-1]: r for r in json.loads(s.msg("settings", "rows", "rules:new", "{ }"))}
@@ -11120,7 +11148,7 @@ def vitreus_settings(s, report, run_dir):
           f"a new rule's fields give examples in their units ({examples})")
     h = float(vget(s, "vd_h").split()[-1])
     y = max(0, h - 480)
-    s.say(VITREUS, f"fact vd_scroll_to {y}", f"emit vd_scrolled {y}")
+    scrolled(y)
     time.sleep(1)
     s.shot("uset-after-rule-new-end")
     s.say(VITREUS, "fact vd_scroll_to 0", "emit vd_scrolled 0", "emit vd_open 0")
@@ -11134,7 +11162,7 @@ def vitreus_settings(s, report, run_dir):
         opened = len(s.ran("victi-settings"))
         open_page(p)
         s.say(VITREUS, f"emit vd_open {j}")
-        s.until(lambda: len(s.ran("victi-settings")) > opened, f"{r['id']} to open VictiDE's Settings", timeout=15)
+        s.until(lambda: len(s.ran("victi-settings")) > opened, f"{r['id']} to open VictiDE's Settings", timeout=15 * patience())
         check(r["value"] in s.ran("victi-settings")[-1] and panel(s) == "none",
               f"{r['id']} opens VictiDE's Settings on {r['value']} and the panel goes ({s.ran('victi-settings')[-1]})")
         kinds["button (hand-off)"] = f"{r['id']}: victi-settings {s.ran('victi-settings')[-1]}"
@@ -11176,19 +11204,19 @@ def vitreus_settings(s, report, run_dir):
         i = index("appearance", "scheme")
         theirs = "light" if "shows scheme dark" in out.lower() else "dark"
         s.say(VITREUS, f"emit vd_pick {i * 10 + (0 if theirs == 'light' else 1)}")
-        s.until(lambda: f'scheme = "{theirs}"' in conf_text("victi.toml"), f"Style {theirs} written to victi.toml", timeout=15)
+        s.until(lambda: f'scheme = "{theirs}"' in conf_text("victi.toml"), f"Style {theirs} written to victi.toml", timeout=15 * patience())
         s.say(VITREUS, "fact panel none")
-        s.until(lambda: "reloaded victi.toml" in said(), "VictiDE's Settings to read it at once", timeout=15)
+        s.until(lambda: "reloaded victi.toml" in said(), "VictiDE's Settings to read it at once", timeout=15 * patience())
         mark = len(said())
         s.key("Down")
         time.sleep(0.4)
         s.key("Up")
-        s.until(lambda: f"shows scheme {theirs}" in said()[mark:].lower(), f"VictiDE's Settings showing Style {theirs}", timeout=15)
+        s.until(lambda: f"shows scheme {theirs}" in said()[mark:].lower(), f"VictiDE's Settings showing Style {theirs}", timeout=15 * patience())
         s.shot("uset-app-follows-vitreus")
         back = "dark" if theirs == "light" else "light"
         s.key("Right" if back == "dark" else "Left")
-        s.until(lambda: f'scheme = "{back}"' in conf_text("victi.toml"), "the window setting it back", timeout=15)
-        s.until(lambda: row(i, "sel").endswith("1" if back == "dark" else "0"), "Vitreus's row following the window", timeout=15)
+        s.until(lambda: f'scheme = "{back}"' in conf_text("victi.toml"), "the window setting it back", timeout=15 * patience())
+        s.until(lambda: row(i, "sel").endswith("1" if back == "dark" else "0"), "Vitreus's row following the window", timeout=15 * patience())
         kinds["window and row in step"] = f"scheme: set {theirs} in Vitreus, shown by VictiDE's Settings; set {back} there, shown by Vitreus"
         s.say(VITREUS, "emit settings_toggle")
         time.sleep(1)
