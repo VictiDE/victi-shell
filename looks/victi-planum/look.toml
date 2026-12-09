@@ -45,27 +45,52 @@ run = []
 network = false
 why = "VictiDE's wallpaper with a calm generated picture of Planum's own, and the desktop's menu on a right press: it asks the panel of its output to open the menu there."
 
-# ── its own switches (Settings, Appearance, while it is applied) ──
+# ── its own options (Settings, Appearance, while it is applied) ──
+# The schema plugins use (victi-session's docs/plugins.md, §8); the
+# panel is told each as `opt.KEY`.
+
+[options.position]
+kind = "choice"
+label = "Panel position"
+help = "The edge of the screen the panel runs along"
+choices = [{ value = "bottom", label = "Bottom" }, { value = "top", label = "Top" }]
+default = "bottom"
 
 [options.task_titles]
+kind = "toggle"
 label = "Titles on task buttons"
 help = "Off: the task manager shows only the programs' icons"
 default = false
 
 [options.pager]
+kind = "toggle"
 label = "Workspaces on the panel"
 help = "The workspaces of the panel's screen, the empty one at the end included"
 default = true
 
 [options.floating]
+kind = "toggle"
 label = "Floating panel"
 help = "The panel floats a little off the edge, and settles against it while a window reaches it"
 default = false
 
 [options.translucent]
+kind = "toggle"
 label = "See-through panel"
 help = "The panel lets the wallpaper show through, blurred, instead of being solid"
 default = false
+
+[options.clock_seconds]
+kind = "toggle"
+label = "Seconds on the clock"
+help = "The clock shows the seconds too (it then wakes once a second)"
+default = false
+
+[options.clock_date]
+kind = "toggle"
+label = "Date under the time"
+help = "Off: the clock shows the time alone. The date also follows the bar's clock settings"
+default = true
 
 # ── VictiDE's own parts, restyled ────────────────────────────────
 
@@ -75,7 +100,7 @@ island_gap = 7
 # Corners are nearly square, one radius per class; raise a class by
 # raising its lines together. Planum's own pieces read the first token of
 # each class, VictiDE's pieces it keeps read the others.
-# The window: its frame's corners (metator rounds all four alike).
+# Cards: the window menu, the switcher, the launcher's field.
 radius_lg = 3
 # A surface: popups, menus, tooltips, notifications, the switcher, the
 # panel's corners while it floats (2 px more).
@@ -96,19 +121,38 @@ radius_meter = 2
 radius_mark = 2
 # A notification: 380 px wide.
 note_width = 380
-# The window frames: a 30 px title bar, its title in the regular weight,
-# the program's icon at its left, a round plate under the close button
-# only, a hairline round the window, solid in the window colour. metator
-# draws the frames from the shell's installed scenes, not from a look's
-# copy, so of these only the palette below reaches them for now; the
-# tokens take effect once metator draws a look's frames.
+# The window frames (metator draws them from a copy of the shell's wm/
+# scenes with these written in, live when the look changes): a 30 px
+# title bar, 3 px top corners and square bottom ones, the title centred
+# in the regular weight, the program's 16 px icon at its left, chevrons
+# for minimize and maximize and a thin cross, a round plate under the
+# close button only, a hairline round the window, solid in the window
+# colour (its palette's surface, below).
 frame_title_height = 30
+frame_radius_top = 3
+frame_radius_bottom = 0
 frame_title_weight = 400
 frame_title_weight_active = 400
 frame_button_round = 1
+frame_button_glyph = 1
 frame_solid = 1
 frame_app_icon = 1
+frame_app_icon_size = 16
 frame_border = 1
+# Alt+Tab as a list of icons and titles, and the window menu's and the
+# switcher's highlight flat.
+sw_list = 1
+menu_flat = 1
+# Notification popups: titles in the regular weight, a line of the time
+# each has left.
+note_title_weight = 400
+note_timeout_line = 1
+# Settings, as Plasma's System Settings: a plain sidebar with a flat
+# highlight, a line under the page's title.
+nav_flat = 1
+page_rule = 1
+window_solid = 1
+float_solid = 1
 
 [style.glass]
 # Everything of VictiDE's shell that Planum keeps (notifications and
@@ -147,6 +191,19 @@ tone_warning = { dark = "#f67400", light = "#f67400" }
 tone_success = { dark = "#27ae60", light = "#27ae60" }
 frame_surface = { dark = "#2a2e32", light = "#eff0f1" }
 
+[style.theme]
+# Settings' window: the page on the view colour, its groups on it with a
+# hairline, drop-downs and buttons in the button colour, fields in the
+# view colour.
+window_ground_dark = "#1b1e20"
+window_ground_light = "#fcfcfc"
+window_card_dark = "#1b1e20"
+window_card_light = "#fcfcfc"
+window_raised_dark = "#31363b"
+window_raised_light = "#fcfcfc"
+window_well_dark = "#1b1e20"
+window_well_light = "#fcfcfc"
+
 [style.palette]
 # The window frames: the title bar in the window colour, a neutral
 # hairline round every window (none of the highlight on the focused one).
@@ -181,12 +238,6 @@ file = "metator.toml"
 key = "mode"
 value = "stacking"
 why = "Planum's windows stack and overlap, each where it was put, as on a classic desktop."
-
-[[suggest]]
-file = "shell.toml"
-key = "bar.position"
-value = "bottom"
-why = "Planum's panel sits along the bottom of the screen."
 
 [[suggest]]
 file = "shell.toml"

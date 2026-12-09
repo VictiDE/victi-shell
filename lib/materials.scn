@@ -113,37 +113,41 @@ library Materials {
     // The glass of a window frame: a bit more tint, so a title reads on any
     // window. `lift` (0 to 1) is how strongly it stands off what is behind:
     // a soft shadow that stays within 8 px of its edge (a frame's reach).
-    component FrameGlass(w: number, h: number, radius: number = 0, lift: number = 0) {
+    // `radius` is the top corners', `radius_bottom` the bottom ones' (-1:
+    // the same).
+    component FrameGlass(w: number, h: number, radius: number = 0, lift: number = 0, radius_bottom: number = -1) {
         size: w, h
         body {
             // The frames' palette's surface (lib/theme.scn), else the tint.
             color: mix(if(palette_surface_set, pal_surface, glass_tint), glass_solid, high_contrast)
-            glass: 100% - 100% * high_contrast
+            // A look's `frame_solid`: the colour alone, no glass (no blur,
+            // bend or rim), and a little more shadow.
+            glass: (100% - 100% * high_contrast) * (1 - frame_solid)
             frost: 100%
-            // A look's `frame_solid`: the colour alone, no bend, no rim,
-            // and a little more shadow.
             tint: mix(55%, 100%, frame_solid)
             refraction: 30% * (1 - frame_solid)
             dispersion: 0%
             highlight: 50% * (1 - frame_solid)
             shadow: 0, 1, 7, mix(32%, 50%, frame_solid) * lift
-            box { from: 0, 0; size: w, h; corner: radius }
+            box { from: 0, 0; size: w, h; corner: radius, radius, if(radius_bottom < 0, radius, radius_bottom), if(radius_bottom < 0, radius, radius_bottom) }
         }
     }
 
     // The glass of something that floats over windows: the window menu, the
     // switcher, the drop hint. The most tint of all, so its text reads over
-    // anything, and a shadow of its own (`lift`, 0 to 1).
+    // anything, and a shadow of its own (`lift`, 0 to 1). A look's
+    // `float_solid`: solid in the frames' palette's surface (else the tint),
+    // no glass.
     component FloatGlass(w: number, h: number, radius: number = 0, lift: number = 1) {
         size: w, h
         body {
-            color: mix(glass_tint, glass_solid, high_contrast)
-            glass: 100% - 100% * high_contrast
+            color: mix(if(float_solid > 0.5 and palette_surface_set, pal_surface, glass_tint), glass_solid, high_contrast)
+            glass: (100% - 100% * high_contrast) * (1 - float_solid)
             frost: 100%
-            tint: 70%
-            refraction: 30%
+            tint: mix(70%, 100%, float_solid)
+            refraction: 30% * (1 - float_solid)
             dispersion: 0%
-            highlight: 55%
+            highlight: 55% * (1 - float_solid)
             shadow: 0, 6, 18, 36% * lift
             box { from: 0, 0; size: w, h; corner: radius }
         }

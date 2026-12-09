@@ -124,6 +124,9 @@ pub struct Shell {
     /// What the notifications scene says that the bars show (count, do not disturb).
     relay: Arc<Feed>,
     relay_values: Mutex<(String, String)>,
+    /// The latest notifications, for a bar that lists them itself (`text
+    /// notif.list`, a look's bell card).
+    notif_list: Arc<Feed>,
     /// For a bar with no window manager to talk about.
     no_wm: Arc<Feed>,
     /// The primary output (`text out.primary`), where what shows by itself
@@ -408,25 +411,47 @@ fn span(d: Duration) -> String {
     }
 }
 
-/// Whether a bar may open Settings on that page: one Settings knows
-/// (its id, title or another name of it, as `victi-settings --page` takes
-/// them). Opening Settings is all a bar's link does.
-/// `fact opt.NAME true|false` for each of a look's options: victi.toml's
-/// value for it, else the look's default.
+/// What a scene of a look declares for each of the look's options, and
+/// is told: `fact opt.KEY` for a toggle (`true`/`false`), a number or a
+/// slider, and a choice (its value: the scene declares the choices as the
+/// fact's words); `text opt.KEY` for a text and a list (the list as JSON).
 fn look_option_lines(
-    options: &std::collections::BTreeMap<String, victi_config::look::manifest::LookOption>,
+    options: &victi_config::options::Schema,
     id: &str,
     shared: Option<&victi_config::SharedConfig>,
 ) -> Vec<String> {
+    use victi_config::options::OptionKind;
+    let given = shared.and_then(|s| s.look.options.get(id));
+    let (values, _) = victi_config::options::values(options, given);
     options
         .iter()
-        .map(|(name, o)| {
-            let on = shared.map_or(o.default, |s| s.look.option(id, name, o.default));
-            format!("fact opt.{name} {on}")
+        .filter_map(|(key, spec)| {
+            let v = values.get(key)?;
+            Some(match spec.kind {
+                OptionKind::Toggle => format!("fact opt.{key} {}", v.as_bool().unwrap_or(false)),
+                OptionKind::Number | OptionKind::Slider => {
+                    let n = v.as_float().or_else(|| v.as_integer().map(|i| i as f64)).unwrap_or(0.0);
+                    format!("fact opt.{key} {n}")
+                }
+                OptionKind::Choice => format!("fact opt.{key} {}", v.as_str().unwrap_or("")),
+                OptionKind::Text => format!("text opt.{key} {}", say::one_line(v.as_str().unwrap_or(""))),
+                OptionKind::List => format!(
+                    "text opt.{key} {}",
+                    serde_json::to_string(
+                        &v.as_array()
+                            .map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>())
+                            .unwrap_or_default()
+                    )
+                    .unwrap_or_default()
+                ),
+            })
         })
         .collect()
 }
 
+/// Whether a bar may open Settings on that page: one Settings knows
+/// (its id, title or another name of it, as `victi-settings --page` takes
+/// them). Opening Settings is all a bar's link does.
 fn bar_settings_page(page: &str) -> bool {
     victi_config::settings::catalog::Page::from_id(page).is_some()
 }
@@ -546,6 +571,7 @@ impl Shell {
             dnd: Arc::new(Feed::new(facts::dnd_lines(config.notifications.do_not_disturb))),
             relay: Arc::new(Feed::default()),
             relay_values: Mutex::new(("0".into(), "false".into())),
+            notif_list: Arc::new(Feed::new(vec!["text notif.list []".into()])),
             no_wm: Arc::new(Feed::new(vec!["fact wm.present false".into()])),
             primary_output: Arc::new(Feed::default()),
             osd_covered: Arc::new(Feed::new(osd_covered_lines(false))),
@@ -1236,6 +1262,13 @@ impl Shell {
                 );
                 crate::debug!("the centre's toggle queued for {n} notifications scene(s)");
             }
+            // A panel's own list of the notifications (a look's bell card).
+            ("notifications", ["dnd"]) => {
+                self.deliver(&Target::Notifications, &["emit dnd_toggle".to_owned()]);
+            }
+            ("notifications", ["clear"]) => {
+                self.deliver(&Target::Notifications, &["emit clear_all".to_owned()]);
+            }
             ("session", ["menu"]) => {
                 let n = self.deliver(&Target::SessionMenu, &crate::control::here_lines(output, "toggle"));
                 crate::debug!("the session menu's toggle queued for {n} scene(s)");
@@ -1313,6 +1346,11 @@ impl Shell {
 
     /// What the notifications scene says that the bars show.
     pub fn notifications_said(&self, line: &str) {
+        if let Some(list) = line.strip_prefix("text notif.list ") {
+            self.notif_list
+                .set(vec![format!("text notif.list {}", say::one_line(list))]);
+            return;
+        }
         let mut v = self.relay_values.lock().unwrap();
         if let Some(n) = say::fact_value(line, "notif.count") {
             v.0 = n.to_owned();
@@ -1497,16 +1535,18 @@ impl Shell {
         }
     }
 
-    /// The id and the own switches of the look applied, if it has any.
-    fn applied_look_options(
-        &self,
-    ) -> Option<(
-        String,
-        std::collections::BTreeMap<String, victi_config::look::manifest::LookOption>,
-    )> {
+    /// The id, the name and the own options of the look applied, if it has
+    /// any.
+    fn applied_look_options(&self) -> Option<(String, String, victi_config::options::Schema)> {
         let l = self.look.lock().unwrap();
         let a = l.applied.as_ref()?;
-        (!a.look.manifest.options.is_empty()).then(|| (a.id().to_owned(), a.look.manifest.options.clone()))
+        (!a.look.manifest.options.is_empty()).then(|| {
+            (
+                a.id().to_owned(),
+                a.look.manifest.look.name.clone(),
+                a.look.manifest.options.clone(),
+            )
+        })
     }
 
     /// The name of the shell look applied, if one is.
@@ -3117,6 +3157,9 @@ impl Shell {
                     feeds.push(self.task_feed(output));
                     feeds.push(self.dock_settings.clone());
                 }
+                if scenefile::declares(scene, "text", "notif.list") {
+                    feeds.push(self.notif_list.clone());
+                }
                 if self.takes_look_options(scene) {
                     feeds.push(self.look_options.clone());
                 }
@@ -3133,6 +3176,9 @@ impl Shell {
                     self.updates_feed.clone(),
                     self.plugins.bar.clone(),
                 ];
+                if scenefile::declares(scene, "text", "notif.list") {
+                    feeds.push(self.notif_list.clone());
+                }
                 if self.takes_look_options(scene) {
                     feeds.push(self.look_options.clone());
                 }
@@ -3199,18 +3245,31 @@ impl Shell {
     }
 
     /// Whether a scene of the applied look is told its options: it declares
-    /// a `fact opt.NAME` for each (a fact it does not declare would be
-    /// complained about).
+    /// each as `look_option_lines` tells it (`fact opt.KEY` or `text opt.KEY`;
+    /// a value it does not declare would be complained about).
     fn takes_look_options(&self, scene: &Path) -> bool {
-        let names: Vec<String> = {
+        use victi_config::options::OptionKind;
+        let names: Vec<(String, &'static str)> = {
             let l = self.look.lock().unwrap();
             let Some(a) = l.applied.as_ref() else { return false };
-            a.look.manifest.options.keys().cloned().collect()
+            a.look
+                .manifest
+                .options
+                .iter()
+                .map(|(k, s)| {
+                    let kind = if matches!(s.kind, OptionKind::Text | OptionKind::List) {
+                        "text"
+                    } else {
+                        "fact"
+                    };
+                    (k.clone(), kind)
+                })
+                .collect()
         };
         !names.is_empty()
             && names
                 .iter()
-                .all(|n| scenefile::declares(scene, "fact", &format!("opt.{n}")))
+                .all(|(n, kind)| scenefile::declares(scene, kind, &format!("opt.{n}")))
     }
 
     fn follow_for(&self, kind: &Kind) -> Option<Follow> {
@@ -3241,7 +3300,11 @@ impl Shell {
                 })
             }
             Kind::Notifications => {
-                let mut prefixes = vec!["notif.count".to_owned(), "notif.dnd".to_owned()];
+                let mut prefixes = vec![
+                    "notif.count".to_owned(),
+                    "notif.dnd".to_owned(),
+                    "notif.list".to_owned(),
+                ];
                 if crate::log::debug_on() {
                     prefixes.push("centre_open".into());
                 }
@@ -3680,30 +3743,46 @@ impl Shell {
 mod tests {
     use super::*;
 
-    /// A look's own switches reach its scenes as facts: victi.toml's value
-    /// for this look, else the look's default.
+    /// A look's own options reach its scenes: victi.toml's value for this
+    /// look when it fits the schema, else the look's default; each kind as
+    /// its scene declares it.
     #[test]
-    fn a_look_s_options_are_told_as_facts() {
+    fn a_look_s_options_are_told_to_its_scenes() {
         let m = victi_config::look::manifest::Manifest::parse(
             "[look]\nid = \"victi-planum\"\nname = \"P\"\nversion = \"1.0.0\"\nkind = \"parts\"\n\
              [parts.bar]\nscene = \"bar/bar.scn\"\n\
-             [options.pager]\nlabel = \"Pager\"\ndefault = true\n\
-             [options.translucent]\nlabel = \"See-through\"\n",
+             [options.pager]\nkind = \"toggle\"\nlabel = \"Pager\"\ndefault = true\n\
+             [options.position]\nkind = \"choice\"\nlabel = \"Position\"\ndefault = \"bottom\"\n\
+             choices = [{ value = \"bottom\", label = \"Bottom\" }, { value = \"top\", label = \"Top\" }]\n\
+             [options.height]\nkind = \"number\"\nlabel = \"Height\"\nmin = 28\nmax = 64\ndefault = 44\n\
+             [options.motto]\nkind = \"text\"\nlabel = \"Motto\"\ndefault = \"\"\n",
         )
         .unwrap();
         assert_eq!(
             look_option_lines(&m.options, "victi-planum", None),
-            ["fact opt.pager true", "fact opt.translucent false"]
+            [
+                "fact opt.height 44",
+                "text opt.motto ",
+                "fact opt.pager true",
+                "fact opt.position bottom"
+            ]
         );
-        let shared: victi_config::SharedConfig =
-            toml::from_str("[look]\nid = \"victi-planum\"\n[look.options.victi-planum]\npager = false\n").unwrap();
+        let shared: victi_config::SharedConfig = toml::from_str(
+            "[look]\nid = \"victi-planum\"\n[look.options.victi-planum]\npager = false\nposition = \"top\"\nheight = 99\nmotto = \"a b\"\n",
+        )
+        .unwrap();
         assert_eq!(
             look_option_lines(&m.options, "victi-planum", Some(&shared)),
-            ["fact opt.pager false", "fact opt.translucent false"]
+            [
+                "fact opt.height 44",
+                "text opt.motto a b",
+                "fact opt.pager false",
+                "fact opt.position top"
+            ]
         );
         assert_eq!(
-            look_option_lines(&m.options, "other", Some(&shared)),
-            ["fact opt.pager true", "fact opt.translucent false"]
+            look_option_lines(&m.options, "other", Some(&shared))[2],
+            "fact opt.pager true"
         );
     }
 

@@ -124,6 +124,11 @@ return function(shell)
         if fmt == nil or fmt == "" then
             fmt = "%H:%M"
         end
+        -- Planum's option: the seconds after the minutes, where the
+        -- format has none of its own.
+        if fact["opt.clock_seconds"] and string.find(fmt, "%%[-_0^#]?[STrsc]") == nil then
+            fmt = string.gsub(fmt, "(%%[-_0^#]?M)", "%1:%%S", 1)
+        end
         -- Only what changed is said: each text said wakes the scene's
         -- render, and the date changes once a day.
         local function say(name, value)
@@ -149,6 +154,7 @@ return function(shell)
     end
     schedule()
     on("text:clock.format", schedule)
+    on("fact:opt.clock_seconds", schedule)
 
     -- ── the calendar ─────────────────────────────────────────────
     local shown = nil -- { year, month } of the month the popup shows

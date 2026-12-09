@@ -22,6 +22,12 @@
 //   sw.N.letter (text)                shown when there is none
 //   sw.N.fw, sw.N.fh                  the miniature's size in its box (0: none)
 //   sw.N.minimized, sw.N.urgent       the window is minimized / asks for attention
+//
+// A look may ask for a list instead (`sw_list`, lib/tokens.scn): a row
+// each of the icon and the title, no miniatures (the thumbnail box is
+// none, so metator places none), the icon theme's
+// `application-x-executable` where a window has no icon, and a flat
+// highlight (`menu_flat`).
 
 language 0.9
 import "../../lib/tokens.scn"
@@ -35,11 +41,12 @@ scene Switcher {
     // ── the sizes metator reads before it starts this scene ─────
     // (Scene::let_value, at the default font size; metator multiplies them
     // by `ui` with the user's font size, as the facts below come back.)
-    let sw_width = 520
-    let sw_row = 76
-    let sw_pad = 8
-    let sw_thumb_w = 96
-    let sw_thumb_h = 60
+    let listed = sw_list > 0.5
+    let sw_width = if(listed, 420, 520)
+    let sw_row = if(listed, 36, 76)
+    let sw_pad = if(listed, 6, 8)
+    let sw_thumb_w = if(listed, 0, 96)
+    let sw_thumb_h = if(listed, 0, 60)
     let sw_thumb_x = space_2
     let sw_thumb_radius = radius_sm
 
@@ -64,13 +71,17 @@ scene Switcher {
         fact sw.$i.urgent = false
         image sw.$i.picture = from sw.$i.icon, 48, 48
     }
+    // The list's icon for a window without one of its own.
+    text fallback_name = "application-x-executable"
+    image fallback_icon = from fallback_name, 48, 48
 
     let w = sw.w
     let h = 2 * sw.pad + sw.count * sw.row
     // The icon beside the miniature, and where the text starts.
-    let icon = round(icon_lg * ui)
-    let ix = sw.tx + sw.tw + space_3
-    let tx = ix + icon + space_3
+    let icon = round(if(listed, icon_md, icon_lg) * ui)
+    let ix = if(listed, sw.pad + space_2, sw.tx + sw.tw + space_3)
+    let tx = ix + icon + if(listed, space_2, space_3)
+    let flat = menu_flat > 0.5 or listed
 
     // The selection glides from row to row; at once with reduced motion.
     prop sel_y = 0 ~motion_fast
@@ -91,9 +102,10 @@ scene Switcher {
         let ring = 1 + high_contrast
         box { from: ring / 2, ring / 2; size: w - ring, h - ring; corner: radius_lg - ring / 2; stroke: ring; color: ink; opacity: mix(14%, 100%, high_contrast) }
 
-        // The selected row: tinted with the accent, and ringed.
-        box { from: sw.pad, sel_now + 2; size: w - 2 * sw.pad, sw.row - 4; corner: radius_md; color: accent; opacity: mix(veil_selected, 30%, high_contrast) }
-        box { from: sw.pad + 1, sel_now + 3; size: w - 2 * sw.pad - 2, sw.row - 6; corner: radius_md - 1; stroke: focus_ring_width; color: accent }
+        // The selected row: tinted with the accent, and ringed (or flat:
+        // the accent's fill alone, a little stronger).
+        box { from: sw.pad, sel_now + if(flat, 1, 2); size: w - 2 * sw.pad, sw.row - if(flat, 2, 4); corner: radius_md; color: accent; opacity: mix(if(flat, 32%, veil_selected), 30%, high_contrast) }
+        box { from: sw.pad + 1, sel_now + 3; size: w - 2 * sw.pad - 2, sw.row - 6; corner: radius_md - 1; stroke: focus_ring_width; color: accent; opacity: if(flat, 0, 100%) }
 
         repeat i in 0..16 {
             let y = sw.pad + i * sw.row
@@ -109,7 +121,7 @@ scene Switcher {
                 size: sw[i].fw + 2, sw[i].fh + 2
                 corner: radius_sm + 1
                 color: ink
-                opacity: if(on and sw[i].fw > 0, mix(18%, 100%, high_contrast), 0)
+                opacity: if(on and sw[i].fw > 0 and not listed, mix(18%, 100%, high_contrast), 0)
             }
             // No miniature (the window has drawn nothing yet): a placeholder.
             box {
@@ -117,21 +129,27 @@ scene Switcher {
                 size: sw.th * 1.4, sw.th
                 corner: radius_sm
                 color: ink
-                opacity: if(on and sw[i].fw == 0, 8%, 0)
+                opacity: if(on and sw[i].fw == 0 and not listed, 8%, 0)
             }
 
-            // The app's icon, or its letter on a plate.
+            // The app's icon, or its letter on a plate (in a list, the
+            // icon theme's icon of a program).
             image sw.$i.picture {
                 at: ix, cy - icon / 2
                 size: icon, icon
                 opacity: if(on and has_icon, 100%, 0) * dim
+            }
+            image fallback_icon {
+                at: ix, cy - icon / 2
+                size: icon, icon
+                opacity: if(on and not has_icon and listed, 100%, 0) * dim
             }
             box {
                 from: ix, cy - icon / 2
                 size: icon, icon
                 corner: radius_md
                 color: if(sel, accent, ink)
-                opacity: if(on and not has_icon, if(sel, 90%, 16%), 0) * dim
+                opacity: if(on and not has_icon and not listed, if(sel, 90%, 16%), 0) * dim
             }
             text sw.$i.letter {
                 at: ix + icon / 2, cy
@@ -140,16 +158,16 @@ scene Switcher {
                 weight: weight_strong
                 color: if(sel, on_accent, ink)
                 family: font
-                opacity: if(on and not has_icon, 100%, 0) * dim
+                opacity: if(on and not has_icon and not listed, 100%, 0) * dim
             }
 
             text sw.$i.title {
-                at: tx, cy - size_body * 0.62
+                at: tx, if(listed, cy, cy - size_body * 0.62)
                 anchor: left center
                 width: w - tx - sw.pad - space_3
                 lines: 1
                 size: size_body
-                weight: if(sel, weight_strong, weight_medium)
+                weight: if(listed, weight_regular, if(sel, weight_strong, weight_medium))
                 color: ink
                 family: font
                 opacity: if(on, 100%, 0) * dim
@@ -162,12 +180,12 @@ scene Switcher {
                 size: size_small
                 color: ink
                 family: font
-                opacity: if(on, mix(opacity_muted, 100%, high_contrast), 0) * dim
+                opacity: if(on and not listed, mix(opacity_muted, 100%, high_contrast), 0) * dim
             }
             // What sets the row apart, at its right: asks for attention, or
             // minimized.
             ellipse {
-                at: w - sw.pad - space_3 - dot_radius, cy - size_body * 0.62
+                at: w - sw.pad - space_3 - dot_radius, if(listed, cy, cy - size_body * 0.62)
                 radius: dot_radius
                 color: tone_warning
                 opacity: if(on and sw[i].urgent, 100%, 0)
@@ -178,7 +196,7 @@ scene Switcher {
                 size: size_small
                 color: ink
                 family: font
-                opacity: if(on and sw[i].minimized, opacity_muted, 0)
+                opacity: if(on and sw[i].minimized and not listed, opacity_muted, 0)
             }
             zone box item.$i {
                 from: sw.pad, y

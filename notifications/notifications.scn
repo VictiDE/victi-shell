@@ -64,6 +64,10 @@ scene Notifications {
     fact timeout_ms = 5000
     fact max_visible = 5
     // ── told back to the supervisor (and so to the bars) ─────────
+    // The latest notifications, newest first (at most eight: id, app,
+    // title, body, icon, ago), as JSON: the supervisor relays it to a bar
+    // that lists them itself (a look's bell, such as Planum's).
+    text notif.list = "[]"
     fact notif.count = 0
     fact notif.dnd = false
     // ── the logic's ──────────────────────────────────────────────
@@ -82,7 +86,8 @@ scene Notifications {
 
     // A notification, for a card. `icon` is the application's, `image` the
     // sender's picture; `ago` is how long since it came; `fresh` the moment
-    // it arrives, `leaving` the moment it goes.
+    // it arrives, `leaving` the moment it goes; `life` the share of its
+    // time a popup has left, `sticky` that it stays until dismissed.
     model pops max 20 {
         id: number
         app: text
@@ -97,6 +102,8 @@ scene Notifications {
         ago: text
         fresh: bool
         leaving: bool
+        life: number = 1
+        sticky: bool
         list actions max 3 { key: text; label: text }
     }
     model all max 40 {
@@ -113,6 +120,8 @@ scene Notifications {
         ago: text
         fresh: bool
         leaving: bool
+        life: number = 1
+        sticky: bool
         list actions max 3 { key: text; label: text }
     }
 
@@ -209,7 +218,7 @@ scene Notifications {
                     gap: space_3
                     column {
                         gap: round(2 * ui)
-                        text n.title { size: size_body; weight: if(low, weight_medium, weight_strong); color: if(low, fg_2, fg); family: font; width: text_w; lines: 2 }
+                        text n.title { size: size_body; weight: if(low, weight_medium, note_title_weight); color: if(low, fg_2, fg); family: font; width: text_w; lines: 2 }
                         text n.body { size: size_small; color: fg_2; family: font; width: text_w; lines: 4; line_height: 1.3; show: n.has_body }
                     }
                     group {
@@ -229,6 +238,13 @@ scene Notifications {
                 }
             }
             box { from: 1, 1; size: w - 2, card_h - 2; corner: cr - 1; stroke: focus_ring_width; color: if(contrast_on, fg, accent); opacity: focus }
+            // A look's line of the time a popup has left (`note_timeout_line`):
+            // along its foot, shrinking until it goes (`n.life`, 1 to 0, said
+            // once a second, followed smoothly).
+            prop life_now = 1 ~1000ms
+            follow life_now = n.life
+            box { from: cr, card_h - 3; size: max((w - 2 * cr) * if(still, n.life, life_now), 0), 2; corner: 1; color: accent
+                  opacity: if(note_timeout_line > 0.5 and not flat and not n.sticky, if(contrast_on, 100%, 75%), 0) }
 
             // The cross, always there and quiet, with its plate under the pointer.
             group {

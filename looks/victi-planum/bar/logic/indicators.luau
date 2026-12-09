@@ -38,6 +38,7 @@ end
 return function(shell)
     local audio, net, bt, bat, pp = nil, nil, nil, nil, nil
     local extra = {}
+    local plugged = {} -- the plugins' indicators (`text plugins.bar`)
     local list = {}
     local scanning = false
 
@@ -50,6 +51,9 @@ return function(shell)
                               tip = "Keyboard layout: " .. ((text["kbd.name"] or "") ~= "" and text["kbd.name"] or label) }
         end
         for _, e in ipairs(extra) do
+            out[#out + 1] = e
+        end
+        for _, e in ipairs(plugged) do
             out[#out + 1] = e
         end
         if fact["capture.active"] then
@@ -158,6 +162,40 @@ return function(shell)
         build()
     end
 
+    -- The plugins' indicators, as the supervisor says them (the same list
+    -- VictiDE's bar shows): their text, or their name's first letters, and
+    -- a press, a middle press and the wheel told to the plugin. Their
+    -- applets and menus are VictiDE's bar's; here a press is the plugin's.
+    on("text:plugins.bar", function(raw)
+        local ok, items = pcall(json.decode, raw or "[]")
+        plugged = {}
+        if ok and type(items) == "table" then
+            for i, it in ipairs(items) do
+                if i > 6 then
+                    break
+                end
+                local key = tostring(it.key or "")
+                local name = tostring(it.name or key)
+                local label = tostring(it.text or "")
+                plugged[#plugged + 1] = {
+                    key = "plugin:" .. key, kind = 1,
+                    label = if label ~= "" then string.sub(label, 1, 6) else string.upper(string.sub(name, 1, 2)),
+                    tip = if (it.tip or "") ~= "" then tostring(it.tip) else name,
+                    press = function()
+                        shell.request("plugin", "press", key, "left")
+                    end,
+                    middle = function()
+                        shell.request("plugin", "press", key, "middle")
+                    end,
+                    scroll = function(d)
+                        shell.request("plugin", "scroll", key, d)
+                    end,
+                }
+            end
+        end
+        build()
+    end)
+
     for _, name in ipairs({ "kbd.many", "kbd.caps", "capture.active", "upd.shown", "upd.count", "nl.ok", "nl.on", "notif.enabled", "notif.count", "notif.dnd" }) do
         on("fact:" .. name, function()
             build()
@@ -209,8 +247,14 @@ return function(shell)
         if e.press then
             e.press()
         elseif e.key == "bell" then
-            shell.close_pop()
-            shell.request("notifications", "centre")
+            -- Planum's own list of them, where the shell tells it (`text
+            -- notif.list`); VictiDE's centre otherwise.
+            if text["notif.list"] ~= nil then
+                shell.open_card("notes")
+            else
+                shell.close_pop()
+                shell.request("notifications", "centre")
+            end
         elseif e.key == "night" then
             shell.request("night", "toggle")
         elseif card_of(e.key) then
@@ -402,6 +446,65 @@ return function(shell)
             scan(false)
         end,
     })
+
+    -- ── the notifications ────────────────────────────────────────
+    -- The bell's card, as Plasma's applet: do not disturb and clear all at
+    -- its head, the latest notifications (what the notifications' scene
+    -- tells, `text notif.list`: newest first, at most eight), or a word
+    -- that there are none. A press on one opens VictiDE's centre.
+    local function notes()
+        local ok, v = pcall(json.decode, text["notif.list"] or "[]")
+        if ok and type(v) == "table" then
+            return v
+        end
+        return {}
+    end
+    shell.card("notes", {
+        width = 360,
+        title = "Notifications",
+        page = "notifications",
+        rows = function()
+            local list = notes()
+            local out = {
+                { kind = 2, glyph = 21, label = "Do not disturb", on = fact["notif.dnd"] == true, act = "dnd" },
+            }
+            if #list == 0 then
+                out[#out + 1] = { kind = 4 }
+                out[#out + 1] = { kind = 6, label = "No new notifications" }
+                return out
+            end
+            out[#out + 1] = { kind = 1, glyph = 13, label = "Clear all", act = "clear" }
+            out[#out + 1] = { kind = 4 }
+            for i, n in ipairs(list) do
+                if i > 8 then
+                    break
+                end
+                local app = (n.app or "") ~= "" and n.app or "Notification"
+                local said = (n.body or "") ~= "" and n.body or app
+                local title = (n.title or "") ~= "" and n.title or app
+                out[#out + 1] = { kind = 1, glyph = if (n.icon or "") ~= "" then 20 else 0, icon = n.icon or "", label = title,
+                                  detail = said .. " · " .. (n.ago or ""), act = "note" }
+            end
+            return out
+        end,
+        press = function(r)
+            if r.act == "dnd" then
+                shell.request("notifications", "dnd")
+            elseif r.act == "clear" then
+                shell.request("notifications", "clear")
+                shell.close_pop()
+            elseif r.act == "note" then
+                shell.close_pop()
+                shell.request("notifications", "centre")
+            end
+        end,
+    })
+    on("text:notif.list", function()
+        shell.refresh_card("notes")
+    end)
+    on("fact:notif.dnd", function()
+        shell.refresh_card("notes")
+    end)
 
     -- ── Bluetooth ────────────────────────────────────────────────
     shell.card("bt", {

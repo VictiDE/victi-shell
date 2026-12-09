@@ -13,7 +13,7 @@
 // strength in `level` for items), 4 wired, 5 Bluetooth, 6 a device, 7 the
 // battery, 8 a power profile, 9 the keyboard, 10 airplane mode, 11 a
 // window, 13 close, 14 a workspace, 15 a gear, 16 a lock, 20 `icon`, an
-// icon of the theme. `active` false greys a row and it cannot be pressed.
+// icon of the theme, 21 the bell (quiet when `on`: do not disturb). `active` false greys a row and it cannot be pressed.
 //
 // A press on a row is `ap_press(i)`, the right button `ap_alt(i)`, a
 // slider's drag `ap_set(i + v)` (v below 1). The keys: Up and Down move
@@ -78,13 +78,13 @@ part Cards {
             view: rw, ap_view
             for r in ap {
                 group {
-                    let rh = if(r.kind == 4, 9, round(pick(r.kind, pl_row_small, pl_row, pl_row, 44, 9, pl_row, 40, pl_row_small) * ui))
+                    let rh = if(r.kind == 4, 9, round(if(r.two and r.kind == 1, 40, pick(r.kind, pl_row_small, pl_row, pl_row, 44, 9, pl_row, 40, pl_row_small)) * ui))
                     let presses = (r.kind == 1 or r.kind == 2 or r.kind == 5 or r.kind == 7) and r.active
                     let has_glyph = r.glyph > 0 and r.kind != 0 and r.kind != 4 and r.kind != 6
                     // A menu keeps a column for icons (and ticks) whether a row has one or not.
                     let lx = if(has_glyph or r.kind == 7, 8 + gs + 10, 8)
                     let keyed = ap_keyed and ap_sel == r.index
-                    size: rw, if(r.kind == 4, 9, round(pick(r.kind, pl_row_small, pl_row, pl_row, 44, 9, pl_row, 40, pl_row_small) * ui))
+                    size: rw, if(r.kind == 4, 9, round(if(r.two and r.kind == 1, 40, pick(r.kind, pl_row_small, pl_row, pl_row, 44, 9, pl_row, 40, pl_row_small)) * ui))
                     Veil(rw, rh, card_row_hit.hover * if(presses, 1, 0), card_row_hit.pressed * if(presses, 1, 0),
                          if(r.chosen and r.kind == 1, 0.6, 0) + if(keyed, 0.4, 0), pl_radius_sm) { show: r.kind != 0 and r.kind != 4 and r.kind != 6 }
                     Heading(r.label, rw, rh) { show: r.kind == 0 }
@@ -111,6 +111,7 @@ part Cards {
                         IconDisplay(gs, fg) { show: r.glyph == 14 }
                         IconGear(gs, fg) { show: r.glyph == 15 }
                         IconSecure(gs, fg) { show: r.glyph == 16 }
+                        IconBell(gs, fg, r.on) { show: r.glyph == 21 }
                         image r.icon { at: 0, 0; size: gs, gs; show: r.glyph == 20 }
                     }
                     // A menu item's tick.
@@ -149,7 +150,8 @@ part Cards {
                     }
                     zone box card_row_hit { from: 0, 0; size: rw, rh; corner: pl_radius_sm; cursor: if(presses, pointer, default)
                                        role: item; label: r.label; selected: keyed; checked: if(r.kind == 7, if(r.on, 1, 0), -1)
-                                       active: presses and pop == card }
+                                       // A note ("No new notifications") is told too, not pressed.
+                                       active: (presses or r.kind == 6) and pop == card }
                     on press card_row_hit { emit ap_press(r.index) }
                     on press right card_row_hit { emit ap_alt(r.index) }
                     // A switch on the right.

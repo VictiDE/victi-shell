@@ -51,7 +51,7 @@ import "planum.scn"
 scene Planum {
     surface {
         size: full, full
-        anchor: bar_edge
+        anchor: pl_edge
         level: top
         reserve: 44                 // @bar-height
         keyboard: exclusive while pop != none
@@ -121,6 +121,10 @@ scene Planum {
     text kbd.label = ""
     text kbd.name = ""
     event kb_enter                  // `victi-shell msg bar kb_enter`: the menu opens
+    // The latest notifications (JSON, newest first), for the bell's card.
+    text notif.list = "[]"
+    // The plugins' indicators (supervisor/src/plugins), shown among ours.
+    text plugins.bar = "[]"
     // The taskbar feed: this output's windows (JSON), and [dock]'s settings.
     text wm.windows = "[]"
     text dock.pinned = "[]"
@@ -131,12 +135,20 @@ scene Planum {
     // No `text osd.line`: the on-screen display shows its own (VictiDE's,
     // in the look's colours), since this panel does not take the order.
 
-    // Planum's own switches (look.toml `[options]`, shown in Settings,
-    // Appearance; the supervisor says them as `opt.NAME`).
+    // Planum's own options (look.toml `[options]`, shown in Settings,
+    // Appearance; the supervisor says them as `opt.KEY`).
+    fact opt.position: bottom | top = bottom
     fact opt.task_titles = false
     fact opt.pager = true
     fact opt.floating = false
     fact opt.translucent = false
+    fact opt.clock_seconds = false
+    fact opt.clock_date = true
+    // The edge the panel runs along: its option's (the logic says it, as
+    // a surface's anchor is a fact's value).
+    fact pl_edge: top | bottom = bottom
+    // The clock's date: the bar's clock settings and the option both.
+    let pl_show_date = clock.show_date and opt.clock_date
     // A window on this output reaches the panel's edge (the logic's, from
     // the taskbar feed's `edge`): the floating panel settles against it.
     fact pl_settled = false
@@ -147,7 +159,7 @@ scene Planum {
     // ── measures ─────────────────────────────────────────────────
     let W = screen.width
     let H = screen.height
-    let top_edge = bar_edge == top
+    let top_edge = pl_edge == top
     // The panel's height: the room the supervisor reserves.
     let P = bar_h + 2 * island_gap
     // Floating: 8 px off the edge and the sides, round, with a shadow;
@@ -170,7 +182,7 @@ scene Planum {
 
     // The card that is open (one at a time), and the x it opens from.
     fact pop: none | menu | cal | card = none
-    fact pop_what: none | vol | net | bt | pwr | kbd | upd | trayitem | extra | task | wins | desk = none   // which list card
+    fact pop_what: none | vol | net | bt | pwr | kbd | upd | notes | trayitem | extra | task | wins | desk = none   // which list card
     fact pop_from = 0
     // A card opened at a point rather than from the panel (the desktop's
     // menu): its top there and its left at `pop_from`; -1 for the others.

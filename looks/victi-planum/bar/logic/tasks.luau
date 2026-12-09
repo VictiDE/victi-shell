@@ -158,7 +158,7 @@ return function(shell)
     -- panel settles against it then (bar.scn, `pl_settled`).
     local edges = {}
     local function settle()
-        local want = if fact.bar_edge == "top" then "top" else "bottom"
+        local want = if fact.pl_edge == "top" then "top" else "bottom"
         local touched = false
         for _, e in ipairs(edges) do
             if e == want or e == "both" then
@@ -170,12 +170,35 @@ return function(shell)
             fact.pl_settled = touched
         end
     end
-    on("fact:bar_edge", settle)
+    on("fact:pl_edge", settle)
+
+    -- The pager's outlines: each window with a place, in the cell of its
+    -- workspace (`model pgw`: the cell, the box as shares of the cell,
+    -- whether it has the focus).
+    local placed = {}
+    local function outlines()
+        local cell = {}
+        for i, ws in ipairs(workspaces or {}) do
+            cell[ws.n] = i - 1
+        end
+        local out = {}
+        for _, w in ipairs(placed) do
+            local c = cell[w.ws]
+            if c ~= nil and #out < 24 then
+                out[#out + 1] = { cell = c, x = w.box[1], y = w.box[2], w = w.box[3], h = w.box[4], focused = w.focused }
+            end
+        end
+        model.pgw = out
+    end
 
     local function read_windows()
         windows = {}
         edges = {}
+        placed = {}
         for _, w in ipairs(decode(text["wm.windows"], {})) do
+            if type(w.box) == "table" and #w.box == 4 and type(w.ws) == "number" then
+                placed[#placed + 1] = { ws = w.ws, box = w.box, focused = w.focused == true }
+            end
             if type(w.edge) == "string" and w.edge ~= "" then
                 edges[#edges + 1] = w.edge
             end
@@ -206,6 +229,7 @@ return function(shell)
         end
         settle()
         build()
+        outlines()
     end
     on("text:wm.windows", read_windows)
 
@@ -256,6 +280,7 @@ return function(shell)
             ws.last = ws == last and not ws.occupied
         end
         model.ws = workspaces
+        outlines()
         if shown_ws ~= nil and now ~= shown_ws and fact.pop ~= "none" then
             shell.close_pop()
         end

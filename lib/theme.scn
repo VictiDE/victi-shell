@@ -94,6 +94,16 @@ part Theme {
     let tone_success_light = #1f7a3d
     let frame_surface_dark = #14171b
     let frame_surface_light = #f1f3f6
+    // A window of VictiDE's own (Settings): the page's ground, the cards on
+    // it, a raised control (a drop-down, a button) and a well (a field).
+    let window_ground_dark = #111317
+    let window_ground_light = #eef0f3
+    let window_card_dark = #1b1e23
+    let window_card_light = #ffffff
+    let window_raised_dark = #343a43
+    let window_raised_light = #ffffff
+    let window_well_dark = #0e1013
+    let window_well_light = #f5f6f8
 
     // Nothing may animate while this holds: either the shell's own setting, or
     // what the desktop says (`motion.reduced`, which scaena also honours on its own

@@ -590,7 +590,10 @@ impl State {
     /// `text wm.windows`): the windows on this output, in metator's order,
     /// each with its id, app id, title, whether it has the focus, is
     /// minimized or asks for attention, the place of its workspace on the
-    /// output (`ws`, 0 if unknown) and whether that workspace is shown.
+    /// output (`ws`, 0 if unknown) and whether that workspace is shown,
+    /// and where it is on its output (`box`: x, y, width, height as shares
+    /// of the output, to the hundredth, for a pager's outlines; not for a
+    /// minimized window or one without a place yet).
     /// With one output (or none named), every window. Compact JSON.
     pub fn taskbar(&self, output: &str) -> String {
         let focus = self.focus.as_ref().map(|f| f.window.as_str());
@@ -605,7 +608,7 @@ impl State {
                     .iter()
                     .find(|o| o.name == w.output)
                     .and_then(|o| o.workspaces.iter().find(|x| Some(x.id) == w.workspace_id));
-                json!({
+                let mut v = json!({
                     "id": w.window,
                     "app_id": w.app_id,
                     "title": w.title,
@@ -615,10 +618,36 @@ impl State {
                     "ws": ws.map_or(0, |x| x.index),
                     "shown": ws.is_none_or(|x| x.active),
                     "edge": self.at_edge(w),
-                })
+                });
+                if let Some(b) = self.share_of_output(w) {
+                    v["box"] = json!(b);
+                }
+                v
             })
             .collect();
         Value::Array(windows).to_string()
+    }
+
+    /// Where a window is on its output, as shares of the output's size (to
+    /// the hundredth), clamped to it: `None` minimized or without a place.
+    fn share_of_output(&self, w: &WindowGeom) -> Option<[f64; 4]> {
+        if w.minimized {
+            return None;
+        }
+        let r = w.rect?;
+        let o = self.outputs.iter().find(|o| o.name == w.output)?.rect;
+        if o[2] <= 0.0 || o[3] <= 0.0 {
+            return None;
+        }
+        let share = |v: f64| (v.clamp(0.0, 1.0) * 100.0).round() / 100.0;
+        let (x0, y0) = (share((r[0] - o[0]) / o[2]), share((r[1] - o[1]) / o[3]));
+        let (x1, y1) = (share((r[0] + r[2] - o[0]) / o[2]), share((r[1] + r[3] - o[1]) / o[3]));
+        (x1 > x0 && y1 > y0).then_some([
+            x0,
+            y0,
+            ((x1 - x0) * 100.0).round() / 100.0,
+            ((y1 - y0) * 100.0).round() / 100.0,
+        ])
     }
 
     /// Which edge of its output's usable area a window on screen reaches
@@ -1251,6 +1280,13 @@ mod tests {
         s.windows[0].rect = Some([usable[0] + 100.0, usable[1] + 100.0, 400.0, 300.0]);
         let dp: Value = serde_json::from_str(&s.taskbar("DP-1")).unwrap();
         assert_eq!(dp[0]["edge"], "", "a window in the middle reaches no edge");
+        // Its place, as shares of the output (a pager's outline).
+        let o = s.outputs[0].rect;
+        s.windows[0].rect = Some([o[0] + o[2] / 4.0, o[1] + o[3] / 2.0, o[2] / 2.0, o[3]]);
+        let dp: Value = serde_json::from_str(&s.taskbar("DP-1")).unwrap();
+        assert_eq!(dp[0]["box"], json!([0.25, 0.5, 0.5, 0.5]), "clamped to the output");
+        assert!(dp[1].get("box").is_none(), "minimized: no place");
+        s.windows[0].rect = Some([usable[0] + 100.0, usable[1] + 100.0, 400.0, 300.0]);
         s.windows[0].maximized = true;
         let dp: Value = serde_json::from_str(&s.taskbar("DP-1")).unwrap();
         assert_eq!(dp[0]["edge"], "both");

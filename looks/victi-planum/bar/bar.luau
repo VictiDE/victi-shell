@@ -42,6 +42,17 @@ end
 
 local shell = { request = request }
 
+-- The edge the panel runs along, as its option says (`pl_edge`: the
+-- surface's anchor).
+local function edge()
+    local want = if fact["opt.position"] == "top" then "top" else "bottom"
+    if fact.pl_edge ~= want then
+        fact.pl_edge = want
+    end
+end
+edge()
+on("fact:opt.position", edge)
+
 require("logic/cards")(shell)
 require("logic/clock")(shell)
 require("logic/tasks")(shell)

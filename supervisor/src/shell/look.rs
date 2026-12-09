@@ -100,7 +100,6 @@ impl Shell {
         self.look.lock().unwrap().trial.is_some()
     }
 
-    /// victi.toml, now and whenever it changes.
     /// The applied look's options as its scenes are told them.
     pub(crate) fn push_look_options(&self) {
         let lines = {
@@ -113,6 +112,7 @@ impl Shell {
         self.look_options.set(lines);
     }
 
+    /// victi.toml, now and whenever it changes.
     pub fn set_shared(&self, shared: SharedConfig) {
         // The plugins first: nothing runs for those that are off.
         self.plugins.configure(&shared.plugins);
