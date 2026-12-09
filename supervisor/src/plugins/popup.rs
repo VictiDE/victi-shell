@@ -154,7 +154,7 @@ impl Plugins {
         self.popup_say_with(&popups);
     }
 
-    fn popups_now(&self) -> serde_json::Map<String, Value> {
+    pub(super) fn popups_now(&self) -> serde_json::Map<String, Value> {
         let inner = self.inner.lock().unwrap();
         let mut popups = serde_json::Map::new();
         for id in &inner.enabled {

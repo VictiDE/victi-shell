@@ -117,6 +117,8 @@ struct Entry {
     dev_say: Option<std::os::unix::net::UnixStream>,
     /// Its canvas's pictures kept in the runtime folder, oldest first.
     pictures: Pictures,
+    /// Which start of it runs: the thread of an older one says nothing more.
+    run: u64,
 }
 
 /// A plugin's pictures kept in the runtime folder (its id, their names,
@@ -153,6 +155,7 @@ impl Entry {
             watching: Vec::new(),
             dev: false,
             dev_say: None,
+            run: 0,
             pictures: Pictures::default(),
         }
     }
@@ -387,15 +390,18 @@ impl Plugins {
             e.why = "runs in metator".into();
             return e;
         }
+        static RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let (tx, rx) = mpsc::channel();
         e.tx = Some(tx.clone());
         e.state = "starting";
+        let run = RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        e.run = run;
         let me = self.me.clone();
         let id2 = id.to_owned();
         let dir = e.plugin.dir.clone();
         let spawned = std::thread::Builder::new()
             .name(format!("plugin {id}"))
-            .spawn(move || manage(me, id2, dir, tx, rx));
+            .spawn(move || manage(me, id2, dir, run, tx, rx));
         if let Err(err) = spawned {
             e.tx = None;
             e.state = "failed";
@@ -412,7 +418,12 @@ impl Plugins {
             if let Some(tx) = e.tx.take() {
                 let _ = tx.send(Cmd::Stop);
             }
+            e.state = "disabled";
+            e.pid = 0;
         }
+        drop(inner);
+        self.sources_check();
+        self.files_check();
     }
 
     /// How many hosts run.
@@ -557,15 +568,27 @@ impl Plugins {
         }
     }
 
-    fn set_state(&self, id: &str, state: &'static str, why: &str, pid: u32) {
-        self.with(id, |e| {
+    /// A host's state, said by the thread that runs it (`run`, its number):
+    /// only while the entry is still that thread's. One stopped and replaced
+    /// (started again, its files changed, a development run read again) is
+    /// told by whoever stopped it, and its old thread says nothing more.
+    fn set_state(&self, id: &str, run: u64, state: &'static str, why: &str, pid: u32) {
+        let mine = self.with(id, |e| {
+            let mine = e.run == run && e.tx.is_some();
+            if !mine {
+                return false;
+            }
             e.state = state;
             e.why = why.to_owned();
             e.pid = pid;
             if state != "running" && state != "starting" {
                 e.clear_shown();
             }
+            true
         });
+        if mine != Some(true) {
+            return;
+        }
         self.sources_check();
         self.files_check();
         self.dev_said(id, state, why);
@@ -1024,6 +1047,7 @@ impl Plugins {
                 let e = self.prepare(id, &plugin::approvals(), opts);
                 inner.entries.insert((*id).to_owned(), e);
                 drop(inner);
+                self.sources_check();
                 self.files_check();
                 self.publish();
                 Ok(String::new())
@@ -1095,7 +1119,11 @@ pub fn drawn(id: &str, blocks: &Value) -> Value {
         if m["k"] != 4 {
             return true;
         }
-        match picture::path(id, m["t"].as_str().unwrap_or("")).filter(|p| p.is_file()) {
+        let name = m["t"].as_str().unwrap_or("");
+        if !picture::is_name(&format!("pic:{name}")) {
+            return false;
+        }
+        match picture::path(id, name).filter(|p| p.is_file()) {
             Some(p) => {
                 m["t"] = json!(p.to_string_lossy());
                 true
@@ -1173,19 +1201,19 @@ fn write(
     writeln!(stdin, "{v}").and_then(|()| stdin.flush()).ok().map(|()| *n)
 }
 
-fn manage(me: Weak<Plugins>, id: String, dir: PathBuf, tx: mpsc::Sender<Cmd>, rx: mpsc::Receiver<Cmd>) {
+fn manage(me: Weak<Plugins>, id: String, dir: PathBuf, run: u64, tx: mpsc::Sender<Cmd>, rx: mpsc::Receiver<Cmd>) {
     let mut crashes: VecDeque<Instant> = VecDeque::new();
     let mut generation = 0u64;
     let Some(data) = data_dir(&id) else {
         if let Some(p) = me.upgrade() {
-            p.set_state(&id, "failed", "no data folder ($HOME)", 0);
+            p.set_state(&id, run, "failed", "no data folder ($HOME)", 0);
         }
         return;
     };
     loop {
         let Some(p) = me.upgrade() else { return };
         if let Err(e) = std::fs::create_dir_all(&data) {
-            p.set_state(&id, "failed", &format!("{}: {e}", data.display()), 0);
+            p.set_state(&id, run, "failed", &format!("{}: {e}", data.display()), 0);
             return;
         }
         let options = p.with(&id, |e| e.options.clone()).unwrap_or_else(|| json!({}));
@@ -1194,12 +1222,12 @@ fn manage(me: Weak<Plugins>, id: String, dir: PathBuf, tx: mpsc::Sender<Cmd>, rx
         let mut child = match spawn(&exe, &id, &dir, &data) {
             Ok(c) => c,
             Err(e) => {
-                p.set_state(&id, "failed", &format!("cannot start its host: {e}"), 0);
+                p.set_state(&id, run, "failed", &format!("cannot start its host: {e}"), 0);
                 return;
             }
         };
         let pid = child.id();
-        p.set_state(&id, "starting", "", pid);
+        p.set_state(&id, run, "starting", "", pid);
         drop(p);
         let mut stdin = child.stdin.take().expect("a pipe");
         let stdout = child.stdout.take().expect("a pipe");
@@ -1303,14 +1331,14 @@ fn manage(me: Weak<Plugins>, id: String, dir: PathBuf, tx: mpsc::Sender<Cmd>, rx
         let status = child.wait();
         let Some(p) = me.upgrade() else { return };
         if stopped.is_ok() {
-            p.set_state(&id, "disabled", "", 0);
+            // Whoever stopped it has said what it is now (or forgot it).
             return;
         }
         let code = status.ok().and_then(|s| s.code());
         if code == Some(3) || failed_why.is_some() && code != Some(0) {
             let why = failed_why.unwrap_or_else(|| "it failed".into());
             eprintln!("victi-shell: plugin {id}: failed: {why}");
-            p.set_state(&id, "failed", &why, 0);
+            p.set_state(&id, run, "failed", &why, 0);
             // Stays failed until enabled again or restarted: wait for that.
             loop {
                 match rx.recv() {
@@ -1327,13 +1355,16 @@ fn manage(me: Weak<Plugins>, id: String, dir: PathBuf, tx: mpsc::Sender<Cmd>, rx
             crashes.pop_front();
         }
         p.with(&id, |e| {
+            if e.run != run || e.tx.is_none() {
+                return;
+            }
             e.restarts += 1;
             e.last_error = why.clone();
         });
         if crashes.len() >= MAX_CRASHES {
             let why = format!("stopped {MAX_CRASHES} times in 10 minutes; the last time: {why}");
             eprintln!("victi-shell: plugin {id}: failed: {why}");
-            p.set_state(&id, "failed", &why, 0);
+            p.set_state(&id, run, "failed", &why, 0);
             loop {
                 match rx.recv() {
                     Ok(Cmd::Stop) | Err(_) => return,
@@ -1344,7 +1375,7 @@ fn manage(me: Weak<Plugins>, id: String, dir: PathBuf, tx: mpsc::Sender<Cmd>, rx
         }
         let wait = Duration::from_secs(BACKOFF[(crashes.len() - 1).min(BACKOFF.len() - 1)]);
         eprintln!("victi-shell: plugin {id}: {why}; started again in {} s", wait.as_secs());
-        p.set_state(&id, "restarting", &why, 0);
+        p.set_state(&id, run, "restarting", &why, 0);
         drop(p);
         let until = Instant::now() + wait;
         loop {

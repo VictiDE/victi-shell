@@ -13,9 +13,14 @@ static ENV: Mutex<()> = Mutex::new(());
 /// The shell's own binary, beside the test's (built for the integration
 /// tests); `None` where it is not.
 fn host_exe() -> Option<PathBuf> {
+    // `target/debug/deps/` or, with Cargo's newer build directory,
+    // `target/debug/build/victi-shell/HASH/out/`: the first folder above the
+    // test's that holds the program.
     let me = std::env::current_exe().ok()?;
-    let p = me.parent()?.parent()?.join("victi-shell");
-    p.is_file().then_some(p)
+    me.ancestors()
+        .skip(1)
+        .map(|a| a.join("victi-shell"))
+        .find(|p| p.is_file() && *p != me)
 }
 
 struct Env {
@@ -40,7 +45,7 @@ fn install(e: &Env, id: &str, main: &str, approve: bool) {
     std::fs::create_dir_all(&d).unwrap();
     let m = format!(
         "[plugin]\nid = \"{id}\"\nname = \"{id}\"\nversion = \"1.0.0\"\nkind = \"shell\"\n[requires]\napi = 1\n\
-         [shell]\nmain = \"main.luau\"\nprovides = [\"indicator\", \"applet\", \"search\"]\n"
+         [shell]\nmain = \"main.luau\"\ntimer = 1\nprovides = [\"indicator\", \"applet\", \"search\"]\n"
     );
     std::fs::write(d.join("plugin.toml"), m).unwrap();
     std::fs::write(d.join("main.luau"), main).unwrap();
@@ -430,7 +435,7 @@ fn a_canvas_picture_is_decoded_by_the_host_and_named_by_its_file() {
     install(
         &e,
         "pic",
-        "local ok, err = pcall(victi.popup, { victi.kit.canvas({ height = 40, items = { { kind = 'image', x = 0, y = 0, w = 1, h = 1, src = 'bad.png' } } }) })\n\
+        "local ok, err = pcall(victi.popup, { victi.kit.canvas({ height = 40, items = { { kind = 'image', x = 0, y = 0, w = 1, h = 1, src = 'gone.png' } } }) })\n\
          victi.popup({ victi.kit.canvas({ height = 40, items = { { kind = 'image', x = 0, y = 0, w = 0.5, h = 1, src = 'moon.png' } } }) })\n\
          victi.indicator({ icon = 'note', text = ok and 'took' or 'refused' })",
         false,
@@ -439,8 +444,11 @@ fn a_canvas_picture_is_decoded_by_the_host_and_named_by_its_file() {
     image::RgbaImage::from_pixel(600, 300, image::Rgba([200, 200, 255, 255]))
         .save(d.join("moon.png"))
         .unwrap();
-    std::fs::write(d.join("bad.png"), b"not a picture at all").unwrap();
     plugin::approve(&plugin::find("pic").unwrap()).unwrap();
+    // A file named a picture that is not one is refused at approval.
+    std::fs::write(d.join("bad.png"), b"not a picture at all").unwrap();
+    assert!(plugin::approve(&plugin::find("pic").unwrap()).is_err());
+    std::fs::remove_file(d.join("bad.png")).unwrap();
     let p = Plugins::new();
     p.set_exe(exe);
     p.configure(&cfg(&["pic"]));
@@ -458,5 +466,43 @@ fn a_canvas_picture_is_decoded_by_the_host_and_named_by_its_file() {
     assert_eq!((img.width(), img.height()), (256, 128));
     p.configure(&cfg(&[]));
     wait_for("its pictures removed", || !std::path::Path::new(&path).exists());
+    p.stop();
+}
+
+/// A picture of its own folder in a popup with other blocks, a widget the
+/// same: the popup's marks name the kept file.
+#[test]
+fn a_picture_among_other_blocks_reaches_the_popup() {
+    let Some(exe) = host_exe() else { return };
+    let e = env();
+    let run = e.t.path().join("run");
+    std::fs::create_dir_all(&run).unwrap();
+    // SAFETY: the test holds ENV.
+    unsafe { std::env::set_var("XDG_RUNTIME_DIR", &run) };
+    install(
+        &e,
+        "kitpic",
+        "local kit = victi.kit\n\
+         local body = { kit.heading({ text = 'Kit' }), kit.toggle({ id = 't', label = 'Switch', on = false }),\n\
+           kit.canvas({ height = 64, items = { { kind = 'image', x = 0, y = 0, w = 0.3, h = 1, src = 'icon.png' },\n\
+             { kind = 'line', points = { 0.35, 1, 1, 0 }, tone = 'accent', width = 2 } } }) }\n\
+         victi.popup(body)\n\
+         victi.indicator({ icon = 'note', text = 'k' })",
+        false,
+    );
+    let d = e.t.path().join("data/victi/plugins/kitpic");
+    image::RgbaImage::from_pixel(48, 48, image::Rgba([158, 214, 189, 255]))
+        .save(d.join("icon.png"))
+        .unwrap();
+    plugin::approve(&plugin::find("kitpic").unwrap()).unwrap();
+    let p = Plugins::new();
+    p.set_exe(exe);
+    p.configure(&cfg(&["kitpic"]));
+    wait_for("running", || state(&p, "kitpic") == "running");
+    wait_for("the picture in the popup", || {
+        p.popups_now()["kitpic"]["marks"]
+            .as_array()
+            .is_some_and(|m| m.iter().any(|m| m["k"] == 4))
+    });
     p.stop();
 }

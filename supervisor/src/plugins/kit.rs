@@ -631,6 +631,8 @@ pub fn canvas_lines(blocks: &[Value]) -> (Vec<Value>, Vec<Value>) {
                     "text": it.get("text").cloned().unwrap_or(json!("")),
                     "tone": tone_index(it["tone"].as_str().unwrap_or("")),
                     "src": it.get("src").cloned().unwrap_or(json!("")),
+                    // The name the host gave its decoded picture.
+                    "pic": it.get("pic").cloned().unwrap_or(Value::Null),
                 })),
             }
         }
