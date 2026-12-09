@@ -6899,7 +6899,11 @@ victi.on("action", function(id, v)
     if kind == "get" then
         victi.system.get(what, function(r) victi.log("get " .. what .. " " .. victi.json.encode(r)) end)
     elseif kind == "set" then
-        local ok, e = pcall(function() victi.system.set(what, victi.json.decode(v)) end)
+        local ok, e = pcall(function()
+            victi.system.set(what, victi.json.decode(v), function(r)
+                victi.log("set " .. what .. " answered " .. victi.json.encode(r))
+            end)
+        end)
         victi.log("set " .. what .. " " .. (ok and "asked" or tostring(e)))
     end
 end)
@@ -7032,6 +7036,13 @@ def plugins_grants(s, BAR):
     def set_(kind, args):
         s.msg("plugin", "action", "e2e-grants", f"set:{kind}", json.dumps(args, separators=(",", ":")))
 
+    def done(kind, ok, what, timeout=15):
+        # Waits for the control's effect; a timeout says what the plugin was answered.
+        try:
+            s.until(ok, what, timeout=timeout)
+        except Failure as e:
+            raise Failure(f"{e}; the plugin was answered {(said(f'set {kind} answered ') or ['nothing'])[-1]}")
+
     s.window("e2e-grants-win", "#406080")
     answers = {}
     for kind in ("windows", "outputs", "workspaces", "battery", "volume", "network", "media", "notifications", "load", "layout"):
@@ -7062,12 +7073,12 @@ def plugins_grants(s, BAR):
     set_("notifications", {"dnd": False})
     s.until(lambda: s.get(BAR, "notif.dnd") == "false", "and off", timeout=15)
     set_("night-light", {"on": True})
-    s.until(lambda: "on (by hand)" in s.msg("night-light", "status"), "control night-light: on", timeout=15)
+    done("night-light", lambda: "on (by hand)" in s.msg("night-light", "status"), "control night-light: on")
     set_("night-light", {"on": False})
-    s.until(lambda: "off (by hand)" in s.msg("night-light", "status"), "and off", timeout=15)
+    done("night-light", lambda: "off (by hand)" in s.msg("night-light", "status"), "and off")
     if answers["volume"].get("present"):
         set_("volume", {"volume": 0.31})
-        s.until(lambda: abs(get("volume")["volume"] - 0.31) < 0.02, "control volume: set", timeout=15)
+        done("volume", lambda: abs(get("volume")["volume"] - 0.31) < 0.02, "control volume: set")
     else:
         print("  --  no sound output here: the volume's control not checked", flush=True)
     s.msg("plugin", "disable", "e2e-grants")
