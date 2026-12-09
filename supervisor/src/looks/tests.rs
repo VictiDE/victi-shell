@@ -98,18 +98,30 @@ fn a_parts_look_replaces_its_part_folder() {
     assert!(tree.join("dock/dock.scn").is_file());
     // Not approved: refused before anything changes; approved: let through.
     let e = gate(&l, None, &Approvals::default()).unwrap_err();
-    assert!(e.contains("not approved"), "{e}");
+    assert!(e.why.contains("not approved"), "{e:?}");
+    assert_eq!(e.tell, None, "never approved: asked in Settings, not told");
     let f = look::scan::check_dir(&ldir, &l.manifest).unwrap();
     let mut a = Approvals::default();
     a.record("aurora", "1.0.0", &f.hash, f.asks.lines(), None);
-    assert_eq!(gate(&l, None, &a).unwrap(), Some(f.hash.clone()));
-    // Edited in place after it was approved: asked again.
+    assert_eq!(
+        gate(&l, None, &a).unwrap(),
+        Gated {
+            hash: Some(f.hash.clone()),
+            carry: None
+        }
+    );
+    // Edited in place after it was approved, asking no more: carried over.
     fs::write(
         ldir.join("parts/bar/bar.scn"),
         "scene Bar { permissions { services: \"clock\" } }\n// changed\n",
     )
     .unwrap();
-    assert!(gate(&l, None, &a).is_err());
+    let g = gate(&l, None, &a).unwrap();
+    assert_ne!(g.hash, Some(f.hash.clone()));
+    assert_eq!(
+        g.carry.as_ref().map(|c| (c.from.as_str(), c.from_hash.as_str())),
+        Some(("1.0.0", f.hash.as_str()))
+    );
 }
 
 /// A look that runs logic, approved by an older VictiDE, then VictiDE
@@ -151,7 +163,7 @@ fn an_update_of_victide_keeps_the_approval_of_an_unchanged_look() {
     older.save(&state).unwrap();
     // The updated VictiDE reads that file at its first session.
     let a = Approvals::load(&state);
-    assert_eq!(gate(&l, None, &a).unwrap(), Some(f.hash.clone()));
+    assert_eq!(gate(&l, None, &a).unwrap().hash, Some(f.hash.clone()));
     // A file of the look changed: asked again, and said why.
     fs::write(
         ldir.join("parts/bar/bar.luau"),
@@ -159,7 +171,12 @@ fn an_update_of_victide_keeps_the_approval_of_an_unchanged_look() {
     )
     .unwrap();
     let e = gate(&l, None, &a).unwrap_err();
-    assert!(e.contains("not approved") && e.contains("its files changed"), "{e}");
+    // (`sh` is a program the older reading did not have: more.)
+    assert!(
+        e.why.contains("asks for more than 1.0.0") && e.why.contains("runs sh"),
+        "{e:?}"
+    );
+    assert!(e.tell.is_some());
 }
 
 /// A look this VictiDE cannot run as installed says that a newer package
@@ -175,7 +192,7 @@ fn a_look_made_for_an_older_victide_asks_for_its_newer_package() {
     )
     .unwrap();
     let l = Look::load(&d, look::Origin::User).unwrap();
-    let e = gate(&l, None, &Approvals::default()).unwrap_err();
+    let e = gate(&l, None, &Approvals::default()).unwrap_err().why;
     assert!(
         e.starts_with("Past was made for VictiDE <0.1") && e.contains("needs a newer package"),
         "{e}"
@@ -196,6 +213,7 @@ fn a_look_needing_a_newer_victide_is_not_applied() {
     assert!(
         gate(&l, None, &Approvals::default())
             .unwrap_err()
+            .why
             .contains("needs VictiDE 99.0.0 or newer")
     );
 }
@@ -537,4 +555,136 @@ fn revert_goes_back_to_before_the_look_was_first_applied() {
         Some("victi-classic")
     );
     assert_eq!(revert_after(Some("vitreus"), None, "vitreus"), None);
+}
+
+/// A system look as its package puts it: `version`, the programs it runs
+/// and whether it changes VictiDE's settings.
+fn system_look(root: &Path, version: &str, run: &[&str], settings: bool) -> Look {
+    let d = root.join("usr/share/victi/looks/glass");
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    let run: Vec<String> = run.iter().map(|r| format!("\"{r}\"")).collect();
+    fs::write(
+        d.join("look.toml"),
+        format!(
+            "[look]\nid = \"glass\"\nname = \"Glass\"\nversion = \"{version}\"\nkind = \"shell\"\n[shell]\nentry = \"glass.plm\"\nrun = [{}]\nsettings = {settings}\n",
+            run.join(", ")
+        ),
+    )
+    .unwrap();
+    fs::write(d.join("glass.plm"), format!("// {version}\n")).unwrap();
+    Look::load(&d, look::Origin::System).unwrap()
+}
+
+/// The package replaces an approved system look: a build asking no more
+/// is carried over (recorded by the person's session with where it came
+/// from); one asking for an extra program, or newly for settings access, is
+/// refused with a notice saying what was added; a downgrade is held to the
+/// same rule.
+#[test]
+fn a_replaced_system_look_is_carried_or_refused_with_a_notice() {
+    let t = tempfile::tempdir().unwrap();
+    let v1 = system_look(t.path(), "1.0.0", &["hyprctl", "awww"], false);
+    let f1 = look::scan::check_dir(v1.dir.as_ref().unwrap(), &v1.manifest).unwrap();
+    let mut a = Approvals::default();
+    a.record("glass", "1.0.0", &f1.hash, f1.asks.lines(), None);
+    assert_eq!(gate(&v1, None, &a).unwrap().carry, None);
+
+    // 1.1.0: other files, fewer programs: carried over, and recorded so.
+    let v2 = system_look(t.path(), "1.1.0", &["hyprctl"], false);
+    let g = gate(&v2, None, &a).unwrap();
+    let c = g.carry.clone().expect("carried over");
+    assert_eq!((c.from.as_str(), c.from_hash.as_str()), ("1.0.0", f1.hash.as_str()));
+    let state = t.path().join("state/look-approvals.toml");
+    a.carry(
+        "glass",
+        "1.1.0",
+        g.hash.as_deref().unwrap(),
+        c.lines,
+        &c.from,
+        &c.from_hash,
+    );
+    a.save(&state).unwrap();
+    let a = Approvals::load(&state);
+    assert_eq!(a.approval[0].carried_from.as_deref(), Some("1.0.0"));
+    assert_eq!(a.approval[0].carried_hash.as_deref(), Some(f1.hash.as_str()));
+    assert_eq!(gate(&v2, None, &a).unwrap().carry, None, "approved as it is now");
+
+    // 1.2.0: an extra program: refused, told once, with what was added.
+    let v3 = system_look(t.path(), "1.2.0", &["hyprctl", "jq"], false);
+    let e = gate(&v3, None, &a).unwrap_err();
+    assert_eq!(e.added, vec!["runs jq".to_owned()]);
+    assert_eq!(e.allowed.as_deref(), Some("1.1.0"));
+    let key = e.tell.clone().expect("told");
+    assert!(
+        e.why.contains("Glass 1.2.0 asks for more than 1.1.0") && e.why.contains("runs jq"),
+        "{}",
+        e.why
+    );
+    let mut s = State::default();
+    assert!(s.first_telling(&key));
+    assert!(!s.first_telling(&key), "told once");
+    // Settings access newly asked: more too.
+    let v4 = system_look(t.path(), "1.3.0", &["hyprctl"], true);
+    let e = gate(&v4, None, &a).unwrap_err();
+    assert_eq!(e.added, vec!["changes VictiDE's settings".to_owned()]);
+
+    // A downgrade to 0.9.0 asking no more: carried; asking more: refused.
+    let v0 = system_look(t.path(), "0.9.0", &["hyprctl"], false);
+    assert_eq!(
+        gate(&v0, None, &a).unwrap().carry.map(|c| c.from),
+        Some("1.1.0".to_owned())
+    );
+    let v0 = system_look(t.path(), "0.9.0", &["hyprctl", "awww"], false);
+    assert!(gate(&v0, None, &a).unwrap_err().tell.is_some());
+}
+
+/// An approval recorded by an older VictiDE (no `form`) cannot say whether
+/// settings access was allowed: a new build asking for it is refused with a
+/// notice, never carried.
+#[test]
+fn an_older_approval_is_not_carried_to_what_it_cannot_say() {
+    let t = tempfile::tempdir().unwrap();
+    let v1 = system_look(t.path(), "1.0.0", &["hyprctl"], true);
+    let f1 = look::scan::check_dir(v1.dir.as_ref().unwrap(), &v1.manifest).unwrap();
+    let mut lines = f1.asks.lines();
+    lines.remove("settings");
+    let state = t.path().join("look-approvals.toml");
+    fs::write(
+        &state,
+        format!(
+            "[[approval]]\nid = \"glass\"\nversion = \"1.0.0\"\nhash = \"{}\"\nasks = [{}]\nat = 1\n",
+            f1.hash,
+            lines.iter().map(|l| format!("\"{l}\"")).collect::<Vec<_>>().join(", ")
+        ),
+    )
+    .unwrap();
+    let a = Approvals::load(&state);
+    assert!(gate(&v1, None, &a).is_ok(), "the same files stay approved");
+    let v2 = system_look(t.path(), "1.1.0", &["hyprctl"], true);
+    let e = gate(&v2, None, &a).unwrap_err();
+    assert!(e.tell.is_some() && e.why.contains("older VictiDE"), "{}", e.why);
+}
+
+/// A look removed while it was in use (its package gone): at the next start
+/// VictiDE's own shell, and the person told once; applied again, a later
+/// removal is told again.
+#[test]
+fn a_look_that_is_gone_is_told_once() {
+    let (key, words) = gone_notice("glass", "no look \"glass\" is installed");
+    assert_eq!(key, "glass gone");
+    assert!(words.contains("not installed any more") && words.contains("Settings, Appearance, Look"));
+    let t = tempfile::tempdir().unwrap();
+    let p = t.path().join("look-state.toml");
+    let mut s = State::default();
+    assert!(s.first_telling(&key));
+    s.save(&p).unwrap();
+    let mut s = State::load(&p);
+    assert!(!s.first_telling(&key), "not at the next start again");
+    s.applied("glass");
+    assert!(s.first_telling(&key));
+    // Another look's notices stay.
+    s.told.push("glassy gone".into());
+    s.applied("glass");
+    assert_eq!(s.told, vec!["glassy gone".to_owned()]);
 }

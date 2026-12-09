@@ -117,14 +117,60 @@ pub fn shell_keeps(run: &ShellRun, part: &str) -> bool {
     matches!(part, "polkit" | "netagent") || run.keep.iter().any(|k| k == part)
 }
 
+/// What [`gate`] let through: the look's content hash (none for VictiDE's
+/// own), and an approval to carry over when its files changed but ask for
+/// no more than the approved ones (docs/looks.md, §4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Gated {
+    pub hash: Option<String>,
+    pub carry: Option<Carry>,
+}
+
+/// An approval carried over to the look as it is now: recorded by the
+/// person's own session, in their own approvals file, with the version
+/// and hash it came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Carry {
+    pub from: String,
+    pub from_hash: String,
+    pub lines: std::collections::BTreeSet<String>,
+}
+
+/// Why [`gate`] refused a look. `tell`: the person is told once on screen
+/// (keyed by this): a look they approved whose files now ask for more, or
+/// cannot be compared with what they approved. `added` is what it asks
+/// beyond that approval (in words), `allowed` the version they approved.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Refused {
+    pub why: String,
+    pub tell: Option<String>,
+    pub added: Vec<String>,
+    pub allowed: Option<String>,
+}
+
+impl From<String> for Refused {
+    fn from(why: String) -> Refused {
+        Refused {
+            why,
+            ..Refused::default()
+        }
+    }
+}
+
 /// Everything checked before a look may be applied: its requirements, its
-/// kind's rules, its approval. `scaena_level` is the running scaena's.
-pub fn gate(l: &Look, scaena_level: Option<look::Level>, approvals: &Approvals) -> Result<Option<String>, String> {
+/// kind's rules, its approval (the rule of [`Approvals::standing`], as the
+/// tool and Settings apply it). `scaena_level` is the running scaena's.
+pub fn gate(l: &Look, scaena_level: Option<look::Level>, approvals: &Approvals) -> Result<Gated, Refused> {
     let m = &l.manifest;
     if let Some(why) = m.unmet(Version::victide(), scaena_level) {
-        return Err(format!("{} {why}", m.look.name));
+        return Err(format!("{} {why}", m.look.name).into());
     }
-    let Some(dir) = &l.dir else { return Ok(None) };
+    let Some(dir) = &l.dir else {
+        return Ok(Gated {
+            hash: None,
+            carry: None,
+        });
+    };
     // A look this VictiDE's checks refuse as it is installed (made for an
     // older one): said so, with what helps. Its approval is kept: it is
     // of the look's files, which did not change.
@@ -134,28 +180,48 @@ pub fn gate(l: &Look, scaena_level: Option<look::Level>, approvals: &Approvals) 
             m.look.name, m.look.version, m.look.name
         )
     })?;
+    let mut carry = None;
     if m.look.kind != LookKind::Style {
         let lines = found.asks.lines();
-        match approvals.standing(m.look.id.as_str(), &m.look.version, &found.hash, &lines) {
+        let standing = approvals.standing(m.look.id.as_str(), &m.look.version, &found.hash, &lines);
+        match &standing {
             Standing::Approved => {}
-            _ => {
-                // Approved before, these files not: the look's files changed
-                // (an update of VictiDE alone never asks again).
-                let changed = approvals.approval.iter().any(|a| a.id == m.look.id);
+            Standing::CarriedOver { from, from_hash } => {
+                carry = Some(Carry {
+                    from: from.clone(),
+                    from_hash: from_hash.clone(),
+                    lines,
+                });
+            }
+            Standing::Ask { .. } => {
                 return Err(format!(
-                    "{} runs logic and is not approved as it is now{}: allow what it asks in Settings, Appearance, Look (or victi-look approve {})",
-                    m.look.name,
-                    if changed {
-                        " (its files changed since it was approved)"
-                    } else {
-                        ""
-                    },
-                    m.look.id
-                ));
+                    "{} runs logic and is not approved: allow what it asks in Settings, Appearance, Look (or victi-look approve {})",
+                    m.look.name, m.look.id
+                )
+                .into());
+            }
+            Standing::More { from, added, .. } => {
+                return Err(Refused {
+                    why: look::approvals::refusal(&m.look.name, &m.look.version, &standing).unwrap_or_default(),
+                    tell: Some(format!("{} {}", m.look.id, found.hash)),
+                    added: added.iter().map(|l| look::scan::describe_line(l)).collect(),
+                    allowed: Some(from.clone()),
+                });
+            }
+            Standing::Unknown { from, .. } => {
+                return Err(Refused {
+                    why: look::approvals::refusal(&m.look.name, &m.look.version, &standing).unwrap_or_default(),
+                    tell: Some(format!("{} {}", m.look.id, found.hash)),
+                    added: Vec::new(),
+                    allowed: Some(from.clone()),
+                });
             }
         }
     }
-    Ok(Some(found.hash))
+    Ok(Gated {
+        hash: Some(found.hash),
+        carry,
+    })
 }
 
 /// Whether a look needs `victi-look check` (its shaders, checked with naga).
@@ -676,6 +742,10 @@ pub struct State {
     pub failed: Vec<Failed>,
     /// Key path in limen.toml → the value the look wrote there (as TOML).
     pub limen: BTreeMap<String, String>,
+    /// What the person was told on screen once, so that it is not told at
+    /// every start: `ID HASH` for a look whose files ask for more than they
+    /// approved, `ID gone` for a look that is no longer installed.
+    pub told: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -686,7 +756,33 @@ pub struct Failed {
     pub reason: String,
 }
 
+/// What the person is told when victi.toml names a look that is not
+/// installed (any more): its key in [`State::told`] and the words.
+pub fn gone_notice(id: &str, why: &str) -> (String, String) {
+    (
+        format!("{id} gone"),
+        format!(
+            "The look \"{id}\" is not installed any more ({why}). VictiDE's own shell is in use; choose a look in Settings, Appearance, Look"
+        ),
+    )
+}
+
 impl State {
+    /// Whether `key` is told now: not when it was told before. Recorded.
+    pub fn first_telling(&mut self, key: &str) -> bool {
+        if self.told.iter().any(|k| k == key) {
+            return false;
+        }
+        self.told.push(key.to_owned());
+        true
+    }
+
+    /// A look applied: what was told about it is told again if it happens again.
+    pub fn applied(&mut self, id: &str) {
+        let mine = format!("{id} ");
+        self.told.retain(|k| !k.starts_with(&mine));
+    }
+
     pub fn path() -> Option<PathBuf> {
         look::approvals::state_dir().map(|d| d.join("look-state.toml"))
     }

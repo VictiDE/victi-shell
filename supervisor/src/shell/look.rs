@@ -50,6 +50,16 @@ pub struct LookNow {
     /// Tokens of shell looks applied in this session whose processes may
     /// still be about (`looks::sweep` once their look is gone).
     tokens: Vec<String>,
+    /// The last refusal's notice for the person (told once: `looks::State`
+    /// `told`), its key and what it says.
+    tell: Option<(String, String)>,
+    /// The last refusal by the approval rule: what the look asks beyond
+    /// the approval (in words), and the version approved.
+    added: Vec<String>,
+    allowed: Option<String>,
+    /// The approval of the look in use was carried over from this version
+    /// when it was applied (its files changed, asking no more).
+    carried: Option<String>,
 }
 
 impl Default for LookNow {
@@ -66,6 +76,10 @@ impl Default for LookNow {
             generation: 0,
             refused: None,
             tokens: Vec::new(),
+            tell: None,
+            added: Vec::new(),
+            allowed: None,
+            carried: None,
         }
     }
 }
@@ -120,15 +134,27 @@ impl Shell {
                     l.state = "refused";
                     l.reason = e.clone();
                 }
-                if current.is_some() {
+                // A look the person approved whose files now ask for more
+                // (or cannot be compared), or one that is gone: told once,
+                // at the start of a session too, with a way to Settings.
+                let tell = self.look.lock().unwrap().tell.take();
+                if let Some((key, why)) = tell {
+                    self.tell_once(&key, &why);
+                } else if current.is_some() {
                     self.tell_look("Look not applied", &e);
                 }
                 if self.look.lock().unwrap().applied.is_none() {
                     // Nothing applied yet (the session starts): VictiDE's own.
+                    let (added, allowed) = {
+                        let l = self.look.lock().unwrap();
+                        (l.added.clone(), l.allowed.clone())
+                    };
                     let _ = self.apply_look(vlook::DEFAULT_ID, From::File);
                     let mut l = self.look.lock().unwrap();
                     l.state = "refused";
                     l.reason = e;
+                    l.added = added;
+                    l.allowed = allowed;
                 }
             }
         } else {
@@ -145,13 +171,96 @@ impl Shell {
             .unwrap_or_default()
     }
 
+    /// Records a carried-over approval (docs/looks.md, §4).
+    fn carry_approval(look: &Look, hash: &str, c: &looks::Carry) {
+        let Some(path) = vlook::approvals::default_path() else {
+            return;
+        };
+        let m = &look.manifest.look;
+        let mut a = Approvals::load(&path);
+        a.carry(&m.id, &m.version, hash, c.lines.clone(), &c.from, &c.from_hash);
+        match a.save(&path) {
+            Ok(()) => eprintln!(
+                "victi-shell: look {}: {} asks for no more than {}, which was approved: approval carried over",
+                m.id, m.version, c.from
+            ),
+            Err(e) => eprintln!("victi-shell: look {}: the carried approval not recorded: {e}", m.id),
+        }
+    }
+
+    /// Tells the person once (`looks::State` `told`, by `key`) why their
+    /// look is not in use, with a button that opens Settings on the
+    /// Appearance page, where the look's card says the same. At the start
+    /// of a session the notifications server may not be up yet: it is
+    /// waited for a little.
+    fn tell_once(&self, key: &str, why: &str) {
+        if let Some(p) = looks::State::path() {
+            let mut s = looks::State::load(&p);
+            if !s.first_telling(key) {
+                return;
+            }
+            if let Err(e) = s.save(&p) {
+                eprintln!("victi-shell: look state: {e}");
+            }
+        }
+        eprintln!("victi-shell: look: telling the person: {why}");
+        let me = self.me.clone();
+        let why = why.to_owned();
+        std::thread::spawn(move || {
+            let Some(shell) = me.upgrade() else { return };
+            let Some(n) = shell.notifier() else { return };
+            drop(shell);
+            let until = Instant::now() + Duration::from_secs(60);
+            while !n.is_served() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            let me2 = me.clone();
+            let sent = n.send(
+                "Appearance",
+                "Your look is not in use",
+                &why,
+                "preferences-desktop-theme",
+                None,
+                &[("look", "Show in Settings")],
+                Box::new(move |key| {
+                    if key == "look"
+                        && let Some(shell) = me2.upgrade()
+                        && let Err(e) = shell.open_settings(Some("appearance"))
+                    {
+                        eprintln!("victi-shell: {e}");
+                    }
+                }),
+            );
+            if let Err(e) = sent {
+                eprintln!("victi-shell: look: {e}");
+            }
+        });
+    }
+
     /// Checks a look whole, prepares its tree and swaps it in.
     pub fn apply_look(&self, id: &str, from: From) -> Result<(), String> {
-        let look = vlook::find(id)?;
+        {
+            let mut l = self.look.lock().unwrap();
+            l.tell = None;
+            l.added.clear();
+            l.allowed = None;
+        }
+        let look = match vlook::find(id) {
+            Ok(l) => l,
+            Err(e) => {
+                // Named by victi.toml and not there (its package removed
+                // it, or the person's copy went): told once.
+                if from == From::File && id != vlook::DEFAULT_ID {
+                    self.look.lock().unwrap().tell = Some(looks::gone_notice(id, &e));
+                }
+                return Err(e);
+            }
+        };
         let state_path = looks::State::path();
         let state = state_path.as_deref().map(looks::State::load).unwrap_or_default();
         // VictiDE's own look (nothing in it) needs no check: it is the
         // installed scenes as they are.
+        let mut carried = None;
         let hash = if look.is_plain() {
             None
         } else {
@@ -161,7 +270,23 @@ impl Shell {
                 .language
                 .as_ref()
                 .and_then(|_| looks::scaena_level(&self.paths.scaena));
-            looks::gate(&look, level, &Self::approvals())?
+            let gated = looks::gate(&look, level, &Self::approvals()).map_err(|r| {
+                let mut l = self.look.lock().unwrap();
+                l.added = r.added.clone();
+                l.allowed = r.allowed.clone();
+                if let Some(key) = r.tell {
+                    l.tell = Some((key, r.why.clone()));
+                }
+                r.why
+            })?;
+            // Its files changed and ask for no more than the ones approved:
+            // the approval is carried over, recorded in the person's own
+            // approvals file (this is their session) with where it came from.
+            if let (Some(c), Some(h)) = (&gated.carry, &gated.hash) {
+                Self::carry_approval(&look, h, c);
+                carried = Some(c.from.clone());
+            }
+            gated.hash
         };
         if from == From::File
             && let Some(h) = &hash
@@ -191,6 +316,7 @@ impl Shell {
             l.applied = Some(applied);
             l.refused = None;
             l.reason.clear();
+            l.carried = carried;
             l.state = if first || from == From::Rollback {
                 "applied"
             } else {
@@ -235,6 +361,8 @@ impl Shell {
                 // Asked by hand: a failure remembered is forgotten.
                 s.failed.retain(|f| f.id != new_id);
             }
+            // Applied: what was told about it is said again if it happens again.
+            s.applied(&new_id);
             let _ = s.save(&p);
         }
         if from == From::Order {
@@ -720,6 +848,12 @@ impl Shell {
                     .as_deref(),
             ),
             "reason": if l.reason.is_empty() { None } else { Some(l.reason.clone()) },
+            // A look refused by the approval rule: what it asks beyond the
+            // approval, and the version approved (docs/looks.md, §4).
+            "added": if l.added.is_empty() { None } else { Some(l.added.clone()) },
+            "allowed": l.allowed.clone(),
+            // The look in use: its approval carried over from this version.
+            "carried_from": l.carried.clone(),
             "tree": a.map(|a| a.tree.display().to_string()),
         })
         .to_string()
