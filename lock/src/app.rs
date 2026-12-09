@@ -1807,7 +1807,7 @@ mod tests {
 
     #[test]
     fn initials_are_the_first_letter_as_a_capital() {
-        assert_eq!(super::initials("lena"), "L");
+        assert_eq!(super::initials("alice"), "A");
         assert_eq!(super::initials("élise"), "É");
         assert_eq!(super::initials(""), "");
     }

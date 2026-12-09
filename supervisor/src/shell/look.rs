@@ -114,6 +114,18 @@ impl Shell {
         self.look.lock().unwrap().trial.is_some()
     }
 
+    /// The applied look's options as its scenes are told them.
+    pub(crate) fn push_look_options(&self) {
+        let lines = {
+            let l = self.look.lock().unwrap();
+            l.applied
+                .as_ref()
+                .map(|a| super::look_option_lines(&a.look.manifest.options, a.id(), l.shared.as_ref()))
+                .unwrap_or_default()
+        };
+        self.look_options.set(lines);
+    }
+
     /// victi.toml, now and whenever it changes.
     pub fn set_shared(&self, shared: SharedConfig) {
         // The plugins first: nothing runs for those that are off.
@@ -167,7 +179,10 @@ impl Shell {
                 self.look.lock().unwrap().refused = None;
             }
             self.push_palette();
+            // The look's options may be its effects' numbers.
+            self.apply_limen();
         }
+        self.push_look_options();
     }
 
     fn approvals() -> Approvals {
@@ -373,6 +388,7 @@ impl Shell {
         if from == From::Order {
             self.write_look_id(&new_id)?;
         }
+        self.push_look_options();
         eprintln!("victi-shell: look {new_id} ({name}) applied");
         self.wake();
         Ok(())
@@ -618,11 +634,26 @@ impl Shell {
         let (Some(dir), Some(state_path)) = (self.paths.config_dir.clone(), looks::State::path()) else {
             return;
         };
-        let want = {
+        let (mut want, plan, manifest) = {
             let l = self.look.lock().unwrap();
             let Some(a) = &l.applied else { return };
-            looks::limen_keys(&a.look.manifest, a.look.dir.as_deref())
+            let m = &a.look.manifest;
+            let given = l.shared.as_ref().and_then(|s| s.look.options.get(&m.look.id));
+            let plan = a
+                .look
+                .dir
+                .as_deref()
+                .and_then(|d| victi_config::fx::look_plan(m, d, given));
+            let plan = looks::with_plugin_effects(plan, l.shared.as_ref().map(|s| &s.plugins));
+            (looks::limen_keys(m, a.look.dir.as_deref()), plan, m.clone())
         };
+        // Its effects: a plan file of their own, named in limen.toml.
+        if let Some(plan) = plan {
+            match looks::write_plan(&plan) {
+                Ok(file) => want.extend(looks::effect_keys(&manifest, &file)),
+                Err(e) => eprintln!("victi-shell: look: its effects not applied: {e}"),
+            }
+        }
         let mut state = looks::State::load(&state_path);
         if want.is_empty() && state.limen.is_empty() {
             return;

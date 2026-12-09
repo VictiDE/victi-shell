@@ -116,6 +116,8 @@ fn face_greeter(limen: &Limen, world: &World, extra: &[&str]) -> Proc {
             ("VICTI_LOOKS_SYSTEM", looks.to_str().unwrap()),
             ("VICTI_TEST_LOOKS_OWNER", &me),
             ("XDG_DATA_HOME", data.to_str().unwrap()),
+            // A sample machine's name in the pictures.
+            ("VICTI_TEST_HOST_NAME", "workstation"),
         ],
     )
 }
@@ -319,4 +321,73 @@ fn a_failing_face_is_dropped_from_the_login_screen() {
     world.start_line();
     wait_line(&greeter, "started");
     assert!(greeter.wait_exit().success());
+}
+
+/// A picture of a look's face on the login screen, over VictiDE's
+/// wallpaper as the last person published it: the face of
+/// `VICTI_GREETER_E2E_FACE` (a folder with `face/greeter.scn`, its
+/// `[greeter]` lines in `VICTI_GREETER_E2E_FACE_LINES`, default none), else
+/// Victi Classic's. `target/e2e/face-shot-1-face.png`.
+#[test]
+fn a_picture_of_a_face() {
+    let world = World::new("face-shot");
+    let Some(limen) = Limen::start(&world, "face-shot", "1280x720") else {
+        return;
+    };
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
+    let (src, lines) = match std::env::var_os("VICTI_GREETER_E2E_FACE") {
+        Some(d) => (
+            PathBuf::from(d),
+            std::env::var("VICTI_GREETER_E2E_FACE_LINES")
+                .unwrap_or_default()
+                .replace("\\n", "\n"),
+        ),
+        None => (repo.join("looks/victi-classic"), "anchor = \"left-third\"\n".to_owned()),
+    };
+    let mut files = Vec::new();
+    for e in std::fs::read_dir(src.join("face")).unwrap().flatten() {
+        files.push((
+            e.file_name().to_string_lossy().into_owned(),
+            std::fs::read_to_string(e.path()).unwrap(),
+        ));
+    }
+    let files: Vec<(&str, &str)> = files.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    let dir = write_look(&system_looks(&world), &files);
+    let toml = std::fs::read_to_string(dir.join("look.toml")).unwrap();
+    std::fs::write(dir.join("look.toml"), toml + &lines).unwrap();
+    set_face(&world, LOOK).unwrap();
+    // The test's user, a sample name, logged in last and published
+    // VictiDE's wallpaper for the login screen.
+    let me = me();
+    std::fs::write(
+        world.dir.join("passwd"),
+        format!("alex:x:{me}:{me}:Alex Doe:/nonexistent/alex:/bin/bash\n"),
+    )
+    .unwrap();
+    std::fs::write(world.dir.join("login.defs"), "UID_MIN 0\nUID_MAX 4294967294\n").unwrap();
+    std::fs::write(world.dir.join("state/state.toml"), "last_user = \"alex\"\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let public = world.dir.join("public");
+    std::fs::create_dir_all(public.join(&me)).unwrap();
+    std::fs::set_permissions(&public, std::fs::Permissions::from_mode(0o1733)).unwrap();
+    std::fs::set_permissions(public.join(&me), std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(
+        public.join(&me).join("wallpaper"),
+        "version=1\nkind=builtin\nname=victi-tide\nfit=cover\nbackground=#000000\n",
+    )
+    .unwrap();
+    let d = Debug::of(&limen);
+    let greeter = face_greeter(&limen, &world, &[]);
+    wait_line(&greeter, "face shown");
+    d.up();
+    // The wallpaper, a large picture, is decoded after the first frames
+    // (slowly on a busy machine): its line, then a moment for its frame.
+    let until = Instant::now() + Duration::from_secs(60);
+    while !greeter.lines().iter().any(|l| l.starts_with("wallpaper ")) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    std::thread::sleep(Duration::from_secs(4));
+    d.picture("1-face");
+    println!("victi-greeter said: {:?}", greeter.lines());
+    assert!(!greeter.has("face fallback"), "{:?}", greeter.errors());
 }

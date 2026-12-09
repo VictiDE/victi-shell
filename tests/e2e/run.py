@@ -17,7 +17,17 @@ driven through limen's debug socket like a person would, and photographed.
                                        then a look with a moving face on the real lock (VICTI_LOCK,
                                        else lock/target/debug/victi-lock built with `test-auth`):
                                        locked, pictures, unlocked by typing while it moves, reverted,
-                                       the lock's own face (pictures OUTDIR/lockface-*.png)
+                                       the lock's own face (pictures OUTDIR/lockface-*.png);
+                                       approvals carried over; then Planum (as --look-planum)
+    tests/e2e/run.py OUTDIR --look-planum
+                                       Planum, the classic desktop: its panel on two outputs,
+                                       the menu, tasks, tray, cards, notifications, Alt+Tab
+    tests/e2e/run.py OUTDIR --planum-shots
+                                       --look-planum with more pictures in each hero: title
+                                       bars close up, a notification and the bell's list,
+                                       Alt+Tab, the window menu, Settings' pages, the polkit
+                                       dialog, a file chooser, the floating panel and titles
+                                       on the task buttons (a sample name in the menu)
     tests/e2e/run.py OUTDIR --plugins  plugins (the shipped ones, from plugins/, and a hung one of
                                        the test's): nothing runs while none is on; approval asked
                                        for; an indicator, its popup, a search provider, a widget,
@@ -191,6 +201,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 ROOT = os.path.dirname(REPO)
 SIZE = (1280, 720)
+# `--planum-shots`: Planum's heroes take more pictures.
+PLANUM_SHOTS = False
 TIMEOUT = 40
 
 KEYS = {
@@ -284,6 +296,31 @@ c.sendall((line + "\\n").encode())
 said = c.recv(4096).decode().strip()
 sys.exit(0 if said == "OK" else said)
 """
+
+
+def exit_words(code):
+    """How a program ended, as `Popen.returncode` says: its exit status, or
+    the signal that ended it by name."""
+    if code is None:
+        return "running"
+    if code < 0:
+        try:
+            return f"killed by {signal.Signals(-code).name}"
+        except ValueError:
+            return f"killed by signal {-code}"
+    return f"exited with {code}"
+
+
+def oom_kills():
+    """`oom_kill` of this process's cgroup (v2), or why it is not known."""
+    try:
+        with open("/proc/self/cgroup") as f:
+            path = f.read().strip().split("::", 1)[1]
+        with open(f"/sys/fs/cgroup{path}/memory.events") as f:
+            events = dict(l.split() for l in f if l.strip())
+        return events.get("oom_kill", "not counted")
+    except (OSError, IndexError, ValueError) as e:
+        return f"not known ({e})"
 
 
 class Failure(Exception):
@@ -631,9 +668,26 @@ class Session:
                 last = e
             for name, p in self.procs:
                 if name in ("limen", "shell", "metator") and p.poll() is not None:
-                    raise Failure(f"{name} exited ({p.returncode}) while waiting for {what}")
+                    raise Failure(f"{name} {exit_words(p.returncode)} while waiting for {what}")
             time.sleep(0.1)
         raise Failure(f"timed out waiting for {what}" + (f" (last: {last})" if last else ""))
+
+    def health(self):
+        """How the session's own programs are, for a failure's report: each
+        running or how it ended, what limen's log says of a lost device or a
+        panic, and the kernel's out-of-memory kills in this cgroup."""
+        lines = []
+        for name, p in self.procs:
+            if name in ("limen", "shell", "metator"):
+                lines.append(f"{name}: " + ("running" if p.poll() is None else exit_words(p.returncode)))
+        try:
+            with open(os.path.join(self.out, "limen.log"), errors="replace") as f:
+                bad = [l.rstrip() for l in f if re.search(r"panicked|device (was )?lost|DeviceLost|out of memory", l)]
+            lines.append(f"limen.log: {len(bad)} lines of a panic or a lost device" + (f", last {bad[-1][:200]!r}" if bad else ""))
+        except OSError as e:
+            lines.append(f"limen.log: {e}")
+        lines.append(f"out-of-memory kills in this cgroup: {oom_kills()}")
+        return lines
 
     def wait_path(self, path, what):
         self.until(lambda: os.path.exists(path), what)
@@ -2689,6 +2743,30 @@ def png_size(path):
         return im.size
 
 
+def png_rgb(path):
+    """A picture's pixels: a function of (x, y) giving (r, g, b)."""
+    from PIL import Image
+    with Image.open(path) as im:
+        rgb = im.convert("RGB")
+        rgb.load()
+    return lambda x, y: rgb.getpixel((int(x), int(y)))
+
+
+def rgb_far(a, b):
+    """How far apart two colours are (the largest channel's difference)."""
+    return max(abs(int(x) - int(y)) for x, y in zip(a, b))
+
+
+def frame_pixels(s, app_id, name):
+    """A picture of the screen and where `app_id`'s frame is in it: the
+    pixel reader and the frame's outer box (metator's `rect`)."""
+    w = next(w for w in s.metator_state()["windows"] if w["app_id"] == app_id)
+    path = s.shot(name)
+    s.until(lambda: os.path.exists(path) and os.path.getsize(path) > 0, f"the picture {name}")
+    time.sleep(0.3)
+    return png_rgb(path), w["rect"]
+
+
 def text_of(s, scene, name):
     return s.get(scene, name).strip().strip('"')
 
@@ -3217,9 +3295,9 @@ def edge_presses(s, prefix):
 
 def windows_clear_of_the_bar(s):
     """Windows on every side of the output, in every mode: each edge of
-    them takes its own presses, none under VictiDE's bar or dock (found in daily use,
-    2026-12-07: windows flush against the bars, parts that could not be
-    clicked)."""
+    them takes its own presses, none under VictiDE's bar or dock (found in
+    daily use, 2026-12-07: windows flush against the bars, parts that
+    could not be clicked)."""
     for i in range(3):
         s.window(f"edges{i}", "2f4f8f")
     for mode in ("scrolling", "tiling", "stacking"):
@@ -6218,13 +6296,21 @@ def key_let_go_late(s):
     repeating Escape: every popup the bar opened afterwards closed some 40 ms
     after it opened, until the bar started again. Fixed in scaena (a3f33ff:
     keys held on a surface that goes are let go): the calendar opens again
-    and stays open."""
+    and stays open. Escape is pressed once the bar has the keyboard (the
+    calendar drawn), not as soon as its scene says the calendar is open."""
     BAR = "victi-bar-HEADLESS-1"
     z = s.zone(BAR, name="clock_hit")
     bar = s.bar_layer()["rect"]
     x, y = centre(z["box"], (bar[0], bar[1]))
+    # The bar takes the keyboard with the commit that draws the calendar
+    # (`keyboard: exclusive while … cal_open`), a frame after its scene says
+    # the calendar is open; under load up to a few hundred ms after. A key
+    # pressed in between goes to the window that had the keyboard, as it
+    # would for a person pressing before the calendar shows, so the press
+    # waits for the bar's keyboard.
     s.click(x, y)
     s.until(lambda: s.get(BAR, "cal_open") == "true", "the calendar")
+    s.until(lambda: (s.bar_layer() or {}).get("focused"), "the bar's keyboard with the calendar drawn")
     s.debug(f"key {KEYS['Escape']} press")
     s.until(lambda: s.get(BAR, "cal_open") == "false", "the calendar closed by Escape's press")
     time.sleep(0.3)
@@ -8397,6 +8483,929 @@ def looks(s):
     print("looks: passed", flush=True)
 
 
+# ── Planum: the classic desktop VictiDE ships (looks/victi-planum) ──────
+
+PLANUM = "victi-planum"
+
+
+def planum_rates(s, seconds):
+    """limen's `rates` from two readings of `wakes`: frames shown a second
+    on each output, and the commits a second of every client together."""
+    a = s.debug("wakes")
+    t0 = time.time()
+    time.sleep(seconds)
+    b = s.debug("wakes")
+    dt = time.time() - t0
+
+    def per_s(new, old):
+        return max(0, (new or 0) - (old or 0)) / dt
+    frames = {o["name"]: per_s(o.get("frames"), next((p.get("frames") for p in a.get("outputs", []) if p["name"] == o["name"]), 0))
+              for o in b.get("outputs", [])}
+    commits = sum(per_s(c.get("commits"), next((p.get("commits") for p in a.get("clients", []) if p["id"] == c["id"]), c.get("commits")))
+                  for c in b.get("clients", []))
+    return frames, commits
+
+
+def look_planum(s):
+    """Planum applied live on two outputs of different sizes and scales:
+    its panel on each (44 px along the bottom), the application menu (from
+    its button and from the launcher's key) starting a program on the
+    output it was opened on, a task button that comes, activates, minimises
+    and closes its window, a tray item's menu, every indicator's card and
+    the calendar, a notification at the bottom right and the centre with
+    its history, do not disturb on the bell, Alt+Tab, the light scheme;
+    nothing moving at rest; reverted. Pictures planum-*.png."""
+    W, H = SIZE
+    first = "HEADLESS-1"
+    bar1 = f"victi-bar-{first}"
+    # victi-look approves what the look asks (victi-session's build, or
+    # VICTI_LOOK): without it, nothing to approve with.
+    victi_look = os.environ.get("VICTI_LOOK") or os.path.join(ROOT, "victi-session", "look", "target", "release", "victi-look")
+    if not os.path.exists(victi_look):
+        print(f"look planum: skipped (no victi-look at {victi_look}: build it, or set VICTI_LOOK)", flush=True)
+        return
+    s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=90)
+    if len(s.state()["outputs"]) < 2:
+        s.debug(f"output-add 1600x1000@1.25+{W}+0")
+        s.until(lambda: len(s.state()["outputs"]) == 2, "a second output")
+    second = next(o["name"] for o in s.state()["outputs"] if o["name"] != first)
+    bar2 = f"victi-bar-{second}"
+    rect2 = next(o["rect"] for o in s.metator_state()["outputs"] if o["name"] == second)
+
+    def shot(name):
+        for o in (first, second):
+            s.debug(f"screenshot {os.path.join(s.out, f'planum-{name}-{o}.png')} {o}")
+
+    # The look's own checks, and its package's.
+    r = subprocess.run([victi_look, "check", PLANUM, "--scaena", s.scaena, "--scenes", REPO, "--json"], env=s.env,
+                       capture_output=True, text=True, timeout=180)
+    check(r.returncode == 0, f"victi-look check {PLANUM} ({(r.stderr or r.stdout).strip()[-400:]})")
+    pkg_dir = os.path.join(s.rt, "planum-pkg")
+    os.makedirs(pkg_dir, exist_ok=True)
+    r = subprocess.run([victi_look, "pack", os.path.join(REPO, "looks", PLANUM), "-o", os.path.join(pkg_dir, "planum.victilook")],
+                       env=s.env, capture_output=True, text=True, timeout=120)
+    check(r.returncode == 0, f"victi-look pack ({r.stderr.strip()[-300:]})")
+    r = subprocess.run([victi_look, "verify", os.path.join(pkg_dir, "planum.victilook")], env=s.env, capture_output=True, text=True, timeout=120)
+    check(r.returncode == 0, f"victi-look verify ({(r.stderr or r.stdout).strip()[-300:]})")
+
+    # Its logic asks first: not applied until approved.
+    out = subprocess.run([s.shell, "msg", "look", "apply", PLANUM], env=s.env, capture_output=True, text=True, timeout=180)
+    check(out.returncode != 0 or look_status(s)["id"] != PLANUM, "Planum is not applied before what it asks is approved")
+    r = subprocess.run([victi_look, "approve", PLANUM], env=s.env, capture_output=True, text=True, timeout=60)
+    check(r.returncode == 0 and "approved" in r.stdout, f"victi-look approve {PLANUM} ({r.stdout.strip()} {r.stderr.strip()})")
+
+    # As its suggestions would have it: windows that stack, notifications at
+    # the bottom right, no dock.
+    s.write_config("shell.toml", SHELL_TOML.replace("[notifications]\n", "[notifications]\nposition = \"bottom-right\"\n")
+                   .replace("[bar]\n", "[bar]\nposition = \"bottom\"\n") + "[dock]\nenabled = false\n[wallpaper]\nmode = \"generated\"\n")
+    # And the system's interface font, and the highlight as the accent.
+    with open(os.path.join(s.config, "victi.toml")) as f:
+        vt = vt_before = f.read()
+    vt = re.sub(r'(?m)^(font|accent) = .*\n', "", vt)
+    if "[appearance]\n" in vt:
+        vt = vt.replace("[appearance]\n", '[appearance]\nfont = ""\naccent = "#3daee9"\n', 1)
+    else:
+        vt += '\n[appearance]\nfont = ""\naccent = "#3daee9"\n'
+    s.write_config("victi.toml", vt)
+    s.wm_action("set-mode", "stacking")
+    # A look on trial before (the --looks run's Classic) is applied first.
+    s.until(lambda: look_status(s)["state"] in ("applied", "turned-back", "refused"), "no look on trial", timeout=90)
+    out = look_order(s, "apply", PLANUM)
+    check(out == "ok", f"msg look apply {PLANUM} ({out})")
+    for b, o in ((bar1, first), (bar2, second)):
+        s.until(lambda b=b: (s.layer(b) or {}).get("exclusive_zone") == 44, f"Planum's panel keeping 44 px on {o}", timeout=90)
+    s.until(lambda: "starting" not in s.msg("status"), "every scene running with Planum", timeout=90)
+    s.until(lambda: look_status(s)["state"] == "applied", "Planum's trial to end", timeout=120)
+    for b, o in ((bar1, first), (bar2, second)):
+        layer = s.layer(b)
+        check(layer.get("output") == o, f"a panel on {o}")
+        check(s.zone(b, label="Applications") is not None, f"the panel on {o} has its menu button")
+        check(s.get(b, "clock.time") != "", f"the panel on {o} has its clock")
+    # The pictures show a sample name in the menu, not the account's.
+    for b in (bar1, bar2):
+        s.say(b, "text me.name Alex Doe")
+        s.say(b, "text me.initial A")
+    tree = look_status(s)["tree"]
+    with open(os.path.join(tree, "lib", "tokens.scn")) as f:
+        tokens = f.read()
+    check("let frame_app_icon    = 1" in tokens and "let radius_panel  = 3" in tokens, "the look's tree has Planum's tokens")
+    s.pointer(W // 2, H // 3)
+    time.sleep(2)
+    s.settle()
+    shot("01-panel")
+    audit(s, bar1, "Planum's panel")
+
+    # The application menu: from its button on the second output, the search
+    # field has the keyboard at once; what it starts opens there.
+    s.window("pl-anchor", "3a6ea5")
+    btn = s.still_zone(bar2, label="Applications")
+    s.say(bar2, f"press {btn['name']}")
+    s.until(lambda: s.get(bar2, "pop") == "menu", "the menu open on the second output")
+    s.keyboard_on(bar2, "the second output's panel with the keyboard")
+    # Each as wide as its icon and its word (a word measured as nothing
+    # leaves a 46 px button).
+    s.until(lambda: all((z := s.zone(bar2, label=w)) is not None and z["box"][2] > 60 for w in ("Sleep", "Restart", "Shut down")),
+            "the menu's foot has Sleep, Restart and Shut down, each with its word")
+    s.settle()
+    shot("02-menu")
+    audit(s, bar2, "the application menu")
+    ids = window_ids(s, "launched")
+    s.type("stub window")
+    time.sleep(1.2)
+    s.settle()
+    shot("03-menu-search")
+    s.key("Return")
+    w = new_window(s, "launched", ids, "the entry chosen in the menu on the second output to start a window")
+    check(shown_on(s, w, second), f"what the menu on the second output starts opens there ({w['output']})")
+    check(s.get(bar2, "pop") == "none", "the menu closed once it started a program")
+    close_window(s, w)
+    # The launcher's key opens the menu of the output the pointer is on.
+    s.pointer(rect2[0] + rect2[2] // 2, rect2[1] + rect2[3] // 2)
+    time.sleep(0.3)
+    s.chord("LeftMeta", "d")
+    s.until(lambda: s.get(bar2, "pop") == "menu", "Super+D: the menu on the pointer's output")
+    check(s.get(bar1, "pop") == "none", "and not on the other one")
+    s.key("Escape")
+    s.until(lambda: s.get(bar2, "pop") == "none", "Escape closes the menu")
+    # A Settings page found by its name.
+    s.chord("LeftMeta", "d")
+    s.until(lambda: s.get(bar2, "pop") == "menu", "the menu again")
+    s.type("keyboard")
+    time.sleep(1.2)
+    check(s.says(bar2, "Keyboard"), "the search finds Settings' Keyboard page")
+    s.key("Escape")
+    s.until(lambda: s.get(bar2, "mq") == "", "Escape clears the search first")
+    check(s.get(bar2, "pop") == "menu", "and leaves the menu open")
+    s.key("Escape")
+    s.until(lambda: s.get(bar2, "pop") == "none", "a second Escape closes it")
+
+    # A task button: comes with its window, a press on the focused one
+    # minimises it, another brings it back, a middle press closes it.
+    s.pointer(W // 2, H // 3)
+    s.wm_action("focus-output", first)
+    ids = window_ids(s, "pl-task")
+    s.window("pl-task", "8f3f5f")
+    w = new_window(s, "pl-task", ids, "a window for a task button")
+    s.until(lambda: any(n.get("name", "").startswith("task_hit") and n.get("selected") for n in _planum_nodes(s, bar1)),
+            "its task button, marked as the active one")
+    task = next(n for n in _planum_nodes(s, bar1) if n.get("name", "").startswith("task_hit") and n.get("selected"))
+    s.settle()
+    shot("04-task")
+    s.say(bar1, f"press {task['name']}")
+    s.until(lambda: next((x for x in s.metator_state()["windows"] if x["id"] == w["id"]), {}).get("minimized") is True,
+            "a press on the active task minimises its window")
+    s.say(bar1, f"press {task['name']}")
+    s.until(lambda: (s.metator_state().get("focus") or {}).get("window") == w["id"], "a second press brings it back, focused")
+    s.say(bar1, f"press {task['name']} right")
+    s.until(lambda: s.get(bar1, "pop_what") == "task", "a right press opens the task's menu")
+    s.settle()
+    shot("05-task-menu")
+    check(s.says(bar1, "Close") and s.says(bar1, "Move to"), "the task's menu offers to close and to move it")
+    s.key("Escape")
+    s.until(lambda: s.get(bar1, "pop") == "none", "Escape closes the task's menu")
+    s.say(bar1, f"press {task['name']} middle")
+    s.until(lambda: all(x["id"] != w["id"] for x in s.metator_state()["windows"]), "a middle press closes the window")
+
+    second, bar2 = planum_pager(s, bar1, bar2, first, second, rect2)
+    planum_modes(s, bar1)
+
+    # The tray: an item of our own, its menu from a right press.
+    item = s.spawn("planum-tray", [sys.executable, os.path.join(HERE, "sni_item.py"), "applications-games", "Test item"], keep_stdout=True)
+    lines = []
+    import threading
+    threading.Thread(target=lambda: [lines.append(l.strip()) for l in item.stdout], daemon=True).start()
+    s.until(lambda: s.zone(bar1, label="Test item") is not None, "the tray item in the panel")
+    tray = s.still_zone(bar1, label="Test item")
+    s.say(bar1, f"press {tray['name']}")
+    s.until(lambda: "activate" in lines, "a press on the tray icon activates its item")
+    s.say(bar1, f"press {tray['name']} right")
+    s.until(lambda: s.get(bar1, "pop_what") == "trayitem", "the item's menu")
+    s.until(lambda: s.zone(bar1, label="Open window") is not None, "the menu's rows")
+    s.settle()
+    shot("06-tray-menu")
+    row = s.zone(bar1, label="Open window")
+    s.say(bar1, f"press {row['name']}")
+    s.until(lambda: any(l.startswith("menu 1") for l in lines), "a menu row reaches the item")
+    s.until(lambda: s.get(bar1, "pop") == "none", "the menu closed after its row")
+
+    # Every indicator: its card (the bell's: the notifications, as Plasma's
+    # applet has them).
+    inds = [n for n in _planum_nodes(s, bar1) if n.get("name", "").startswith("ind_hit")]
+    check(len(inds) >= 2, f"the panel shows its indicators ({[n.get('label') for n in inds]})")
+    seen = []
+    for n in inds:
+        s.say(bar1, f"press {n['name']}")
+        time.sleep(0.6)
+        if s.get(bar1, "pop") == "card":
+            what = s.get(bar1, "pop_what")
+            seen.append(what)
+            s.settle()
+            shot(f"07-applet-{what}")
+            audit(s, bar1, f"the {what} card")
+            s.key("Escape")
+            s.until(lambda: s.get(bar1, "pop") == "none", f"Escape closes the {what} card")
+        elif s.get("victi-notifications", "centre_open") == "true":
+            seen.append("centre")
+            s.settle()
+            shot("07-applet-centre")
+            s.msg("notifications", "centre")
+            s.until(lambda: s.get("victi-notifications", "centre_open") == "false", "the centre closed")
+    check("vol" in seen, f"the volume card ({seen})")
+    check("notes" in seen, f"the bell opens its card of the notifications ({seen})")
+    print(f"  the indicators' cards: {seen}", flush=True)
+    clock = s.zone(bar1, name="clock_hit")
+    s.say(bar1, f"press {clock['name']}")
+    s.until(lambda: s.get(bar1, "pop") == "cal", "the calendar under the clock")
+    s.settle()
+    shot("08-calendar")
+    s.key("Escape")
+    s.until(lambda: s.get(bar1, "pop") == "none", "Escape closes the calendar")
+
+    # A notification: at the bottom right, above the panel; then the centre
+    # keeps it, and do not disturb shows on the bell.
+    note = subprocess.Popen(["notify-send", "-a", "Builds", "-i", "dialog-information", "--action=retry=Retry",
+                             "Build finished", "51 tests passed"], env=s.env, stdout=subprocess.PIPE, text=True)
+    s.until(lambda: s.layer("victi-notifications") is not None, "the notification popup")
+    s.settle()
+    shot("09-notification")
+    layer = s.layer("victi-notifications")
+    retry = s.zone("victi-notifications", label="Retry")
+    check(retry is not None, "the popup shows its action")
+    box = retry["box"]
+    x = layer["rect"][0] + box[0]
+    y = layer["rect"][1] + box[1]
+    check(x > W // 2 and y > H // 2, f"the popup is at the bottom right ({x}, {y})")
+    check(y + box[3] <= H - 44, f"above the panel ({y + box[3]} ≤ {H - 44})")
+    s.click(*centre(retry["box"], (layer["rect"][0], layer["rect"][1])))
+    out, _ = note.communicate(timeout=10)
+    check(out.strip() == "retry", f"the action reaches the sender ({out.strip()!r})")
+    s.msg("notifications", "clear")
+    s.until(lambda: s.layer("victi-notifications") is None, "no popup left")
+    s.msg("notifications", "dnd", "on")
+    s.until(lambda: s.get(bar1, "notif.dnd") == "true", "the panel to know do not disturb")
+    subprocess.run(["notify-send", "-a", "Mail", "Quiet message", "Waits in the centre"], env=s.env, timeout=10)
+    s.until(lambda: any("Do not disturb" in (n.get("label") or "") for n in _planum_nodes(s, bar1)), "the bell says do not disturb")
+    check(s.layer("victi-notifications") is None, "no popup while do not disturb is on")
+    s.msg("notifications", "dnd", "off")
+    bell = next(n for n in _planum_nodes(s, bar1) if n.get("name", "").startswith("ind_hit") and "notification" in (n.get("label") or ""))
+    s.say(bar1, f"press {bell['name']}")
+    s.until(lambda: s.get(bar1, "pop_what") == "notes", "the bell opens its card")
+    s.until(lambda: any(n.get("label") == "Quiet message" for n in _planum_nodes(s, bar1)), "the card lists what came")
+    labels = [n.get("label") for n in _planum_nodes(s, bar1)]
+    check("Do not disturb" in labels and "Clear all" in labels, f"do not disturb and clear all at its head ({labels})")
+    s.settle()
+    shot("10-history")
+    clear = next(n for n in _planum_nodes(s, bar1) if n.get("label") == "Clear all")
+    s.say(bar1, f"press {clear['name']}")
+    s.until(lambda: s.get(bar1, "pop") == "none", "clear all closes the card")
+    end = time.time() + 15
+    while time.time() < end and s.get(bar1, "notif.list").strip().strip('"') != "[]":
+        time.sleep(0.3)
+    listed = s.get(bar1, "notif.list")
+    check(listed.strip().strip('"') == "[]",
+          f"the panel hears the list emptied ({listed[:120]!r}; the centre: {s.get('victi-notifications', 'notif.list')[:120]!r})")
+    s.say(bar1, f"press {bell['name']}")
+    s.until(lambda: s.get(bar1, "pop_what") == "notes", "the bell opens its card again")
+    end = time.time() + 10
+    while time.time() < end and not s.says(bar1, "No new notifications"):
+        time.sleep(0.3)
+    check(s.says(bar1, "No new notifications"),
+          f"the card says there are none ({[n.get('label') for n in _planum_nodes(s, bar1)]})")
+    s.settle()
+    shot("10b-history-empty")
+    s.key("Escape")
+    s.until(lambda: s.get(bar1, "pop") == "none", "Escape closes the card")
+
+    # Alt+Tab, with two windows that stack.
+    s.window("pl-one", "2f6f8f")
+    s.window("pl-two", "8f6f2f")
+    s.settle()
+    shot("11-windows")
+
+    # The frames in Planum's style (metator draws a copy of its scenes with
+    # the look's tokens): the program's icon at the title's left, 3 px top
+    # corners and square bottom ones, a neutral hairline round the focused
+    # window, not the highlight.
+    with open(os.path.join(s.out, "metator.log")) as f:
+        check("the scenes in the look's style" in f.read(), "metator draws the frames in the look's style")
+    s.window("utilities-terminal", "202326")
+    s.settle()
+    px, (fx, fy, fw, fh) = frame_pixels(s, "utilities-terminal", "planum-frame-check")
+    side = px(fx, fy + fh // 2)
+    corner = px(fx, fy + fh - 1)
+    check(rgb_far(side, corner) < 24, f"a square bottom corner: the hairline reaches it ({side} {corner})")
+    accent = (0x3d, 0xae, 0xe9)
+    check(rgb_far(side, accent) > 60, f"no highlight round the focused window ({side})")
+    bar_bg = px(fx + fw // 2 + 60, fy + 3)
+    icon = [px(x, y) for x in range(fx + 4, fx + 40) for y in range(fy + 6, fy + 26)]
+    check(sum(1 for c in icon if rgb_far(c, bar_bg) > 40) > 20, "the program's icon at the title's left")
+    # Gone again, so Alt+Tab below goes between the two windows above.
+    close_window(s, next(w for w in s.metator_state()["windows"] if w["app_id"] == "utilities-terminal"))
+    s.until(lambda: (s.metator_state().get("focus") or {}).get("app_id") == "pl-two", "the last window focused again")
+    s.pointer(W // 2, H // 3)
+    s.debug(f"key {KEYS['LeftAlt']} press")
+    s.debug(f"key {KEYS['Tab']} press")
+    s.debug(f"key {KEYS['Tab']} release")
+    try:
+        s.until(lambda: s.metator_state()["overlays"]["switcher"]["open"], "Alt+Tab opens the switcher")
+        s.settle()
+        shot("12-switcher")
+    finally:
+        s.debug(f"key {KEYS['LeftAlt']} release")
+    s.until(lambda: not s.metator_state()["overlays"]["switcher"]["open"], "the switcher closed")
+    s.until(lambda: (s.metator_state().get("focus") or {}).get("app_id") == "pl-one", "Alt+Tab went to the window before")
+
+    # The desktop's menu: a right press on the wallpaper opens it on the
+    # panel of that output, where it was pressed; its rows open Settings.
+    s.stand_in("victi-settings", f'echo "$@" >> {s.rt}/victi-settings.ran')
+    for w in list(s.metator_state()["windows"]):
+        if w["app_id"].startswith("pl-"):
+            close_window(s, w)
+    wall1 = f"victi-wallpaper-{first}"
+    s.pointer(W // 3, H // 3)
+    s.say(wall1, "press desk right")
+    s.until(lambda: s.get(bar1, "pop_what") == "desk", "a right press on the desktop opens its menu")
+    s.settle()
+    shot("12b-desktop-menu")
+    audit(s, bar1, "the desktop's menu")
+    row = s.zone(bar1, label="Arrange displays…")
+    check(row is not None, "the desktop's menu offers to arrange the displays")
+    s.say(bar1, f"press {row['name']}")
+    s.until(lambda: "--page displays" in s.ran("victi-settings"), "Arrange displays opens Settings on Displays")
+    s.until(lambda: s.get(bar1, "pop") == "none", "the menu closed after its row")
+    s.stand_in("victi-settings", None)
+
+    # Planum's own options (the schema plugins use): rows of Appearance
+    # through the settings interface; one changed reaches the panel.
+    rows = json.loads(s.msg("settings", "rows", "appearance"))
+    mine = {r["id"]: r for r in rows if r["id"].startswith("look:victi-planum:")}
+    check(set(mine) == {f"look:victi-planum:{k}" for k in
+                        ("position", "task_titles", "pager", "floating", "translucent", "clock_seconds", "clock_date")},
+          f"Planum's options are rows of Appearance ({sorted(mine)})")
+    check(mine.get("look:victi-planum:position", {}).get("kind") == "choice"
+          and len(mine["look:victi-planum:position"].get("choices", [])) == 2,
+          "the panel's position is a choice of two")
+    check(all(r.get("section") == "Planum" for r in mine.values()), "the options are under the look's name")
+    # The position: the panel moves to the top edge and back, its room with it.
+    check(s.get(bar1, "pl_edge") == "bottom", "the panel runs along the bottom by default")
+    s.msg("settings", "set", "look:victi-planum:position", "top")
+    s.until(lambda: s.get(bar1, "pl_edge") == "top", "the position option moves the panel to the top")
+    def usable_top():
+        o = next((o for o in s.metator_state()["outputs"] if o.get("name") == first), None)
+        return o and o["usable_area"][1] - o["rect"][1]
+    s.until(lambda: (usable_top() or 0) >= 40, "windows keep out of the panel's room at the top")
+    s.settle()
+    shot("12f-top")
+    s.msg("settings", "reset", "look:victi-planum:position")
+    s.until(lambda: s.get(bar1, "pl_edge") == "bottom", "and back to the bottom")
+    s.until(lambda: usable_top() == 0, "the room is at the bottom again")
+    # The clock: seconds, and the date left out.
+    s.msg("settings", "set", "look:victi-planum:clock_seconds", "on")
+    s.until(lambda: re.fullmatch(r"\d{1,2}:\d\d:\d\d.*", s.get(bar1, "clock_text") or "") is not None,
+            "the seconds option puts the seconds on the clock")
+    s.msg("settings", "reset", "look:victi-planum:clock_seconds")
+    s.until(lambda: re.fullmatch(r"\d{1,2}:\d\d", s.get(bar1, "clock_text") or "") is not None, "and takes them off")
+    s.msg("settings", "set", "look:victi-planum:clock_date", "off")
+    s.until(lambda: s.get(bar1, "opt.clock_date") == "false", "the date option reaches the panel")
+    s.msg("settings", "reset", "look:victi-planum:clock_date")
+    check(s.get(bar1, "opt.translucent") == "false", "the panel is solid by default")
+    s.msg("settings", "set", "look:victi-planum:translucent", "on")
+    s.until(lambda: s.get(bar1, "opt.translucent") == "true", "the switch reaches the panel")
+    s.settle()
+    shot("12c-translucent")
+    s.msg("settings", "reset", "look:victi-planum:translucent")
+    s.until(lambda: s.get(bar1, "opt.translucent") == "false", "and back")
+    # Floating (off by default): off the edge, and flat against it while a
+    # window reaches it (here: maximized).
+    check(s.get(bar1, "opt.floating") == "false", "the panel is flush with the edge by default")
+    check(s.get(bar1, "opt.task_titles") == "false", "the task manager shows icons only by default")
+    s.msg("settings", "set", "look:victi-planum:floating", "on")
+    s.until(lambda: s.get(bar1, "opt.floating") == "true", "the floating switch reaches the panel")
+    check((s.layer(bar1) or {}).get("exclusive_zone") == 44, "a floating panel keeps the same room")
+    s.wm_action("focus-output", first)
+    s.window("pl-float", "3f5f7f")
+    s.until(lambda: s.get(bar1, "pl_settled") == "false", "a window clear of the edge leaves the panel floating")
+    time.sleep(1)
+    s.settle()
+    shot("12d-floating")
+    s.wm_action("focus-window", windows_of(s, "pl-float")[0]["id"])
+    s.wm_action("toggle-maximize")
+    s.until(lambda: s.get(bar1, "pl_settled") == "true", "a maximized window settles the floating panel")
+    time.sleep(1)
+    s.settle()
+    shot("12e-floating-settled")
+    s.wm_action("toggle-maximize")
+    s.until(lambda: s.get(bar1, "pl_settled") == "false", "and it floats again once the window is back")
+    close_window(s, windows_of(s, "pl-float")[0])
+    s.msg("settings", "reset", "look:victi-planum:floating")
+    s.until(lambda: s.get(bar1, "opt.floating") == "false", "and flush again")
+
+    # Settings in Planum's style: victi-settings draws a copy of its scene
+    # with the look's style written in (its radii, its solid surfaces, its
+    # window colours, a flat sidebar), as the shell's parts.
+    planum_settings(s, shot)
+
+    # At rest: nothing moves, nothing wakes more than once a second.
+    s.pointer(W // 2, H // 3)
+    time.sleep(8)
+    s.settle()
+    frames, commits = planum_rates(s, 10)
+    wake = min(shell_wakeups(s, 10) for _ in range(2))
+    print(f"  at rest: frames/s {', '.join(f'{k} {v:.2f}' for k, v in frames.items())}; commits/s {commits:.2f}; "
+          f"the shell's wake-ups/s {wake:.1f}", flush=True)
+    check(all(v <= 1.2 for v in frames.values()), f"no output redrawn more than once a second at rest ({frames})")
+    check(commits <= 2.5, f"the clients commit at most a couple of frames a second at rest ({commits:.2f})")
+
+    # The light scheme, then dark again.
+    with open(os.path.join(s.config, "victi.toml")) as f:
+        conf = f.read()
+    planum_hero(s, bar1, "dark")
+
+    def scheme(name):
+        text = re.sub(r'(?m)^scheme = .*\n', "", conf)
+        if "[appearance]\n" in text:
+            text = text.replace("[appearance]\n", f'[appearance]\nscheme = "{name}"\n', 1)
+        else:
+            text += f'\n[appearance]\nscheme = "{name}"\n'
+        s.write_config("victi.toml", text)
+    scheme("light")
+    time.sleep(3)
+    s.settle()
+    shot("13-light")
+    s.say(bar1, f"press {s.still_zone(bar1, label='Applications')['name']}")
+    s.until(lambda: s.get(bar1, "pop") == "menu", "the menu in the light scheme")
+    s.settle()
+    shot("14-light-menu")
+    s.key("Escape")
+    s.until(lambda: s.get(bar1, "pop") == "none", "the menu closed")
+    planum_hero(s, bar1, "light")
+    scheme("dark")
+    time.sleep(2)
+    check(look_status(s)["id"] == PLANUM, "still Planum after the scheme changed")
+
+    # Reverted: VictiDE's own islands again on both outputs. (After another
+    # look, as in the --looks run where Classic came before, VictiDE's own
+    # look is applied by name: revert would go back to that one.)
+    prev = look_status(s).get("previous") or "victi"
+    if prev == "victi":
+        out = look_order(s, "revert")
+        check(out == "ok", f"msg look revert ({out})")
+    else:
+        s.until(lambda: look_status(s)["state"] == "applied", "Planum's trial over", timeout=90)
+        out = look_order(s, "apply", "victi")
+        check(out == "ok", f"msg look apply victi after {prev} ({out})")
+    for b, o in ((bar1, first), (bar2, second)):
+        s.until(lambda b=b: (s.layer(b) or {}).get("exclusive_zone") == 46, f"VictiDE's islands back on {o}", timeout=90)
+    s.until(lambda: look_status(s)["state"] == "applied", "VictiDE's own look applied again", timeout=120)
+    check(look_status(s)["id"] == "victi", "reverted to VictiDE's own look")
+    # The frames follow at once: metator starts them again on its own scenes.
+    def metator_log():
+        with open(os.path.join(s.out, "metator.log"), errors="replace") as f:
+            return f.read()
+    s.until(lambda: re.search(r"the look changed: victi(?![-\w])", metator_log()), "metator hears the look is VictiDE's again")
+    s.until(lambda: metator_log().count("every part starts again") >= 2, "the frames start again in VictiDE's style")
+    check(True, "metator heard the look change and started its frames again in VictiDE's style")
+    s.write_config("shell.toml", SHELL_TOML)
+    s.write_config("victi.toml", vt_before)
+    s.wm_action("set-mode", "tiling")
+    # No error of Planum's logic all along (a handler that fails says so
+    # only in the log).
+    with open(os.path.join(s.out, "shell.log"), errors="replace") as f:
+        errors = [l.strip() for l in f if "logic  ·" in l and "error" in l]
+    check(not errors, f"no error in Planum's logic ({errors[:3]})")
+    print("look planum: passed", flush=True)
+
+
+def settings_env(s):
+    """Settings' environment: this checkout's scenes beside it
+    (victi-settings/scenes, whose lib/ is this repository's), not the ones a
+    package installed."""
+    scenes = os.path.join(ROOT, "victi-settings", "scenes")
+    return dict(s.env, VICTI_SCENES=scenes) if os.path.isdir(scenes) else s.env
+
+
+def planum_settings(s, shot):
+    """Settings while Planum is applied: in the look's style (its copy of
+    the scene has Planum's radius and solid surfaces), its sidebar the
+    window colour, solid."""
+    settings_bin = os.environ.get("VICTI_SETTINGS") or os.path.join(ROOT, "victi-settings", "target", "release", "victi-settings")
+    if not os.path.exists(settings_bin):
+        print(f"  --  no victi-settings at {settings_bin}: Settings in Planum's style not checked", flush=True)
+        return
+    before = window_ids(s, "victi-settings")
+    # The session's own settings (victi.toml names the look).
+    s.spawn("planum-settings", [settings_bin, "--page", "appearance", "--config-dir", s.config], env=settings_env(s))
+    w = new_window(s, "victi-settings", before, "Settings to open")
+    log = os.path.join(s.out, "planum-settings.log")
+    s.until(lambda: "wears the look victi-planum" in open(log, errors="replace").read(), "Settings in Planum's style")
+    import glob
+    copies = glob.glob(os.path.join(s.env["XDG_RUNTIME_DIR"], "victi-settings-look-*", "*", "lib"))
+    check(len(copies) == 1, f"one copy of Settings' scene in the look's style ({copies})")
+    if copies:
+        with open(os.path.join(copies[0], "tokens.scn")) as f:
+            tokens = f.read()
+        with open(os.path.join(copies[0], "glass.scn")) as f:
+            glass = f.read()
+        check(re.search(r"let radius_lg\s*= 3\b", tokens) is not None, "its cards and fields with Planum's 3 px radius")
+        check(re.search(r"let glass_opaque = 1\b", glass) is not None and re.search(r"let window_solid\s*= 1\b", tokens) is not None,
+              "its surfaces solid")
+    s.settle()
+    time.sleep(1.5)
+    win = next(x for x in s.metator_state()["windows"] if x["id"] == w["id"])
+    cx, cy, cw, ch = win.get("content") or win["rect"]
+    path = s.shot("planum-settings-appearance")
+    s.until(lambda: os.path.exists(path) and os.path.getsize(path) > 0, "the picture of Settings")
+    time.sleep(0.3)
+    px = png_rgb(path)
+    side = px(cx + 4, cy + ch - 10)
+    check(rgb_far(side, (0x2a, 0x2e, 0x32)) <= 8, f"its sidebar solid in Planum's window colour ({side})")
+    close_window(s, w)
+
+
+def planum_hero(s, bar1, name):
+    """The desktop with real programs of this machine, where it has them (a
+    terminal, a file manager, an editor in a terminal): as it is, with the
+    application menu open, with the volume popup open and with the
+    calendar open. Pictures planum-hero-NAME-*.png of the first output.
+    Nothing is checked here but that the popups open."""
+    W, H = SIZE
+    first = "HEADLESS-1"
+    light = name == "light"
+    home = s.home
+    for d in ("Documents", "Downloads", "Music", "Pictures", "Projects", "Videos"):
+        os.makedirs(os.path.join(home, d), exist_ok=True)
+    for f, text in (("notes.md", "# Notes\n\n- Pack the release notes\n- Check the panel on two screens\n- Light and dark\n\n"
+                                  "Planum keeps one panel along the bottom.\nThe menu opens from its left end.\n"),
+                    ("todo.txt", "water the plants\nreply to the letters\n"),
+                    ("Projects/readme.txt", "Sketches and drafts.\n")):
+        with open(os.path.join(home, f), "w") as fh:
+            fh.write(text)
+    env = dict(s.env, QT_QPA_PLATFORM="wayland", QT_QPA_PLATFORMTHEME="kde")
+    # The file manager's colours and icons as this machine's toolkit has
+    # them for the scheme (read from the system, nothing of ours).
+    scheme_file = f"/usr/share/color-schemes/Breeze{'Light' if light else 'Dark'}.colors"
+    if os.path.exists(scheme_file):
+        with open(scheme_file) as fh:
+            kde = fh.read()
+        with open(os.path.join(s.env["XDG_CONFIG_HOME"], "kdeglobals"), "w") as fh:
+            fh.write(kde + f"\n[Icons]\nTheme={'breeze' if light else 'breeze-dark'}\n")
+    foot_ini = os.path.join(s.rt, f"foot-{name}.ini")
+    with open(foot_ini, "w") as fh:
+        fh.write(f"[main]\nfont=monospace:size=10\npad=8x6\ninitial-color-theme={name}\n"
+                 "[colors-dark]\nbackground=1b1e20\nforeground=fcfcfc\n"
+                 "[colors-light]\nbackground=fcfcfc\nforeground=232629\n")
+    shell = ("cd; printf '$ ls\\n'; ls -p --color=always; printf '\\n$ cat todo.txt\\n'; cat todo.txt; "
+             "exec env PS1='$ ' bash --norc --noprofile -i")
+    # Where they go: metator's own orders (window rules in metator.toml,
+    # floating at a place and size each), side by side, none hidden.
+    metator_toml = os.path.join(s.config, "metator.toml")
+    metator_before = open(metator_toml).read() if os.path.exists(metator_toml) else ""
+    placed = [("org.kde.dolphin", (16, 16), (620, 410)), ("foot", (652, 16), (612, 300)), ("nvim", (652, 332), (612, 300)),
+              ("victi-settings", (150, 24), (980, 610))]
+    rules = "".join(f'\n[[rules]]\napp_id = "{app}"\nfloating = true\nposition = [{x}, {y}]\nsize = [{w}, {h}]\n'
+                    for app, (x, y), (w, h) in placed)
+    s.write_config("metator.toml", metator_before + rules)
+    time.sleep(1)
+    progs = []
+    if shutil.which("dolphin"):
+        progs.append(("org.kde.dolphin", ["dolphin", "--new-window", home]))
+    if shutil.which("foot"):
+        progs.append(("foot", ["foot", "-c", foot_ini, "--app-id", "foot", "-W", "88x24", "sh", "-c", shell]))
+        if shutil.which("nvim"):
+            progs.append(("nvim", ["foot", "-c", foot_ini, "--app-id", "nvim", "-W", "80x20", "sh", "-c",
+                                   "cd; exec nvim --clean -c 'set number title' notes.md"]))
+    print(f"  the hero pictures ({name}) with: {[p[0] for p in progs] or 'nothing (none of the programs is here)'}", flush=True)
+    started = []
+    for app, argv in progs:
+        before = window_ids(s, app)
+        s.spawn(f"hero-{name}-{app}", argv, env=env)
+        end = time.time() + 60
+        while time.time() < end and not [w for w in windows_of(s, app) if w["id"] not in before and w.get("visible")]:
+            time.sleep(0.5)
+        new = [w for w in windows_of(s, app) if w["id"] not in before]
+        if new:
+            started.append((app, new[0]["id"]))
+        else:
+            print(f"  {app} did not open a window", flush=True)
+    time.sleep(2)
+
+    # Where metator puts them (a drag by the title bar through the test's
+    # pointer did not land them where asked), the file manager in front.
+    dolphin = next((wid for app, wid in started if app == "org.kde.dolphin"), None)
+    if dolphin:
+        s.wm_action("focus-window", dolphin)
+    s.pointer(W // 2, H - 44 - 8)
+    time.sleep(2)
+    s.settle()
+
+    def shot(what):
+        s.debug(f"screenshot {os.path.join(s.out, f'planum-hero-{name}-{what}.png')} {first}")
+
+    shot("1-desktop")
+    btn = s.still_zone(bar1, label="Applications")
+    s.say(bar1, f"press {btn['name']}")
+    s.until(lambda: s.get(bar1, "pop") == "menu", f"[{name}] the menu over real windows")
+    time.sleep(1)
+    s.settle()
+    shot("2-menu")
+    s.key("Escape")
+    s.until(lambda: s.get(bar1, "pop") == "none", f"[{name}] the menu closed")
+    for n in [n for n in _planum_nodes(s, bar1) if n.get("name", "").startswith("ind_hit")]:
+        s.say(bar1, f"press {n['name']}")
+        time.sleep(0.6)
+        if s.get(bar1, "pop_what") == "vol" and s.get(bar1, "pop") == "card":
+            s.settle()
+            shot("3-volume")
+            s.key("Escape")
+            break
+        if s.get(bar1, "pop") != "none":
+            s.key("Escape")
+        if s.get("victi-notifications", "centre_open") == "true":
+            s.msg("notifications", "centre")
+        time.sleep(0.3)
+    s.until(lambda: s.get(bar1, "pop") == "none", f"[{name}] the popup closed")
+    s.say(bar1, f"press {s.zone(bar1, name='clock_hit')['name']}")
+    s.until(lambda: s.get(bar1, "pop") == "cal", f"[{name}] the calendar")
+    s.settle()
+    shot("4-calendar")
+    s.key("Escape")
+    s.until(lambda: s.get(bar1, "pop") == "none", f"[{name}] the calendar closed")
+    if PLANUM_SHOTS:
+        planum_more_shots(s, bar1, name, started, shot)
+    for _, wid in started:
+        w = next((w for w in s.metator_state()["windows"] if w["id"] == wid), None)
+        if w:
+            close_window(s, w)
+    s.write_config("metator.toml", metator_before)
+
+
+def planum_more_shots(s, bar1, name, started, shot):
+    """The pictures `--planum-shots` adds to each hero: the title bars close
+    up (focused and not), a notification's popup and the bell's list,
+    Alt+Tab, Settings' pages, the polkit dialog, a file chooser; in the
+    dark, the floating panel and titles on the task buttons too."""
+    from PIL import Image
+    first = "HEADLESS-1"
+    desk = os.path.join(s.out, f"planum-hero-{name}-1-desktop.png")
+    wins = {w["id"]: w for w in s.metator_state()["windows"]}
+    focus = (s.metator_state().get("focus") or {}).get("window")
+    for app, wid in started:
+        w = wins.get(wid)
+        if not w or not os.path.exists(desk):
+            continue
+        x, y, ww, _ = w["rect"]
+        which = "active" if wid == focus else "inactive"
+        with Image.open(desk) as im:
+            close = im.crop((int(x) - 6, int(y) - 6, int(x + ww) + 6, int(y) + 42))
+            close = close.resize((close.width * 2, close.height * 2), Image.NEAREST)
+            close.save(os.path.join(s.out, f"planum-hero-{name}-5-titlebar-{which}.png"))
+    # The close button under the pointer (the round plate), on the focused window.
+    fw = wins.get(focus)
+    if fw:
+        x, y, ww, _ = fw["rect"]
+        s.pointer(int(x + ww - 18), int(y + 15))
+        time.sleep(0.8)
+        s.settle()
+        hover = os.path.join(s.out, f"planum-hero-{name}-5-hover-full.png")
+        s.debug(f"screenshot {hover} {first}")
+        s.until(lambda: os.path.exists(hover) and os.path.getsize(hover) > 0, f"[{name}] the picture")
+        time.sleep(0.3)
+        with Image.open(hover) as im:
+            close = im.crop((int(x) - 6, int(y) - 6, int(x + ww) + 6, int(y) + 42))
+            close = close.resize((close.width * 2, close.height * 2), Image.NEAREST)
+            close.save(os.path.join(s.out, f"planum-hero-{name}-5-titlebar-hover.png"))
+        os.remove(hover)
+        s.pointer(640, 600)
+    # A notification's popup, then the bell's list of them.
+    for app, title, body in (("Builds", "Build finished", "51 tests passed"), ("Calendar", "Team meeting", "In 10 minutes, room 2")):
+        subprocess.Popen(["notify-send", "-a", app, "-i", "dialog-information", title, body], env=s.env,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(0.4)
+    s.until(lambda: s.layer("victi-notifications") is not None, f"[{name}] the popups")
+    time.sleep(1.5)
+    s.settle()
+    shot("6-notification")
+    # Gone from the corner, kept in the list (seen once in the centre, as a
+    # popup whose time is up would be).
+    s.msg("notifications", "centre")
+    s.until(lambda: s.get("victi-notifications", "centre_open") == "true", f"[{name}] the centre")
+    s.msg("notifications", "centre")
+    s.until(lambda: s.layer("victi-notifications") is None, f"[{name}] the popups gone to the list")
+    bell = next((n for n in _planum_nodes(s, bar1) if n.get("name", "").startswith("ind_hit") and "notification" in (n.get("label") or "").lower()), None)
+    if bell:
+        s.say(bar1, f"press {bell['name']}")
+        s.until(lambda: s.get(bar1, "pop_what") == "notes", f"[{name}] the bell's card")
+        s.settle()
+        shot("7-notifications")
+        s.key("Escape")
+        s.until(lambda: s.get(bar1, "pop") == "none", f"[{name}] the bell's card closed")
+    s.msg("notifications", "clear")
+    s.until(lambda: s.layer("victi-notifications") is None, f"[{name}] no popup left")
+    # Alt+Tab.
+    s.pointer(640, 240)
+    s.debug(f"key {KEYS['LeftAlt']} press")
+    s.debug(f"key {KEYS['Tab']} press")
+    s.debug(f"key {KEYS['Tab']} release")
+    try:
+        s.until(lambda: s.metator_state()["overlays"]["switcher"]["open"], f"[{name}] Alt+Tab")
+        time.sleep(0.8)
+        s.settle()
+        shot("8-alttab")
+    finally:
+        s.debug(f"key {KEYS['Escape']} press")
+        s.debug(f"key {KEYS['Escape']} release")
+        s.debug(f"key {KEYS['LeftAlt']} release")
+    s.until(lambda: not s.metator_state()["overlays"]["switcher"]["open"], f"[{name}] the switcher closed")
+    # The window menu: a right press on the focused window's title bar.
+    fw = next((w for w in s.metator_state()["windows"] if w["id"] == (s.metator_state().get("focus") or {}).get("window")), None)
+    if fw:
+        s.click(fw["rect"][0] + fw["rect"][2] // 3, fw["rect"][1] + 14, button=273)
+        time.sleep(1)
+        s.settle()
+        shot("8b-window-menu")
+        s.key("Escape")
+        time.sleep(0.5)
+    # Settings' pages.
+    settings_bin = os.environ.get("VICTI_SETTINGS") or os.path.join(ROOT, "victi-settings", "target", "release", "victi-settings")
+    if os.path.exists(settings_bin):
+        before = window_ids(s, "victi-settings")
+        s.spawn(f"shots-settings-{name}", [settings_bin, "--page", "appearance", "--config-dir", s.config], env=settings_env(s))
+        w = new_window(s, "victi-settings", before, f"[{name}] Settings")
+        s.wm_action("focus-window", w["id"])
+        for i, page in enumerate(("appearance", "displays", "shortcuts", "plugins", "about")):
+            subprocess.run([settings_bin, "--page", page, "--config-dir", s.config], env=settings_env(s), timeout=20, capture_output=True)
+            time.sleep(2.5)
+            s.settle()
+            shot(f"9{chr(97 + i)}-settings-{page}")
+        close_window(s, w)
+    # The polkit dialog (as the system's `nobody`, not an account of a person's).
+    if getattr(s, "polkit", None) is not None:
+        try:
+            import pwd
+            nobody = pwd.getpwnam("nobody").pw_uid
+        except (KeyError, ImportError):
+            nobody = None
+        if nobody is not None:
+            cookie = f"shot-{name}"
+            s.polkit_order(f"begin {cookie} {nobody} org.victi.test.mount Authentication is needed to mount Test Disk")
+            s.until(lambda: s.layer(POLKIT) is not None, f"[{name}] the polkit dialog")
+            time.sleep(1.2)
+            s.settle()
+            shot("10-polkit")
+            s.keyboard_on(POLKIT, "the polkit dialog")
+            s.key("Escape")
+            s.until(lambda: s.layer(POLKIT) is None, f"[{name}] the polkit dialog closed")
+    # A file chooser (the toolkit's own dialog: no look restyles it).
+    if shutil.which("zenity"):
+        p = s.spawn(f"shots-chooser-{name}", ["zenity", "--file-selection", f"--filename={s.home}/"],
+                    env=dict(s.env, GDK_BACKEND="wayland"))
+        end = time.time() + 20
+        while time.time() < end and not windows_of(s, "zenity"):
+            time.sleep(0.5)
+        time.sleep(1.5)
+        s.settle()
+        shot("11-file-chooser")
+        p.terminate()
+    if name == "dark":
+        for key, what in (("floating", "12-floating"), ("task_titles", "13-task-titles")):
+            s.msg("settings", "set", f"look:victi-planum:{key}", "on")
+            time.sleep(2)
+            s.settle()
+            shot(what)
+            s.msg("settings", "reset", f"look:victi-planum:{key}")
+            time.sleep(1)
+
+
+def _planum_cells(s, scene):
+    """The pager's cells of a panel: (label, selected), in order."""
+    return [(n.get("label"), bool(n.get("selected"))) for n in _planum_nodes(s, scene)
+            if n.get("name", "").startswith("ws_hit")]
+
+
+def planum_pager(s, bar1, bar2, first, second, rect2):
+    """Each panel's pager shows its own output's workspaces as metator has
+    them (dynamic: made as needed, one empty at the end): one cell on an
+    output with nothing, two with one workspace in use; a move to the new
+    workspace, a switch, a window on the other output and the other output
+    unplugged followed live; a card open closes when the workspace shown
+    changes."""
+    W, H = SIZE
+
+    def cells_are(scene, n):
+        return len(_planum_cells(s, scene)) == n
+
+    for w in list(s.metator_state()["windows"]):
+        close_window(s, w)
+    s.until(lambda: cells_are(bar1, 1) and cells_are(bar2, 1), "one cell on each panel: the one empty workspace")
+    check(_planum_cells(s, bar1)[0][1], "the shown one marked")
+    s.pointer(W // 2, H // 3)
+    s.wm_action("focus-output", first)
+    ids = window_ids(s, "pl-ws")
+    s.window("pl-ws", "5f3f8f")
+    w = new_window(s, "pl-ws", ids, "a window on the first output")
+    s.until(lambda: cells_are(bar1, 2), "two cells on the first panel: the workspace in use and the empty one")
+    check(cells_are(bar2, 1), f"the second panel still one ({_planum_cells(s, bar2)})")
+    s.settle()
+    s.debug(f"screenshot {os.path.join(s.out, f'planum-04b-pager-{first}.png')} {first}")
+    # Moved to a new workspace from its task's menu.
+    task = s.still_zone(bar1, name="task_hit")
+    s.say(bar1, f"press {task['name']} right")
+    s.until(lambda: s.get(bar1, "pop_what") == "task", "the task's menu")
+    row = s.still_zone(bar1, label="Move to a new workspace", name="card_row_hit")
+    check(row is not None, "the task's menu offers a new workspace")
+    s.say(bar1, f"press {row['name']}")
+    s.until(lambda: cells_are(bar1, 3), "three cells: the one shown (now empty), the window's, the empty one at the end")
+    check([c[1] for c in _planum_cells(s, bar1)] == [True, False, False], f"the first still shown ({_planum_cells(s, bar1)})")
+    # A click on the window's workspace shows it; the one left empty goes.
+    cell = [n for n in _planum_nodes(s, bar1) if n.get("name", "").startswith("ws_hit")][1]
+    s.say(bar1, f"press {cell['name']}")
+    s.until(lambda: cells_are(bar1, 2) and _planum_cells(s, bar1)[0][1],
+            "a click shows that workspace, and the empty one left goes")
+    check(shown_on(s, w, first), "the window shown again")
+    # The wheel goes to the next workspace and back.
+    cell = s.still_zone(bar1, label="Workspace 1")
+    rect1 = s.layer(bar1)["rect"]
+    s.pointer(*centre(cell["box"], (rect1[0], rect1[1])))
+    time.sleep(0.2)
+    s.debug("axis vertical 15")
+    s.until(lambda: len(_planum_cells(s, bar1)) >= 2 and _planum_cells(s, bar1)[-1][1], "the wheel shows the next workspace")
+    time.sleep(0.3)
+    s.debug("axis vertical -15")
+    s.until(lambda: _planum_cells(s, bar1)[0][1], "and back")
+    s.pointer(W // 2, H // 3)
+    # A card open closes when the workspace shown changes.
+    s.say(bar1, f"press {s.still_zone(bar1, name='task_hit')['name']} right")
+    s.until(lambda: s.get(bar1, "pop_what") == "task", "the task's menu again")
+    s.wm_action("focus-workspace", "2", first)
+    s.until(lambda: s.get(bar1, "pop") == "none", "a change of workspace closes the card")
+    s.wm_action("focus-workspace", "1", first)
+    s.until(lambda: _planum_cells(s, bar1)[0][1], "the first workspace shown again")
+    # The other output: its own.
+    s.pointer(rect2[0] + rect2[2] // 2, rect2[1] + rect2[3] // 2)
+    s.wm_action("focus-output", second)
+    ids2 = window_ids(s, "pl-ws2")
+    s.window("pl-ws2", "3f8f5f")
+    w2 = new_window(s, "pl-ws2", ids2, "a window on the second output")
+    check(w2.get("output") == second, f"it opened on the second output ({w2.get('output')})")
+    s.until(lambda: cells_are(bar2, 2), "two cells on the second panel")
+    check(cells_are(bar1, 2), "the first panel's unchanged")
+    s.settle()
+    for o in (first, second):
+        s.debug(f"screenshot {os.path.join(s.out, f'planum-04c-pagers-{o}.png')} {o}")
+    # The second output unplugged: its windows come to the first, whose
+    # panel follows; plugged in again, a panel there again.
+    s.debug(f"output-remove {second}")
+    s.until(lambda: s.layer(bar2) is None, "the second panel gone with its output")
+    s.until(lambda: len(_planum_cells(s, bar1)) >= 3 and not any(c[0].endswith("empty") for c in _planum_cells(s, bar1)[:-1]),
+            "the first panel shows the workspaces brought over, one empty at the end")
+    check(_planum_cells(s, bar1)[-1][0].endswith("empty"), f"the last cell is the empty one ({_planum_cells(s, bar1)})")
+    s.debug(f"output-add 1600x1000@1.25+{W}+0")
+    s.until(lambda: len(s.state()["outputs"]) == 2, "the second output back")
+    second = next(o["name"] for o in s.state()["outputs"] if o["name"] != first)
+    bar2 = f"victi-bar-{second}"
+    s.until(lambda: (s.layer(bar2) or {}).get("exclusive_zone") == 44, "its panel back", timeout=90)
+    s.until(lambda: cells_are(bar2, 1), "its pager: the one empty workspace")
+    for x in list(s.metator_state()["windows"]):
+        close_window(s, x)
+    s.until(lambda: cells_are(bar1, 1), "one cell again once every window has gone")
+    s.pointer(W // 2, H // 3)
+    s.wm_action("focus-output", first)
+    return second, bar2
+
+
+def planum_modes(s, bar1):
+    """The task buttons and the pager in each window mode (the look
+    suggests stacking; scrolling and tiling may be kept)."""
+    W, H = SIZE
+    for mode in ("scrolling", "tiling", "stacking"):
+        s.wm_action("set-mode", mode)
+        app = f"pl-{mode}"
+        ids = window_ids(s, app)
+        s.window(app, "6f6f2f")
+        w = new_window(s, app, ids, f"[{mode}] a window")
+        s.until(lambda: any(n.get("name", "").startswith("task_hit") and n.get("selected") for n in _planum_nodes(s, bar1)),
+                f"[{mode}] its task button, active")
+        s.until(lambda: len(_planum_cells(s, bar1)) == 2, f"[{mode}] two cells in the pager")
+        s.debug(f"screenshot {os.path.join(s.out, f'planum-04d-mode-{mode}.png')} HEADLESS-1")
+        close_window(s, w)
+        s.until(lambda: not any(n.get("name", "").startswith("task_hit") for n in _planum_nodes(s, bar1)),
+                f"[{mode}] the button gone with the window")
+    s.wm_action("set-mode", "stacking")
+
+
+def _planum_nodes(s, scene):
+    """Every node a scene describes, flat."""
+    out = []
+
+    def walk(nodes):
+        for n in nodes:
+            out.append(n)
+            walk(n.get("children", []))
+    for p in s.describe(scene):
+        walk(p.get("nodes", []))
+    return out
+
+
 
 # A parts look of the test's own in a system folder of its own (the
 # package's place): VictiDE's session menu under another name, so that it
@@ -8792,7 +9801,7 @@ def vitreus_daily_use(s, hypr, look_env, report):
         want = 0.0 if name == "HEADLESS-1" else 1.0
         s.shot(f"5-vitreus-launcher-{name}")
         check(scr == want, f"Super+D with the pointer on {name} opens the launcher there (copy {scr}, want {want})")
-        app = f"owner5-{name.lower()}"
+        app = f"daily5-{name.lower()}"
         subprocess.run([hypr, "dispatch", f'hl.dsp.exec_cmd("{s.stub} --window {app}=3f7f5f")'], env=look_env,
                        capture_output=True, timeout=10)
         s.until(lambda: windows_of(s, app), f"the program it started ({app})", timeout=30)
@@ -8802,7 +9811,7 @@ def vitreus_daily_use(s, hypr, look_env, report):
         s.say(VITREUS, "fact panel none")
         time.sleep(1)
     for w in s.metator_state()["windows"]:
-        if w["app_id"].startswith("owner5-"):
+        if w["app_id"].startswith("daily5-"):
             s.wm_action("close-window", w["id"])
 
     # 6: two windows on each output, in every mode, the Island and the
@@ -8810,7 +9819,7 @@ def vitreus_daily_use(s, hypr, look_env, report):
     # own presses.
     for i, out in enumerate(("HEADLESS-1", "HEADLESS-1", second, second)):
         s.wm_action("focus-output", out)
-        s.window(f"owner6-{i}", "2f4f8f")
+        s.window(f"daily6-{i}", "2f4f8f")
     for pos, label in ((0, "island"), (1, "frame")):
         s.say(VITREUS, f"emit bar_pick_pos {pos}")
         time.sleep(4)
@@ -8826,7 +9835,7 @@ def vitreus_daily_use(s, hypr, look_env, report):
             else:
                 check(all(u[1] - o["rect"][1] >= 62 for o in ms["outputs"] for u in [usable[o["name"]]]),
                       f"[{label} {mode}] the bar's room is kept on every output ({usable})")
-            bad, n = edge_presses(s, "owner6-")
+            bad, n = edge_presses(s, "daily6-")
             s.shot(f"6-vitreus-{label}-{mode}")
             check(not bad, f"[{label} {mode}] every edge of every window takes its own presses ({len(bad)}/{n}: {bad[:4]})")
         if label == "frame":
@@ -8843,7 +9852,7 @@ def vitreus_daily_use(s, hypr, look_env, report):
     s.say(VITREUS, "emit bar_pick_pos 0")
     s.wm_action("set-mode", "scrolling")
     for w in s.metator_state()["windows"]:
-        if w["app_id"].startswith("owner6-"):
+        if w["app_id"].startswith("daily6-"):
             s.wm_action("close-window", w["id"])
     time.sleep(2)
 
@@ -8891,7 +9900,7 @@ def vitreus_daily_use(s, hypr, look_env, report):
         return subprocess.run(["awww", "query"], env=look_env, capture_output=True, text=True).stdout
     first = re.search(r"image: (\S+)", shown())
     seen, prev = [], mint()
-    for name, rgb, acc in (("owner3-red", (60, 12, 16), (230, 120, 30)), ("owner3-blue", (10, 22, 60), (40, 200, 160))):
+    for name, rgb, acc in (("daily3-red", (60, 12, 16), (230, 120, 30)), ("daily3-blue", (10, 22, 60), (40, 200, 160))):
         pic = solid_png(os.path.join(s.out, name + ".png"), rgb, acc)
         s.msg("wallpaper", "set", pic)
         s.until(lambda: pic in subprocess.run(["awww", "query"], env=look_env, capture_output=True, text=True).stdout,
@@ -8901,12 +9910,15 @@ def vitreus_daily_use(s, hypr, look_env, report):
         seen.append(prev)
         s.shot(f"3-vitreus-{name}")
     check(len(set(seen)) == 2, f"two wallpapers, two accents ({seen})")
-    report["owner_accents"] = seen
+    report["wallpaper_accents"] = seen
     # The wallpaper it showed before, back: the pictures of its Settings
     # that follow are not taken over a test picture's coloured band.
     if first:
         s.msg("wallpaper", "set", first.group(1))
         s.until(lambda: first.group(1) in shown(), "Vitreus's own wallpaper back", timeout=30)
+
+
+vitreus_daily_use = vitreus_daily_use  # the earlier name, for callers not renamed yet
 
 
 # Vitreus's own pages of its Settings (rc2's had the Hyprland, Idle, Night
@@ -8920,6 +9932,21 @@ VITREUS_OWN_PAGES = ("pg_wall", "pg_glass", "pg_disp", "pg_hypr", "pg_idle", "pg
 def vget(s, name):
     """A fact, text or property of Vitreus's scene, as it says it."""
     return s.say(VITREUS, f"get {name}").strip()
+
+
+def said_number(said, what):
+    """The number an answer of Vitreus's scene ends with; a failure that
+    says what came instead (an empty answer, a word, an error)."""
+    words = said.split()
+    try:
+        return float(words[-1])
+    except (IndexError, ValueError):
+        raise Failure(f"{what} of Vitreus's scene: not a number, it said {said!r}") from None
+
+
+def vnum(s, name):
+    """A number of Vitreus's scene (`said_number`)."""
+    return said_number(vget(s, name), name)
 
 
 # Vitreus's session buttons: the Power window of its control centre
@@ -9290,14 +10317,14 @@ def vitreus_settings(s, report, run_dir):
     s.say(VITREUS, "emit settings_toggle")
     s.until(lambda: panel(s) == "settings", "Vitreus's Settings", timeout=20)
     s.until(lambda: vget(s, "vd_ok").endswith("true"), "VictiDE's pages in Vitreus's sidebar", timeout=30)
-    n = int(float(vget(s, "vd_n").split()[-1]))
+    n = int(vnum(s, "vd_n"))
     check(n == min(len(pages), 18), f"every page of VictiDE's in the sidebar ({n} of {len(pages)})")
-    ats = {int(float(vget(s, f"vd_at_{g}").split()[-1])) for g in range(18)}
+    ats = {int(vnum(s, f"vd_at_{g}")) for g in range(18)}
     # Every page the settings interface lists has a glyph in the sidebar
     # (its own, or the generic one for an icon Vitreus has none for), and
     # every icon VictiDE gives its pages is one Vitreus draws.
-    glyphs = int(float(vget(s, "vd_glyphs").split()[-1]))
-    generic = int(float(vget(s, "vd_generic").split()[-1]))
+    glyphs = int(vnum(s, "vd_glyphs"))
+    generic = int(vnum(s, "vd_generic"))
     check(glyphs == n, f"every page in the sidebar has a glyph ({glyphs} of {n})")
     icons = sorted({p.get("icon", "") for p in pages[:n]})
     check(generic == 0, f"each page its own glyph, none the generic one ({generic}; VictiDE's icons {icons})")
@@ -9328,7 +10355,7 @@ def vitreus_settings(s, report, run_dir):
         return slot(i, "idx").split()[-1:] == [str(i)]
 
     def scroll_to(i):
-        y, h = 0, float(vget(s, "vd_h").split()[-1])
+        y, h = 0, vnum(s, "vd_h")
         while y <= h:
             s.say(VITREUS, f"fact vd_scroll_to {y}", f"emit vd_scrolled {y}")
             time.sleep(0.3)
@@ -9362,7 +10389,7 @@ def vitreus_settings(s, report, run_dir):
     def walk(pid):
         """Every row of the page drawn, scrolling down it: what each slot shows is its row's."""
         rows, seen, bad = shown(rows_of[pid]), set(), []
-        h = float(vget(s, "vd_h").split()[-1])
+        h = vnum(s, "vd_h")
         y = 0
         while True:
             s.say(VITREUS, f"fact vd_scroll_to {y}", f"emit vd_scrolled {y}")
@@ -9371,7 +10398,7 @@ def vitreus_settings(s, report, run_dir):
                 name = f"vd_rows.{k + base[0]}"
                 if not vget(s, f"{name}.use").endswith("true"):
                     continue
-                r = int(float(vget(s, f"{name}.idx").split()[-1]))
+                r = int(vnum(s, f"{name}.idx"))
                 label = vget(s, f"{name}.label")
                 if r < len(rows) and label.endswith(rows[r]["label"]):
                     seen.add(r)
@@ -9388,7 +10415,7 @@ def vitreus_settings(s, report, run_dir):
         open_page(p["id"])
         time.sleep(1)
         s.shot(f"uset-after-{p['id']}")
-        h = float(vget(s, "vd_h").split()[-1])
+        h = vnum(s, "vd_h")
         if h > 640:
             # and its next screen, for a long page
             y = min(440, h - 480)
@@ -9528,7 +10555,7 @@ def vitreus_settings(s, report, run_dir):
     check(owned.get("accent") == "Theme" and owned.get("font") == "Theme" and owned.get("wp_path") == "Wallpaper"
           and "wp_login_screen" not in owned, f"the accent, the font and the wallpaper are Vitreus's own pages' ({owned})")
     i = index("appearance", "accent")
-    s.until(lambda: float(row(i, "kind").split()[-1]) == 6 and "Theme" in row(i, "shown"), "the accent row a way to Theme", timeout=10)
+    s.until(lambda: said_number(row(i, "kind"), f"row {i}'s kind") == 6 and "Theme" in row(i, "shown"), "the accent row a way to Theme", timeout=10)
     s.say(VITREUS, f"emit vd_open {i}")
     s.until(lambda: vget(s, "set_page").endswith("pg_theme"), "the accent row opens Vitreus's Theme page", timeout=10)
     time.sleep(2)
@@ -9601,7 +10628,7 @@ def vitreus_settings(s, report, run_dir):
     j = next(j for j, r in enumerate(rows) if r["kind"] == "binding" and r.get("value") == "Ctrl+Alt+J")
     scroll_to(j)
     # in view, not only among the rows drawn round it
-    y = max(0, float(slot(j, "y").split()[-1]) - 300)
+    y = max(0, said_number(slot(j, "y"), f"row {j}'s y") - 300)
     s.say(VITREUS, f"fact vd_scroll_to {y}", f"emit vd_scrolled {y}")
     time.sleep(1)
     s.shot("uset-after-shortcuts-added")
@@ -9634,7 +10661,7 @@ def vitreus_settings(s, report, run_dir):
     examples = {k: fields[k].get("placeholder") for k in ("blur", "corner", "opacity") if k in fields}
     check(examples == {"blur": "16", "corner": "12", "opacity": "0.9"},
           f"a new rule's fields give examples in their units ({examples})")
-    h = float(vget(s, "vd_h").split()[-1])
+    h = vnum(s, "vd_h")
     y = max(0, h - 480)
     s.say(VITREUS, f"fact vd_scroll_to {y}", f"emit vd_scrolled {y}")
     time.sleep(1)
@@ -10966,10 +11993,14 @@ def main():
             look_approvals(s)
             print("switching workspace under Victi Classic:", flush=True)
             s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=90)
+            # The look before on trial no more (a look is not applied over one on trial).
+            s.until(lambda: look_status(s)["state"] == "applied", "the look before applied", timeout=90)
             check(look_order(s, "apply", "victi-classic") == "ok", "Victi Classic applied for the switch")
             s.until(lambda: (s.bar_layer() or {}).get("exclusive_zone") == 38, "Classic's bar", timeout=60)
             workspace_switch(s, "classic", lambda: s.wm_action("switch-workspace-down"),
                              lambda: s.wm_action("switch-workspace-up"))
+            print("look planum:", flush=True)
+            look_planum(s)
         elif "--plugins" in sys.argv:
             s.env["VICTI_LOOK_TRIAL"] = "10"
             s.env["VICTI_LOOKS_SYSTEM"] = os.path.join(REPO, "looks")
@@ -10977,6 +12008,24 @@ def main():
             s.start()
             print("plugins:", flush=True)
             plugins(s)
+        elif "--planum-shots" in sys.argv:
+            # Planum's pictures: --look-planum with more of them in each
+            # hero (PLANUM_SHOTS), and polkit's fake for its dialog.
+            global PLANUM_SHOTS
+            PLANUM_SHOTS = True
+            s.env["VICTI_LOOK_TRIAL"] = "10"
+            s.env["VICTI_LOOKS_SYSTEM"] = os.path.join(REPO, "looks")
+            s.start(polkit=True)
+            print("planum shots:", flush=True)
+            look_planum(s)
+        elif "--look-planum" in sys.argv:
+            # Planum alone, as in --looks: the shipped looks from this
+            # repository, the trial shortened.
+            s.env["VICTI_LOOK_TRIAL"] = "10"
+            s.env["VICTI_LOOKS_SYSTEM"] = os.path.join(REPO, "looks")
+            s.start()
+            print("look planum:", flush=True)
+            look_planum(s)
         elif "--pointer-load" in sys.argv:
             at = sys.argv.index("--pointer-load")
             seconds = float(sys.argv[at + 1]) if len(sys.argv) > at + 1 and not sys.argv[at + 1].startswith("-") else 4.0
@@ -11127,6 +12176,11 @@ def main():
             s.shot("failure")
         except Exception:
             pass
+        try:
+            for line in s.health():
+                print(f"  health: {line}", flush=True)
+        except Exception as e:
+            print(f"  health: not known ({e})", flush=True)
     finally:
         try:
             s.stop()

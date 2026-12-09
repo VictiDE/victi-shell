@@ -68,7 +68,7 @@ scene Menu {
                 size: w - 2 * menu.pad, menu.row - 4
                 corner: radius_md
                 color: if(menu[i].danger, danger, accent)
-                opacity: if(on and sel, 22%, 0)
+                opacity: if(on and sel, if(menu_flat > 0.5, 32%, 22%), 0)
             }
             box {
                 from: menu.pad, y + 2
@@ -76,7 +76,8 @@ scene Menu {
                 corner: radius_md
                 stroke: focus_ring_width
                 color: if(menu[i].danger, danger, accent)
-                opacity: if(on and sel, 100%, 0)
+                // A look's flat highlight (`menu_flat`) has no ring.
+                opacity: if(on and sel and menu_flat < 0.5, 100%, 0)
             }
             text menu.$i.label {
                 at: menu.pad + space_3, y + menu.row / 2

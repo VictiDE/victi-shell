@@ -6,6 +6,7 @@
 -- pointer is over the stack, with the length shell.toml says.
 
 local TICK = 250 -- ms between two looks at the timers
+local since_said = 0 -- ms since the popups' time left was last said
 local LEAVE = 240 -- ms a card takes to leave
 
 local known = {} -- id → { seen = bool, popped = bool, remaining = ms, sticky = bool }
@@ -48,6 +49,16 @@ local function ago(t)
 end
 
 -- A record for a card.
+-- The share of its time a popup has left (1 while it is not counting).
+local function life_of(id)
+    local k = known[id]
+    local timeout = fact.timeout_ms or 5000
+    if k == nil or k.sticky or timeout <= 0 or not k.popped then
+        return 1
+    end
+    return math.clamp(k.remaining / timeout, 0, 1)
+end
+
 local function card(n, extra)
     local actions = {}
     for _, a in ipairs(n.actions or {}) do
@@ -70,6 +81,9 @@ local function card(n, extra)
         ago = ago(n.time),
         fresh = extra and extra.fresh or false,
         leaving = leaving[n.id] == true,
+        -- (The centre's list keeps 1: it does not change as time goes.)
+        life = if extra and extra.popup then life_of(n.id) else 1,
+        sticky = known[n.id] ~= nil and known[n.id].sticky == true,
         actions = actions,
         default = false,
     }
@@ -113,12 +127,13 @@ local function bottom()
 end
 
 -- Hands the lists to the scene and tells the bars what waits.
-function publish()
+-- The popups' model alone.
+local function publish_pops()
     local pops = {}
     for _, id in ipairs(shown) do
         local n = by_id(id)
         if n then
-            pops[#pops + 1] = card(n, { fresh = (id == fresh_id) })
+            pops[#pops + 1] = card(n, { fresh = (id == fresh_id), popup = true })
         end
     end
     -- Newest nearest the corner: at the top for a top corner, at the bottom for a bottom one.
@@ -130,6 +145,11 @@ function publish()
         pops = r
     end
     model.pops = pops
+    return pops
+end
+
+function publish()
+    local pops = publish_pops()
     local all = {}
     local waiting = 0
     for _, n in ipairs(list) do
@@ -143,6 +163,22 @@ function publish()
     end
     model.all = all
     fact["notif.count"] = waiting
+    -- The latest few, for a bar of its own (`text notif.list`).
+    local brief = {}
+    for _, n in ipairs(all) do
+        if #brief >= 8 then
+            break
+        end
+        brief[#brief + 1] = { id = n.id, app = n.app, title = n.title, body = string.sub(n.body, 1, 240), icon = n.icon, ago = n.ago }
+    end
+    -- (An empty table is said as an empty list: the encoder cannot tell.)
+    local ok, said = true, "[]"
+    if #brief > 0 then
+        ok, said = pcall(json.encode, brief)
+    end
+    if ok and text["notif.list"] ~= said then
+        text["notif.list"] = said
+    end
     retick()
     -- "now" becomes "1 min": the times are kept true while a card shows
     -- them (a popup, or the centre open); with none shown, no timer wakes
@@ -289,6 +325,13 @@ tick = function()
     end
     for _, id in ipairs(due) do
         pop_down(id, false)
+    end
+    -- The time left, said once a second (a look draws it as a line): the
+    -- popups only, so the centre's list is left as it is.
+    since_said += TICK
+    if #due == 0 and since_said >= 1000 then
+        since_said = 0
+        publish_pops()
     end
     retick()
 end

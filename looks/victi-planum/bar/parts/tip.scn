@@ -1,0 +1,24 @@
+// A tooltip over what the pointer rests on for a moment (an indicator, a
+// tray item, a task): one line, just above the panel (below it at the top),
+// gone as the pointer leaves or anything opens.
+
+part Tip {
+    fact tip_on = false
+    fact tip_x = 0
+    text tip_text = ""
+    measure tip_m
+
+    let tip_w = round(tip_m.width + 2 * pl_pad + 4)
+    let tip_h = round(pl_row_small * ui)
+    let tip_room = if(top_edge, py + P, H - py) + pl_gap
+    let tip_left = clamp(round(tip_x - tip_w / 2), px0, pr - tip_w)
+    let tip_y = if(top_edge, tip_room, H - tip_room - tip_h)
+
+    group {
+        show: tip_on and not open
+        group { move: tip_left, tip_y; Popup(tip_w, tip_h) }
+        text tip_text { at: tip_left + tip_w / 2, tip_y + tip_h / 2; anchor: center; size: size_small; family: font; color: fg
+                        lines: 1; measure: tip_m }
+    }
+    on change open while open { tip_on = false }
+}

@@ -226,7 +226,83 @@ pub fn gate(l: &Look, scaena_level: Option<look::Level>, approvals: &Approvals) 
 
 /// Whether a look needs `victi-look check` (its shaders, checked with naga).
 pub fn needs_shader_check(m: &Manifest) -> bool {
-    !m.style.motion.shaders().is_empty() || !m.style.material_files.is_empty()
+    !m.style.motion.shaders().is_empty() || !m.style.material_files.is_empty() || !m.effects.is_empty()
+}
+
+/// The limen.toml keys of a look's effects, its plan written to `plan`:
+/// the plan's path, and a switch of workspace drawn by the look's effect
+/// when it has one for it and does not say otherwise (`[style.motion]
+/// workspace`).
+pub fn effect_keys(m: &Manifest, plan: &Path) -> BTreeMap<String, toml_edit::Value> {
+    let mut out = BTreeMap::new();
+    out.insert(
+        "motion.look_effects".to_owned(),
+        plan.to_string_lossy().into_owned().into(),
+    );
+    if m.effects.contains_key("workspace") && m.style.motion.workspace.is_none() {
+        out.insert("motion.workspace".to_owned(), "look".into());
+    }
+    out
+}
+
+/// A look's plan with the effects of the enabled plugins that have the
+/// `window_effects` permission and approved files (for hooks the look
+/// leaves).
+pub fn with_plugin_effects(
+    plan: Option<victi_config::fx::Plan>,
+    cfg: Option<&victi_config::PluginsConfig>,
+) -> Option<victi_config::fx::Plan> {
+    use victi_config::plugin::{self, Readiness};
+    let Some(cfg) = cfg.filter(|c| !c.enabled.is_empty()) else {
+        return plan;
+    };
+    let approvals = plugin::approvals();
+    let found: Vec<_> = cfg
+        .enabled
+        .iter()
+        .filter_map(|id| plugin::find(id).ok())
+        .filter(|p| p.manifest.permissions.window_effects && !p.manifest.effects.is_empty())
+        .filter(|p| matches!(plugin::readiness(p, &approvals), Readiness::Runs { .. }))
+        .collect();
+    let values: Vec<_> = found
+        .iter()
+        .map(|p| victi_config::options::values(&p.manifest.options, cfg.options.get(p.id())).0)
+        .collect();
+    let given: Vec<_> = found
+        .iter()
+        .zip(values)
+        .map(|(p, v)| (p.id().to_owned(), &p.manifest.effects, p.dir.as_path(), v))
+        .collect();
+    victi_config::fx::with_plugins(plan, &given)
+}
+
+/// The folder of the effects' plans: `$XDG_STATE_HOME/victi/effects`.
+pub fn plans_root() -> Option<PathBuf> {
+    look::approvals::state_dir().map(|d| d.join("effects"))
+}
+
+/// Writes a look's effects' plan where limen reads it (its file named by
+/// its content, so a changed plan is a new file), and takes out the older
+/// ones. Returns its path.
+pub fn write_plan(plan: &victi_config::fx::Plan) -> Result<PathBuf, String> {
+    write_plan_in(&plans_root().ok_or("no state folder")?, plan)
+}
+
+/// [`write_plan`] into `root`.
+pub fn write_plan_in(root: &Path, plan: &victi_config::fx::Plan) -> Result<PathBuf, String> {
+    let path = root.join(plan.file_name());
+    if !path.exists() {
+        write_file(&path, &plan.to_text())?;
+    }
+    if let Ok(entries) = fs::read_dir(root) {
+        for e in entries.flatten() {
+            let p = e.path();
+            if p != path && p.extension().is_some_and(|x| x == "toml") {
+                let _ = fs::remove_file(p);
+            }
+        }
+    }
+    Ok(path)
 }
 
 /// `victi-look check DIR`: the shaders as limen would check them.

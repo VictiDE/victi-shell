@@ -1,0 +1,102 @@
+// The calendar from the clock: the date in full in the header, the month
+// with its two arrows and its weeks from Monday (logic/clock.luau fills
+// `days`), and the day's agenda beside it. The
+// wheel and Left and Right go from month to month, Home back to this one.
+
+part Calendar {
+    model days max 42 { n: number; out: bool; today: bool }
+    text cal.title = ""
+    text cal.wd.0 = "Mo"
+    text cal.wd.1 = "Tu"
+    text cal.wd.2 = "We"
+    text cal.wd.3 = "Th"
+    text cal.wd.4 = "Fr"
+    text cal.wd.5 = "Sa"
+    text cal.wd.6 = "Su"
+    event cal_step ->               // (±1)
+    event cal_reset ->
+
+    // The popup: a header with the date in full, then the month on the
+    // left (its name and flat arrows, the week's days, the weeks; today
+    // lined with the highlight) and the day's agenda on the right.
+    let cell_w = round(32 * ui)
+    let cell_h = round(28 * ui)
+    let grid_w = 7 * cell_w
+    let agenda_w = round(200 * ui)
+    let kw = grid_w + 2 * pl_pad + 8 + 1 + agenda_w
+    let nav_h = round(32 * ui)
+    let kh = pl_head + nav_h + cell_h + 6 * cell_h + 2 * pl_pad + 4
+    let cal_room = if(top_edge, py + P, H - py) + pl_gap
+    let kx = clamp(round(pop_from - kw / 2), px0, pr - kw)
+    let ky = if(top_edge, cal_room, H - cal_room - kh)
+    let gx = kx + pl_pad + 4
+    let body_y = ky + pl_head + pl_pad
+
+    group {
+        show: pop == cal
+        group { move: kx, ky; Popup(kw, kh) }
+        zone box cal_box { from: kx, ky; size: kw, kh; corner: pl_radius; role: region; label: cal.today; active: pop == cal }
+        on scroll cal_box { emit cal_step(if(wheel > 0, -1, 1)) }
+        group { move: kx, ky; PopupHead(cal.today, kw) }
+        // The month and its arrows.
+        group {
+            move: kx + pl_pad, body_y
+            text cal.title { at: 4, nav_h / 2; anchor: left center; size: size_body; weight: weight_regular; family: font; color: fg }
+            group {
+                move: grid_w + 8 - 2 * 28, round((nav_h - 28) / 2)
+                ButtonVeil(28, 28, prev_hit.hover, prev_hit.pressed, 0, pl_radius_sm)
+                group { move: 6, 6; IconChevron(16, fg, -1) }
+                zone box prev_hit { from: 0, 0; size: 28, 28; corner: pl_radius_sm; cursor: pointer; role: button; label: "Previous month"; active: pop == cal }
+                on press prev_hit { emit cal_step(-1) }
+            }
+            group {
+                move: grid_w + 8 - 28, round((nav_h - 28) / 2)
+                ButtonVeil(28, 28, next_hit.hover, next_hit.pressed, 0, pl_radius_sm)
+                group { move: 6, 6; IconChevron(16, fg, 1) }
+                zone box next_hit { from: 0, 0; size: 28, 28; corner: pl_radius_sm; cursor: pointer; role: button; label: "Next month"; active: pop == cal }
+                on press next_hit { emit cal_step(1) }
+            }
+        }
+        // The days of the week.
+        group {
+            move: gx, body_y + nav_h
+            text cal.wd.0 { at: cell_w * 0.5, cell_h / 2; anchor: center; size: size_small; family: font; color: fg_2 }
+            text cal.wd.1 { at: cell_w * 1.5, cell_h / 2; anchor: center; size: size_small; family: font; color: fg_2 }
+            text cal.wd.2 { at: cell_w * 2.5, cell_h / 2; anchor: center; size: size_small; family: font; color: fg_2 }
+            text cal.wd.3 { at: cell_w * 3.5, cell_h / 2; anchor: center; size: size_small; family: font; color: fg_2 }
+            text cal.wd.4 { at: cell_w * 4.5, cell_h / 2; anchor: center; size: size_small; family: font; color: fg_2 }
+            text cal.wd.5 { at: cell_w * 5.5, cell_h / 2; anchor: center; size: size_small; family: font; color: fg_2 }
+            text cal.wd.6 { at: cell_w * 6.5, cell_h / 2; anchor: center; size: size_small; family: font; color: fg_2 }
+        }
+        // The weeks.
+        grid {
+            at: gx, body_y + nav_h + cell_h
+            columns: 7
+            width: grid_w
+            for d in days {
+                group {
+                    size: cell_w, cell_h
+                    box { from: 1, 1; size: cell_w - 2, cell_h - 2; corner: pl_radius_sm; color: pl_hl; opacity: if(d.today, pl_hover, 0%) }
+                    box { from: 1.5, 1.5; size: cell_w - 3, cell_h - 3; corner: pl_radius_sm; stroke: border_w; color: pl_hl
+                          opacity: if(d.today, 100%, 0%) }
+                    text "{d.n}" { at: cell_w / 2, cell_h / 2; anchor: center; size: size_small; family: font; tabular: true
+                                   weight: weight_regular; color: fg; opacity: if(d.out, 40%, 100%) }
+                }
+            }
+        }
+        // The agenda: what today holds. No calendar service gives events
+        // yet, so it says there are none.
+        box { from: kx + grid_w + 2 * pl_pad + 8, body_y; size: border_w, kh - pl_head - 2 * pl_pad; color: fg; opacity: pl_line_a }
+        group {
+            move: kx + grid_w + 2 * pl_pad + 9, body_y
+            text "Today" { at: pl_pad + 4, nav_h / 2; anchor: left center; size: size_body; family: font; color: fg }
+            text "No events" { at: agenda_w / 2, (kh - pl_head - 2 * pl_pad) / 2; anchor: center; size: size_body; family: font; color: fg_2 }
+        }
+    }
+
+    on key Left while pop == cal { emit cal_step(-1) }
+    on key Right while pop == cal { emit cal_step(1) }
+    on key Up while pop == cal { emit cal_step(-1) }
+    on key Down while pop == cal { emit cal_step(1) }
+    on key Home while pop == cal { emit cal_reset }
+}
