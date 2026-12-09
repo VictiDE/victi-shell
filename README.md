@@ -27,6 +27,18 @@ The VictiDE shell: the scenes for the bar, the dock, the launcher, notifications
 - **The player** (`player/`): what plays now, full screen over its own cover blurred, with the progress as a wave in the cover's colour, round controls, shuffle, loop, the player's volume, a chip for each player, the spectrum along the bottom, and synced lyrics from lrclib.net only when `[player] lyrics` turns them on (off by default; the supervisor fetches them, sending the artist, title, album and length only); `victi-shell msg player toggle` (Super+Alt+M, the media key) on the output the pointer is on. See [player/README.md](player/README.md).
 - **The supervisor** (`supervisor/`, binary `victi-shell`): runs every scene `shell.toml` asks for in two `scaena host` processes (or a process each) and starts them again when they fail, reloads `victi.toml` and `shell.toml` live, sends the theme to every scene, bridges metator's socket to the bars and the bars' clicks back to metator, answers `victi-shell msg`, tells the one-monitor scenes which output is primary and which one the pointer is on, and does what a scene cannot: fits wallpapers to the outputs, captures screenshots (`ext-image-copy-capture-v1`), runs the clipboard history (`ext-data-control-v1`), asks logind.
 - **The design system** (`lib/`): the earlier design's look taken over by design: tokens, the palette (dark, light, high contrast from the settings or from limen; `accent_2` and `glow` worked out from the accent), glass materials, controls with lit glass for what is on, and the glyphs, Phosphor Light (MIT, `lib/fonts/`, THIRD-PARTY.md), that all of the above share (`overlay.scn` and `glyphs.scn`: the overlays' materials and pieces, and their glyphs).
+- **The looks it ships** (`looks/`, installed in `PREFIX/share/victi/looks/`; victi-session's docs/looks.md):
+  - `victi`, the shell as it is;
+  - `victi-classic`, a style;
+  - `victi-planum`, Planum, a classic desktop with parts of its own (victi-session's docs/look-planum.md). It has one solid panel per output along the bottom with:
+    - an application menu (search, favourites, categories, the session's buttons);
+    - task buttons;
+    - a pager;
+    - the tray;
+    - the indicators with their cards;
+    - a two-line clock.
+
+    It also has a desktop menu on the wallpaper, and three switches of its own in Settings.
 - **The window manager's scenes** (`wm/`: frame, window menu, switcher, overview, drop hint), which `metator` draws with scaena embedded.
 - **The screen lock** (`lock/`, binary `victi-lock`, see [lock/README.md](lock/README.md)): `ext-session-lock-v1`, PAM, `lock/lock.scn` drawn with scaena's embedding; `[lock]` of `shell.toml` (idle time, PAM service, lock before sleep), and a running `--daemon` that a plain `victi-lock` asks to lock.
 - **The login screen** (`greeter/`, binaries `victi-greeter` and `victi-greeter-session`, see [greeter/README.md](greeter/README.md)): a greetd greeter. The wrapper runs limen on DRM with the greeter as its only client; the greeter lists the users (pictures or initials) and the sessions (`wayland-sessions`, `xsessions`; VictiDE first), carries any PAM conversation through greetd, has suspend, restart and power off, the accessibility settings of the system's `victi.toml` and a menu for them, every monitor, and starts the chosen session with the environment a display manager gives.
@@ -53,6 +65,7 @@ tests/e2e/run.py OUT --status         # only the network, Bluetooth and power sh
 tests/e2e/run.py OUT --netagent       # only the network and Bluetooth dialog, against the same fakes
 tests/e2e/run.py OUT --updates        # only the pending updates, with a fake check command
 tests/e2e/run.py OUT --files          # only the launcher's files, in a fixture home
+tests/e2e/run.py OUT --look-planum    # only Planum, on two outputs (VICTI_LOOK: victi-look, to approve it)
 cd supervisor && VICTI_FILES_BENCH=DIR cargo test --release -- --ignored bench_one_million --nocapture
                                       # the index measured with a million files made in DIR (remove it after)
 VICTI_SHELL_LOG=debug victi-shell     # also the routine, the hosts' own output, a bar click's traces
