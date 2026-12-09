@@ -70,6 +70,17 @@ driven through limen's debug socket like a person would, and photographed.
     tests/e2e/run.py OUTDIR --widgets  only the desktop widgets' checks
                                        (pictures of a desktop with several
                                        in OUTDIR/widgets-*.png)
+    tests/e2e/run.py OUTDIR --legibility [victide|vitreus]
+                                       the desktop widgets' words over six
+                                       test wallpapers (bright and busy,
+                                       bright and flat, dark, half and half,
+                                       saturated, the stock light one), in
+                                       both schemes: the contrast of each
+                                       (WCAG) in OUTDIR/*-legibility.txt and
+                                       a picture of each case, nothing
+                                       failed; Vitreus's too in a session of
+                                       its own when VICTI_LOOK_VITREUS names
+                                       its package
     tests/e2e/run.py OUTDIR --glass-dim
                                        only the check that light words on
                                        a lightly tinted glass with `dim`
@@ -4707,6 +4718,600 @@ def glass_contrast(s):
     check(fg_3_uses() == [], f"fg_3 on no island of the bar: {fg_3_uses()}")
 
 
+# ── the desktop widgets' words over any wallpaper ───────────────
+
+# WCAG 2's contrast for body text, and for large text (24 px, or 18.5 px
+# bold): the widgets' words, measured off limen's screenshot.
+LEGIBLE_BODY = 4.5
+LEGIBLE_LARGE = 3.0
+
+
+def legibility_wallpapers(folder, size, names=None):
+    """The test pictures the desktop widgets are measured over, made here
+    (nothing third-party), `size` each: a bright busy one (light blocks, fine
+    checks and dark strokes, as a busy photograph is under a blur), a bright
+    flat one, a dark one, one split down the middle into near-white and
+    near-black (a widget across the middle has both behind it), a saturated
+    rainbow; and VictiDE's own light picture (`stock-light`). Only `names`,
+    if given. Returns {name: path}."""
+    import colorsys
+    import random
+    from PIL import Image, ImageDraw
+    w, h = size
+    os.makedirs(folder, exist_ok=True)
+    out = {}
+
+    def want(name):
+        return names is None or name in names
+
+    def save(name, im):
+        path = os.path.join(folder, f"{name}.png")
+        im.save(path)
+        out[name] = path
+
+    if want("bright-busy"):
+        rnd = random.Random(23)
+        im = Image.new("RGB", size)
+        d = ImageDraw.Draw(im)
+        for y in range(0, h, 24):
+            for x in range(0, w, 24):
+                d.rectangle([x, y, x + 23, y + 23], fill=tuple(rnd.randint(165, 255) for _ in range(3)))
+        small = Image.new("L", (w // 3 + 1, h // 3 + 1))
+        small.putdata([45 * ((i + j) % 2) for j in range(small.height) for i in range(small.width)])
+        checks_ = small.resize((small.width * 3, small.height * 3), Image.NEAREST).crop((0, 0, w, h))
+        from PIL import ImageChops
+        im = ImageChops.subtract(im, Image.merge("RGB", (checks_, checks_, checks_)))
+        d = ImageDraw.Draw(im)
+        for _ in range(420):
+            x, y = rnd.randrange(w), rnd.randrange(h)
+            d.line([x, y, x + rnd.randint(-160, 160), y + rnd.randint(-160, 160)],
+                   fill=tuple(rnd.randint(20, 90) for _ in range(3)), width=rnd.choice((1, 2, 3)))
+        save("bright-busy", im)
+    if want("bright-flat"):
+        save("bright-flat", Image.new("RGB", size, (244, 244, 240)))
+    if want("dark"):
+        im = Image.new("RGB", (1, h))
+        im.putdata([(10 + 14 * j // h, 12 + 14 * j // h, 18 + 14 * j // h) for j in range(h)])
+        save("dark", im.resize(size))
+    if want("split"):
+        im = Image.new("RGB", size, (12, 12, 14))
+        ImageDraw.Draw(im).rectangle([0, 0, w // 2 - 1, h], fill=(246, 246, 244))
+        save("split", im)
+    if want("saturated"):
+        im = Image.new("RGB", (360, 1))
+        im.putdata([tuple(round(255 * c) for c in colorsys.hsv_to_rgb(i / 360, 1.0, 1.0)) for i in range(360)])
+        save("saturated", im.resize(size))
+    if want("stock-light"):
+        out["stock-light"] = os.path.join(REPO, "wallpapers", "victi-light.png")
+    return out
+
+
+def contrast_ratio(a, b):
+    return (max(a, b) + 0.05) / (min(a, b) + 0.05)
+
+
+def percentile(values, p):
+    values = sorted(values)
+    return values[min(len(values) - 1, max(0, round(p / 100 * (len(values) - 1))))]
+
+
+def words_contrast(im, box, pad=4):
+    """WCAG's contrast of the words in `box` (x, y, w, h in the picture's
+    pixels) over what is right round them. The words' colour is the box's
+    extreme away from that (its 99th percentile of relative luminance for
+    light words, the 1st for dark ones: the glyphs' cores, which carry the
+    text's own colour); the background is the 90th percentile of a ring
+    `pad` px wide round the box toward the words (the worst of a background
+    that is not even). Returns (ratio, words, background); a background as
+    light as light words (or as dark as dark ones) is 1:1."""
+    x, y, w, h = box
+    W, H = im.size
+    px = im.load()
+    inner, ring = [], []
+    for j in range(max(0, int(y - pad)), min(H, int(y + h + pad + 0.999))):
+        for i in range(max(0, int(x - pad)), min(W, int(x + w + pad + 0.999))):
+            lum = relative_luminance(px[i, j])
+            (inner if x <= i < x + w and y <= j < y + h else ring).append(lum)
+    if not inner or not ring:
+        return (0.0, 0.0, 0.0)
+    middle = percentile(ring, 50)
+    hi, lo = percentile(inner, 99), percentile(inner, 1)
+    if contrast_ratio(hi, middle) >= contrast_ratio(lo, middle):
+        back = percentile(ring, 90)
+        return ((hi + 0.05) / (back + 0.05) if hi > back else 1.0, hi, back)
+    back = percentile(ring, 10)
+    return ((back + 0.05) / (lo + 0.05) if back > lo else 1.0, lo, back)
+
+
+def strokes_contrast(im, ref, box, ring=6):
+    """The contrast of shapes found as what differs between two pictures
+    (`im` and `ref`, the same but for the shapes' colour) inside `box`
+    (x0, y0, x1, y1): the median luminance of those pixels in `im` against
+    the median of a ring `ring` px wide round them (2 px off). For glass
+    digits, which are no text: their own tint changed between the two
+    pictures marks exactly their strokes. Returns (ratio, strokes,
+    around, pixels)."""
+    from PIL import ImageChops, ImageFilter
+    a, b = im.crop(box), ref.crop(box)
+    diff = ImageChops.difference(a, b).convert("L").point(lambda v: 255 if v > 10 else 0)
+    near = diff.filter(ImageFilter.MaxFilter(5))
+    far = diff.filter(ImageFilter.MaxFilter(2 * (ring + 2) + 1))
+    pa, pd, pn, pf = a.load(), diff.load(), near.load(), far.load()
+    inside, around = [], []
+    for j in range(a.height):
+        for i in range(a.width):
+            if pd[i, j]:
+                inside.append(relative_luminance(pa[i, j]))
+            elif pf[i, j] and not pn[i, j]:
+                around.append(relative_luminance(pa[i, j]))
+    if len(inside) < 50 or not around:
+        return (0.0, 0.0, 0.0, len(inside))
+    m_in, m_out = percentile(inside, 50), percentile(around, 50)
+    return (contrast_ratio(m_in, m_out), m_in, m_out, len(inside))
+
+
+def month_kinds(today=None):
+    """The 42 days a calendar starting on Monday shows for this month, as
+    Vitreus's (desktopcards.luau): 0 another month, 1 a day, 2 today, 3 a
+    weekend day."""
+    import calendar as cal
+    import datetime
+    today = today or datetime.date.today()
+    lead = datetime.date(today.year, today.month, 1).weekday()
+    n_days = cal.monthrange(today.year, today.month)[1]
+    kinds = []
+    for i in range(42):
+        n = i - lead + 1
+        if n < 1 or n > n_days:
+            kinds.append(0)
+        elif n == today.day:
+            kinds.append(2)
+        else:
+            kinds.append(3 if i % 7 >= 5 else 1)
+    return kinds
+
+
+def vitreus_word_boxes(s):
+    """Where Vitreus's calendar and reminders (desktopcards.plm), system
+    monitor (desktopsysmon.plm) and sun clock (desktopsun.plm) write their
+    words on the screen, from their scenes' own layout and their cards'
+    places (each card's words are its zone's label, not told one by one):
+    (widget, what, words, box, threshold). The dimmed days of the months
+    either side and a reminder ticked off: 3:1."""
+    out = []
+    cal = s.zone("desktopcards", label="Move Calendar")
+    if cal:
+        x, y, w, h = cal["box"]
+        cw, top, rh = (w - 28) / 7, y + 96, (h - 96 - 18) / 6
+        out.append(("calendar", "title", "(month)", [x + 22, y + 20, 150, 24], LEGIBLE_LARGE))
+        out.append(("calendar", "secondary", "(week)", [x + 22, y + 51, 52, 14], LEGIBLE_BODY))
+        for q, day in enumerate(("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN")):
+            out.append(("calendar", "weekday", day, [x + 14 + q * cw + cw / 2 - 13, y + 78, 26, 12], LEGIBLE_BODY))
+        names = {0: "other month", 1: "day", 2: "today", 3: "weekend day"}
+        for i, k in enumerate(month_kinds()):
+            cx, cy = x + 14 + (i % 7) * cw + cw / 2, top + (i // 7) * rh + rh / 2
+            out.append(("calendar", names[k], str(i), [cx - 12, cy - 9, 24, 18], LEGIBLE_LARGE if k == 0 else LEGIBLE_BODY))
+    rem = s.zone("desktopcards", label="Move Reminders")
+    if rem:
+        x, y, w, h = rem["box"]
+        out.append(("reminders", "title", "Reminders", [x + 22, y + 20, 116, 24], LEGIBLE_LARGE))
+        out.append(("reminders", "secondary", "(count)", [x + 22, y + 51, 70, 14], LEGIBLE_BODY))
+        out.append(("reminders", "button", "clear done", [x + w - 62 - 33, y + 25, 66, 14], LEGIBLE_BODY))
+        for i, (words, need) in enumerate((("Water the plants", LEGIBLE_BODY), ("Call the bank", LEGIBLE_LARGE))):
+            ry = y + 96 + i * 34 + 14
+            out.append(("reminders", "item" if i == 0 else "item done", words, [x + 54, ry - 10, 8.2 * len(words), 20], need))
+    sysmon = s.zone("desktopsysmon", label="Move system")
+    if sysmon:
+        # (the card is drawn from (18, -2) in its own units; its gauges at
+        # 85, 200 and 315 with the graphics one, which the test host has)
+        ox, oy = sysmon["box"][0] - 18, sysmon["box"][1] + 2
+        for what, words, b, need in (("title", "(host)", [30, 21, 120, 19], LEGIBLE_BODY),
+                                     ("figure", "(cpu %)", [66, 80, 38, 16], LEGIBLE_BODY),
+                                     ("label", "CPU", [72, 101, 26, 9], LEGIBLE_BODY),
+                                     ("label", "MEMORY", [179, 101, 42, 9], LEGIBLE_BODY),
+                                     ("label", "NETWORK", [30, 165, 54, 14], LEGIBLE_BODY)):
+            out.append(("system", what, words, [ox + b[0], oy + b[1], b[2], b[3]], need))
+    sun = s.zone("desktopsun", label="Move sun clock")
+    if sun:
+        ox, oy = sun["box"][:2]
+        out.append(("sun clock", "time", "(now)", [ox + 16, oy + 222, 96, 30], LEGIBLE_LARGE))
+        for i, label in enumerate(("Sunrise", "Sunset", "Daylight")):
+            cx = 420 - 16 - (2.5 - i) * 84
+            out.append(("sun clock", "label", label, [ox + cx - 24, oy + 220, 48, 12], LEGIBLE_BODY))
+    return out
+
+
+def vitreus_digits(s):
+    """The box round Vitreus's desktop clock (its glass digits, style 0) on
+    the first output: x0, y0, x1, y1, or None."""
+    try:
+        fx, fy, hw, hh = (float(s.get("desktopclock", n)) for n in ("fx", "fy", "hw", "hh"))
+    except ValueError:
+        return None
+    return (max(0, int(fx - hw - 16)), max(0, int(fy - hh - 16)), min(SIZE[0], int(fx + hw + 16)), min(SIZE[1], int(fy + hh + 16)))
+
+
+def legibility_table(rows, path):
+    """rows: (look, scheme, wallpaper, widget, what, label, ratio, threshold).
+    Written as a table, the failures marked; returns the failures."""
+    lines = [f"{'look':<8} {'scheme':<8} {'wallpaper':<12} {'widget':<10} {'what':<12} {'words':<14} ratio   need"]
+    bad = []
+    for r in rows:
+        look, scheme, wp, widget, what, label, ratio, need = r
+        mark = "" if ratio >= need else "  << under"
+        if ratio < need:
+            bad.append(r)
+        lines.append(f"{look:<8} {scheme:<8} {wp:<12} {widget:<10} {what:<12} {label[:14]:<14} {ratio:5.2f}  {need:.1f}{mark}")
+    # Each widget's worst per wallpaper and scheme, for the summary.
+    worst = {}
+    for r in rows:
+        key = (r[0], r[1], r[2], r[3], r[4])
+        if key not in worst or r[6] < worst[key][6]:
+            worst[key] = r
+    lines.append("")
+    lines.append("worst of each kind:")
+    for key, r in sorted(worst.items()):
+        lines.append(f"{r[0]:<8} {r[1]:<8} {r[2]:<12} {r[3]:<10} {r[4]:<12} {r[6]:5.2f}  {r[7]:.1f}{'  << under' if r[6] < r[7] else ''}")
+    with open(path, "w") as f:
+        f.write("\n".join(lines) + "\n")
+    return bad
+
+
+def stable(read, seconds=3.0, timeout=45.0):
+    """Waits until `read()` gives the same answer for `seconds`."""
+    end = time.time() + timeout
+    last, since = read(), time.time()
+    while time.time() < end:
+        time.sleep(0.5)
+        now = read()
+        if now != last:
+            last, since = now, time.time()
+        elif time.time() - since >= seconds:
+            return now
+    return last
+
+
+def calm(s):
+    """Waits for limen to settle, if it does: with material shaders kept
+    on (`--legibility`) a look's glass that moves with time (Vitreus's
+    frame) keeps it busy, as on a graphics card."""
+    try:
+        s.settle()
+    except Failure:
+        pass
+
+
+def wallpaper_shown(s, name, spots=((330, 330), (1250, 690), (40, 600))):
+    """A picture of the screen taken once the wallpaper has stopped
+    changing (the look fades from the one before; a picture in the middle
+    of it is of neither): the colours at a few places no widget covers, two
+    pictures a second apart the same. The path of the last picture."""
+    from PIL import Image
+    last, path = None, None
+    for _ in range(30):
+        path = s.shot(name)
+        im = Image.open(path).convert("RGB")
+        now = [im.getpixel(p) for p in spots]
+        if last is not None and all(max(abs(a - b) for a, b in zip(p, q)) <= 2 for p, q in zip(now, last)):
+            return path
+        last = now
+        time.sleep(1)
+    return path
+
+
+def vitreus_widgets_placed(s):
+    """Vitreus's desktop widgets on before it starts (their scenes' own
+    files, as its Settings > Widgets leaves them): the calendar across the
+    middle of the first output, the reminders at its right, the clock in
+    the middle (its default), the system monitor bottom left, the sun clock
+    bottom right."""
+    data = s.env["XDG_DATA_HOME"]
+    files = {
+        "desktopcards": {"cal": {"shown": True, "gx": 11, "gy": 1, "monitor": "HEADLESS-1"},
+                         "rem": {"shown": True, "gx": 22, "gy": 0, "monitor": "HEADLESS-1"}, "grid": 2},
+        "desktopclock": {"shown": True, "use_12_hour": True, "size": 100, "style": 0, "position": "center",
+                         "gx": -1, "gy": -1, "monitor": "HEADLESS-1", "grid": 2},
+        "desktopsysmon": {"shown": True, "position": "bottom_left", "gx": -1, "gy": -1, "monitor": "HEADLESS-1",
+                          "clarity": 1, "grid": 2},
+        "desktopsun": {"shown": True, "position": "bottom_right", "gx": -1, "gy": -1, "monitor": "HEADLESS-1",
+                       "clarity": 1, "ip_at": 0},
+    }
+    for scene, cfg in files.items():
+        folder = os.path.join(data, "pleamar", scene)
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, f"{scene}.json"), "w") as f:
+            json.dump(cfg, f)
+    with open(os.path.join(data, "pleamar", "desktopcards", "desktopcards-todos.json"), "w") as f:
+        json.dump([{"t": "Water the plants", "done": 0}, {"t": "Call the bank", "done": 1}], f)
+
+
+def vitreus_look_env(s):
+    """The compat folder's hyprctl, the environment of the look's own
+    programs (its entry's) and its run folder."""
+    compat = os.path.join(PREFIX, "lib", "victi", "compat", "bin") if PREFIX else os.path.join(s.rt, "compat-bin")
+    env = environ_of(part_pid(s, "look:entry"))
+    look_env = dict(s.env, **{k: v for k, v in env.items() if k in ("PATH", "HYPRLAND_INSTANCE_SIGNATURE", "VICTI_LOOK_DIR", "VICTI_LOOK_TOKEN")})
+    return os.path.join(compat, "hyprctl"), look_env, env.get("VICTI_LOOK_DIR", "")
+
+
+def vitreus_start_cards(s, hypr, look_env, run_dir, write=True):
+    """The calendar and the reminders put on the desktop while Vitreus runs,
+    as its desktop editor's tiles do: their file written, their scene
+    started by its keeper through `hyprctl dispatch exec`."""
+    if write:
+        vitreus_widgets_placed(s)
+    keep = f"vitreus-keep {os.path.join(run_dir, 'desktopcards', 'desktopcards.plm')}"
+    r = subprocess.run([hypr, "dispatch", f'hl.dsp.exec_cmd("{keep}")'], env=look_env, capture_output=True, text=True, timeout=10)
+    check(r.returncode == 0, f"the calendar's scene started ({r.stdout.strip()} {r.stderr.strip()})")
+
+
+def vitreus_theme_index(s, theme):
+    """The place of a theme in Vitreus's list (its themes.json), for `emit theme_pick`."""
+    path = os.path.join(s.env["XDG_DATA_HOME"], "pleamar", VITREUS, "themes.json")
+    try:
+        themes = json.load(open(path))
+    except (OSError, ValueError):
+        return None
+    themes = themes.get("themes", themes) if isinstance(themes, dict) else themes
+    for i, t in enumerate(themes):
+        if isinstance(t, dict) and t.get("id") == theme:
+            return i
+    return None
+
+
+def vitreus_legibility(s, wallpapers, themes=("glass",), strict=True, tag="vitreus", panels=True):
+    """Vitreus's desktop widgets over each test picture (VictiDE's `msg
+    wallpaper set`, which the look shows with awww and takes its colours
+    from), in each of its themes: every word of the calendar, the
+    reminders, the system monitor and the sun clock, and the clock's glass
+    digits, measured off the screen (WCAG 2). Pictures OUT/TAG-THEME-WP.png;
+    the table OUT/TAG-legibility.txt. With `panels`, the plates of its
+    Control Center and its launcher too (`vitreus_panels_legibility`).
+    `strict`: the calendar's days, the clock's digits and the palette's ink
+    on those two surfaces must reach their thresholds (the bar's is
+    reported: its clock's pill takes the glass's highlight, a light band
+    Vitreus draws at the top of its glass)."""
+    from PIL import Image
+    folder = os.path.join(s.rt, "legibility-wallpapers")
+    pictures = legibility_wallpapers(folder, SIZE, wallpapers)
+    if not s.get("desktopcards", "cal_shown"):
+        # (Vitreus starts it a few seconds after itself when its file says
+        # so; not yet, or not at all: as its desktop editor would.)
+        time.sleep(8)
+        if not s.get("desktopcards", "cal_shown"):
+            vitreus_start_cards(s, *vitreus_look_env(s), write=False)
+    s.until(lambda: s.get("desktopcards", "cal_shown") in ("1", "true"), "Vitreus's calendar on the desktop", timeout=90)
+    s.until(lambda: s.get("desktopclock", "shown") in ("1", "true"), "Vitreus's clock on the desktop", timeout=60)
+    s.say(VITREUS, "fact panel none")
+    s.pointer(SIZE[0] - 5, SIZE[1] // 2)
+    rows = []
+    for theme in themes:
+        if theme != "glass":
+            k = vitreus_theme_index(s, theme)
+            if k is None:
+                print(f"  legibility: no theme {theme} in Vitreus's list", flush=True)
+                continue
+            s.say(VITREUS, f"emit theme_pick {k}")
+        else:
+            k = vitreus_theme_index(s, "glass")
+            if k is not None:
+                s.say(VITREUS, f"emit theme_pick {k}")
+        for wp in wallpapers:
+            s.msg("wallpaper", "set", pictures[wp])
+            time.sleep(3)
+            stable(lambda: (s.get("desktopcards", "pal_tint_r"), s.get("desktopcards", "pal_ink_r"),
+                            s.get("desktopclock", "pal_tint_r")), seconds=4)
+            calm(s)
+            path = wallpaper_shown(s, f"{tag}-{theme}-{wp}")
+            for scene in ("desktopcards", "desktopsysmon", "desktopsun"):
+                s.dump(f"{tag}-{theme}-{wp}-{scene}", scene)
+            im = Image.open(path).convert("RGB")
+            # (today's number on its disc: measured against the disc, not
+            # the card round it)
+            found = [(widget, what, words, words_contrast(im, box, pad=2 if what == "today" else 4)[0], need)
+                     for widget, what, words, box, need in vitreus_word_boxes(s)]
+            # The glass digits: tinted mint for a second picture, the
+            # difference is their strokes.
+            box = vitreus_digits(s)
+            if box:
+                s.say("desktopclock", "fact ghc 1", "fact gmc 1", "fact gsc 1")
+                time.sleep(1.5)
+                calm(s)
+                ref = Image.open(s.shot(f"{tag}-{theme}-{wp}-digits-marked")).convert("RGB")
+                s.say("desktopclock", "fact ghc 0", "fact gmc 0", "fact gsc 0")
+                time.sleep(1.5)
+                calm(s)
+                r, m_in, m_out, n = strokes_contrast(im, ref, box)
+                # Glass digits are paths: limen draws them with scaena's
+                # body glass, which it switches off when a frame of it is
+                # too slow (lavapipe at its usual budget); then they are
+                # blur strips, without the dim and lift they read by.
+                failed = s.get("desktopclock", "materials.failed") not in ("", "0")
+                found.append(("clock", "digits", f"{m_in:.2f}/{m_out:.2f}" + (" (strips)" if failed else ""), r,
+                              LEGIBLE_LARGE))
+            scheme = "light" if theme in ("milk",) else "dark"
+            rows += [(tag, scheme if theme == "glass" else theme, wp) + r for r in found]
+            if panels:
+                more = vitreus_panels_legibility(s, path, wp, theme, tag)
+                rows += more
+                found += [r[3:] for r in more]
+            print(f"  {theme} over {wp}: " + ", ".join(
+                f"{w_} {what} {min(r[3] for r in found if r[0] == w_ and r[1] == what):.2f}"
+                for w_, what in sorted({(r[0], r[1]) for r in found})), flush=True)
+    bad = legibility_table(rows, os.path.join(s.out, f"{tag}-legibility.txt"))
+    if strict:
+        for look, scheme, wp, widget, what, label, ratio, need in bad:
+            if widget == "clock" and label.endswith("(strips)"):
+                print(f"  clock digits over {wp} not checked: limen switched their glass off ({ratio:.2f}:1)", flush=True)
+            elif label.endswith("(no material)"):
+                print(f"  {widget} {what} over {wp} not checked: limen switched the bar's glass off ({ratio:.2f}:1)",
+                      flush=True)
+            elif widget == "calendar" and what in ("day", "weekend day", "today", "other month") or widget == "clock" \
+                    or what == "ink words" and widget != "bar":
+                check(False, f"{widget} {what} «{label}» over {wp} ({scheme}): {ratio:.2f}:1, {need}:1 needed")
+        check(any(r[3] == "calendar" for r in rows) and any(r[3] == "clock" for r in rows),
+              "the calendar's days and the clock's digits were measured")
+    return rows
+
+
+def vitreus_role(s, scene, name):
+    """A colour of Vitreus's palette as a scene of its has it (`pal_NAME_r`,
+    `_g`, `_b` facts): 0..255 sRGB, or None."""
+    try:
+        return tuple(round(float(s.get(scene, f"pal_{name}_{c}")) * 255) for c in "rgb")
+    except ValueError:
+        return None
+
+
+# Vitreus's surfaces with words on glass checked by `vitreus_panels_legibility`:
+# (name, how it opens, its `panel` fact once open).
+VITREUS_PANELS = [("control center", "emit controls_toggle", "controls"), ("launcher", "fact panel launch", "launch")]
+
+
+def vitreus_panels_legibility(s, im_path, wp, theme, tag):
+    """The plates under the words of Vitreus's Control Center and of its
+    launcher (a menu) over the wallpaper shown: each opened, and every
+    control its scene names there (its tiles, rows, sliders, buttons: the
+    words lie on them) measured off the screen, its plate what most of its
+    box is (the words cover little of it), the bar's below 70 px the bar.
+    Against the worst plate of each surface (the lightest under light words,
+    the darkest under dark ones), the contrast of the palette's words (ink, and faint for secondary and switched-off text) as
+    the scene has them. Rows as `vitreus_legibility`'s."""
+    from PIL import Image
+    ink, faint = vitreus_role(s, "desktopcards", "ink"), vitreus_role(s, "desktopcards", "faint")
+    rows = []
+    for name, how, want in VITREUS_PANELS:
+        s.say(VITREUS, "fact panel none")
+        time.sleep(1)
+        s.say(VITREUS, how)
+        try:
+            s.until(lambda: panel(s) == want, f"Vitreus's {name}", timeout=20)
+        except Failure as e:
+            print(f"  {name}: {e}", flush=True)
+            continue
+        time.sleep(2.5)
+        calm(s)
+        path = s.shot(f"{tag}-{theme}-{wp}-{name.replace(' ', '-')}")
+        s.dump(f"{tag}-{theme}-{wp}-{name.replace(' ', '-')}", VITREUS)
+        im = Image.open(path).convert("RGB")
+        px = im.load()
+        plates = []
+        # The plate: what most of a control's box is, the words being the
+        # lighter few (the darker few on a light theme's plates).
+        at = 0.35 if ink and relative_luminance(ink) > 0.18 else 0.65
+        for part in s.describe(VITREUS):
+            if part.get("size") != [SIZE[0], SIZE[1]]:
+                continue
+            def walk(nodes):
+                for n in nodes:
+                    b = n.get("box")
+                    if b and n.get("role") in ("button", "slider", "switch", "checkbox", "row", "item", "option") \
+                            and 100 <= b[2] < SIZE[0] * 0.8 and b[3] < SIZE[1] * 0.8:
+                        # (narrower ones are icons, switches and marks: no words lie on them)
+                        lums = sorted(relative_luminance(px[i, j])
+                                      for j in range(int(b[1]), min(SIZE[1], int(b[1] + b[3])), 2)
+                                      for i in range(int(b[0]), min(SIZE[0], int(b[0] + b[2])), 2))
+                        if lums:
+                            plates.append((lums[int(len(lums) * at)], "bar" if b[1] + b[3] <= 70 else name, n.get("label", "")))
+                    walk(n.get("children", []))
+            walk(part.get("nodes", []))
+        # The bar's glass is a material of the look's (waveglass.wgsl), with
+        # the dim its words read by; limen switches it off when a frame of
+        # it is too slow (lavapipe at its usual budget) and draws its own
+        # glass, without that dim.
+        off = " (no material)" if s.get(VITREUS, "materials.failed") not in ("", "0") else ""
+        for where in sorted({w for _, w, _ in plates}):
+            # The worst plate: the lightest under light words, the darkest under dark ones.
+            pick = max if at < 0.5 else min
+            worst = pick((p for p in plates if p[1] == where), key=lambda p: p[0])
+            for role, colour in (("ink", ink), ("faint", faint)):
+                if colour:
+                    L = relative_luminance(colour)
+                    r = (max(L, worst[0]) + 0.05) / (min(L, worst[0]) + 0.05)
+                    rows.append((tag, "dark" if theme == "glass" else theme, wp, where, f"{role} words",
+                                 (worst[2][:14] or "(control)") + off, r, LEGIBLE_BODY))
+        s.say(VITREUS, "fact panel none")
+        s.until(lambda: panel(s) == "none", f"{name} closed", timeout=20)
+    return rows
+
+
+def victide_word_boxes(label, b):
+    """Where VictiDE's large calendar and medium clock (widgets/types/
+    calendar.scn, clock.scn) write their words, as boxes round each (their
+    words are their zone's label, not told one by one): (widget, what,
+    words, box on the screen, threshold)."""
+    x, y, w, h = b
+    out = []
+    if label == "Calendar":
+        cw, ch = (w - 32) / 7, (h - 96) / 6
+        out.append(("calendar", "title", "(month)", [x + 16, y + 21, 90, 18], LEGIBLE_BODY))
+        for i in range(7):
+            out.append(("calendar", "weekday", "MTWTFSS"[i], [x + 16 + i * cw + cw / 2 - 7, y + 55, 14, 14], LEGIBLE_BODY))
+        names = {0: "other month", 1: "day", 2: "today", 3: "day"}
+        for i, k in enumerate(month_kinds()):
+            cx, cy = x + 16 + (i % 7) * cw + cw / 2, y + 80 + (i // 7) * ch + ch / 2
+            out.append(("calendar", names[k], str(i), [cx - 11, cy - 8, 22, 16], LEGIBLE_LARGE if k == 0 else LEGIBLE_BODY))
+    else:
+        digits = 64
+        out.append(("clock", "time", "(time)", [x + w * 0.12, y + h / 2 - 0.2 * digits - 0.45 * digits, w * 0.76, 0.9 * digits],
+                    LEGIBLE_LARGE))
+        out.append(("clock", "date", "(date)", [x + w * 0.2, y + h / 2 + 0.46 * digits - 9, w * 0.6, 18], LEGIBLE_BODY))
+    return out
+
+
+def victide_legibility(s, wallpapers, schemes=("dark", "light"), strict=True, tag="victide"):
+    """VictiDE's own desktop widgets (a large calendar and a clock, with the
+    date) over each test picture, in both schemes: every word measured off
+    the screen (WCAG 2). Pictures OUT/TAG-SCHEME-WP.png; the table
+    OUT/TAG-legibility.txt. `strict`: every word reaches its threshold."""
+    from PIL import Image
+    folder = os.path.join(s.rt, "legibility-wallpapers")
+    pictures = legibility_wallpapers(folder, SIZE, wallpapers)
+    s.wm_action("focus-workspace", "7")
+    for wid in [i["id"] for i in widget_items(s)]:
+        s.msg("widgets", "remove", wid)
+    cal = s.msg("widgets", "add", "calendar", "HEADLESS-1")
+    clock = s.msg("widgets", "add", "clock", "HEADLESS-1")
+    s.msg("widgets", "size", cal, "l")
+    s.until(lambda: s.zone(WIDGETS1, label="Calendar") is not None and s.zone(WIDGETS1, label="Clock") is not None,
+            "the calendar and the clock on the desktop", timeout=60)
+    # Across the middle of the output, where the split picture changes.
+    for wid, label, y in ((cal, "Calendar", 56), (clock, "Clock", 440)):
+        b = widget_box(s, WIDGETS1, label)
+        s.msg("widgets", "move", wid, str(round(SIZE[0] / 2 - b[2] / 2)), str(y))
+    time.sleep(1)
+    rows = []
+    for scheme in schemes:
+        s.write_config("victi.toml", f"version = 1\n[appearance]\nscheme = \"{scheme}\"\n")
+        for wp in wallpapers:
+            s.msg("wallpaper", "set", pictures[wp])
+            time.sleep(1)
+            calm(s)
+            path = wallpaper_shown(s, f"{tag}-{scheme}-{wp}")
+            s.dump(f"{tag}-{scheme}-{wp}", WIDGETS1)
+            im = Image.open(path).convert("RGB")
+            found = []
+            for label in ("Calendar", "Clock"):
+                b = widget_box(s, WIDGETS1, label)
+                if b is not None:
+                    for widget, what, word, box, need in victide_word_boxes(label, b):
+                        found.append((widget, what, word, words_contrast(im, box)[0], need))
+            rows += [(tag, scheme, wp) + r for r in found]
+            print(f"  {scheme} over {wp}: " + ", ".join(
+                f"{w_} {min(r[3] for r in found if r[0] == w_):.2f}" for w_ in sorted({r[0] for r in found})), flush=True)
+    s.write_config("victi.toml", "version = 1\n")
+    bad = legibility_table(rows, os.path.join(s.out, f"{tag}-legibility.txt"))
+    if strict:
+        for look, scheme, wp, widget, what, label, ratio, need in bad:
+            check(False, f"VictiDE's {widget} «{label}» over {wp} ({scheme}): {ratio:.2f}:1, {need}:1 needed")
+        check(any(r[3] == "calendar" for r in rows) and any(r[3] == "clock" for r in rows),
+              "VictiDE's calendar and clock were measured")
+    for wid in (cal, clock):
+        s.msg("widgets", "remove", wid)
+    s.msg("wallpaper", "reset")
+    return rows
+
+
 # ── the network's, Bluetooth's and the power's sheets ───────────
 
 FAKE_NM = ("org.freedesktop.NetworkManager", "org.pleamar.FakeNM")
@@ -9094,6 +9699,19 @@ def look_vitreus(s, package, victi_look):
     # The session's buttons; Log out last, which ends the stand-in launcher.
     vitreus_session_buttons(s, report)
 
+    # Its desktop widgets read over a bright, a dark and a split picture:
+    # the calendar's days and the clock's digits at WCAG's thresholds.
+    print("look vitreus: the widgets' legibility", flush=True)
+    # (on an empty workspace: the checks above leave windows, one of them
+    # over the calendar)
+    s.wm_action("focus-output", "HEADLESS-1")
+    s.wm_action("focus-workspace", "5")
+    time.sleep(1)
+    vitreus_start_cards(s, hypr, look_env, run_dir)
+    vitreus_legibility(s, ["bright-flat", "dark", "split"], strict=True)
+    s.msg("wallpaper", "reset")
+    s.wm_action("focus-workspace", "1")
+
     # At rest with the look: every process, its helpers too.
     s.say(VITREUS, "fact panel none")
     s.pointer(SIZE[0] // 2, SIZE[1] // 2)
@@ -9642,6 +10260,38 @@ def main():
             s.start()
             print("text on glass:", flush=True)
             glass_contrast(s)
+        elif "--legibility" in sys.argv:
+            # The desktop widgets' words over every test picture, in every
+            # scheme: a table (OUT/*-legibility.txt) and a picture of each
+            # case, nothing failed. VictiDE's own, then (in a session of its
+            # own, if VICTI_LOOK_VITREUS names the package) Vitreus's;
+            # `--legibility victide` or `vitreus` for one.
+            at = sys.argv.index("--legibility")
+            only = sys.argv[at + 1] if len(sys.argv) > at + 1 and not sys.argv[at + 1].startswith("-") else None
+            every = ["bright-busy", "bright-flat", "dark", "split", "saturated", "stock-light"]
+            # Material shaders stay on whatever lavapipe's speed, as on a
+            # graphics card that keeps to limen's budget.
+            s.limen_extra = ["--material-budget", "1000"]
+            if only in (None, "victide"):
+                s.start()
+                print("legibility, VictiDE's widgets:", flush=True)
+                victide_legibility(s, every, strict=False)
+            package = os.environ.get("VICTI_LOOK_VITREUS", "")
+            if only in (None, "vitreus") and os.path.exists(package):
+                if only is None:
+                    s.stop()
+                    s = Session(os.path.join(out, "vitreus"))
+                    s.limen_extra = ["--material-budget", "1000"]
+                victi_look = vitreus_prepare(s, s.out)
+                vitreus_widgets_placed(s)
+                s.start()
+                s.debug("output-add 1920x1080+1920+0")
+                s.until(lambda: len(s.state()["outputs"]) == 2, "a second output")
+                vitreus_apply(s, package, victi_look)
+                print("legibility, Vitreus's widgets:", flush=True)
+                vitreus_legibility(s, every, themes=("glass", "milk"), strict=False)
+            elif only in (None, "vitreus"):
+                print("legibility with Vitreus: skipped (VICTI_LOOK_VITREUS names no package)", flush=True)
         else:
             s.start()
             print("checks:", flush=True)
@@ -9662,6 +10312,8 @@ def main():
             supervisor_killed(s)
             print("Caps Lock and Num Lock:", flush=True)
             lock_keys(s)
+            print("the desktop widgets' legibility:", flush=True)
+            victide_legibility(s, ["bright-flat", "dark", "split"], strict=True)
             print("launch output:", flush=True)
             launch_output(s)
             print("switching workspace:", flush=True)
