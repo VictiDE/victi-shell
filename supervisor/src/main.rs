@@ -442,7 +442,24 @@ fn run(cli: Cli) -> ExitCode {
             .spawn(move || {
                 let keep = || !shell.stop.is_set();
                 let wait = |d| shell.stop.wait(d);
-                metator::run_client(&keep, &wait, &|state| shell.set_wm(state));
+                // metator (back): the plugins' shortcuts go to it again.
+                let was = std::cell::Cell::new(false);
+                metator::run_client(
+                    &keep,
+                    &wait,
+                    &|state| {
+                        if state.is_some() && !was.get() {
+                            shell.plugins.metator_back();
+                        }
+                        was.set(state.is_some());
+                        shell.set_wm(state);
+                    },
+                    &|plugin, action| {
+                        if let Err(e) = shell.plugins.shortcut_pressed(plugin, action) {
+                            eprintln!("victi-shell: plugin shortcut: {e}");
+                        }
+                    },
+                );
             })
             .expect("a thread");
     }

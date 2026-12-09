@@ -7549,6 +7549,17 @@ api = 1
 main = "main.luau"
 provides = ["indicator", "applet", "widget"]
 
+# Its shortcuts: one free, one on the launcher's Super+D (which wins).
+[[keys.actions]]
+name = "ping"
+label = "Ping the kit"
+chord = "Super+Alt+K"
+
+[[keys.actions]]
+name = "taken"
+label = "Taken"
+chord = "Super+D"
+
 [options.size]
 kind = "choice"
 label = "Size"
@@ -7586,6 +7597,7 @@ victi.on("action", function(id, v)
     draw()
 end)
 victi.on("menu", function(id) said = "menu " .. id; draw() end)
+victi.on("key", function(name) said = "key " .. tostring(name); draw() end)
 draw()
 """
 
@@ -7733,8 +7745,8 @@ def bar_ring_to_plugin(s, BAR, key):
 def plugins_grants(s, BAR):
     """Each read grant answered by the running session, each control done:
     a workspace switched to, a window focused and closed, do not disturb
-    and the night light turned on and off, the volume set (media's control
-    is the host's test's: there is no player here)."""
+    and the night light turned on and off, the volume set, and what plays
+    read and paused on a stub MPRIS player on the test's own bus."""
     check(s.msg("plugin", "enable", "e2e-grants") == "", "e2e-grants turned on")
     s.until(lambda: plugin_list(s)["e2e-grants"]["state"] == "running", "e2e-grants running", timeout=30)
     log_path = os.path.join(s.out, "shell.log")
@@ -7769,6 +7781,20 @@ def plugins_grants(s, BAR):
     check(any(w.get("app_id") == "e2e-grants-win" for w in answers["windows"]), "the windows read are the session's")
     check(any(o.get("name") == "HEADLESS-1" for o in answers["outputs"]), "the outputs read are the session's")
     check("layout" in answers["layout"], f"the keyboard layout read ({answers['layout']})")
+    # What plays: a player of the test's own on the session's own bus.
+    player = Mpris(s, "e2egrants", "--title", "Tide", "--artist", "Sea", "--length", "200")
+    try:
+        s.until(lambda: get("media").get("title") == "Tide", "read media: the stub player's title", timeout=20)
+        m = get("media")
+        check(m.get("playing") is True and m.get("artist") == "Sea" and m.get("present") is True,
+              f"read media: present, playing, its artist ({m})")
+        set_("media", {"action": "play-pause"})
+        s.until(lambda: player.heard("call PlayPause") or player.heard("call Pause"),
+                "control media: the stub player told to pause", timeout=15)
+        player.tell("pause")
+        s.until(lambda: get("media").get("playing") is False, "read media: paused, as the player says", timeout=15)
+    finally:
+        player.quit()
 
     set_("workspaces", {"workspace": 2})
     s.until(lambda: any(w["active"] and w["index"] == 2 for w in get("workspaces")), "control workspaces: switched to 2", timeout=15)
@@ -7937,6 +7963,14 @@ def plugins_kit(s, BAR):
     check(r.returncode == 0, "approved again")
     s.msg("plugin", "restart", "e2e-kit")
     s.until(lambda: plugin_list(s)["e2e-kit"]["state"] == "running", "running again once approved", timeout=30)
+    # Off: its shortcuts go with it.
+    s.msg("plugin", "disable", "e2e-kit")
+    s.until(lambda: not any(k["plugin"] == "e2e-kit" for k in json.loads(s.msg("plugin", "keys"))),
+            "its shortcuts gone with it", timeout=10)
+    s.chord("LeftMeta", "LeftAlt", "k")
+    check(True, "its chord pressed while it is off (nothing to hear it)")
+    s.msg("plugin", "enable", "e2e-kit")
+    s.until(lambda: plugin_list(s)["e2e-kit"]["state"] == "running", "e2e-kit on again", timeout=30)
 
 
 def plugins(s):

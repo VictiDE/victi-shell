@@ -909,8 +909,8 @@ fn install(lua: &Lua) -> mlua::Result<()> {
     v.set(
         "on",
         lua.create_function(|lua, (event, f): (String, Function)| {
-            const EVENTS: [&str; 9] = [
-                "open", "close", "action", "press", "scroll", "menu", "result", "options", "system",
+            const EVENTS: [&str; 10] = [
+                "open", "close", "action", "press", "scroll", "menu", "result", "options", "system", "key",
             ];
             if !EVENTS.contains(&event.as_str()) {
                 return Err(rt(format!("no event \"{event}\" ({})", EVENTS.join(", "))));

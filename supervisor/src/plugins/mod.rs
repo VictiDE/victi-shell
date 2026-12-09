@@ -19,6 +19,7 @@
 mod dev;
 mod filewatch;
 pub mod host;
+pub mod keys;
 pub mod kit;
 pub mod picture;
 pub mod place;
@@ -180,6 +181,8 @@ struct Inner {
     /// The enabled ids, in the order they were enabled.
     enabled: Vec<String>,
     options: BTreeMap<String, toml::Table>,
+    /// The person's keys for the plugins' shortcuts (`[plugins.keys]`).
+    keys: victi_config::plugin::keys::Overrides,
     entries: BTreeMap<String, Entry>,
     /// Something was published: from then on the feeds always say all.
     published: bool,
@@ -222,6 +225,8 @@ pub struct Plugins {
     popup_open: Mutex<Option<popup::Open>>,
     /// The running plugins' folders, watched ([`filewatch`]).
     files: Mutex<filewatch::Watch>,
+    /// The last `plugin-keys` request sent to metator ([`keys`]).
+    keys_sent: Mutex<Option<String>>,
 }
 
 /// The data folder of a plugin.
@@ -252,6 +257,7 @@ impl Plugins {
             placer: Mutex::new(None),
             popup_open: Mutex::new(None),
             files: Mutex::new(filewatch::Watch::default()),
+            keys_sent: Mutex::new(None),
         })
     }
 
@@ -294,6 +300,14 @@ impl Plugins {
     /// was disabled, gives the running ones their options when they changed.
     pub fn configure(&self, cfg: &PluginsConfig) {
         let mut inner = self.inner.lock().unwrap();
+        if inner.keys != cfg.keys {
+            inner.keys = cfg.keys.clone();
+            if inner.enabled == cfg.enabled && inner.options == cfg.options {
+                drop(inner);
+                self.send_shortcuts();
+                return;
+            }
+        }
         if inner.enabled == cfg.enabled && inner.options == cfg.options && !inner.enabled.is_empty() {
             return;
         }
@@ -342,6 +356,7 @@ impl Plugins {
         self.sources_check();
         self.files_check();
         self.publish();
+        self.send_shortcuts();
     }
 
     fn option_values(&self, inner: &Inner, id: &str) -> Value {
@@ -1071,6 +1086,18 @@ impl Plugins {
                 let hits = self.search(&q);
                 Ok(json!({ "q": q, "hits": hits }).to_string())
             }
+            // The enabled plugins' shortcuts, as they stand (Settings'
+            // list); `keys reload` sends them to metator again.
+            ["keys"] => Ok(self.shortcuts_json().to_string()),
+            ["keys", "reload"] => {
+                self.metator_back();
+                Ok(self.shortcuts_json().to_string())
+            }
+            // metator's `plugin-key` (tests send it by hand).
+            ["key", id, action] => {
+                self.shortcut_pressed(id, action)?;
+                Ok(String::new())
+            }
             ["show", id] => {
                 let inner = self.inner.lock().unwrap();
                 let e = inner.entries.get(*id).ok_or_else(|| format!("{id} is not enabled"))?;
@@ -1099,7 +1126,7 @@ impl Plugins {
                 self.scene_request(&w);
                 Ok(String::new())
             }
-            _ => Err("plugin: list, status ID, enable ID, disable ID, restart ID, search WORDS, show ID, press|scroll|menu|open|close|action|result ID …, watch".into()),
+            _ => Err("plugin: list, status ID, enable ID, disable ID, restart ID, search WORDS, show ID, keys [reload], key ID ACTION, press|scroll|menu|open|close|action|result ID …, watch".into()),
         }
     }
 }

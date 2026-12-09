@@ -57,7 +57,7 @@ fn install(e: &Env, id: &str, main: &str, approve: bool) {
 fn cfg(ids: &[&str]) -> PluginsConfig {
     PluginsConfig {
         enabled: ids.iter().map(|s| (*s).to_owned()).collect(),
-        options: Default::default(),
+        ..Default::default()
     }
 }
 

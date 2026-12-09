@@ -721,7 +721,12 @@ pub fn ask_state(path: &Path, timeout: Duration) -> io::Result<State> {
 /// every event, and with `None` whenever metator is not there. Returns when
 /// `keep_going` turns false, looked at whenever metator says something or
 /// goes (the supervisor's exit ends a thread that waits on it).
-pub fn run_client(keep_going: &dyn Fn() -> bool, wait: &dyn Fn(Duration) -> bool, changed: &dyn Fn(Option<&State>)) {
+pub fn run_client(
+    keep_going: &dyn Fn() -> bool,
+    wait: &dyn Fn(Duration) -> bool,
+    changed: &dyn Fn(Option<&State>),
+    plugin_key: &dyn Fn(&str, &str),
+) {
     let mut told_absent = false;
     while keep_going() {
         let connected = socket_path().and_then(|p| crate::sockpath::connect(&p).ok());
@@ -751,6 +756,15 @@ pub fn run_client(keep_going: &dyn Fn() -> bool, wait: &dyn Fn(Duration) -> bool
             match reader.read_line(&mut line) {
                 Ok(0) => break,
                 Ok(_) => {
+                    // A plugin's shortcut: its action's name only.
+                    if line.contains("\"plugin-key\"")
+                        && let Ok(v) = serde_json::from_str::<Value>(line.trim_end())
+                        && v["event"] == "plugin-key"
+                    {
+                        plugin_key(v["plugin"].as_str().unwrap_or(""), v["action"].as_str().unwrap_or(""));
+                        line.clear();
+                        continue;
+                    }
                     if state.apply(line.trim_end()) {
                         live = true;
                         told_absent = false;
