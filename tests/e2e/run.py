@@ -7149,6 +7149,261 @@ def vget(s, name):
     return s.say(VITREUS, f"get {name}").strip()
 
 
+# Vitreus's session buttons: the Power window of its control centre
+# (Super+Escape through [shell.msg] "session"), each tile held as a person
+# holds it (Vitreus acts on a tile held for 0.7 s, its one confirmation).
+POWER_TILES = {0: "Lock", 1: "Sleep", 2: "Log out", 3: "Restart", 4: "Power off"}
+
+
+def vitreus_zone_at(s, name, output=None):
+    """A zone of Vitreus's scene by name, its centre on the desktop: in the
+    copy of the scene on `output`, else in the one that shows its panel
+    (`panel_scr`; each copy's surface covers its output)."""
+    parts = s.describe(VITREUS)
+    if output is None:
+        output = copy_name(s, vget(s, "panel_scr").split()[-1]) or "HEADLESS-1"
+    rect = next(o["rect"] for o in s.metator_state()["outputs"] if o["name"] == output)
+    copy = copy_on(s, output)
+
+    def walk(nodes):
+        for n in nodes:
+            if n.get("name", "").split("#")[0] == name and n.get("role") != "text":
+                yield n
+            yield from walk(n.get("children", []))
+    found = [(i, n) for i, p in enumerate(parts) for n in walk(p.get("nodes", []))]
+    if not found:
+        return None
+    # The copy's own part when the scene tells one per copy; else the one.
+    i, node = next(((i, n) for i, n in found if copy is not None and len(parts) > 1 and i == copy), found[0])
+    return centre(node["box"], (rect[0], rect[1]))
+
+
+def hold_at(s, x, y, seconds, shot=None):
+    """The left button held at (x, y) for `seconds` (a picture taken
+    half-way, if named), then let go."""
+    s.pointer(int(x), int(y))
+    time.sleep(0.2)
+    s.debug(f"button {BTN_LEFT} press")
+    time.sleep(seconds / 2)
+    if shot:
+        s.shot(shot)
+    time.sleep(seconds / 2)
+    s.debug(f"button {BTN_LEFT} release")
+
+
+def vitreus_session_buttons(s, report):
+    """Every session button of Vitreus pressed as a person presses it: the
+    control centre's Power window opened by Super+Escape, each tile held
+    with the pointer; the dashboard's power card; the launcher's Suspend
+    and Lock session typed and chosen with Enter; `msg session reboot` and
+    victi-hypr's `exec` of the session's words. Each leads to VictiDE's own
+    request: the lock program, the (fake) logind's call, SIGTERM to the
+    (stand-in) session launcher; never to `systemctl` or `loginctl` run by
+    the look (stand-ins here: nothing on this machine is ever asked).
+    Log out last: it ends the stand-in launcher. Pictures of the Power
+    window, a tile half-held, the dashboard's card and a refusal."""
+    first = "HEADLESS-1"
+    rect = next(o["rect"] for o in s.metator_state()["outputs"] if o["name"] == first)
+    mid = (rect[0] + rect[2] // 2, rect[1] + rect[3] // 2)
+    for name in ("systemctl", "loginctl"):
+        s.stand_in(name, f'echo "$@" >> {s.rt}/{name}.ran')
+    out = report.setdefault("session_buttons", {})
+    log_at = len(open(os.path.join(s.out, "shell.log"), errors="replace").read())
+
+    def shell_log():
+        with open(os.path.join(s.out, "shell.log"), errors="replace") as f:
+            return f.read()[log_at:]
+
+    def seen(ok, what, timeout=20):
+        try:
+            s.until(ok, what, timeout=timeout)
+            return True
+        except Failure as e:
+            print(f"  --  {e}", flush=True)
+            return False
+
+    def logind_calls(name):
+        return sum(1 for l in s.logind_lines if l.startswith(f"call {name} "))
+
+    def power_window():
+        s.say(VITREUS, "fact panel none")
+        s.until(lambda: panel(s) == "none", "Vitreus's panels closed", timeout=20)
+        s.pointer(*mid)
+        time.sleep(0.5)
+        s.chord("LeftMeta", "Escape")
+        ok = seen(lambda: panel(s) == "controls" and vget(s, "panel_sub").endswith("powview"),
+                  "Super+Escape to open Vitreus's Power window")
+        time.sleep(1.6)
+        return ok
+
+    def expect(what):
+        """What a request of each kind leaves behind, read before the press."""
+        n_lock = len(s.ran("victi-lock"))
+        n = {k: logind_calls(k) for k in ("Suspend", "Reboot", "PowerOff")}
+        n_sys = len(s.ran("systemctl")) + len(s.ran("loginctl"))
+        return {
+            "lock": lambda: len(s.ran("victi-lock")) > n_lock,
+            "suspend": lambda: logind_calls("Suspend") > n["Suspend"],
+            "reboot": lambda: logind_calls("Reboot") > n["Reboot"],
+            "poweroff": lambda: logind_calls("PowerOff") > n["PowerOff"],
+            "logout": lambda: s.launcher.poll() is not None,
+            "system": lambda: len(s.ran("systemctl")) + len(s.ran("loginctl")) > n_sys,
+        }
+
+    def outcome(e, want, label):
+        """Waits for `want`; says what came instead."""
+        got = seen(e[want], f"{label}: VictiDE's {want}", timeout=15)
+        extra = []
+        if e["system"]():
+            extra.append(f"the look ran {(s.ran('systemctl') + s.ran('loginctl'))[-1:]}")
+        out[label] = "ok" if got and not extra else ("; ".join(extra) or "nothing happened")
+        check(got and not extra, f"{label} leads to VictiDE's {want} ({out[label]})")
+        return got
+
+    # The Power window, its tiles where they are drawn.
+    opened = power_window()
+    out["Super+Escape opens the Power window"] = "ok" if opened else "no"
+    check(opened, "Super+Escape opens Vitreus's Power window")
+    s.shot("pow22-01-power-window")
+    s.dump("pow22-power-window", VITREUS)
+    layer_under = s.debug(f"under {mid[0]} {mid[1]}")
+    out["under the middle"] = layer_under
+    # The keyboard: does the window have it (Escape closes it)?
+    s.key("Escape")
+    closed = seen(lambda: panel(s) == "none", "Escape to close the Power window", timeout=5)
+    out["Escape closes it"] = "ok" if closed else "no (the window has no keyboard)"
+
+    for i, want in ((1, "suspend"), (3, "reboot"), (4, "poweroff"), (0, "lock")):
+        label = f"Power window: {POWER_TILES[i]} held"
+        if not power_window():
+            out[label] = "the window did not open"
+            check(False, label)
+            continue
+        at = vitreus_zone_at(s, f"pw_t{i}")
+        if at is None:
+            out[label] = "no such tile"
+            check(False, f"{label}: the tile is drawn")
+            continue
+        under = s.debug(f"under {int(at[0])} {int(at[1])}")
+        out[label + " (under)"] = under
+        e = expect(want)
+        hold_at(s, *at, 1.0, shot=f"pow22-02-held-{POWER_TILES[i].lower().replace(' ', '-')}" if i in (1, 4) else None)
+        outcome(e, want, label)
+        seen(lambda: panel(s) == "none", "the window to close once the tile shattered", timeout=10)
+    # A short press does nothing (each tile acts only once held).
+    power_window()
+    at = vitreus_zone_at(s, "pw_t4")
+    e = expect("poweroff")
+    if at:
+        s.click(int(at[0]), int(at[1]))
+        time.sleep(2.5)
+    out["Power window: Power off clicked, not held"] = "nothing (as meant)" if not e["poweroff"]() else "powered off"
+    check(not e["poweroff"](), "a click on Power off without holding it does nothing")
+
+    # A refusal is said: poweroff left out of [session] actions.
+    s.write_config("shell.toml", SHELL_TOML + '[session]\nactions = ["lock", "logout", "suspend", "reboot"]\n')
+    time.sleep(2)
+    if power_window():
+        at = vitreus_zone_at(s, "pw_t4")
+        e = expect("poweroff")
+        hold_at(s, *at, 1.0)
+        time.sleep(3)
+        s.shot("pow22-03-refused")
+        refused = not e["poweroff"]() and "not among the actions" in json.dumps(s.describe(VITREUS))
+        out["Power off refused by [session] actions"] = "said in a notification" if refused else "not said"
+        check(refused, "Power off left out of [session] actions: nothing done, and Vitreus's notification says why")
+    s.write_config("shell.toml", SHELL_TOML)
+    time.sleep(2)
+
+    # The dashboard's power card: the power button slides the session row in.
+    s.say(VITREUS, "fact panel none")
+    s.say(VITREUS, "emit dash_toggle")
+    if seen(lambda: vget(s, "dash_open").endswith("true"), "the dashboard"):
+        time.sleep(1.5)
+        pb = vitreus_zone_at(s, "dsh_pb")
+        if pb:
+            s.click(int(pb[0]), int(pb[1]))
+            seen(lambda: vget(s, "dsh_pw").endswith("true"), "the dashboard's session row")
+            time.sleep(1.2)
+            s.shot("pow22-04-dashboard-card")
+            # dsh_po.$o, labelled with what each does.
+            nodes = []
+            def walk(ns):
+                for n in ns:
+                    if n.get("name", "").split("#")[0].startswith("dsh_po") and n.get("role") != "text":
+                        nodes.append(n)
+                    walk(n.get("children", []))
+            for p in s.describe(VITREUS):
+                walk(p.get("nodes", []))
+            sleep = next((n for n in nodes if n.get("label") == "Sleep"), None)
+            if sleep:
+                e = expect("suspend")
+                hold_at(s, *centre(sleep["box"], (rect[0], rect[1])), 1.0, shot="pow22-05-dashboard-held")
+                outcome(e, "suspend", "Dashboard: Sleep held")
+            else:
+                out["Dashboard: Sleep held"] = "no Sleep button"
+                check(False, "the dashboard's Sleep button")
+        if vget(s, "dash_open").endswith("true"):
+            s.say(VITREUS, "emit dash_toggle")
+
+    # The launcher, from the keyboard: Suspend, and Lock session.
+    # (Words only those entries have: "Settings: Lock & power" has the others.)
+    for query, want in (("suspend standby", "suspend"), ("lock session secure", "lock")):
+        s.say(VITREUS, "fact panel none")
+        s.pointer(*mid)
+        time.sleep(0.3)
+        s.chord("LeftMeta", "d")
+        if seen(lambda: panel(s) == "launch", "the launcher"):
+            time.sleep(1)
+            s.type(query)
+            time.sleep(1.2)
+            e = expect(want)
+            s.key("Return")
+            outcome(e, want, f"Launcher: {query!r} and Enter")
+
+    # VictiDE's own order without `now`: the look's own Power window opens,
+    # nothing is done before it is held there.
+    s.say(VITREUS, "fact panel none")
+    time.sleep(1)
+    e = expect("reboot")
+    r = subprocess.run([s.shell, "msg", "session", "reboot"], env=s.env, capture_output=True, text=True, timeout=10)
+    opens = seen(lambda: panel(s) == "controls" and vget(s, "panel_sub").endswith("powview"),
+                 "msg session reboot to open Vitreus's Power window", timeout=10)
+    out["msg session reboot"] = (f"exit {r.returncode} {r.stderr.strip()[:120]}; "
+                                 + ("opens Vitreus's Power window" if opens else "nothing opens")
+                                 + ("; rebooted at once" if e["reboot"]() else ""))
+    check(r.returncode == 0 and opens and not e["reboot"](), f"msg session reboot opens Vitreus's own Power window ({out['msg session reboot']})")
+    s.say(VITREUS, "fact panel none")
+
+    # victi-hypr: a Hyprland shell's `exec` of the session's words.
+    entry = part_pid(s, "look:entry")
+    look_env = dict(s.env, **{k: v for k, v in environ_of(entry).items()
+                              if k in ("PATH", "HYPRLAND_INSTANCE_SIGNATURE", "VICTI_LOOK_DIR", "VICTI_LOOK_TOKEN")})
+    hypr = shutil.which("hyprctl", path=look_env["PATH"])
+    for cmd, want in (("systemctl poweroff", "poweroff"), ("hyprlock", "lock"), ("loginctl lock-session", "lock")):
+        e = expect(want)
+        r = subprocess.run([hypr, "dispatch", "exec", cmd], env=look_env, capture_output=True, text=True, timeout=10)
+        outcome(e, want, f"hyprctl dispatch exec {cmd}")
+    check("asked past an inhibitor: Firefox" in shell_log(), "the restart past Firefox's inhibitor is said in the log")
+
+    # Log out, last: held on the Power window, the session launcher is told
+    # to end (SIGTERM), as VictiDE's session menu tells it.
+    label = "Power window: Log out held"
+    if power_window():
+        at = vitreus_zone_at(s, "pw_t2")
+        e = expect("logout")
+        hold_at(s, *at, 1.0, shot="pow22-06-held-log-out")
+        if outcome(e, "logout", label):
+            check(s.launcher.returncode == -signal.SIGTERM, f"log out sends SIGTERM to the session launcher ({s.launcher.returncode})")
+    else:
+        out[label] = "the window did not open"
+        check(False, label)
+    with open(os.path.join(s.out, "vitreus-session.json"), "w") as f:
+        json.dump(out, f, indent=1)
+    for k, v in out.items():
+        print(f"  {k}: {v}", flush=True)
+
+
 def vitreus_own_pages(s, prefix):
     """Every page of Vitreus's own Settings it has (those `fact set_page`
     takes), photographed as OUTDIR/PREFIX-PAGE.png."""
@@ -7698,6 +7953,12 @@ def look_vitreus(s, package, victi_look):
     exits = [l for l in log.splitlines() if l.startswith("victi-shell: look:") and ": exited" in l]
     check(not exits, f"none of its processes ended during the trial ({exits[:4]})")
     time.sleep(5)
+    if os.environ.get("VICTI_VITREUS_SESSION_ONLY"):
+        # Only the session's buttons (their checks, their pictures).
+        vitreus_session_buttons(s, report)
+        with open(os.path.join(s.out, "vitreus-report.json"), "w") as f:
+            json.dump(report, f, indent=1)
+        return
     if os.environ.get("VICTI_VITREUS_SETTINGS_SHOTS"):
         # Only pictures of every page of its Settings, named by it.
         prefix = os.environ["VICTI_VITREUS_SETTINGS_SHOTS"]
@@ -7861,6 +8122,8 @@ def look_vitreus(s, package, victi_look):
 
     vitreus_daily_use(s, hypr, look_env, report)
     vitreus_settings(s, report, run_dir)
+    # The session's buttons; Log out last, which ends the stand-in launcher.
+    vitreus_session_buttons(s, report)
 
     # At rest with the look: every process, its helpers too.
     s.say(VITREUS, "fact panel none")
