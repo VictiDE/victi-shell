@@ -482,7 +482,13 @@ where
     }
 
     /// When the program must look again (a deadline, a frame to pass on).
+    ///
+    /// Only times still to come for the window and the still face's gap:
+    /// once [`WINDOW`] or [`STILL_GAP`] has passed with a frame owed or held,
+    /// nothing is due until the next change, and a time in the past here
+    /// made the program's loop wake every millisecond.
     pub fn next_wake(&self) -> Option<Instant> {
+        let now = Instant::now();
         let mut at: Vec<Instant> = Vec::new();
         if !self.ready() {
             at.push(self.started + self.patience);
@@ -490,15 +496,16 @@ where
         if let Some((_, d)) = self.ping {
             at.push(d);
         }
-        if self.may_draw(Instant::now()) {
+        if self.may_draw(now) {
             let gap = Duration::from_secs(1) / FPS;
             for s in self.slots.values() {
                 if s.owed.is_some() {
-                    at.push(s.last_frame.map_or_else(Instant::now, |t| t + gap));
+                    at.push(s.last_frame.map_or(now, |t| t + gap));
                 }
             }
         }
         if let Some(w) = self.window_until
+            && w > now
             && self.slots.values().any(|s| s.held.is_some() || s.owed.is_some())
         {
             at.push(w);
@@ -506,6 +513,7 @@ where
         if self.revealed
             && !self.moving
             && let Some(t) = self.last_still
+            && t + STILL_GAP > now
             && self.slots.values().any(|s| s.held.is_some() || s.owed.is_some())
         {
             at.push(t + STILL_GAP);
