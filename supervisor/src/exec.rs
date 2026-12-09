@@ -12,15 +12,17 @@ use std::time::{Duration, Instant};
 /// Starts a program loose from the shell: in a session of its own, with no
 /// input or output, and reaped on a thread so it leaves no zombie.
 pub fn spawn_detached(words: &[String]) -> std::io::Result<u32> {
-    spawn(words, false, None, |_, _| {})
+    spawn(words, false, None, None, |_, _| {})
 }
 
 /// Starts a program loose from the shell like [`spawn_detached`], with an
 /// xdg-activation token (`XDG_ACTIVATION_TOKEN`, and the older
 /// `DESKTOP_STARTUP_ID`) so its window may take the focus; never one of the
-/// shell's own environment, which is stale.
-pub fn spawn_activated(words: &[String], token: Option<&str>) -> std::io::Result<u32> {
-    spawn(words, false, Some(token.unwrap_or("")), |_, _| {})
+/// shell's own environment, which is stale. `from`: the output it was
+/// started from (the launcher's), where metator opens its windows
+/// (`VICTI_LAUNCH_OUTPUT`, metator's `launch.rs`).
+pub fn spawn_activated(words: &[String], token: Option<&str>, from: Option<&str>) -> std::io::Result<u32> {
+    spawn(words, false, Some(token.unwrap_or("")), from, |_, _| {})
 }
 
 /// Starts a program loose from the shell like [`spawn_detached`], but with
@@ -30,13 +32,27 @@ pub fn spawn_watched(
     words: &[String],
     exited: impl FnOnce(ExitStatus, Duration) + Send + 'static,
 ) -> std::io::Result<u32> {
-    spawn(words, true, None, exited)
+    spawn(words, true, None, None, exited)
+}
+
+/// Where a program started now from `output` opens its windows, for
+/// metator: the output's name and the time, in milliseconds since the Unix
+/// epoch (its windows go there if they come within a minute).
+pub fn launch_vars(output: &str) -> [(&'static str, String); 2] {
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    [
+        ("VICTI_LAUNCH_OUTPUT", output.to_owned()),
+        ("VICTI_LAUNCH_TIME", ms.to_string()),
+    ]
 }
 
 fn spawn(
     words: &[String],
     log: bool,
     token: Option<&str>,
+    from: Option<&str>,
     exited: impl FnOnce(ExitStatus, Duration) + Send + 'static,
 ) -> std::io::Result<u32> {
     let (program, args) = words
@@ -55,6 +71,14 @@ fn spawn(
         if !t.is_empty() {
             command.env("XDG_ACTIVATION_TOKEN", t).env("DESKTOP_STARTUP_ID", t);
         }
+    }
+    // Where it was started from: said for this start, never the shell's own
+    // (whatever started the shell said it long ago).
+    command
+        .env_remove("VICTI_LAUNCH_OUTPUT")
+        .env_remove("VICTI_LAUNCH_TIME");
+    if let Some(o) = from {
+        command.envs(launch_vars(o));
     }
     // SAFETY: setsid is async-signal-safe and touches nothing of ours.
     unsafe {
@@ -134,9 +158,9 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
         };
-        spawn_activated(&["sh".into(), "-c".into(), script.clone()], Some("tok-123")).unwrap();
+        spawn_activated(&["sh".into(), "-c".into(), script.clone()], Some("tok-123"), None).unwrap();
         assert_eq!(read(), "tok-123 tok-123\n");
-        spawn_activated(&["sh".into(), "-c".into(), script], None).unwrap();
+        spawn_activated(&["sh".into(), "-c".into(), script], None, None).unwrap();
         assert_eq!(read(), " \n", "none of the shell's own");
     }
 
@@ -152,5 +176,40 @@ mod tests {
         assert!(took < Duration::from_secs(5));
         let missing = spawn_watched(&["victi-no-such-program-here".into()], |_, _| {});
         assert_eq!(missing.unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn an_activated_program_is_told_the_output_it_was_started_from() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("env");
+        let script = format!(
+            "echo \"${{VICTI_LAUNCH_OUTPUT:-none}} ${{VICTI_LAUNCH_TIME:-none}}\" > {}",
+            out.display()
+        );
+        let read = || {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                if let Ok(s) = std::fs::read_to_string(&out)
+                    && s.ends_with('\n')
+                {
+                    let _ = std::fs::remove_file(&out);
+                    return s;
+                }
+                assert!(std::time::Instant::now() < end, "the program did not run");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        let before = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis();
+        spawn_activated(&["sh".into(), "-c".into(), script.clone()], None, Some("DP-2")).unwrap();
+        let got = read();
+        let (output, time) = got.trim().split_once(' ').unwrap();
+        assert_eq!(output, "DP-2");
+        let ms: u128 = time.parse().unwrap();
+        assert!(ms >= before && ms - before < 10_000, "{ms} after {before}");
+        spawn_activated(&["sh".into(), "-c".into(), script], None, None).unwrap();
+        assert_eq!(read(), "none none\n", "none of the shell's own");
     }
 }

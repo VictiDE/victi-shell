@@ -614,9 +614,9 @@ fn nothing_is_opened_but_what_was_shown() {
     fx.files.set_copy(Box::new(move |b| c2.lock().unwrap().push(b)));
     assert_eq!(fx.find("copy-me"), ["copy-me.txt"]);
     let round = fx.hits_json()["gen"].as_u64().unwrap();
-    fx.files.request(&format!("100 copy {round} 0"));
-    fx.files.request(&format!("101 copy {round} 5"));
-    fx.files.request("102 copy 99999 0");
+    fx.files.request(&format!("100 copy {round} 0"), None);
+    fx.files.request(&format!("101 copy {round} 5"), None);
+    fx.files.request("102 copy 99999 0", None);
     let got = copied.lock().unwrap().clone();
     assert_eq!(got.len(), 1, "only a row that was shown");
     assert!(got[0].ends_with(b"/Documents/copy-me.txt"));
