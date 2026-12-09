@@ -154,9 +154,31 @@ return function(shell)
     end
 
     -- ── what is said ─────────────────────────────────────────────
+    -- Whether a window on screen reaches the panel's edge: the floating
+    -- panel settles against it then (bar.scn, `pl_settled`).
+    local edges = {}
+    local function settle()
+        local want = if fact.bar_edge == "top" then "top" else "bottom"
+        local touched = false
+        for _, e in ipairs(edges) do
+            if e == want or e == "both" then
+                touched = true
+                break
+            end
+        end
+        if fact.pl_settled ~= touched then
+            fact.pl_settled = touched
+        end
+    end
+    on("fact:bar_edge", settle)
+
     local function read_windows()
         windows = {}
+        edges = {}
         for _, w in ipairs(decode(text["wm.windows"], {})) do
+            if type(w.edge) == "string" and w.edge ~= "" then
+                edges[#edges + 1] = w.edge
+            end
             if w.shown ~= false and type(w.id) == "string" then
                 windows[#windows + 1] = {
                     id = w.id,
@@ -182,6 +204,7 @@ return function(shell)
                 end
             end
         end
+        settle()
         build()
     end
     on("text:wm.windows", read_windows)
@@ -377,6 +400,7 @@ return function(shell)
     shell.card("wins", {
         width = 320,
         title = "Windows",
+        menu = true,
         rows = function()
             local t = shell.menu_task
             if t == nil or not still_there(t) then
@@ -401,8 +425,9 @@ return function(shell)
     })
 
     shell.card("task", {
-        width = 280,
+        width = 300,
         title = "Task",
+        menu = true,
         rows = function()
             local t = shell.menu_task
             if t == nil or not still_there(t) then
@@ -433,7 +458,7 @@ return function(shell)
                             out[#out + 1] = { kind = 4 }
                         end
                         out[#out + 1] = {
-                            kind = 7, label = if ws.last then "Move to a new workspace" else ("Move to workspace " .. ws.n),
+                            kind = 7, glyph = 14, label = if ws.last then "Move to a new workspace" else ("Move to workspace " .. ws.n),
                             act = "move", ws = ws.n,
                         }
                         moves += 1
@@ -444,9 +469,9 @@ return function(shell)
                 end
                 if n == 1 then
                     local w = t.wins[1]
-                    out[#out + 1] = { kind = 7, label = if w.minimized then "Restore" else "Minimise", act = if w.minimized then "focus" else "minimize", id = w.id }
+                    out[#out + 1] = { kind = 7, glyph = 11, label = if w.minimized then "Restore" else "Minimise", act = if w.minimized then "focus" else "minimize", id = w.id }
                 end
-                out[#out + 1] = { kind = 7, label = if n > 1 then "Close all " .. n .. " windows" else "Close", act = "close" }
+                out[#out + 1] = { kind = 7, glyph = 13, label = if n > 1 then "Close all " .. n .. " windows" else "Close", act = "close" }
             end
             return out
         end,

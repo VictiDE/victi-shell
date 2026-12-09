@@ -107,6 +107,7 @@ return function(shell)
     shell.card("trayitem", {
         width = 260,
         title = "Menu",
+        menu = true,
         rows = function()
             local list = #path > 0 and path[#path].children or root
             local out = {}

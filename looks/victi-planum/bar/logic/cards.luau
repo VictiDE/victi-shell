@@ -125,8 +125,14 @@ return function(shell)
         end
         open_name = name
         rows = spec.rows() or {}
-        fact.ap_w = spec.width or 320
+        -- An applet's popup is about 24 grid units wide (432 px); a menu
+        -- as wide as it asks.
+        fact.ap_w = if spec.menu then (spec.width or 320) else math.max(spec.width or 0, 432)
         text.ap_title = spec.title or ""
+        -- An applet's popup has a header (its title, a configure button
+        -- when it has a Settings page); a menu has none.
+        fact.ap_menu = spec.menu == true
+        fact.ap_conf = (spec.page or "") ~= ""
         write()
         fact.ap_sel = first_stop()
         fact.tip_on = false
@@ -153,6 +159,15 @@ return function(shell)
     end
 
     on("pop_close", shell.close_pop)
+
+    -- The header's configure button: Settings on the applet's page.
+    on("ap_configure", function()
+        local spec = open_name and specs[open_name]
+        if spec and (spec.page or "") ~= "" then
+            shell.close_pop()
+            shell.request("settings", spec.page)
+        end
+    end)
 
     local function row_of(i)
         local r = rows[(i or -1) + 1]

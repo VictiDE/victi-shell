@@ -63,15 +63,21 @@ scene Planum {
 
     include "../lib/theme.scn"
 
-    // Planum's colours as the scheme has them (bar/planum.scn has their
-    // dark and light values): the panel and the cards, solid; a row under
-    // the pointer, pressed, chosen (the accent, faint). High contrast takes
-    // the theme's solid plate.
-    let pl_panel = if(contrast_on, solid_plate, if(scheme == light, pl_panel_light, pl_panel_dark))
-    let pl_card = if(contrast_on, solid_plate, if(scheme == light, pl_card_light, pl_card_dark))
-    let pl_hover = if(contrast_on, 0%, if(scheme == light, 7%, 8%))
-    let pl_press = if(contrast_on, 0%, 14%)
-    let pl_sel = if(contrast_on, 100%, if(scheme == light, 16%, 24%))
+    // Planum's colour roles (docs/look-planum.md, "Design rules"): the
+    // window colour (the panel, the popups, the menus), the view colour
+    // (lists, fields), separators as the text at 20 %, and the highlight:
+    // a sky blue while the accent is VictiDE's default, else the person's
+    // accent. Hover, press and chosen are fills of the highlight. High
+    // contrast takes the theme's solid plate and the text colour.
+    let pl_own_accent = abs(accent_r - 0.357) > 0.004 or abs(accent_g - 0.553) > 0.004 or abs(accent_b - 0.937) > 0.004
+    let pl_hl = if(contrast_on, fg, if(pl_own_accent, accent, pl_hl_default))
+    let pl_on_hl = if(contrast_on, solid_plate, #ffffff)
+    let pl_win = if(contrast_on, solid_plate, surface_1)
+    let pl_view = if(contrast_on, solid_plate, surface_0)
+    let pl_line_a = if(contrast_on, 100%, 20%)
+    let pl_hover = if(contrast_on, 25%, 18%)
+    let pl_press = if(contrast_on, 40%, 30%)
+    let pl_sel = if(contrast_on, 40%, 30%)
 
     // ── what the supervisor says (the shell's bar feeds) ─────────
     fact bar_edge: top | bottom = bottom
@@ -127,9 +133,13 @@ scene Planum {
 
     // Planum's own switches (look.toml `[options]`, shown in Settings,
     // Appearance; the supervisor says them as `opt.NAME`).
-    fact opt.task_titles = true
+    fact opt.task_titles = false
     fact opt.pager = true
+    fact opt.floating = false
     fact opt.translucent = false
+    // A window on this output reaches the panel's edge (the logic's, from
+    // the taskbar feed's `edge`): the floating panel settles against it.
+    fact pl_settled = false
 
     // What the panel asks of the shell: "SEQ TARGET WORDS…" (bar.luau).
     text shell.req = ""
@@ -140,15 +150,23 @@ scene Planum {
     let top_edge = bar_edge == top
     // The panel's height: the room the supervisor reserves.
     let P = bar_h + 2 * island_gap
-    let py = if(top_edge, 0, H - P)
+    // Floating: 8 px off the edge and the sides, round, with a shadow;
+    // settled flat against the edge while a window reaches it, or with the
+    // option off. It glides between the two.
+    prop fl = 1 ~motion_base
+    follow fl = if(opt.floating and not pl_settled, 1, 0)
+    let pm = round(pl_float_m * fl)
+    let px0 = pm
+    let pr = W - pm
+    let py = if(top_edge, pm, H - P - pm)
     // What is pressed on the panel: 3 px inside its edges.
     let item_h = P - 6
     let item_y = py + 3
     // Icons on an 8 px grid: 22 in the tray and the indicators, 24 on a task
     // (both grow with the text size and stay inside the panel).
     let ic_s = round(min(pl_icon_s * ui, item_h - 8))
-    let ic_t = round(min(24 * ui, item_h - 6))
-    let slot_w = ic_s + 12
+    let ic_t = round(min(if(opt.task_titles, pl_icon_s, pl_icon_m) * ui, item_h - 6))
+    let slot_w = ic_s + 2 * pl_gap
 
     // The card that is open (one at a time), and the x it opens from.
     fact pop: none | menu | cal | card = none
@@ -162,10 +180,13 @@ scene Planum {
     event pop_close ->
     on kb_enter { emit menu_toggle }
 
+    // A program without an icon of its own: the icon theme's generic one.
+    image generic_app = icon "application-x-executable", 48, 48
+
     // ── the panel ────────────────────────────────────────────────
     group {
-        move: 0, py
-        PanelPlate(W, P, if(opt.translucent, 1, 0), top_edge)
+        move: px0, py
+        PanelPlate(pr - px0, P, if(opt.translucent, 1, 0), top_edge, fl)
     }
 
     // A press anywhere but the panel and the card closes the card and goes
@@ -175,20 +196,21 @@ scene Planum {
     on press away { emit pop_close }
     on press right away { emit pop_close }
     on press middle away { emit pop_close }
-    zone box panel_hit { from: 0, py; size: W, P; role: region; label: "Panel" }
+    zone box panel_hit { from: px0, py; size: pr - px0, P; role: region; label: "Panel" }
     on press panel_hit while open { emit pop_close }
 
     // ── the menu's button ────────────────────────────────────────
-    // A neutral glyph (a grid of squares), never a logo.
+    // Planum's own mark (four tiles, one round), never a logo.
     event menu_toggle ->
+    let mk = round(min(pl_icon_m * ui, item_h - 6))
     group {
-        move: 0, item_y
-        Veil(P, item_h, menu_btn.hover, menu_btn.pressed, if(pop == menu, 1, 0), pl_radius_sm)
+        move: px0 + 3, item_y
+        Veil(P - 6, item_h, menu_btn.hover, menu_btn.pressed, if(pop == menu, 1, 0), pl_radius_sm)
         group {
-            move: round((P - ic_t) / 2), round((item_h - ic_t) / 2)
-            IconApps(ic_t, fg)
+            move: round((P - 6 - mk) / 2), round((item_h - mk) / 2)
+            LauncherMark(mk, fg)
         }
-        zone box menu_btn { from: 0, 0; size: P, item_h; corner: pl_radius_sm; cursor: pointer; role: button; label: "Applications"
+        zone box menu_btn { from: 0, 0; size: P - 6, item_h; corner: pl_radius_sm; cursor: pointer; role: button; label: "Applications"
                             expanded: if(pop == menu, 1, 0) }
         on press menu_btn { emit menu_toggle }
     }

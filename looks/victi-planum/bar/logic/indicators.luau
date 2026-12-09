@@ -105,13 +105,48 @@ return function(shell)
             out[#out + 1] = { key = "pwr", kind = 13, level = pp.active or 1, tip = "Power mode: " .. (PROFILE_NAMES[(pp.active or 1) + 1] or "") }
         end
         list = out
+        -- The icon theme's symbolic icon for each (freedesktop names, which
+        -- the common themes have), drawn in the text colour; the panel's own
+        -- glyph is drawn where an entry has none.
+        local function symbolic(e)
+            local k, lv = e.kind, e.level or 0
+            if k == 2 then
+                return if e.on then "notifications-disabled-symbolic" else "notifications-symbolic"
+            elseif k == 3 then
+                return if lv < 0.5 then "bluetooth-disabled-symbolic" else "bluetooth-active-symbolic"
+            elseif k == 4 then
+                local steps = { "none", "weak", "ok", "good", "excellent" }
+                return "network-wireless-signal-" .. steps[math.clamp(math.floor(lv / 25 + 0.5), 0, 4) + 1] .. "-symbolic"
+            elseif k == 5 then
+                return "network-wired-symbolic"
+            elseif k == 6 then
+                return "network-offline-symbolic"
+            elseif k == 7 then
+                if not e.on or lv <= 0 then
+                    return "audio-volume-muted-symbolic"
+                end
+                return "audio-volume-" .. (if lv < 0.34 then "low" elseif lv < 0.67 then "medium" else "high") .. "-symbolic"
+            elseif k == 8 then
+                local tens = math.clamp(math.floor(lv / 10 + 0.5) * 10, 0, 100)
+                return "battery-level-" .. tens .. (if e.on then "-charging" else "") .. "-symbolic"
+            elseif k == 10 then
+                return "software-update-available-symbolic"
+            elseif k == 11 then
+                return if e.on then "weather-clear-night-symbolic" else "night-light-disabled-symbolic"
+            elseif k == 13 then
+                local names = { "power-profile-power-saver-symbolic", "power-profile-balanced-symbolic", "power-profile-performance-symbolic" }
+                return names[math.clamp(math.floor(lv), 0, 2) + 1]
+            end
+            return ""
+        end
         local rows = {}
         for i, e in ipairs(out) do
             if i > 12 then
                 break
             end
+            local sym = symbolic(e)
             rows[i] = { key = e.key, kind = e.kind, label = e.label or "", tip = e.tip or "", level = e.level or 0,
-                        on = e.on == true, badge = e.badge or 0, icon = e.icon or "" }
+                        on = e.on == true, badge = e.badge or 0, icon = e.icon or "", has_sym = sym ~= "", symi = sym }
         end
         model.inds = rows
     end
@@ -226,7 +261,7 @@ return function(shell)
     -- ── the volume ───────────────────────────────────────────────
     shell.card("vol", {
         width = 340,
-        title = "Volume",
+        title = "Audio volume",
         rows = function()
             local a = audio
             if a == nil then
@@ -240,9 +275,9 @@ return function(shell)
                     name = d.name
                 end
             end
+            out[#out + 1] = { kind = 0, label = "Sound out" }
             out[#out + 1] = { kind = 3, glyph = 1, label = name, level = a.volume or 0, on = not a.muted, act = "out" }
             if #outputs > 1 then
-                out[#out + 1] = { kind = 0, label = "Play on" }
                 for i, d in ipairs(outputs) do
                     if i <= 5 then
                         out[#out + 1] = { kind = 1, label = d.name or "", chosen = d.default == true, act = "device", id = d.id }
@@ -257,12 +292,12 @@ return function(shell)
                         mic = d.name
                     end
                 end
-                out[#out + 1] = { kind = 4 }
+                out[#out + 1] = { kind = 0, label = "Sound in" }
                 out[#out + 1] = { kind = 3, glyph = 2, label = mic, level = a.input or 0, on = not a.input_muted, act = "in" }
             end
             local apps = a.apps or {}
             if #apps > 0 then
-                out[#out + 1] = { kind = 0, label = "Programs" }
+                out[#out + 1] = { kind = 0, label = "Applications" }
                 for i, p in ipairs(apps) do
                     if i <= 8 then
                         out[#out + 1] = { kind = 3, glyph = if (p.icon or "") ~= "" then 20 else 1, icon = p.icon or "",
@@ -305,7 +340,8 @@ return function(shell)
 
     shell.card("net", {
         width = 320,
-        title = "Network",
+        title = "Networks",
+        page = "network",
         rows = function()
             local n = net
             if n == nil then
@@ -340,8 +376,6 @@ return function(shell)
             if NET_ERRORS[e] then
                 out[#out + 1] = { kind = 6, label = NET_ERRORS[e] }
             end
-            out[#out + 1] = { kind = 4 }
-            out[#out + 1] = { kind = 5, glyph = 15, label = "Network settings", act = "settings" }
             return out
         end,
         press = function(r)
@@ -373,6 +407,7 @@ return function(shell)
     shell.card("bt", {
         width = 320,
         title = "Bluetooth",
+        page = "bluetooth",
         rows = function()
             local v = bt
             if v == nil then
@@ -410,8 +445,6 @@ return function(shell)
             if (v.error or "") ~= "" then
                 out[#out + 1] = { kind = 6, label = v.error }
             end
-            out[#out + 1] = { kind = 4 }
-            out[#out + 1] = { kind = 5, glyph = 15, label = "Bluetooth settings", act = "settings" }
             return out
         end,
         press = function(r)
@@ -440,7 +473,7 @@ return function(shell)
 
     shell.card("pwr", {
         width = 300,
-        title = "Power",
+        title = "Power and battery",
         rows = function()
             local out = {}
             if bat and bat.present then
@@ -480,6 +513,7 @@ return function(shell)
     shell.card("kbd", {
         width = 260,
         title = "Keyboard layout",
+        page = "keyboard",
         rows = function()
             local name = text["kbd.name"] or ""
             local out = { { kind = 0, label = name ~= "" and name or (text["kbd.label"] or "Keyboard") } }
@@ -487,8 +521,6 @@ return function(shell)
             if fact["kbd.caps"] then
                 out[#out + 1] = { kind = 6, label = "Caps Lock is on" }
             end
-            out[#out + 1] = { kind = 4 }
-            out[#out + 1] = { kind = 5, glyph = 15, label = "Keyboard settings", act = "settings" }
             return out
         end,
         press = function(r)

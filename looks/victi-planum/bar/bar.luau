@@ -61,6 +61,7 @@ end)
 shell.card("desk", {
     width = 240,
     title = "Desktop",
+    menu = true,
     rows = function()
         return {
             { kind = 7, label = "Change wallpaper…", act = "appearance" },

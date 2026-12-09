@@ -1,6 +1,7 @@
 // Planum's wallpaper: VictiDE's own (wallpaper/wallpaper.scn, its picture,
-// its colour or its mesh of light, the cross-fade; kept as it is there,
-// mesh.wgsl and the logic too) and one thing more: a right press on the
+// its colour, the cross-fade; the logic kept as it is there) with its own
+// generated picture, planum.wgsl (a calm diagonal blend and a few faint
+// planes, painted by the shader, no image), and one thing more: a right press on the
 // desktop opens the desktop's menu. The menu is a card of the panel of this
 // output, which is above the windows: this scene tells it where the press
 // was (`emit desk_menu N`, N = x × 10000 + y, in this output's logical
@@ -70,7 +71,11 @@ scene PlanumWallpaper {
     follow lightness = if(scheme == light, 1, 0)
     let light_now = if(still, if(scheme == light, 1, 0), lightness)
 
-    shader mesh = file "mesh.wgsl"
+    shader planes = file "planum.wgsl"
+    // Planum's highlight: its sky blue while the accent is VictiDE's
+    // default (as bar/bar.scn works it out).
+    let own_accent = abs(accent_r - 0.357) > 0.004 or abs(accent_g - 0.553) > 0.004 or abs(accent_b - 0.937) > 0.004
+    let wall_hl = if(own_accent, accent, #3daee9)
 
     let W = screen.width
     let H = screen.height
@@ -80,11 +85,11 @@ scene PlanumWallpaper {
         group {
             z: if(on_top, 1, 0)
             opacity: if(on_top, fade, if(under_on, 1, 0))
-            shader mesh {
+            shader planes {
                 at: 0, 0
                 size: W, H
                 values: light_now, if(contrast_on, 1, 0)
-                colors: accent
+                colors: wall_hl
                 show: slot.$k.kind == generated
             }
             box { from: 0, 0; size: W, H; color: rgb(slot.$k.r, slot.$k.g, slot.$k.b)
