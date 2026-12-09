@@ -5129,6 +5129,9 @@ def vitreus_legibility(s, wallpapers, themes=("glass",), strict=True, tag="vitre
         for look, scheme, wp, widget, what, label, ratio, need in bad:
             if widget == "clock" and label.endswith("(strips)"):
                 print(f"  clock digits over {wp} not checked: limen switched their glass off ({ratio:.2f}:1)", flush=True)
+            elif label.endswith("(no material)"):
+                print(f"  {widget} {what} over {wp} not checked: limen switched the bar's glass off ({ratio:.2f}:1)",
+                      flush=True)
             elif widget == "calendar" and what in ("day", "weekend day", "today", "other month") or widget == "clock" \
                     or what == "ink words" and widget != "bar":
                 check(False, f"{widget} {what} «{label}» over {wp} ({scheme}): {ratio:.2f}:1, {need}:1 needed")
@@ -5198,6 +5201,11 @@ def vitreus_panels_legibility(s, im_path, wp, theme, tag):
                             plates.append((lums[int(len(lums) * at)], "bar" if b[1] + b[3] <= 70 else name, n.get("label", "")))
                     walk(n.get("children", []))
             walk(part.get("nodes", []))
+        # The bar's glass is a material of the look's (waveglass.wgsl), with
+        # the dim its words read by; limen switches it off when a frame of
+        # it is too slow (lavapipe at its usual budget) and draws its own
+        # glass, without that dim.
+        off = " (no material)" if s.get(VITREUS, "materials.failed") not in ("", "0") else ""
         for where in sorted({w for _, w, _ in plates}):
             # The worst plate: the lightest under light words, the darkest under dark ones.
             pick = max if at < 0.5 else min
@@ -5207,7 +5215,7 @@ def vitreus_panels_legibility(s, im_path, wp, theme, tag):
                     L = relative_luminance(colour)
                     r = (max(L, worst[0]) + 0.05) / (min(L, worst[0]) + 0.05)
                     rows.append((tag, "dark" if theme == "glass" else theme, wp, where, f"{role} words",
-                                 worst[2][:14] or "(control)", r, LEGIBLE_BODY))
+                                 (worst[2][:14] or "(control)") + off, r, LEGIBLE_BODY))
         s.say(VITREUS, "fact panel none")
         s.until(lambda: panel(s) == "none", f"{name} closed", timeout=20)
     return rows
@@ -8462,9 +8470,15 @@ def look_vitreus(s, package, victi_look):
     # Its desktop widgets read over a bright, a dark and a split picture:
     # the calendar's days and the clock's digits at WCAG's thresholds.
     print("look vitreus: the widgets' legibility", flush=True)
+    # (on an empty workspace: the checks above leave windows, one of them
+    # over the calendar)
+    s.wm_action("focus-output", "HEADLESS-1")
+    s.wm_action("focus-workspace", "5")
+    time.sleep(1)
     vitreus_start_cards(s, hypr, look_env, run_dir)
     vitreus_legibility(s, ["bright-flat", "dark", "split"], strict=True)
     s.msg("wallpaper", "reset")
+    s.wm_action("focus-workspace", "1")
 
     # At rest with the look: every process, its helpers too.
     s.say(VITREUS, "fact panel none")
