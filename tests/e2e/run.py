@@ -7345,15 +7345,15 @@ def planum_hero(s, bar1, name):
              "exec env PS1='$ ' bash --norc --noprofile -i")
     progs = []
     if shutil.which("dolphin"):
-        progs.append(("org.kde.dolphin", ["dolphin", "--new-window", home], (40, 34)))
+        progs.append(("org.kde.dolphin", ["dolphin", "--new-window", home]))
     if shutil.which("foot"):
-        progs.append(("foot", ["foot", "-c", foot_ini, "--app-id", "foot", "-W", "88x24", "sh", "-c", shell], (W - 700, 60)))
+        progs.append(("foot", ["foot", "-c", foot_ini, "--app-id", "foot", "-W", "88x24", "sh", "-c", shell]))
         if shutil.which("nvim"):
             progs.append(("nvim", ["foot", "-c", foot_ini, "--app-id", "nvim", "-W", "80x20", "sh", "-c",
-                                   "cd; exec nvim --clean -c 'set number title' notes.md"], (W - 620, H - 44 - 380)))
+                                   "cd; exec nvim --clean -c 'set number title' notes.md"]))
     print(f"  the hero pictures ({name}) with: {[p[0] for p in progs] or 'nothing (none of the programs is here)'}", flush=True)
     started = []
-    for app, argv, _ in progs:
+    for app, argv in progs:
         before = window_ids(s, app)
         s.spawn(f"hero-{name}-{app}", argv, env=env)
         end = time.time() + 60
@@ -7366,33 +7366,8 @@ def planum_hero(s, bar1, name):
             print(f"  {app} did not open a window", flush=True)
     time.sleep(2)
 
-    # Each where it looks like a desktop someone works at: dragged by its
-    # title bar (the frame's, just above the window), where metator lets
-    # it; else where metator put it.
-    def place(wid, x, y):
-        for dy in (-15,):
-            w = next((w for w in s.metator_state()["windows"] if w["id"] == wid), None)
-            if w is None:
-                return
-            rx, ry, rw, _ = w["rect"]
-            x0, y0 = rx + rw // 2, ry + dy
-            if not (0 <= y0 < H - 44):
-                continue
-            s.pointer(x0, y0)
-            time.sleep(0.2)
-            s.debug(f"button {BTN_LEFT} press")
-            time.sleep(0.15)
-            for i in range(1, 13):
-                s.pointer(x0 + (x + rw // 2 - x0) * i / 12, y0 + (y + dy - y0) * i / 12)
-                time.sleep(0.03)
-            s.debug(f"button {BTN_LEFT} release")
-            time.sleep(0.5)
-            w2 = next((w for w in s.metator_state()["windows"] if w["id"] == wid), None)
-            if w2 and w2["rect"][:2] != [rx, ry] and tuple(w2["rect"][:2]) != (rx, ry):
-                return
-    at = {app: xy for app, _, xy in progs}
-    for app, wid in started:
-        place(wid, *at[app])
+    # Where metator puts them (a drag by the title bar through the test's
+    # pointer did not land them where asked), the file manager in front.
     dolphin = next((wid for app, wid in started if app == "org.kde.dolphin"), None)
     if dolphin:
         s.wm_action("focus-window", dolphin)
