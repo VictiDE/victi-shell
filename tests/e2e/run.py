@@ -7306,6 +7306,13 @@ def look_approvals(s):
             s.type("glass")
             time.sleep(2)
             s.settle()
+            s.shot("looks-refused-settings-search")
+            # The second result, the look's card, on its page.
+            for k in ("Down", "Down", "Return"):
+                s.key(k)
+                time.sleep(0.5)
+            time.sleep(2)
+            s.settle()
             s.shot("looks-refused-settings")
         finally:
             p.terminate()
