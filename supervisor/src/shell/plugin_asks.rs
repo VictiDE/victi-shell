@@ -159,9 +159,13 @@ impl Shell {
             "windows" => {
                 const HOW: &str =
                     "windows: { window = ID, action = \"focus\" | \"close\" | \"minimize\" | \"move\", workspace = N }";
-                let w = word("window")
-                    .filter(|w| w.bytes().all(|b| b.is_ascii_digit()))
-                    .ok_or(HOW)?;
+                // A window's id as the `windows` read gives it, of a window
+                // the window manager has now.
+                let w = word("window").filter(|w| !w.is_empty()).ok_or(HOW)?;
+                let state = self.wm_state().ok_or("no window manager")?;
+                if !state.windows.iter().any(|x| x.window == w) {
+                    return Err(format!("windows: no window {w}"));
+                }
                 match args["action"].as_str().unwrap_or("focus") {
                     "focus" => self.wm_act(&["focus-window".to_owned(), w]),
                     "close" => self.wm_act(&["close-window".to_owned(), w]),
