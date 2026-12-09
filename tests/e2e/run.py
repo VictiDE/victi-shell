@@ -5424,7 +5424,7 @@ def luminance_of(rgb):
     return v
 
 
-def glyph_contrast(px, size, box, roles=(), grow=3):
+def glyph_contrast(px, size, box, roles=(), grow=3, textlike=False):
     """WCAG's contrast of the words inside `box` (x, y, w, h, screen pixels)
     read off a picture (`px`, PIL's pixel access; `size` its size), the box
     grown by `grow` px. The words are what stands out from the box's median
@@ -5438,8 +5438,12 @@ def glyph_contrast(px, size, box, roles=(), grow=3):
     rgb) of colours words are drawn in (a palette's ink and faint): where
     six or more of the words' pixels are that colour, that colour against
     the plate counts too, the worst of all (secondary words in a box with
-    stronger ones). Returns (ratio, words, plate, what) or None where no
-    words stand out (an empty box, a plain plate)."""
+    stronger ones). `textlike`: only where what stands out is cut three
+    times or more along three rows or more (letters, an icon), not a card's
+    edge, a separator or a rounded corner (a box laid on a picture with no
+    description: `window_cells`). Returns (ratio, words, plate, what,
+    height: how tall the words' glyphs are, px) or None where no words
+    stand out (an empty box, a plain plate)."""
     W, H = size
     x, y, w, h = box
     x0, y0 = max(0, int(x - grow)), max(0, int(y - grow))
@@ -5466,6 +5470,17 @@ def glyph_contrast(px, size, box, roles=(), grow=3):
     # Halfway between the plate and the words, in contrast.
     t = ((ext + 0.05) * (m + 0.05)) ** 0.5 - 0.05
     words = [k for k, v in lum.items() if (v > t if light else v < t)]
+    if textlike:
+        rows = {}
+        for (i, j) in words:
+            rows.setdefault(j, []).append(i)
+        cut = 0
+        for xs in rows.values():
+            xs.sort()
+            if 1 + sum(1 for a, b in zip(xs, xs[1:]) if b - a > step) >= 3:
+                cut += 1
+        if cut < 3:
+            return None
     def grown(points, r):
         out = set()
         reach = range(-r * step, r * step + 1, step)
@@ -5491,7 +5506,9 @@ def glyph_contrast(px, size, box, roles=(), grow=3):
             r = max(1.0, (L + 0.05) / (back + 0.05) if light else (back + 0.05) / (L + 0.05))
             if r < ratio:
                 ratio, what = r, name
-    return (ratio, ext, back, what)
+    ys = sorted(j for (_, j) in words)
+    height = ys[round(0.98 * (len(ys) - 1))] - ys[round(0.02 * (len(ys) - 1))] + step if ys else 0
+    return (ratio, ext, back, what, height)
 
 
 def changed_share(px, ref, size, box, step=3):
@@ -5516,8 +5533,10 @@ def worded_boxes(parts, size, screen=0, origin=(0, 0)):
     screen that are on screen `screen` (a scene with a copy per monitor
     names them "(screen N)"); `origin` added to their boxes. A zone kept
     from a screen reader or scrolled out of view, one under another, an
-    inactive one (WCAG asks no contrast of a control that is off) and a
-    slider (its words are beside it) are left out; so are boxes too small
+    inactive one (WCAG asks no contrast of a control that is off), a
+    slider (its words are beside it) and a field (a few typed letters in a
+    wide box: what is read there is the field's plate; its placeholder is
+    scaena's text colour at 70 %) are left out; so are boxes too small
     for a word or as big as a panel (a pane's catch-all zone; a zone over a
     whole card, 300 by 150 or more, with no text of its own: its edge is not
     a glyph). Kinds:
@@ -5538,7 +5557,7 @@ def worded_boxes(parts, size, screen=0, origin=(0, 0)):
         for n in nodes:
             b, label = n.get("box"), (n.get("label") or "").strip()
             if b and label and not n.get("off_view") and not n.get("covered_by") and not n.get("secret") \
-                    and n.get("active") is not False and n.get("role") not in ("slider",) and 6 <= b[2] <= size[0] * 0.7 and 6 <= b[3] <= size[1] * 0.45:
+                    and n.get("active") is not False and n.get("role") not in ("slider", "field") and 6 <= b[2] <= size[0] * 0.7 and 6 <= b[3] <= size[1] * 0.45:
                 if n.get("role") == "text":
                     out.append((label, [b[0] + origin[0], b[1] + origin[1], b[2], b[3]],
                                 "large" if b[3] >= 24 else "words"))
@@ -5574,10 +5593,13 @@ def surface_words(im, ref, boxes, roles, least=0.25):
         seen.add(key)
         if changed_share(px, rp, size, box) < least:
             continue
-        got = glyph_contrast(px, size, box, roles)
+        got = glyph_contrast(px, size, box, roles, textlike=kind == "cell")
         if got is None:
             continue
-        need = LEGIBLE_LARGE if kind in ("large", "icon") else LEGIBLE_BODY
+        # (a number drawn 17 px tall or more, the height of a digit at
+        # 24 px, is large text: a clock's time a zone is laid over)
+        big = kind == "words" and label.isdigit() and got[4] >= 17
+        need = LEGIBLE_LARGE if kind in ("large", "icon") or big else LEGIBLE_BODY
         out.append((label, got[0], need, got[3] if kind == "words" else f"{got[3]}, {kind}"))
         MARKS.append((box, got[0], need))
     return out
@@ -5941,7 +5963,7 @@ def window_cells(rect, size, cell=(160, 30), inset=14):
     out = []
     for j in range(y + inset, min(size[1], y + h - inset) - cell[1] + 1, cell[1]):
         for i in range(x + inset, min(size[0], x + w - inset) - cell[0] + 1, cell[0]):
-            out.append(("(cell)", [i, j, cell[0], cell[1]], "words"))
+            out.append(("(cell)", [i, j, cell[0], cell[1]], "cell"))
     return out
 
 
@@ -6015,6 +6037,12 @@ def victide_surfaces_legibility(s, looks, wallpapers, schemes=("dark", "light"),
                             r = words_contrast(base, box)[0]
                             here.append((tag, theme, wp, f"widget {widget}", f"{what} {word}", r, need, "words"))
 
+                def at_rest(b):
+                    cx, cy = b[1][0] + b[1][2] / 2, b[1][1] + b[1][3] / 2
+                    # (by place and size: the clock's words change with the minute)
+                    return any(abs(r[1][0] + r[1][2] / 2 - cx) <= 6 and abs(r[1][1] + r[1][3] / 2 - cy) <= 6
+                               and abs(r[1][2] - b[1][2]) <= 12 and abs(r[1][3] - b[1][3]) <= 6 for r in bar_boxes)
+
                 def opened(name, how, close, wait=1.0):
                     try:
                         how()
@@ -6030,7 +6058,10 @@ def victide_surfaces_legibility(s, looks, wallpapers, schemes=("dark", "light"),
                     calm(s)
                     path = s.shot(f"{tag}-{look}-{scheme}-{wp}-{name.replace(' ', '-')}")
                     im = Image.open(path).convert("RGB")
-                    add(name, surface_words(im, base, victide_layer_boxes(s, SIZE), []))
+                    # (what was there at rest, the bar, the dock and the
+                    # widgets, is not this surface's: measured as the bar, or
+                    # under an overlay that dims it on purpose)
+                    add(name, surface_words(im, base, [b for b in victide_layer_boxes(s, SIZE) if not at_rest(b)], []))
                     keep(path)
                     try:
                         close()
@@ -6081,8 +6112,9 @@ def victide_surfaces_legibility(s, looks, wallpapers, schemes=("dark", "light"),
                     opened(f"sheet {which}", lambda zone=zone, which=which: open_sheet(s, BAR, zone, which), sheet_close)
                 if settings and os.path.exists(settings_bin):
                     for page in ("appearance", "windows"):
-                        p = s.spawn(f"leg-settings-{page}", [settings_bin, "--page", page, "--new-window", "--scene",
-                                                             os.path.join(ROOT, "victi-settings", "scenes", "settings", "settings.scn")])
+                        # (the session's settings files: its scheme, its look)
+                        p = s.spawn(f"leg-settings-{page}", [settings_bin, "--page", page, "--new-window", "--config-dir", s.config,
+                                                             "--scene", os.path.join(ROOT, "victi-settings", "scenes", "settings", "settings.scn")])
                         try:
                             s.until(lambda: windows_of(s, "victi-settings"), "the Settings window", timeout=40)
                             time.sleep(2.5)
