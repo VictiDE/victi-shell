@@ -13,6 +13,15 @@ driven through limen's debug socket like a person would, and photographed.
                                        (VICTI_SHELL_HOST=off: a process each)
     tests/e2e/run.py OUTDIR --dock     only the dock's checks
     tests/e2e/run.py OUTDIR --looks    looks: Victi Classic applied live, reverted, one turned back
+    tests/e2e/run.py OUTDIR --launch-output
+                                       only where started programs open: two
+                                       outputs of different sizes, the
+                                       launcher and the dock used on the
+                                       second, in every window mode (also at
+                                       the end of the checks); then the same
+                                       with Vitreus, if VICTI_LOOK_VITREUS
+                                       names its package (pictures of both
+                                       outputs, OUTDIR/lo-*.png)
     tests/e2e/run.py OUTDIR --look-vitreus
                                        Vitreus as a shell look (the package
                                        VICTI_LOOK_VITREUS names, made by
@@ -99,6 +108,7 @@ checkouts' release builds under ../):
     VICTI_LIMEN  VICTI_STUB_CLIENT  VICTI_METATOR  VICTI_SCAENA  VICTI_SHELL
 
 Rendering is software Vulkan (lavapipe) unless VICTI_E2E_GPU=hardware.
+VICTI_E2E_SOFT=1 goes on past a failed check, failing at the end with all.
 Nothing of the caller's session is used: XDG_RUNTIME_DIR is a fresh 0700
 directory, HOME a folder in it (the launcher's files index only that), DBUS_SESSION_BUS_ADDRESS a dbus-daemon started here, the system
 bus an address that does not exist, the sound server a pipewire +
@@ -305,6 +315,15 @@ class Session:
         # A screenshot's Open runs the default image viewer (3ae64d4): this
         # session's own, so the build machine's (a desktop entry for PNG in
         # /usr/share) is never started; it runs the xdg-open stand-in.
+        # A program whose window comes a moment after it starts
+        # (`launch_output`: the focus moves away meanwhile); a script of
+        # its own, so that no word of its entry finds the stub's.
+        late = os.path.join(self.rt, "latecomer")
+        with open(late, "w") as f:
+            f.write(f"#!/bin/sh\nsleep 2.5\nexec {self.stub} --window lo-late=7f3f6f\n")
+        os.chmod(late, 0o755)
+        with open(os.path.join(data, "applications", "victi-e2e-late.desktop"), "w") as f:
+            f.write(f"[Desktop Entry]\nType=Application\nName=Latecomer\nExec={late}\nIcon=utilities-terminal\n")
         with open(os.path.join(data, "applications", "victi-e2e-viewer.desktop"), "w") as f:
             f.write("[Desktop Entry]\nType=Application\nName=E2E Viewer\nExec=xdg-open %f\nMimeType=image/png;\nNoDisplay=true\n")
         os.makedirs(os.path.join(self.rt, "xdg-config"), exist_ok=True)
@@ -822,8 +841,18 @@ def proc_ended(pid):
     return st is None or st[0] == "Z"
 
 
+# VICTI_E2E_SOFT=1: a failed check is said and the run goes on (what
+# else fails with it), failing at the end.
+SOFT = os.environ.get("VICTI_E2E_SOFT") == "1"
+SOFT_FAILED = []
+
+
 def check(cond, what):
     if not cond:
+        if SOFT:
+            SOFT_FAILED.append(what)
+            print(f"  FAIL {what}", flush=True)
+            return
         raise Failure(what)
     print(f"  ok  {what}", flush=True)
 
@@ -3291,6 +3320,225 @@ def pointer_outputs(s):
     s.until(lambda: len(s.state()["outputs"]) == 1, "the second output gone")
     s.until(lambda: s.layer(bar2) is None, "its bar gone")
     os.remove(link)
+
+
+LAUNCH_MODES = ("scrolling", "tiling", "stacking")
+
+
+def new_window(s, app, before, what, timeout=30):
+    """The window of `app` that is not one of `before` (ids), once metator
+    has placed it: its entry in metator's state."""
+    def placed():
+        return next((w for w in s.metator_state()["windows"]
+                     if w["app_id"] == app and w["id"] not in before and w.get("rect")), None)
+    s.until(lambda: placed() is not None, what, timeout=timeout)
+    s.settle()
+    return placed()
+
+
+def window_ids(s, app):
+    return {w["id"] for w in s.metator_state()["windows"] if w["app_id"] == app}
+
+
+def close_window(s, w):
+    s.wm_action("close-window", w["id"])
+    s.until(lambda: all(x["id"] != w["id"] for x in s.metator_state()["windows"]), f"{w['app_id']} closed")
+
+
+def shown_on(s, w, output):
+    """Whether window `w` (metator's entry) is on `output`, on the workspace
+    that output shows, and on screen."""
+    ms = s.metator_state()
+    o = next((o for o in ms["outputs"] if o["name"] == output), None)
+    if o is None:
+        return False
+    active = next((ws["id"] for ws in o["workspaces"] if ws["active"]), None)
+    now = next((x for x in ms["windows"] if x["id"] == w["id"]), None)
+    return now is not None and now["output"] == output and now["workspace_id"] == active and now["visible"]
+
+
+def launch_output(s, look=False):
+    """A program opens on the output it was started from, whichever output
+    has the keyboard focus, the pointer or the primary role: the launcher's
+    output (opened by its key with the pointer there), in every window mode,
+    on an empty workspace, and when its window comes a moment later while
+    the focus went back to the other output meanwhile; the same for what the
+    dock of the second output starts. Two outputs of different sizes, the
+    primary one with the focus. `look`: Vitreus applied (its launcher, run
+    through `hyprctl dispatch exec`), else VictiDE's own shell (scaena's
+    `apps.launch`). Pictures of both outputs as each window opens."""
+    tag = "vitreus" if look else "victide"
+    first = "HEADLESS-1"
+    W, H = SIZE
+    link = os.path.join(s.rt, "bin", "victi-shell")
+    if not os.path.lexists(link):
+        os.symlink(s.shell, link)
+    before = {o["name"] for o in s.state()["outputs"]}
+    if len(before) < 2:
+        s.debug(f"output-add 1600x900+{W}+0")
+        s.until(lambda: len(s.state()["outputs"]) == 2, "a second output")
+    second = next(o["name"] for o in s.state()["outputs"] if o["name"] != first)
+    rect2 = next(o["rect"] for o in s.metator_state()["outputs"] if o["name"] == second)
+    first_at = (W // 2, H // 2)
+
+    def shot(name):
+        """Both outputs, one picture each."""
+        for o in (first, second):
+            s.debug(f"screenshot {os.path.join(s.out, f'{name}-{o}.png')} {o}")
+
+    second_at = (rect2[0] + rect2[2] // 2, rect2[1] + rect2[3] // 2)
+    if look:
+        s.until(lambda: copy_on(s, second) is not None, "Vitreus's copy on the second output", timeout=90)
+    else:
+        s.until(lambda: s.on_output(f"victi-bar-{second}") == second, "a bar on the second output", timeout=60)
+    primary = [o["name"] for o in s.metator_state()["outputs"] if o.get("primary")]
+    check(primary == [first], f"the first output is the primary one ({primary})")
+
+    # A window on the first output has the focus.
+    s.pointer(*first_at)
+    s.wm_action("focus-output", first)
+    s.window("lo-anchor", "3a6ea5")
+    anchor = next(w for w in s.metator_state()["windows"] if w["app_id"] == "lo-anchor")
+
+    def on_anchor():
+        """The anchor's middle, where it is now (other windows may share the
+        first output, and the focus may follow the pointer)."""
+        now = next(w for w in s.metator_state()["windows"] if w["id"] == anchor["id"])
+        x, y, w, h = now["rect"][:4]
+        return int(x + w / 2), int(y + h / 2)
+
+    def focus_first():
+        s.wm_action("focus-window", anchor["id"])
+        s.pointer(*on_anchor())
+        s.until(lambda: (s.metator_state().get("focus") or {}).get("app_id") == "lo-anchor", "the anchor window focused")
+
+    def launcher_output():
+        if look:
+            if panel(s) != "launch":
+                return None
+            return copy_name(s, s.get(VITREUS, "panel_scr").split()[-1])
+        return s.on_output("victi-launcher")
+
+    def open_launcher():
+        s.pointer(*second_at)
+        time.sleep(0.3)
+        s.chord("LeftMeta", "d")
+        s.until(lambda: launcher_output() is not None, "the launcher from Super+D", timeout=20)
+        time.sleep(1)
+        return launcher_output()
+
+    def start(query):
+        if look:
+            s.type(query)
+        else:
+            s.keyboard_on("victi-launcher", "the launcher with the keyboard")
+            s.type(query)
+        time.sleep(1.2)
+        s.key("Return")
+
+    for mode in LAUNCH_MODES:
+        s.wm_action("set-mode", mode)
+        focus_first()
+        got = open_launcher()
+        shot(f"lo-{tag}-{mode}-launcher")
+        check(got == second, f"[{tag} {mode}] Super+D with the pointer on the second output opens the launcher there ({got})")
+        ids = window_ids(s, "launched")
+        start("stub window")
+        w = new_window(s, "launched", ids, f"[{tag} {mode}] the entry chosen on the second output to start a window")
+        shot(f"lo-{tag}-{mode}-launched")
+        check(shown_on(s, w, second),
+              f"[{tag} {mode}] what the launcher on the second output starts opens there, on its shown workspace ({w['output']})")
+        close_window(s, w)
+
+        # A window that comes a moment later, nothing else done meanwhile
+        # (the launcher closed, the pointer left where it was).
+        focus_first()
+        got = open_launcher()
+        ids = window_ids(s, "lo-late")
+        start("latecomer")
+        w = new_window(s, "lo-late", ids, f"[{tag} {mode}] the late window, left alone")
+        shot(f"lo-{tag}-{mode}-late-alone")
+        check(shown_on(s, w, second),
+              f"[{tag} {mode}] a window that comes a moment after the launcher closed opens on the second output, where it was started ({w['output']})")
+        close_window(s, w)
+
+        # A window that comes a moment later, while the focus went back to
+        # the first output.
+        focus_first()
+        got = open_launcher()
+        ids = window_ids(s, "lo-late")
+        start("latecomer")
+        time.sleep(0.5)
+        s.click(*on_anchor())
+        s.until(lambda: (s.metator_state().get("focus") or {}).get("app_id") == "lo-anchor", "the focus back on the first output")
+        w = new_window(s, "lo-late", ids, f"[{tag} {mode}] the late window")
+        shot(f"lo-{tag}-{mode}-late")
+        check(shown_on(s, w, second),
+              f"[{tag} {mode}] a window that comes after the focus moved to the first output still opens on the second, where it was started ({w['output']})")
+        close_window(s, w)
+
+        if look:
+            # Vitreus's launcher opened by its bar's search button on the
+            # second output (what the button does: `panel_scr = screen.index;
+            # panel = launch`), the pointer moved there without a key or a
+            # click on a window, so the window manager heard last that it
+            # was on the first output.
+            focus_first()
+            s.pointer(*second_at)
+            time.sleep(0.3)
+            heard = [o["name"] for o in s.metator_state()["outputs"] if o.get("pointer")]
+            s.say(VITREUS, f"fact panel_scr {copy_on(s, second)}", "fact panel launch")
+            s.until(lambda: launcher_output() is not None, "the launcher from its bar button", timeout=20)
+            time.sleep(1)
+            got = launcher_output()
+            check(got == second, f"[{tag} {mode}] the second output's search button opens the launcher there ({got}; the pointer last heard on {heard})")
+            ids = window_ids(s, "launched")
+            start("stub window")
+            w = new_window(s, "launched", ids, f"[{tag} {mode}] the entry chosen in the launcher opened by the button")
+            shot(f"lo-{tag}-{mode}-button")
+            check(shown_on(s, w, second),
+                  f"[{tag} {mode}] what the launcher opened by the second output's button starts opens there ({w['output']})")
+            close_window(s, w)
+    s.wm_action("set-mode", "scrolling")
+
+    if not look:
+        # The dock of the second output starts what it holds there.
+        s.write_config("shell.toml", SHELL_TOML + "[dock]\nhide = \"never\"\n")
+        dock2 = f"victi-dock-{second}"
+        s.until(lambda: s.on_output(dock2) == second, "a dock on the second output", timeout=60)
+        s.msg("dock", "pin", "victi-dock-a")
+        s.until(lambda: dock_item(s, "Dock A", dock2) is not None, "Dock A on the second output's dock", timeout=30)
+        focus_first()
+        ids = window_ids(s, "victi-dock-a")
+        s.pointer(*second_at)
+        time.sleep(0.4)
+        _, box = dock_item(s, "Dock A", dock2)
+        s.click(*centre(box, dock_origin(s, dock2)))
+        w = new_window(s, "victi-dock-a", ids, f"[{tag}] Dock A from the second output's dock")
+        shot(f"lo-{tag}-dock")
+        check(shown_on(s, w, second), f"[{tag}] what the second output's dock starts opens there ({w['output']})")
+        close_window(s, w)
+        s.msg("dock", "unpin", "victi-dock-a")
+        s.write_config("shell.toml", SHELL_TOML)
+    close_window(s, anchor)
+
+
+def copy_name(s, index):
+    """The output a copy of Vitreus's scene is on (`screen.N.name`)."""
+    try:
+        i = int(float(index))
+    except ValueError:
+        return None
+    name = s.get(VITREUS, f"screen.{i}.name").split()
+    return name[-1] if name else None
+
+
+def copy_on(s, output):
+    """The index of Vitreus's copy on `output`, or None."""
+    for i in range(4):
+        if copy_name(s, i) == output:
+            return i
+    return None
 
 
 def settings(s):
@@ -7548,6 +7796,9 @@ def look_vitreus(s, package, victi_look):
     s.say(VITREUS, "emit bar_pick_pos 1")
     s.until(lambda: all(o["usable_area"][0] - o["rect"][0] >= 40 for o in s.metator_state()["outputs"]),
             "the frame's room before the revert", timeout=20)
+    # Where what it starts opens, the launcher used on the second monitor.
+    print("look vitreus: launch output", flush=True)
+    launch_output(s, look=True)
     # From inside Vitreus's Settings: the Look row, VictiDE's own chosen.
     vitreus_revert_in_settings(s)
     s.until(lambda: all(o["usable_area"][0] == o["rect"][0] for o in s.metator_state()["outputs"]),
@@ -7790,6 +8041,19 @@ def vitreus_prepare(s, out):
     return victi_look
 
 
+def vitreus_apply(s, package, victi_look):
+    """Vitreus installed from `package` and applied, its trial over."""
+    s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=120)
+    r = subprocess.run([victi_look, "install", package, "--yes"], env=s.env, capture_output=True, text=True, timeout=120)
+    check(r.returncode == 0, f"victi-look install ({r.stderr.strip()[-400:]})")
+    check(look_order(s, "apply", VITREUS) == "ok", "msg look apply vitreus")
+    s.until(lambda: s.bar_layer() is None, "VictiDE's bar to go", timeout=60)
+    s.until(lambda: panel(s) != "", "Vitreus's scene to answer", timeout=180)
+    s.until(lambda: look_status(s)["state"] != "trial", "the trial to end", timeout=240)
+    check(look_status(s)["state"] == "applied", "Vitreus applied after its trial")
+    time.sleep(5)
+
+
 def pointer_load_victide(s, seconds):
     """VictiDE's own shell: two outputs (the second at 100 Hz), the pointer
     over the wallpaper of each, the bar, a window, and two windows with
@@ -7996,6 +8260,26 @@ def main():
                     s.debug("test-render stub")
                 print("pointer load:", flush=True)
                 pointer_load_victide(s, seconds)
+        elif "--launch-output" in sys.argv:
+            # Only where programs open: VictiDE's own shell, then (in a
+            # session of its own, if VICTI_LOOK_VITREUS names the package)
+            # Vitreus.
+            s.start()
+            print("launch output:", flush=True)
+            launch_output(s)
+            package = os.environ.get("VICTI_LOOK_VITREUS", "")
+            if os.path.exists(package):
+                s.stop()
+                s = Session(os.path.join(out, "vitreus"))
+                victi_look = vitreus_prepare(s, s.out)
+                s.start()
+                s.debug(f"output-add 1600x900+{SIZE[0]}+0")
+                s.until(lambda: len(s.state()["outputs"]) == 2, "a second output")
+                print("launch output with Vitreus:", flush=True)
+                vitreus_apply(s, package, victi_look)
+                launch_output(s, look=True)
+            else:
+                print("launch output with Vitreus: skipped (VICTI_LOOK_VITREUS names no package)", flush=True)
         elif "--look-vitreus" in sys.argv:
             # Vitreus, the look package victi-session's looks/vitreus/build.sh
             # makes: named by VICTI_LOOK_VITREUS, else skipped (it is not
@@ -8041,6 +8325,8 @@ def main():
             supervisor_killed(s)
             print("Caps Lock and Num Lock:", flush=True)
             lock_keys(s)
+            print("launch output:", flush=True)
+            launch_output(s)
     except Failure as e:
         failed = e
         try:
@@ -8052,6 +8338,8 @@ def main():
             s.stop()
         except Failure as e:
             failed = failed or e
+    if SOFT_FAILED and not failed:
+        failed = Failure(f"{len(SOFT_FAILED)} checks: {SOFT_FAILED}")
     if failed:
         print(f"FAILED: {failed}\n(logs and pictures in {out})", flush=True)
         sys.exit(1)
