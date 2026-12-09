@@ -768,6 +768,7 @@ scene Bar {
     on key Escape while kb and not cal_open and not menu_open and not sheet_on { kb = false }
     on key Escape while cal_open { cal_open = false }
     on key Escape while menu_open { menu_open = false }
-    on key Escape while sheet_on { sheet = none }
+    // Escape in a plugin popup's field leaves the field (plgsheet); the next closes it.
+    on key Escape while sheet_on and not (sheet == plg and pf >= 0) { sheet = none }
     on activate(v) while v == 11 { toggle cal_open }
 }

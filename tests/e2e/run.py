@@ -17,7 +17,11 @@ driven through limen's debug socket like a person would, and photographed.
                                        the test's): nothing runs while none is on; approval asked
                                        for; an indicator, its popup, a search provider, a widget,
                                        a layout and a monitor rule; the look changed under them; a
-                                       hung plugin stopped with the bar answering; all off again
+                                       hung plugin stopped with the bar answering; the kit's test
+                                       plugin from the bar's keyboard (Tab, Shift+Tab, arrows,
+                                       Space, Enter, a field written in, Escape back to its
+                                       indicator), a canvas picture, a choice of five as a
+                                       drop-down, its files changed under it; all off again
                                        (pictures OUTDIR/plugins-*.png)
     tests/e2e/run.py OUTDIR --launch-output
                                        only where started programs open: two
@@ -34,7 +38,9 @@ driven through limen's debug socket like a person would, and photographed.
                                        victi-session's looks/vitreus/build.sh;
                                        skipped without it): installed,
                                        applied, its surfaces opened by their
-                                       bindings, the lock VictiDE's, no PATH
+                                       bindings, a plugin's tray item, popup
+                                       (in its style, restyled live) and
+                                       widget (inside its room), the lock VictiDE's, no PATH
                                        leak, wake-ups at rest; VictiDE's
                                        settings in its Settings (every page
                                        drawn, a row of each kind changed,
@@ -7413,6 +7419,120 @@ end)
 """
 
 
+# The kit's own test plugin: every control the keyboard reaches, a field, a
+# canvas with a picture of its folder, a menu with a submenu and a
+# checkmark, a choice of five options (a drop-down in Settings), and its
+# own icon file (the tray's pixmap under a shell look).
+KIT_TOML = """[plugin]
+id = "e2e-kit"
+name = "Kit"
+version = "1.0.0"
+kind = "shell"
+icon = "note"
+
+[requires]
+api = 1
+
+[shell]
+main = "main.luau"
+provides = ["indicator", "applet", "widget"]
+
+[options.size]
+kind = "choice"
+label = "Size"
+default = "m"
+choices = [
+    { value = "xs", label = "Extra small" },
+    { value = "s", label = "Small" },
+    { value = "m", label = "Medium" },
+    { value = "l", label = "Large" },
+    { value = "xl", label = "Extra large" },
+]
+"""
+KIT_LUAU = """local kit = victi.kit
+local said, on = "-", false
+local function draw()
+    victi.indicator({ icon = "note", text = said, tooltip = "The kit's test", state = on and "active" or "normal",
+        menu = { { id = "one", label = "One" }, "-", { label = "More", items = { { id = "two", label = "Two", checked = on } } } } })
+    local body = {
+        kit.heading({ text = "Kit" }),
+        kit.toggle({ id = "t", label = "Switch", on = on }),
+        kit.button({ id = "b", label = "Press" }),
+        kit.field({ id = "f", placeholder = "Write here" }),
+        kit.canvas({ height = 64, items = {
+            { kind = "image", x = 0, y = 0, w = 0.3, h = 1, src = "icon.png" },
+            { kind = "line", points = { 0.35, 1, 1, 0 }, tone = "accent", width = 2 },
+        } }),
+    }
+    victi.popup(body)
+    victi.widget(body)
+end
+victi.on("action", function(id, v)
+    if id == "t" then on = v == true end
+    if id == "b" then said = "pressed" end
+    if id == "f" then said = "wrote " .. tostring(v) end
+    draw()
+end)
+victi.on("menu", function(id) said = "menu " .. id; draw() end)
+draw()
+"""
+
+
+# Every grant a shell part may ask, served by the session as it runs: each
+# read answered (`get KIND …` in the shell's log), each control done.
+GRANTS_TOML = """[plugin]
+id = "e2e-grants"
+name = "Grants"
+version = "1.0.0"
+kind = "shell"
+icon = "note"
+
+[requires]
+api = 1
+
+[shell]
+main = "main.luau"
+provides = ["indicator"]
+
+[permissions]
+read = ["windows", "outputs", "workspaces", "battery", "volume", "network", "media", "notifications", "load", "layout"]
+control = ["windows", "workspaces", "volume", "media", "notifications", "night-light"]
+"""
+GRANTS_LUAU = """victi.indicator({ icon = "note", text = "grants" })
+victi.on("action", function(id, v)
+    local kind, what = string.match(id, "^(%a+):(.+)$")
+    if kind == "get" then
+        victi.system.get(what, function(r) victi.log("get " .. what .. " " .. victi.json.encode(r)) end)
+    elseif kind == "set" then
+        local ok, e = pcall(function()
+            victi.system.set(what, victi.json.decode(v), function(r)
+                victi.log("set " .. what .. " answered " .. victi.json.encode(r))
+            end)
+        end)
+        victi.log("set " .. what .. " " .. (ok and "asked" or tostring(e)))
+    end
+end)
+"""
+
+
+def kit_icon_png(w=48, h=48):
+    """A small PNG (a mint disc on a dark square), written by hand."""
+    import struct
+    import zlib
+    rows = b""
+    for y in range(h):
+        rows += b"\0"
+        for x in range(w):
+            inside = (x - w / 2 + 0.5) ** 2 + (y - h / 2 + 0.5) ** 2 < (w * 0.4) ** 2
+            rows += bytes((158, 214, 189, 255) if inside else (27, 33, 39, 255))
+
+    def chunk(kind, data):
+        c = struct.pack(">I", len(data)) + kind + data
+        return c + struct.pack(">I", zlib.crc32(kind + data) & 0xffffffff)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
 def plugins_prepare(s):
     """The shipped plugins (plugins/) and the test's own folder as the
     system's; victi-plugin to approve them as a person would."""
@@ -7422,6 +7542,17 @@ def plugins_prepare(s):
         f.write(HANG_TOML)
     with open(os.path.join(own, "e2e-hang", "main.luau"), "w") as f:
         f.write(HANG_LUAU)
+    os.makedirs(os.path.join(own, "e2e-kit"))
+    for name, body in (("plugin.toml", KIT_TOML), ("main.luau", KIT_LUAU)):
+        with open(os.path.join(own, "e2e-kit", name), "w") as f:
+            f.write(body)
+    with open(os.path.join(own, "e2e-kit", "icon.png"), "wb") as f:
+        f.write(kit_icon_png())
+    os.makedirs(os.path.join(own, "e2e-grants"))
+    for name, body in (("plugin.toml", GRANTS_TOML), ("main.luau", GRANTS_LUAU)):
+        with open(os.path.join(own, "e2e-grants", name), "w") as f:
+            f.write(body)
+    s.kit_dir = os.path.join(own, "e2e-kit")
     s.env["VICTI_PLUGINS_SYSTEM"] = os.path.join(REPO, "plugins") + ":" + own
     s.victi_plugin = binary("VICTI_PLUGIN", "victi-session", "look", "target", "release", "victi-plugin")
 
@@ -7473,6 +7604,174 @@ def plugin_state(s, pid_id):
         return {}
 
 
+def bar_ring_to_plugin(s, BAR, key):
+    """The bar's keyboard ring on plugin `key`'s indicator (its stop, 30 on)."""
+    slot = next(i for i, it in enumerate(json.loads(s.get(BAR, "plugins.bar") or "[]")) if it.get("key") == key)
+    for _ in range(48):
+        at = s.get(BAR, "ring_at")
+        try:
+            if int(float(at)) == 30 + slot:
+                return True
+        except ValueError:
+            raise Failure(f"the bar does not say where its ring is ({at!r})")
+        s.key("Tab")
+    return False
+
+
+def plugins_grants(s, BAR):
+    """Each read grant answered by the running session, each control done:
+    a workspace switched to, a window focused and closed, do not disturb
+    and the night light turned on and off, the volume set (media's control
+    is the host's test's: there is no player here)."""
+    check(s.msg("plugin", "enable", "e2e-grants") == "", "e2e-grants turned on")
+    s.until(lambda: plugin_list(s)["e2e-grants"]["state"] == "running", "e2e-grants running", timeout=30)
+    log_path = os.path.join(s.out, "shell.log")
+
+    def said(prefix):
+        with open(log_path, errors="replace") as f:
+            lines = [l.split("plugin e2e-grants: ", 1)[1].strip() for l in f if "plugin e2e-grants: " in l]
+        return [l[len(prefix):].strip() for l in lines if l.startswith(prefix)]
+
+    def get(kind):
+        n = len(said(f"get {kind} "))
+        s.msg("plugin", "action", "e2e-grants", f"get:{kind}")
+        s.until(lambda: len(said(f"get {kind} ")) > n, f"the answer to get {kind}", timeout=15)
+        return json.loads(said(f"get {kind} ")[-1])
+
+    def set_(kind, args):
+        s.msg("plugin", "action", "e2e-grants", f"set:{kind}", json.dumps(args, separators=(",", ":")))
+
+    def done(kind, ok, what, timeout=15):
+        # Waits for the control's effect; a timeout says what the plugin was answered.
+        try:
+            s.until(ok, what, timeout=timeout)
+        except Failure as e:
+            raise Failure(f"{e}; the plugin was answered {(said(f'set {kind} answered ') or ['nothing'])[-1]}")
+
+    s.window("e2e-grants-win", "#406080")
+    answers = {}
+    for kind in ("windows", "outputs", "workspaces", "battery", "volume", "network", "media", "notifications", "load", "layout"):
+        v = get(kind)
+        answers[kind] = v
+        check(not (isinstance(v, dict) and "error" in v), f"read {kind}: answered ({json.dumps(v)[:160]})")
+    check(any(w.get("app_id") == "e2e-grants-win" for w in answers["windows"]), "the windows read are the session's")
+    check(any(o.get("name") == "HEADLESS-1" for o in answers["outputs"]), "the outputs read are the session's")
+    check("layout" in answers["layout"], f"the keyboard layout read ({answers['layout']})")
+
+    set_("workspaces", {"workspace": 2})
+    s.until(lambda: any(w["active"] and w["index"] == 2 for w in get("workspaces")), "control workspaces: switched to 2", timeout=15)
+    set_("workspaces", {"workspace": 1})
+    s.until(lambda: any(w["active"] and w["index"] == 1 for w in get("workspaces")), "and back to 1", timeout=15)
+    # The window's id as the plugin reads it (the window manager's).
+    win = next(w for w in answers["windows"] if w.get("app_id") == "e2e-grants-win")
+    s.window("e2e-grants-other", "#604080")
+    s.until(lambda: not any(w["app_id"] == "e2e-grants-win" and w.get("focused") for w in s.windows()), "another window focused")
+    set_("windows", {"window": win["id"], "action": "focus"})
+    s.until(lambda: any(w["app_id"] == "e2e-grants-win" and w.get("focused") for w in s.windows()), "control windows: focused", timeout=15)
+    set_("windows", {"window": win["id"], "action": "close"})
+    s.until(lambda: not any(w["app_id"] == "e2e-grants-win" for w in s.windows()), "control windows: closed", timeout=15)
+    # The other window closed the same way, so it is not left for what follows.
+    other = next(w for w in get("windows") if w.get("app_id") == "e2e-grants-other")
+    set_("windows", {"window": other["id"], "action": "close"})
+    s.until(lambda: not any(w["app_id"] == "e2e-grants-other" for w in s.windows()), "the other window closed", timeout=15)
+    set_("notifications", {"dnd": True})
+    s.until(lambda: s.get(BAR, "notif.dnd") == "true", "control notifications: do not disturb on", timeout=15)
+    set_("notifications", {"dnd": False})
+    s.until(lambda: s.get(BAR, "notif.dnd") == "false", "and off", timeout=15)
+    set_("night-light", {"on": True})
+    # "on (by hand)", or "on (by hand, until …)" where a schedule ends it.
+    done("night-light", lambda: "night light: on (by hand" in s.msg("night-light", "status"), "control night-light: on")
+    set_("night-light", {"on": False})
+    done("night-light", lambda: "night light: off (by hand" in s.msg("night-light", "status"), "and off")
+    if answers["volume"].get("present"):
+        set_("volume", {"volume": 0.31})
+        done("volume", lambda: abs(get("volume")["volume"] - 0.31) < 0.02, "control volume: set")
+    else:
+        print("  --  no sound output here: the volume's control not checked", flush=True)
+    s.msg("plugin", "disable", "e2e-grants")
+
+
+def plugins_kit(s, BAR):
+    """The kit's test plugin: a popup opened from the bar's keyboard path,
+    Tab and the arrows along its controls with the ring drawn, Enter and
+    Space pressing, a field written in and sent, Escape closing it with the
+    keyboard back on its indicator; a canvas picture; a choice of five as a
+    drop-down row; its files changed under it, stopped until approved."""
+    check(s.msg("plugin", "enable", "e2e-kit") == "", "e2e-kit turned on")
+    s.until(lambda: plugin_list(s)["e2e-kit"]["state"] == "running", "e2e-kit running", timeout=30)
+    s.until(lambda: "e2e-kit" in (s.get(BAR, "plugins.bar") or ""), "its indicator in the bar", timeout=30)
+    rows = json.loads(s.msg("settings", "rows", "plugin:e2e-kit"))
+    size = next((r for r in rows if r.get("id") == "plugin:e2e-kit:size"), None)
+    check(size is not None and size.get("kind") == "choice" and size.get("menu") is True,
+          f"a choice of five options is a drop-down row ({size and {k: size.get(k) for k in ('kind', 'menu')}})")
+
+    # The keyboard path: the bar, its ring on the indicator, Enter.
+    s.msg("bar", "focus")
+    s.until(lambda: s.get(BAR, "kb") == "true", "the bar to take the keyboard")
+    check(bar_ring_to_plugin(s, BAR, "e2e-kit"), "the ring on the kit's indicator")
+    s.key("Return")
+    s.until(lambda: s.get(BAR, "sheet") == "plg", "its popup opened from the keyboard", timeout=20)
+    s.until(lambda: float(s.get(BAR, "pk") or -1) >= 0, "the ring on its first control")
+    first = int(float(s.get(BAR, "pk")))
+    s.key("Tab")
+    s.until(lambda: int(float(s.get(BAR, "pk"))) != first, "Tab to the next control")
+    s.chord("LeftShift", "Tab")
+    s.until(lambda: int(float(s.get(BAR, "pk"))) == first, "Shift+Tab back")
+    time.sleep(1)
+    s.settle()
+    s.shot("plugins-kit-keyboard")
+    # Space on the switch: on, and the indicator says so (active).
+    s.key(" ")
+    s.until(lambda: '"state":"active"' in (s.get(BAR, "plugins.bar") or "").replace(" ", ""), "Space pressed the switch", timeout=10)
+    # Down to the button, Enter.
+    s.key("Down")
+    s.key("Return")
+    s.until(lambda: "pressed" in (s.get(BAR, "plugins.bar") or ""), "Enter pressed the button", timeout=10)
+    # Down to the field, Enter to write in it, words, Enter to send.
+    s.key("Down")
+    s.key("Return")
+    s.until(lambda: float(s.get(BAR, "pf") or -1) >= 0, "the field written in")
+    s.type("hello")
+    s.key("Left")
+    s.key("Left")
+    s.type("x")
+    time.sleep(0.5)
+    s.settle()
+    s.shot("plugins-kit-field")
+    s.key("Return")
+    s.until(lambda: "wrote helxlo" in (s.get(BAR, "plugins.bar") or ""), "the field's words sent as written", timeout=10)
+    time.sleep(1)
+    s.settle()
+    s.shot("plugins-kit-picture")
+    check(any("plugin-pictures" in (s.get(BAR, f"plg_pic{i}") or "") for i in range(4)),
+          "the canvas's picture is a file the shell keeps")
+    # Escape leaves the field, the popup still open; Escape again closes
+    # it, the keyboard back on its indicator.
+    if float(s.get(BAR, "pf") or -1) >= 0:
+        s.key("Escape")
+        s.until(lambda: float(s.get(BAR, "pf") or -1) < 0, "Escape left the field")
+        check(s.get(BAR, "sheet") == "plg", "the popup still open after leaving its field")
+    s.key("Escape")
+    s.until(lambda: s.get(BAR, "sheet") != "plg", "Escape closed the popup")
+    check(s.get(BAR, "kb") == "true" and bar_ring_to_plugin(s, BAR, "e2e-kit"),
+          "the keyboard back on its indicator")
+    s.key("Escape")
+    s.until(lambda: s.get(BAR, "kb") == "false", "Escape gives the keyboard back")
+
+    # Its files changed under it: stopped there and then.
+    pid = plugin_state(s, "e2e-kit").get("pid")
+    with open(os.path.join(s.kit_dir, "main.luau"), "a") as f:
+        f.write("\n-- changed\n")
+    s.until(lambda: plugin_list(s)["e2e-kit"]["state"] == "needs-approval", "a changed plugin stopped", timeout=10)
+    st = plugin_state(s, "e2e-kit")
+    check("approve again" in (st.get("why") or ""), f"marked to be approved again ({st.get('why')})")
+    s.until(lambda: not os.path.exists(f"/proc/{pid}"), "its process gone", timeout=10)
+    r = subprocess.run([s.victi_plugin, "approve", "e2e-kit"], env=s.env, capture_output=True, text=True, timeout=20)
+    check(r.returncode == 0, "approved again")
+    s.msg("plugin", "restart", "e2e-kit")
+    s.until(lambda: plugin_list(s)["e2e-kit"]["state"] == "running", "running again once approved", timeout=30)
+
+
 def plugins(s):
     BAR = "victi-bar-HEADLESS-1"
     s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=90)
@@ -7493,7 +7792,7 @@ def plugins(s):
                                      capture_output=True, text=True, timeout=20).stdout)
     check(info["clipboard_history"] is True and any("CAN READ EVERYTHING YOU COPY" in p["what"] for p in info["permissions"]),
           "the clipboard history's permission is said in capitals")
-    for pid in ("system-monitor", "calculator", "clipboard-history", "centred-master", "monitor-rules", "e2e-hang"):
+    for pid in ("system-monitor", "calculator", "clipboard-history", "centred-master", "monitor-rules", "e2e-hang", "e2e-kit", "e2e-grants"):
         r = subprocess.run([s.victi_plugin, "approve", pid], env=s.env, capture_output=True, text=True, timeout=20)
         check(r.returncode == 0, f"victi-plugin approve {pid} ({r.stderr.strip()})")
 
@@ -7531,7 +7830,10 @@ def plugins(s):
     # The calculator: a search provider, in the launcher under the programs.
     check(s.msg("plugin", "enable", "calculator") == "", "calculator turned on")
     s.until(lambda: plugin_list(s)["calculator"]["state"] == "running", "calculator running", timeout=30)
-    hits = json.loads(s.msg("plugin", "search", "2+3*4"))
+    found = json.loads(s.msg("plugin", "search", "2+3*4"))
+    check(found.get("q") == "2+3*4", f"the answer names its words ({found.get('q')!r})")
+    hits = found["hits"]
+    check(all(h.get("plugin") and h.get("activate") for h in hits), f"each hit with its plugin and its order ({hits})")
     check(any("14" in h.get("title", "") for h in hits), f"2+3*4 is 14 ({hits})")
     s.msg("launcher", "toggle")
     s.until(lambda: (s.layer("victi-launcher") or {}).get("keyboard_interactivity") == "exclusive", "the launcher")
@@ -7555,6 +7857,9 @@ def plugins(s):
     check(rates.get("calculator", 9) <= 0.2 and rates.get("clipboard-history", 9) <= 0.2,
           f"an idle plugin wakes nothing ({rates})")
     check(rates.get("system-monitor", 9) <= 3, f"the system monitor wakes about at its floor ({rates})")
+
+    plugins_kit(s, BAR)
+    plugins_grants(s, BAR)
 
     # The look changes under them: nothing of a plugin starts again.
     before = {pid: plugin_state(s, pid).get("pid") for pid in ("system-monitor", "calculator")}
@@ -7621,7 +7926,7 @@ def plugins(s):
     s.shot("plugins-hung")
 
     # All off: nothing of them runs, the shell at rest as before.
-    for pid in ("e2e-hang", "monitor-rules", "centred-master", "clipboard-history", "calculator", "system-monitor"):
+    for pid in ("e2e-hang", "e2e-kit", "e2e-grants", "monitor-rules", "centred-master", "clipboard-history", "calculator", "system-monitor"):
         s.msg("plugin", "disable", pid)
     s.until(lambda: plugin_hosts(s) == [], "no plugin process once all are off", timeout=30)
     s.until(lambda: s.zone(BAR, name="p_hit") is None, "no plugin module in the bar", timeout=30)
@@ -9063,6 +9368,122 @@ def vitreus_settings(s, report, run_dir):
     check(not problems, f"every kind's change taken at once ({problems})")
 
 
+def vitreus_plugins(s, report):
+    """A plugin under Vitreus, with no patch to either: its indicator a tray
+    item on both outputs (title, its own picture as pixels, its menu with a
+    submenu), a press opening its popup drawn by VictiDE in Vitreus's style
+    at the press, inside the room, away from the bar; a theme change
+    restyling the open popup; Escape and a press outside closing it; its
+    widget inside the room under Vitreus's panels; disabled, the item, the
+    popup and the widget gone."""
+    POP = "victi-plugpop"
+    for pid in ("e2e-kit",):
+        r = subprocess.run([s.victi_plugin, "approve", pid], env=s.env, capture_output=True, text=True, timeout=20)
+        check(r.returncode == 0, f"victi-plugin approve {pid} ({r.stderr.strip()})")
+    check(s.msg("plugin", "enable", "e2e-kit") == "", "e2e-kit turned on under Vitreus")
+    s.until(lambda: plugin_list(s)["e2e-kit"]["state"] == "running", "e2e-kit running", timeout=30)
+
+    def items(prefix="Kit"):
+        out = []
+
+        def walk(nodes):
+            for n in nodes:
+                if (n.get("label") or "").startswith(prefix) and n.get("role") != "text":
+                    yield n
+                yield from walk(n.get("children", []))
+        for p in s.describe(VITREUS):
+            m = re.search(r"screen (\d+)", p.get("name", ""))
+            k = int(m.group(1)) if m else 0
+            out += [(k, n["box"]) for n in walk(p.get("nodes", [])) if not n.get("off_view") and n.get("active", True)]
+        return sorted(out)
+    s.say(VITREUS, "fact panel none")
+    s.until(lambda: len({k for k, _ in items()}) >= 2, "its tray item on both outputs", timeout=60)
+    check(True, f"the plugin's item in Vitreus's tray on both outputs ({items()})")
+    s.shot("vitreus-plugin-tray")
+
+    def style():
+        return json.loads(s.msg("look", "style"))
+    packed = lambda c: int(c.lstrip("#"), 16)
+    k, box = items()[0]
+    at = centre(box, (SIZE[0] * k, 0))
+    s.click(*at)
+    s.until(lambda: s.get(POP, "pop.key") == "e2e-kit" and s.get(POP, "shown") == "true", "its popup open", timeout=20)
+    st = style()
+    check(int(float(s.get(POP, "ls_fg"))) == packed(st["colors"]["fg"])
+          and int(float(s.get(POP, "ls_surface_0"))) == packed(st["colors"]["surface_0"]),
+          "the popup is in Vitreus's colours")
+    check(float(s.get(POP, "ls_r_panel")) == float(st["radius"]["panel"]), "and its corners")
+    y = float(s.get(POP, "pop.y"))
+    check(y >= st["room"]["top"], f"under Vitreus's bar, inside the room ({y} >= {st['room']['top']})")
+    pic = s.get(POP, "plg_pic0")
+    report["popup_picture"] = {"path": pic, "shown": s.get(POP, "plg_p0"), "exists": os.path.exists(pic),
+                               "box": [s.get(POP, f"plg_p0{c}") for c in "xywh"]}
+    check(os.path.exists(pic) and s.get(POP, "plg_p0") == "true", f"its canvas's picture given to the popup ({report['popup_picture']})")
+    time.sleep(1.5)
+    s.settle()
+    s.shot("vitreus-plugin-popup")
+    # The keyboard in it: Tab along, Space presses the switch.
+    s.key("Tab")
+    s.until(lambda: float(s.get(POP, "pk") or -1) >= 0, "the ring in the popup")
+    # A theme change restyles it while it is open.
+    data = os.path.join(s.env["XDG_DATA_HOME"], "pleamar", "vitreus")
+    themes = json.load(open(os.path.join(data, "themes.json")))["themes"]
+    retro = next(i for i, t in enumerate(themes) if t.get("id") == "retro")
+    s.say(VITREUS, f"emit theme_pick {retro}")
+    s.until(lambda: style().get("shape") == "retro", "Retro's style told", timeout=30)
+    s.until(lambda: int(float(s.get(POP, "ls_fg"))) == packed(style()["colors"]["fg"]), "the open popup restyled", timeout=10)
+    check(s.get(POP, "scheme") in ("light", "1"), f"in Retro's scheme ({s.get(POP, 'scheme')})")
+    time.sleep(1.5)
+    s.settle()
+    s.shot("vitreus-plugin-popup-retro")
+    s.key("Escape")
+    s.until(lambda: s.get(POP, "shown") == "false", "Escape closed it")
+    # A press on the item again opens it; a second press closes it.
+    s.click(*at)
+    s.until(lambda: s.get(POP, "shown") == "true", "opened again")
+    s.say(VITREUS, "fact panel none")
+    s.click(*at)
+    s.until(lambda: s.get(POP, "shown") == "false", "a second press closed it")
+    s.say(VITREUS, f"emit theme_pick 0")
+    s.until(lambda: style().get("shape") == "glass", "Glass again", timeout=30)
+
+    # Its widget: inside the room, below the look's panels.
+    wid = s.msg("widgets", "add", "plugin:e2e-kit", "HEADLESS-1")
+    check(wid.startswith("plugin"), f"a widget of the plugin ({wid!r})")
+    WID = "victi-widgets-HEADLESS-1"
+    def placed():
+        # Read whole: the scene's text may be asked while it is set.
+        try:
+            lay = json.loads(s.get(WID, "wid.layout") or "")
+        except ValueError:
+            return None
+        return next((x for x in lay if isinstance(x, dict) and x.get("kind") == "plugin:e2e-kit"), None)
+    # The widgets' scene may be started again as the new kind comes: the
+    # place kept from the read that found it.
+    found = {}
+    s.until(lambda: found.setdefault("w", placed()) is not None or found.pop("w"), "the widget's scene", timeout=60)
+    w = found["w"]
+    room = style()["room"]
+    check(w["y"] >= room["top"] and w["x"] >= room["left"], f"the widget inside the room ({w['x']}, {w['y']}; {room})")
+    s.until(lambda: s.layer(WID) is not None, f"the widgets' surface ({s.mapped_layers()})", timeout=30)
+    lw = s.layer(WID)
+    check(lw.get("layer") in ("background", "bottom"), f"on the desktop's level, under the look's panels ({lw.get('layer')})")
+    time.sleep(3)
+    s.settle()
+    s.shot("vitreus-plugin-widget")
+    report["plugin_widget"] = w
+
+    # Disabled: the item, the popup and the widget go.
+    s.click(*at)
+    s.until(lambda: s.get(POP, "shown") == "true", "its popup open before it goes")
+    s.msg("plugin", "disable", "e2e-kit")
+    s.until(lambda: not items(), "its tray item gone", timeout=30)
+    s.until(lambda: "pop" not in s.msg("status") or s.get(POP, "shown") != "true", "its popup gone", timeout=30)
+    s.until(lambda: "plugin:e2e-kit" not in (s.get(WID, "plugins.widgets") or ""), "its widget's content gone", timeout=30)
+    s.msg("widgets", "remove", wid)
+    check(True, "disabled: the item, the popup and the widget are gone")
+
+
 def vitreus_style(s, report):
     """Vitreus tells VictiDE its style (its patch 0031, `msg look style`):
     its palette in VictiDE's roles, its glass, corners, typeface and the
@@ -9520,6 +9941,8 @@ def look_vitreus(s, package, victi_look):
             vitreus_session_buttons(s, report)
         if "ws" in only.split(","):
             vitreus_workspaces(s, report)
+        if "plugins" in only.split(","):
+            vitreus_plugins(s, report)
         with open(os.path.join(s.out, "vitreus-report.json"), "w") as f:
             json.dump(report, f, indent=1)
         return
@@ -9694,6 +10117,7 @@ def look_vitreus(s, package, victi_look):
     vitreus_style(s, report)
     vitreus_tray(s, report)
     vitreus_workspaces(s, report)
+    vitreus_plugins(s, report)
     vitreus_daily_use(s, hypr, look_env, report)
     vitreus_settings(s, report, run_dir)
     # The session's buttons; Log out last, which ends the stand-in launcher.
@@ -10245,6 +10669,7 @@ def main():
                 print("look vitreus: skipped (VICTI_LOOK_VITREUS names no package)", flush=True)
             else:
                 victi_look = vitreus_prepare(s, out)
+                plugins_prepare(s)
                 s.start()
                 s.debug("output-add 1920x1080+1920+0")
                 s.until(lambda: len(s.state()["outputs"]) == 2, "a second output")

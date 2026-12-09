@@ -58,6 +58,7 @@ pub fn part_name(kind: &Kind) -> String {
         Kind::Player => "player".into(),
         Kind::Polkit => "password dialog".into(),
         Kind::NetAgent => "network password dialog".into(),
+        Kind::PluginPopup => "plugins' popup".into(),
         Kind::Component(name) => name.clone(),
         Kind::Host(name) => name.clone(),
     }
