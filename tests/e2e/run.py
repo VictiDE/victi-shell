@@ -7173,6 +7173,158 @@ def looks(s):
     print("looks: passed", flush=True)
 
 
+
+# A parts look of the test's own in a system folder of its own (the
+# package's place): VictiDE's session menu under another name, so that it
+# runs as VictiDE's does. Its versions are builds of it a package update
+# brings: 1.1.0 other files asking no more, 1.2.0 asking for an extra program.
+GLASS = "e2e-glass"
+
+
+def glass_build(s, version, run=()):
+    d = os.path.join(s.rt, "test-looks", GLASS)
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(os.path.join(d, "session"))
+    runs = ", ".join(f'"{r}"' for r in run)
+    with open(os.path.join(d, "look.toml"), "w") as f:
+        f.write(f'[look]\nid = "{GLASS}"\nname = "Glass"\nversion = "{version}"\nauthor = "Test"\nkind = "parts"\n'
+                f'[parts.session]\nscene = "session/session.scn"\nservices = ["clock"]\nrun = [{runs}]\n'
+                f'why = "the session menu, the same"\n')
+    for name in ("session.scn", "session.luau"):
+        with open(os.path.join(REPO, "session", name)) as f:
+            text = f.read()
+        with open(os.path.join(d, "session", name), "w") as f:
+            f.write(text + f"\n{'--' if name.endswith('.luau') else '//'} {GLASS} {version}\n")
+
+
+def looks_prepare(s):
+    """The shipped looks and the test's own folder as the system's."""
+    glass_build(s, "1.0.0")
+    s.env["VICTI_LOOKS_SYSTEM"] = os.path.join(REPO, "looks") + ":" + os.path.join(s.rt, "test-looks")
+    s.victi_look = binary("VICTI_LOOK", "victi-session", "look", "target", "release", "victi-look")
+
+
+def supervisor_again(s, tag):
+    """The supervisor ended and started again: the person's next session,
+    as far as the look is concerned (victi.toml names it)."""
+    argv = next(p.args for n, p in s.procs if n == "shell")
+    for n, p in [(n, p) for n, p in s.procs if n == "shell"]:
+        p.kill()
+        p.wait(10)
+    s.procs = [(f"shell-{tag}" if n == "shell" else n, p) for n, p in s.procs]
+    os.replace(os.path.join(s.out, "shell.log"), os.path.join(s.out, f"shell-{tag}.log"))
+    s.until(lambda: s.bar_layer() is None, "the bar gone with the supervisor", timeout=20)
+    s.spawn("shell", argv)
+    s.until(lambda: s.bar_layer() is not None, "the bar back", timeout=90)
+    s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=90)
+
+
+def approvals_file(s):
+    try:
+        with open(os.path.join(s.env["XDG_STATE_HOME"], "victi", "look-approvals.toml")) as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def look_approvals(s):
+    """A system look the person approved, its files replaced by its package:
+    a build asking no more is carried over at the next start (recorded with
+    where it came from); one asking for an extra program is not run: VictiDE's
+    own shell, one notification whose button opens Settings' Appearance
+    page, `msg look status` and Settings' card saying what was added."""
+    s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=90)
+    r = subprocess.run([s.victi_look, "approve", GLASS], env=s.env, capture_output=True, text=True, timeout=120)
+    check(r.returncode == 0, f"victi-look approve {GLASS} ({(r.stdout + r.stderr).strip()[-300:]})")
+    check(look_order(s, "apply", GLASS) == "ok", f"msg look apply {GLASS}")
+    s.until(lambda: look_status(s)["state"] == "applied", "the trial to end", timeout=120)
+    st = look_status(s)
+    check(st["id"] == GLASS and st.get("carried_from") is None, f"Glass 1.0.0 applied as approved ({st})")
+
+    # 1.1.0: other files, the same asks. Carried over at the next start.
+    glass_build(s, "1.1.0")
+    supervisor_again(s, "glass-1.1")
+    s.until(lambda: look_status(s)["id"] == GLASS, "Glass applied at the start", timeout=90)
+    st = look_status(s)
+    check(st["version"] == "1.1.0" and st.get("carried_from") == "1.0.0",
+          f"1.1.0 asks for no more: carried over from 1.0.0 ({st})")
+    a = approvals_file(s)
+    check('version = "1.1.0"' in a and 'carried_from = "1.0.0"' in a and "carried_hash" in a,
+          f"the carry recorded in the person's approvals file ({a.strip()[:400]})")
+    with open(os.path.join(s.out, "shell.log"), errors="replace") as f:
+        check("approval carried over" in f.read(), "the log says the approval was carried over")
+
+    # 1.2.0: it would also run jq. Not run; the person told once.
+    glass_build(s, "1.2.0", run=("jq",))
+    s.stand_in("victi-settings", f'echo "$@" >> {s.rt}/victi-settings.ran')
+    s.msg("notifications", "clear")
+    supervisor_again(s, "glass-1.2")
+    s.until(lambda: look_status(s)["state"] == "refused", "Glass 1.2.0 refused", timeout=90)
+    st = look_status(s)
+    check(st["id"] == "victi", f"VictiDE's own shell runs instead ({st['id']})")
+    check(st.get("added") == ["runs jq"] and st.get("allowed") == "1.1.0",
+          f"msg look status says what was added and what was allowed ({st})")
+    check("asks for more than 1.1.0" in (st.get("reason") or ""), f"and why ({st.get('reason')})")
+    s.until(lambda: s.layer("victi-notifications") is not None, "a notification saying so", timeout=90)
+    s.until(lambda: s.zone("victi-notifications", label="Show in Settings") is not None, "its button", timeout=20)
+    time.sleep(4)
+    s.settle()
+    s.shot("looks-refused-notice")
+    layer = s.layer("victi-notifications")
+    button = s.zone("victi-notifications", label="Show in Settings")
+    s.click(*centre(button["box"], (layer["rect"][0], layer["rect"][1])))
+    s.until(lambda: "--page appearance" in s.ran("victi-settings"), "the button to open Settings on Appearance", timeout=20)
+    s.until(lambda: s.layer("victi-notifications") is None, "the notification gone once acted on")
+    s.stand_in("victi-settings", None)
+
+    # Told once: the start after says nothing more.
+    supervisor_again(s, "glass-1.2-again")
+    s.until(lambda: look_status(s)["state"] == "refused", "still refused", timeout=90)
+    time.sleep(8)
+    with open(os.path.join(s.out, "shell.log"), errors="replace") as f:
+        log = f.read()
+    check("telling the person" not in log, "told once: not again at the next start")
+    check(s.layer("victi-notifications") is None, "no second notification")
+
+    # Settings' card: what was added, as the notification said.
+    settings = os.environ.get("VICTI_SETTINGS") or os.path.join(ROOT, "victi-settings", "target", "release", "victi-settings")
+    if not os.path.exists(settings):
+        print(f"  Settings' card: skipped ({settings} not built)", flush=True)
+    else:
+        env = dict(s.env, VICTI_SHELL_BIN=s.shell, VICTI_LOOK=s.victi_look)
+        p = subprocess.Popen([settings, "--page", "appearance", "--config-dir", s.config], env=env,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        said = []
+        import threading
+        threading.Thread(target=lambda: [said.append(l.strip()) for l in p.stdout], daemon=True).start()
+        try:
+            want = f"look card {GLASS} refused added runs jq"
+            s.until(lambda: want in said, "Settings' card saying what was added", timeout=60)
+            # The card found by its name, for the picture.
+            time.sleep(2)
+            s.chord("LeftCtrl", "f")
+            s.type("glass")
+            time.sleep(2)
+            s.settle()
+            s.shot("looks-refused-settings")
+        finally:
+            p.terminate()
+            p.wait(10)
+            with open(os.path.join(s.out, "settings-looks.txt"), "w") as f:
+                f.write("\n".join(said) + "\n")
+
+    # Allowed again: applied, and the approval is 1.2.0's own.
+    r = subprocess.run([s.victi_look, "approve", GLASS], env=s.env, capture_output=True, text=True, timeout=120)
+    check(r.returncode == 0 and "runs jq" in r.stdout, f"approved again, saying what it asks ({r.stdout.strip()[-300:]})")
+    check(look_order(s, "apply", GLASS) == "ok", "applied again")
+    s.until(lambda: look_status(s)["state"] == "applied", "the trial to end", timeout=120)
+    st = look_status(s)
+    check(st["id"] == GLASS and st["version"] == "1.2.0" and not st.get("added"), f"Glass 1.2.0 in use ({st})")
+    check(look_order(s, "apply", "victi") == "ok", "VictiDE's own look again")
+    s.until(lambda: look_status(s)["id"] == "victi", "VictiDE's own look", timeout=90)
+    print("look approvals: passed", flush=True)
+
+
 # ── Vitreus as a shell look (victi-session's looks/vitreus) ─────────────
 
 VITREUS = "vitreus"
@@ -8133,6 +8285,163 @@ def vitreus_tray(s, report):
     check(True, "an item made active again comes back")
 
 
+
+def vitreus_workspaces(s, report):
+    """Workspaces as VictiDE has them (dynamic: each output its own, an
+    empty one at the end, empty ones gone) in Vitreus's bar (its patch
+    0050): each copy shows its own output's, the trailing empty one too,
+    the shown one marked; a click, the wheel and Super+N switch; a workspace
+    emptied goes from the bar; fixed and dynamic switched live, no window
+    lost; every bar layout photographed in dynamic mode."""
+    def marks():
+        """Each copy's workspace marks (copy = output, in order): numbers."""
+        out = {}
+
+        def walk(nodes):
+            for n in nodes:
+                if re.fullmatch(r"Workspace \d+", n.get("label") or "") and n.get("role") != "text":
+                    yield n
+                yield from walk(n.get("children", []))
+        for p in s.describe(VITREUS):
+            m = re.search(r"screen (\d+)", p.get("name", ""))
+            k = int(m.group(1)) if m else 0
+            for n in walk(p.get("nodes", [])):
+                if not n.get("off_view") and n.get("active", True):
+                    out.setdefault(k, {})[int(n["label"].split()[1])] = n["box"]
+        return out
+
+    def outputs():
+        return sorted(s.metator_state()["outputs"], key=lambda o: o["rect"][0])
+
+    def truth():
+        """What metator has: each output's number of workspaces, and the
+        place of the one it shows."""
+        return [(len(o["workspaces"]), next(i + 1 for i, w in enumerate(o["workspaces"]) if w["active"]))
+                for o in outputs()]
+
+    def shown():
+        m = marks()
+        return [(len(m.get(k, {})), int(float(s.get(VITREUS, f"wsd.{k}.act") or 0))) for k in range(len(outputs()))]
+
+    def agree(what):
+        s.until(lambda: shown() == truth(), f"{what}: the bar shows each output's workspaces", timeout=30)
+        return truth()
+
+    def click(k, place):
+        """A click on a mark once the bar has come to rest under the pointer
+        (the module grows where the pointer is, moving the marks)."""
+        s.pointer(*centre(marks()[k][place], (SIZE[0] * k, 0)))
+        last = None
+        for _ in range(20):
+            time.sleep(0.4)
+            box = marks()[k][place]
+            if box == last:
+                break
+            last = box
+        s.click(*centre(box, (SIZE[0] * k, 0)))
+
+    def wins():
+        return sorted(w["app_id"] for w in s.metator_state()["windows"])
+
+    s.say(VITREUS, "fact panel none")
+    s.say(VITREUS, "emit bar_pick_pos 0")
+    s.msg("settings", "set", "fixed_workspaces", "0")
+    s.until(lambda: s.get(VITREUS, "ws_dyn") == "true", "Vitreus to take dynamic workspaces", timeout=30)
+    for w in list(s.metator_state()["windows"]):
+        s.wm_action("close-window", w["id"])
+    s.until(lambda: not s.metator_state()["windows"], "no windows", timeout=20)
+    first, second = (o["name"] for o in outputs())
+    t = agree("at the start")
+    check(t == [(1, 1), (1, 1)], f"an empty workspace on each output, one mark each ({t})")
+
+    # A window on the first output: its workspace, and the empty one after it.
+    s.wm_action("focus-output", first)
+    s.window("ws-a", "2f5f8f")
+    t = agree("a window on the first output")
+    check(t == [(2, 1), (1, 1)], f"the first output: its window's workspace and the empty one ({t})")
+    s.settle()
+    s.shot("vitreus-ws-01-one-window")
+    # A click on the trailing empty one shows it; Super+1 goes back.
+    click(0, 2)
+    s.until(lambda: truth()[0][1] == 2, "a click on the empty mark shows it", timeout=20)
+    agree("after the click")
+    s.window("ws-b", "8f2f5f")
+    t = agree("a window on the second workspace")
+    check(t[0] == (3, 2), f"three on the first output now, the second shown ({t})")
+    s.chord("LeftMeta", "1")
+    s.until(lambda: truth()[0][1] == 1, "Super+1 shows the first output's first", timeout=20)
+    agree("after Super+1")
+    # The wheel over a mark: the next one, and back.
+    box = marks()[0][1]
+    s.pointer(*centre(box))
+    s.debug("axis vertical 15")
+    s.until(lambda: truth()[0][1] == 2, "the wheel down shows the next", timeout=20)
+    s.debug("axis vertical -15")
+    s.until(lambda: truth()[0][1] == 1, "the wheel up the one before", timeout=20)
+    # The first emptied while another is shown: it goes, from the bar too.
+    click(0, 2)
+    s.until(lambda: truth()[0][1] == 2, "the second shown", timeout=20)
+    for n, p in [(n, p) for n, p in s.procs if n == "stub-ws-a"]:
+        p.terminate()
+        p.wait(10)
+    s.until(lambda: "ws-a" not in wins(), "ws-a closed", timeout=20)
+    t = agree("a workspace emptied")
+    check(t[0] == (2, 1), f"the emptied workspace gone: ws-b's first, the empty one after ({t})")
+
+    # The second output: its own marks, its own clicks.
+    s.wm_action("focus-output", second)
+    s.window("ws-c", "2f8f5f")
+    t = agree("a window on the second output")
+    check(t == [(2, 1), (2, 1)], f"each output its own workspaces ({t})")
+    click(1, 2)
+    s.until(lambda: truth()[1][1] == 2, "a click on the second output's empty mark shows it there", timeout=20)
+    check(truth()[0][1] == 1, "and the first output keeps its own")
+    agree("after a click on the second output")
+    before = wins()
+
+    # Every bar layout, in dynamic mode, on both outputs.
+    names = {0: "island", 1: "frame-left", 2: "frame-right", 3: "frame-top", 4: "frame-bottom", 5: "notches"}
+    pictures = {}
+    for pos, name in names.items():
+        s.say(VITREUS, f"emit bar_pick_pos {pos}")
+        time.sleep(4)
+        agree(f"[{name}]")
+        s.pointer(SIZE[0] - 5, SIZE[1] // 2)
+        time.sleep(1)
+        s.settle()
+        pictures[name] = os.path.basename(s.shot(f"vitreus-ws-layout-{name}"))
+        # A click works in each layout.
+        for place in (2, 1):
+            click(0, place)
+            s.until(lambda: truth()[0][1] == place, f"[{name}] a click on the first output's mark {place}", timeout=20)
+    report["workspace_layouts"] = pictures
+    s.say(VITREUS, "emit bar_pick_pos 0")
+    time.sleep(3)
+
+    # Fixed ten, live: the windows stay; dynamic again: as before.
+    s.msg("settings", "set", "fixed_workspaces", "10")
+    s.until(lambda: s.get(VITREUS, "ws_dyn") == "false", "Vitreus to take ten fixed workspaces", timeout=30)
+    s.until(lambda: sum(len(o["workspaces"]) for o in outputs()) == 10, "ten workspaces in all", timeout=30)
+    check(wins() == before, f"no window lost going fixed ({wins()})")
+    time.sleep(2)
+    s.settle()
+    s.shot("vitreus-ws-02-fixed")
+    m = marks()
+    check(all(m.get(k) for k in range(2)), f"marks on both outputs in fixed mode ({ {k: sorted(v) for k, v in m.items()} })")
+    s.msg("settings", "set", "fixed_workspaces", "0")
+    s.until(lambda: s.get(VITREUS, "ws_dyn") == "true", "Vitreus back to dynamic workspaces", timeout=30)
+    check(wins() == before, f"no window lost going dynamic ({wins()})")
+    t = agree("dynamic again")
+    check(all(n >= 2 for n, _ in t), f"each output its windows' workspaces and the empty one ({t})")
+    s.settle()
+    s.shot("vitreus-ws-03-dynamic-again")
+    report["workspaces"] = {"dynamic_again": t}
+    for name in ("ws-b", "ws-c"):
+        for n, p in [(n, p) for n, p in s.procs if n == f"stub-{name}"]:
+            p.terminate()
+            p.wait(10)
+
+
 def vitreus_revert_in_settings(s):
     """The Look row of VictiDE's Appearance page, in Vitreus's Settings: VictiDE's
     own look chosen there; the panel goes first, then the look."""
@@ -8200,6 +8509,8 @@ def look_vitreus(s, package, victi_look):
             vitreus_style(s, report)
         if "tray" in only.split(","):
             vitreus_tray(s, report)
+        if "ws" in only.split(","):
+            vitreus_workspaces(s, report)
         with open(os.path.join(s.out, "vitreus-report.json"), "w") as f:
             json.dump(report, f, indent=1)
         return
@@ -8366,6 +8677,7 @@ def look_vitreus(s, package, victi_look):
 
     vitreus_style(s, report)
     vitreus_tray(s, report)
+    vitreus_workspaces(s, report)
     vitreus_daily_use(s, hypr, look_env, report)
     vitreus_settings(s, report, run_dir)
 
@@ -8816,10 +9128,12 @@ def main():
         elif "--looks" in sys.argv:
             # The trial is shortened: three times this, a minute by default.
             s.env["VICTI_LOOK_TRIAL"] = "10"
-            s.env["VICTI_LOOKS_SYSTEM"] = os.path.join(REPO, "looks")
+            looks_prepare(s)
             s.start()
             print("looks:", flush=True)
             looks(s)
+            print("look approvals:", flush=True)
+            look_approvals(s)
         elif "--plugins" in sys.argv:
             s.env["VICTI_LOOK_TRIAL"] = "10"
             s.env["VICTI_LOOKS_SYSTEM"] = os.path.join(REPO, "looks")
