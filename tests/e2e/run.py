@@ -7082,7 +7082,7 @@ def plugins_kit(s, BAR):
     check(s.msg("plugin", "enable", "e2e-kit") == "", "e2e-kit turned on")
     s.until(lambda: plugin_list(s)["e2e-kit"]["state"] == "running", "e2e-kit running", timeout=30)
     s.until(lambda: "e2e-kit" in (s.get(BAR, "plugins.bar") or ""), "its indicator in the bar", timeout=30)
-    rows = json.loads(s.msg("settings", "rows", "plugins"))
+    rows = json.loads(s.msg("settings", "rows", "plugin:e2e-kit"))
     size = next((r for r in rows if r.get("id") == "plugin:e2e-kit:size"), None)
     check(size is not None and size.get("kind") == "choice" and size.get("menu") is True,
           f"a choice of five options is a drop-down row ({size and {k: size.get(k) for k in ('kind', 'menu')}})")
