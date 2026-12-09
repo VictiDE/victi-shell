@@ -6782,7 +6782,7 @@ def frames_at_rest(s, seconds=2.0):
     return (s.state()["frames"] - a) / (time.monotonic() - t0)
 
 
-def workspace_switch(s, label, down, up, output="HEADLESS-1"):
+def workspace_switch(s, label, down, up):
     """Switching workspace is one transition (metator, `[motion] workspace`
     of limen.toml): every frame limen draws while the shown workspace goes
     down shows, down the window's middle column, the window that leaves
@@ -6807,7 +6807,12 @@ def workspace_switch(s, label, down, up, output="HEADLESS-1"):
     time.sleep(1)
     s.settle()
     win = next(w for w in s.windows() if w["app_id"] == a)["rect"]
-    x = win[0] + win[2] // 2
+    # The output the window is on (where the switch is): its frames.
+    cx, cy = win[0] + win[2] // 2, win[1] + win[3] // 2
+    out = next(o for o in s.state()["outputs"]
+               if o["rect"][0] <= cx < o["rect"][0] + o["rect"][2] and o["rect"][1] <= cy < o["rect"][1] + o["rect"][3])
+    output = out["name"]
+    x = int((cx - out["rect"][0]) * out.get("scale", 1))
     before = frames_at_rest(s)
     s.debug("record-frames")
     t0 = time.monotonic()
