@@ -52,6 +52,22 @@ use crate::facewire::{self, Attach, Down, Got, Up};
 
 /// The first frame of every monitor's copy must come within this.
 pub const FIRST_FRAME: Duration = Duration::from_secs(4);
+
+/// [`FIRST_FRAME`], or in the test build (feature `test-auth`, never
+/// installed) `VICTI_LOCK_TEST_FACE_PATIENCE_MS`: the end-to-end tests run
+/// many sessions on a machine that is often busy, where a debug build's
+/// worker can take longer over its first frame; the test of a face that
+/// is late keeps the real patience.
+fn first_frame() -> Duration {
+    #[cfg(feature = "test-auth")]
+    if let Some(ms) = std::env::var("VICTI_LOCK_TEST_FACE_PATIENCE_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        return Duration::from_millis(ms);
+    }
+    FIRST_FRAME
+}
 /// What the face is told must be drawn within this.
 pub const ANSWER: Duration = Duration::from_millis(2500);
 /// How long after a change a still face may draw.
@@ -181,6 +197,8 @@ pub struct Relay<D> {
     facts: &'static [&'static str],
     texts: &'static [&'static str],
     started: Instant,
+    /// How long its first frame may take ([`FIRST_FRAME`]).
+    patience: Duration,
     window_until: Option<Instant>,
     moving: bool,
     paused: bool,
@@ -284,7 +302,8 @@ where
             facts: start.facts,
             texts: start.texts,
             started: now,
-            window_until: Some(now + FIRST_FRAME),
+            patience: first_frame(),
+            window_until: Some(now + first_frame()),
             moving: start.moving,
             paused: false,
             revealed: false,
@@ -466,7 +485,7 @@ where
     pub fn next_wake(&self) -> Option<Instant> {
         let mut at: Vec<Instant> = Vec::new();
         if !self.ready() {
-            at.push(self.started + FIRST_FRAME);
+            at.push(self.started + self.patience);
         }
         if let Some((_, d)) = self.ping {
             at.push(d);
@@ -876,10 +895,10 @@ where
             return Some(self.ended());
         }
         let now = Instant::now();
-        if !self.ready() && now >= self.started + FIRST_FRAME {
+        if !self.ready() && now >= self.started + self.patience {
             return Some(format!(
                 "its first frame did not come within {} s",
-                FIRST_FRAME.as_secs()
+                self.patience.as_secs()
             ));
         }
         if let Some((_, d)) = self.ping

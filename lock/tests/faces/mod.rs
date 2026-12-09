@@ -99,6 +99,13 @@ fn rewrite_face(session: &Session, scene: &str) {
 
 /// The daemon, with the test's looks (and no other: no user's folder).
 fn face_daemon(session: &Session, keep_warm: &str) -> Proc {
+    // A worker's first frame on a busy machine (a debug build on lavapipe)
+    // may take longer than the lock's 4 s: not what these tests are about.
+    face_daemon_with(session, keep_warm, "30000")
+}
+
+/// `face_daemon`, the first frame's patience in milliseconds.
+fn face_daemon_with(session: &Session, keep_warm: &str, patience_ms: &str) -> Proc {
     let looks = session.dir.join("looks");
     let data = session.dir.join("data");
     let state = session.dir.join("state");
@@ -114,6 +121,7 @@ fn face_daemon(session: &Session, keep_warm: &str) -> Proc {
             ("VICTI_LOOKS_SYSTEM", looks.to_str().unwrap()),
             ("XDG_DATA_HOME", data.to_str().unwrap()),
             ("XDG_STATE_HOME", state.to_str().unwrap()),
+            ("VICTI_LOCK_TEST_FACE_PATIENCE_MS", patience_ms),
         ],
         &["--daemon", "--idle-after", "3600", "--keep-warm", keep_warm],
     )
@@ -556,7 +564,8 @@ fn a_hostile_face_is_dropped_and_typing_goes_on() {
         return;
     };
     write_look(&session, &[("lock.scn", MAGENTA)]);
-    let mut daemon = face_daemon(&session, "60");
+    // The lock's own patience: the late face is dropped after 4 s.
+    let mut daemon = face_daemon_with(&session, "60", "4000");
     let socket = socket_of(&session);
     wait_line(&daemon, "face ready");
     // The stand-in, what the lock says when it drops it, and whether to
