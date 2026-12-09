@@ -198,6 +198,12 @@ part Menu {
             box { from: 0, 0; size: mw, border_w; color: fg; opacity: pl_line_a }
             let bh = round(30 * ui)
             let by0 = round((foot_h - bh) / 2)
+            // The buttons' words, measured apart from the buttons whose
+            // widths they give (a measure inside its own sized group feeds
+            // back on itself).
+            text "Sleep" { at: 0, 0; size: size_body; family: font; opacity: 0; measure: s_w0 }
+            text "Restart" { at: 0, 0; size: size_body; family: font; opacity: 0; measure: s_w1 }
+            text "Shut down" { at: 0, 0; size: size_body; family: font; opacity: 0; measure: s_w2 }
             row s_row {
                 at: mw - pl_pad, foot_h / 2
                 anchor: right middle
@@ -206,8 +212,7 @@ part Menu {
                     size: s_w0.width + 30 + round(pl_icon_xs * ui), bh
                     ButtonVeil(s_w0.width + 30 + round(pl_icon_xs * ui), bh, s_hit0.hover, s_hit0.pressed, 0, pl_radius_sm)
                     group { move: 10, round((bh - pl_icon_xs * ui) / 2); IconMoon(round(pl_icon_xs * ui), fg) }
-                    text "Sleep" { at: 10 + round(pl_icon_xs * ui) + 6, bh / 2; anchor: left center; size: size_body; family: font; color: fg
-                                  measure: s_w0 }
+                    text "Sleep" { at: 10 + round(pl_icon_xs * ui) + 6, bh / 2; anchor: left center; size: size_body; family: font; color: fg }
                     zone box s_hit0 { from: 0, 0; size: s_w0.width + 30 + round(pl_icon_xs * ui), bh; corner: pl_radius_sm; cursor: pointer
                                      role: button; label: "Sleep"; active: pop == menu }
                     on press s_hit0 { m_more = false; emit menu_session(2) }
@@ -216,8 +221,7 @@ part Menu {
                     size: s_w1.width + 30 + round(pl_icon_xs * ui), bh
                     ButtonVeil(s_w1.width + 30 + round(pl_icon_xs * ui), bh, s_hit1.hover, s_hit1.pressed, 0, pl_radius_sm)
                     group { move: 10, round((bh - pl_icon_xs * ui) / 2); IconRestart(round(pl_icon_xs * ui), fg) }
-                    text "Restart" { at: 10 + round(pl_icon_xs * ui) + 6, bh / 2; anchor: left center; size: size_body; family: font; color: fg
-                                  measure: s_w1 }
+                    text "Restart" { at: 10 + round(pl_icon_xs * ui) + 6, bh / 2; anchor: left center; size: size_body; family: font; color: fg }
                     zone box s_hit1 { from: 0, 0; size: s_w1.width + 30 + round(pl_icon_xs * ui), bh; corner: pl_radius_sm; cursor: pointer
                                      role: button; label: "Restart"; active: pop == menu }
                     on press s_hit1 { m_more = false; emit menu_session(3) }
@@ -226,8 +230,7 @@ part Menu {
                     size: s_w2.width + 30 + round(pl_icon_xs * ui), bh
                     ButtonVeil(s_w2.width + 30 + round(pl_icon_xs * ui), bh, s_hit2.hover, s_hit2.pressed, 0, pl_radius_sm)
                     group { move: 10, round((bh - pl_icon_xs * ui) / 2); IconPower(round(pl_icon_xs * ui), fg) }
-                    text "Shut down" { at: 10 + round(pl_icon_xs * ui) + 6, bh / 2; anchor: left center; size: size_body; family: font; color: fg
-                                  measure: s_w2 }
+                    text "Shut down" { at: 10 + round(pl_icon_xs * ui) + 6, bh / 2; anchor: left center; size: size_body; family: font; color: fg }
                     zone box s_hit2 { from: 0, 0; size: s_w2.width + 30 + round(pl_icon_xs * ui), bh; corner: pl_radius_sm; cursor: pointer
                                      role: button; label: "Shut down"; active: pop == menu }
                     on press s_hit2 { m_more = false; emit menu_session(4) }
