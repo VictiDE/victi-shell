@@ -13,6 +13,8 @@
 //! Software Vulkan works (`VK_ICD_FILENAMES=.../lvp_icd.json`). Pictures go
 //! to `target/e2e/`.
 
+#[path = "skip/mod.rs"]
+mod skip;
 use std::{
     io::{BufRead, BufReader, Write},
     os::{
@@ -222,7 +224,9 @@ impl Session {
 
     fn start_full(name: &str, with_channel: bool, keyboard: Option<&str>, outputs: Option<&str>) -> Option<Self> {
         let Some((limen_bin, stub)) = programs() else {
-            eprintln!("skipped: set VICTI_LIMEN and VICTI_STUB_CLIENT to limen's binaries");
+            crate::skip::skipped(format_args!(
+                "skipped: set VICTI_LIMEN and VICTI_STUB_CLIENT to limen's binaries"
+            ));
             return None;
         };
         let dir = PathBuf::from(format!("/tmp/victi-lock-e2e-{}-{name}", std::process::id()));
@@ -651,7 +655,7 @@ fn lock_wrong_then_right_password() {
 fn real_pam_says_no_and_a_dead_lock_stays_locked() {
     let service = std::env::var("VICTI_LOCK_PAM_SERVICE").unwrap_or_else(|_| "vlock".to_owned());
     if !Path::new("/etc/pam.d").join(&service).exists() {
-        eprintln!("skipped: no /etc/pam.d/{service}");
+        crate::skip::skipped(format_args!("skipped: no /etc/pam.d/{service}"));
         return;
     }
     let Some(session) = Session::start("pam") else {
@@ -974,7 +978,7 @@ impl FakeLogind {
 #[test]
 fn logind_hears_the_lock_and_cannot_unlock_it() {
     if !dbus_tools() {
-        eprintln!("skipped: needs dbus-daemon and python3 with dbus and gi");
+        crate::skip::skipped(format_args!("skipped: needs dbus-daemon and python3 with dbus and gi"));
         return;
     }
     let Some(session) = Session::start("logind") else {
@@ -1188,7 +1192,7 @@ fn dbus_tools() -> bool {
 #[test]
 fn the_screen_locks_before_sleep_and_the_inhibitor_goes_after() {
     if !dbus_tools() {
-        eprintln!("skipped: needs dbus-daemon and python3 with dbus and gi");
+        crate::skip::skipped(format_args!("skipped: needs dbus-daemon and python3 with dbus and gi"));
         return;
     }
     let Some(session) = Session::start("sleep") else {
@@ -1340,7 +1344,7 @@ fn the_lock_is_read_over_at_spi_and_tells_nothing_typed() {
     let dir = bus_dir("atspi");
     let Some(buses) = Buses::start(&dir) else {
         remove_bus_dir(&dir);
-        eprintln!("{}", a11y::SKIPPED);
+        crate::skip::skipped(format_args!("{}", a11y::SKIPPED));
         return;
     };
     let Some(session) = Session::start_with_keyboard("atspi", US_INTL_AND_RU) else {

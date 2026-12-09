@@ -14,6 +14,8 @@
 //! (`VK_ICD_FILENAMES=.../lvp_icd.json`).
 
 mod fake_greetd;
+#[path = "skip/mod.rs"]
+mod skip;
 
 use std::{
     io::{BufRead, BufReader, Write},
@@ -337,7 +339,7 @@ impl Limen {
     /// world's); without, no configuration at all.
     fn start_with_keyboard(world: &World, name: &str, outputs: &str, keyboard: Option<&str>) -> Option<Self> {
         let Some(bin) = limen_bin() else {
-            eprintln!("skipped: set VICTI_LIMEN to limen's binary");
+            crate::skip::skipped(format_args!("skipped: set VICTI_LIMEN to limen's binary"));
             return None;
         };
         let socket = world.dir.join("wayland");
@@ -1214,7 +1216,7 @@ fn dbus_tools() -> bool {
 #[test]
 fn power_off_asks_first() {
     if !dbus_tools() {
-        eprintln!("skipped: needs dbus-daemon and python3 with dbus and gi");
+        crate::skip::skipped(format_args!("skipped: needs dbus-daemon and python3 with dbus and gi"));
         return;
     }
     let world = World::new("power");
@@ -1530,7 +1532,7 @@ fn the_wrapper_runs_the_login_screen(kiosk: bool) {
     let name = if kiosk { "kiosk" } else { "apart" };
     let world = World::new(&format!("wrapper-{name}"));
     let Some(limen_path) = limen_bin() else {
-        eprintln!("skipped: set VICTI_LIMEN to limen's binary");
+        crate::skip::skipped(format_args!("skipped: set VICTI_LIMEN to limen's binary"));
         return;
     };
     let kbd = localed_us_de(&world);
@@ -1623,7 +1625,7 @@ fn the_wrapper_runs_limen_and_the_greeter_apart_without_kiosk_mode() {
 fn a_greeter_that_crashes_ends_the_login_screen_for_greetd_to_start_it_again() {
     let world = World::new("crash");
     let Some(limen_path) = limen_bin() else {
-        eprintln!("skipped: set VICTI_LIMEN to limen's binary");
+        crate::skip::skipped(format_args!("skipped: set VICTI_LIMEN to limen's binary"));
         return;
     };
     let kbd = localed_us_de(&world);
@@ -1829,7 +1831,7 @@ fn the_login_screen_is_read_over_at_spi_and_tells_no_password() {
     let dir = a11y::bus_dir("greeter");
     let Some(buses) = a11y::Buses::start(&dir) else {
         a11y::remove_bus_dir(&dir);
-        eprintln!("{}", a11y::SKIPPED);
+        crate::skip::skipped(format_args!("{}", a11y::SKIPPED));
         return;
     };
     let world = World::new("atspi");
