@@ -163,14 +163,23 @@ local function words_for_plugins(q)
     text["plugins.q"] = tostring(pseq) .. " " .. q
 end
 
+-- Each answer names the words it answers: one to words typed before is
+-- dropped (a slow provider's), and the rows shown stay until the answer to
+-- the words now comes, so they do not flicker at each key; a row is
+-- chosen only while it answers the words now.
+local pwords = ""
 on("text:plugins.hits", function(raw)
     local ok, v = pcall(json.decode, raw)
-    if not ok or type(v) ~= "table" then
+    if not ok or type(v) ~= "table" or type(v.q) ~= "string" then
+        return
+    end
+    if trim(v.q) ~= trim(text.query) then
         return
     end
     local rows = {}
     presults = {}
-    if trim(v.q) == trim(text.query) and trim(text.query) ~= "" then
+    pwords = trim(v.q)
+    if pwords ~= "" then
         for i, h in ipairs(v.hits or {}) do
             if i > 8 then
                 break
@@ -184,7 +193,7 @@ end)
 
 on("choose_result", function(i)
     local r = presults[i + 1]
-    if not r or r.key == "" then
+    if not r or r.key == "" or pwords ~= trim(text.query) then
         return
     end
     pseq += 1

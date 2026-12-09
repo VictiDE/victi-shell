@@ -31,6 +31,11 @@
 //                             bs: number; bp: number; b0: text; b1: text; b2: text; b3: text
 //                             ht: bool; hs: bool; hg: bool }
 //
+// `focus` says which of a row's parts the keyboard is on: -1 none, 0 the
+// row itself (its switch, its button, its slider, its field), 1 to 4 a row
+// of buttons' first to fourth, 8 its field while it is written in (the
+// scene draws the `input` over it then, and the row draws no words).
+//
 // What is pressed is `act(index × 8 + what)`: 0 the row itself (a button,
 // a switch, a list's item), 1 to 4 a row of buttons' first to fourth, 5 and
 // 6 a slider's step down and up. The scene hands that number on
@@ -43,7 +48,7 @@
 language 0.9
 
 library Kit {
-    component KitRow(r: record, w: number, act: event, focus: number = 0) {
+    component KitRow(r: record, w: number, act: event, focus: number = -1) {
         let rh = r.h * ui
         size: w, rh
         let tc = pick(r.tone, fg, fg_2, fg_3, accent, accent_2, tone_success, tone_warning, tone_danger)
@@ -58,9 +63,9 @@ library Kit {
         group {
             show: in_card
             clip box { from: 0, 0; size: w, rh }
-            box { from: 0, if(r.c == 1 or r.c == 4, 0, -radius_inner)
-                  size: w, rh + if(r.c == 1 or r.c == 4, 0, radius_inner) + if(r.c == 3 or r.c == 4, 0, radius_inner)
-                  corner: radius_inner; color: fg; opacity: if(contrast_on, 0%, 6%) }
+            box { from: 0, if(r.c == 1 or r.c == 4, 0, -kit_r_card)
+                  size: w, rh + if(r.c == 1 or r.c == 4, 0, kit_r_card) + if(r.c == 3 or r.c == 4, 0, kit_r_card)
+                  corner: kit_r_card; color: fg; opacity: if(contrast_on, 0%, 6%) }
             box { from: space_3, 0; size: w - 2 * space_3, border_w; color: edge; opacity: if(r.c == 2 or r.c == 3, edge_alpha, 0%) }
         }
 
@@ -92,7 +97,7 @@ library Kit {
         // 4 row and 9 a list's item: icon, label and its line, value at the right
         group {
             show: r.k == 4 or r.k == 9
-            Plate(w, rh, item_hit.hover * if(r.k == 9, 1, 0), item_hit.pressed * if(r.k == 9, 1, 0), 0, radius_button)
+            Plate(w, rh, item_hit.hover * if(r.k == 9, 1, 0), item_hit.pressed * if(r.k == 9, 1, 0), 0, kit_r_control)
             group {
                 move: pad, (rh - gs) / 2
                 show: has_glyph
@@ -109,8 +114,8 @@ library Kit {
             }
             text r.value { tabular: true; at: w - pad, rh / 2; anchor: right center; size: size_small; color: fg_2; family: font
                            width: iw * 0.36; lines: 1 }
-            FocusRing(w, rh, radius_button, focus * if(r.k == 9, 1, 0))
-            zone box item_hit { from: 0, 0; size: w, rh; corner: radius_button; cursor: pointer; role: item
+            FocusRing(w, rh, kit_r_control, if(r.k == 9 and focus == 0, 1, 0))
+            zone box item_hit { from: 0, 0; size: w, rh; corner: kit_r_control; cursor: pointer; role: item
                                 label: "{r.t}{?, {r.value}}"; active: r.k == 9 }
             on press item_hit { emit act(r.index * 8) }
         }
@@ -127,7 +132,7 @@ library Kit {
             }
             group {
                 move: w - pad - round(switch_w * ui), (rh - round(switch_h * ui)) / 2
-                Switch(r.on, act, r.index * 8, r.t, focus)
+                Switch(r.on, act, r.index * 8, r.t, if(focus == 0, 1, 0))
             }
         }
 
@@ -148,18 +153,20 @@ library Kit {
             }
             group {
                 move: w - pad - gs - 4, rh - 16 * ui - gs / 2 - 4
-                IconButton(gs, act, r.index * 8 + 6, "More", focus, 4) {
+                IconButton(gs, act, r.index * 8 + 6, "More", 0, 4) {
                     box { from: 3 * ui, gs / 2 - 0.75; size: gs - 6 * ui, 1.5; corner: 0.75; color: fg }
                     box { from: gs / 2 - 0.75, 3 * ui; size: 1.5, gs - 6 * ui; corner: 0.75; color: fg }
                 }
             }
+            // On the keyboard: Left and Right step it.
+            FocusRing(w, rh, kit_r_control, if(focus == 0, 1, 0))
         }
 
         // 7 button, on a line of its own
         group {
             show: r.k == 7
             move: pad, (rh - round(30 * ui)) / 2
-            Button(r.t, act, r.index * 8, r.st == 1, focus)
+            Button(r.t, act, r.index * 8, r.st == 1, if(focus == 0, 1, 0))
         }
 
         // 8 buttons, side by side from the right
@@ -169,10 +176,10 @@ library Kit {
             anchor: right middle
             gap: space_2
             align: center
-            Button(r.b0, act, r.index * 8 + 1, r.bp == 0, 0) { show: r.bs > 0 }
-            Button(r.b1, act, r.index * 8 + 2, r.bp == 1, 0) { show: r.bs > 1 }
-            Button(r.b2, act, r.index * 8 + 3, r.bp == 2, 0) { show: r.bs > 2 }
-            Button(r.b3, act, r.index * 8 + 4, r.bp == 3, 0) { show: r.bs > 3 }
+            Button(r.b0, act, r.index * 8 + 1, r.bp == 0, if(focus == 1, 1, 0)) { show: r.bs > 0 }
+            Button(r.b1, act, r.index * 8 + 2, r.bp == 1, if(focus == 2, 1, 0)) { show: r.bs > 1 }
+            Button(r.b2, act, r.index * 8 + 3, r.bp == 2, if(focus == 3, 1, 0)) { show: r.bs > 2 }
+            Button(r.b3, act, r.index * 8 + 4, r.bp == 3, if(focus == 4, 1, 0)) { show: r.bs > 3 }
         }
 
         // 10 field: what it holds, or its placeholder
@@ -181,10 +188,18 @@ library Kit {
             box { from: pad, 4 * ui; size: iw, rh - 8 * ui; corner: radius_tile; color: fg; opacity: if(contrast_on, 0%, 6%) }
             box { from: pad + 0.5, 4 * ui + 0.5; size: iw - 1, rh - 8 * ui - 1; corner: radius_tile; stroke: border_w; color: edge
                   opacity: edge_alpha_glass }
-            text r.t { show: r.ht; at: pad + space_3, rh / 2; anchor: left center; size: size_small; color: fg; family: font
+            text r.t { show: r.ht and focus != 8; at: pad + space_3, rh / 2; anchor: left center; size: size_small; color: fg; family: font
                        width: iw - 2 * space_3; lines: 1 }
-            text r.sub { show: not r.ht; at: pad + space_3, rh / 2; anchor: left center; size: size_small; color: fg_3; family: font
+            text r.sub { show: not r.ht and focus != 8; at: pad + space_3, rh / 2; anchor: left center; size: size_small; color: fg_3; family: font
                          width: iw - 2 * space_3; lines: 1 }
+            group {
+                move: pad, 4 * ui
+                FocusRing(iw, rh - 8 * ui, radius_tile, if(focus == 0 or focus == 8, 1, 0))
+            }
+            // A press writes in it (the scene's `input`, over it).
+            zone box field_hit { from: pad, 4 * ui; size: iw, rh - 8 * ui; corner: radius_tile; cursor: text; role: button
+                                 label: "{r.sub}{?: {r.t}}"; active: r.k == 10 and focus != 8 }
+            on press field_hit { emit act(r.index * 8) }
         }
 
         // 11 progress: its words, a level

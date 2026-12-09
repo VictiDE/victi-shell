@@ -47,6 +47,10 @@ x11rb = { version = "0.13", default-features = false, features = ["res"] }
 # also the dock's logic run in tests as scaena runs it. The same mlua and
 # Luau as scaena's and metator's.
 mlua = { version = "0.12", features = ["luau"] }
+# The sound volume for plugins with `read`/`control = ["volume"]`
+# (src/plugins/system.rs): PulseAudio's protocol, which PipeWire speaks too,
+# the same pure-Rust crate and version as scaena's audio service.
+pulseaudio = "0.3"
 
 [dev-dependencies]
 tempfile = "3"

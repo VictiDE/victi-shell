@@ -1,0 +1,215 @@
+// A plugin's popup under a shell look (a look that runs a shell of its own,
+// such as Vitreus): the look's tray shows the plugin's indicator as a
+// status-notifier item (supervisor/src/plugins/sni.rs), and a press on it
+// opens this, drawn by VictiDE with the kit (lib/kit.scn) in the look's
+// colours, corners and glass (`ls_*` of lib/theme.scn, from the style the
+// look told: supervisor/src/lookstyle.rs).
+//
+// It runs only while a shell look is applied and a plugin is enabled. The
+// supervisor says where (supervisor/src/plugins/place.rs: against the
+// point the item was pressed at, on the side away from the look's bar,
+// inside the usable area less the look's room, clear of the corners):
+//
+//   text pop.screen   the output it opens on ("" closed)
+//   text pop.key      whose popup it is
+//   text pop.name     its name, text pop.glyph its icon
+//   fact pop.x/y      its top left on that output, fact pop.w/h its size
+//   text plugins.popups   every plugin's popup, laid out (as the bar's)
+//
+// One at a time. It closes on a press outside it, on Escape, and when the
+// item is pressed again (the supervisor). The keyboard in it is the bar's
+// plugin sheet's (bar/modules/plgsheet.scn): Tab and the arrows go along
+// its controls, Enter and Space press, a field is written in. What it asks
+// goes into `pop.req` as "SEQ plugin act KEY popup N", "SEQ plugin field
+// KEY popup N HEX" or "SEQ close".
+
+language 0.9
+import "../lib/tokens.scn"
+import "../lib/materials.scn"
+import "../lib/glass.scn"
+import "../lib/controls.scn"
+import "../lib/icons.scn"
+import "../lib/glyphs.scn"
+import "../lib/kit.scn"
+
+scene PluginPopup {
+    surface {
+        size: full, full
+        anchor: center
+        level: overlay
+        // Over every exclusive zone: its place is from the output's corner.
+        reserve: -1
+        keyboard: exclusive while shown
+        open: shown
+        screens: pop.screen
+    }
+
+    include "../lib/theme.scn"
+
+    text pop.screen = ""
+    text pop.key = ""
+    text pop.name = ""
+    text pop.glyph = ""
+    fact pop.x = 0
+    fact pop.y = 0
+    fact pop.w = 320
+    fact pop.h = 200
+    text plugins.popups = "{}"
+    text pop.req = ""
+
+    model plg_rows max 32 { k: number; c: number; st: number; y: number; g: number; h: number
+                            t: text; sub: text; value: text; glyph: text; tone: number
+                            num: number; lo: number; hi: number; on: bool
+                            bs: number; bp: number; b0: text; b1: text; b2: text; b3: text
+                            ht: bool; hs: bool; hg: bool }
+    model plg_segs max 512 { x: number; y: number; x2: number; y2: number; tone: number; wd: number; area: bool }
+    model plg_marks max 32 { k: number; x: number; y: number; w: number; h: number; r: number; t: text; tone: number }
+    fact plg_cy = -1
+    fact plg_ch = 0
+    // A canvas's pictures (marks of kind 4, at most four): the logic puts
+    // each one's file and place in a slot.
+    text plg_pic0 = ""
+    text plg_pic1 = ""
+    text plg_pic2 = ""
+    text plg_pic3 = ""
+    fact plg_p0 = false
+    fact plg_p1 = false
+    fact plg_p2 = false
+    fact plg_p3 = false
+    fact plg_p0x = 0
+    fact plg_p0y = 0
+    fact plg_p0w = 0
+    fact plg_p0h = 0
+    fact plg_p1x = 0
+    fact plg_p1y = 0
+    fact plg_p1w = 0
+    fact plg_p1h = 0
+    fact plg_p2x = 0
+    fact plg_p2y = 0
+    fact plg_p2w = 0
+    fact plg_p2h = 0
+    fact plg_p3x = 0
+    fact plg_p3y = 0
+    fact plg_p3w = 0
+    fact plg_p3h = 0
+    image plg_im0 = from plg_pic0, 0, 0
+    image plg_im1 = from plg_pic1, 0, 0
+    image plg_im2 = from plg_pic2, 0, 0
+    image plg_im3 = from plg_pic3, 0, 0
+    fact shown = false
+    fact pk = -1
+    fact pf = -1
+    fact pf_y = 0
+    fact pf_card = false
+    fact sk_on = false
+    text plg_text = ""
+    event plg_act ->
+    event plg_key ->
+    event plg_write ->
+    event pop_close ->
+
+    let pw = pop.w
+    let ph = pop.h
+    let pad = space_3
+    let head = round(36 * ui)
+    let gs = round(icon_sm * ui)
+    let inner = pw - 2 * pad
+    let view_h = ph - 2 * pad - head
+
+    // A press anywhere else closes it, and goes no further.
+    zone box pop_away { from: 0, 0; size: screen.width, screen.height; role: button; label: "Close {pop.name}"; active: shown }
+    on press pop_away { emit pop_close }
+    on press right pop_away { emit pop_close }
+    on press middle pop_away { emit pop_close }
+
+    prop open_t = 0 ~motion_snappy
+    on change shown while shown { open_t: 1 }
+    on change shown while not shown { open_t: 0 ~0ms }
+
+    group {
+        move: pop.x, pop.y + if(still, 0, 6 * (1 - open_t))
+        opacity: if(still, 1, open_t)
+        // The look's glass (or its flat plate), its corners.
+        body {
+            color: mix(if(ls_glass == 0, surface_0, if(ls_tint >= 0, ls_c_tint, glass_tint)), solid_plate, contrast_on)
+            glass: if(ls_glass == 0, 0%, 100%) - if(ls_glass == 0, 0%, 100%) * contrast_on
+            frost: frost_glass * if(ls_glass >= 0, ls_frost, 1)
+            tint: if(ls_glass >= 0, 40% + 55% * ls_glass_opacity, tint_sheet)
+            dim: dim_sheet
+            lift: lift_sheet
+            refraction: 18%
+            dispersion: 0%
+            highlight: highlight_sheet * if(ls_glass >= 0, ls_rim, 1)
+            shadow: 0, 6, 12, 28% - 28% * contrast_on
+            border: border_w, edge_line
+            box { from: 0, 0; size: pw, ph; corner: kit_r_panel }
+        }
+        zone box pop_box { from: 0, 0; size: pw, ph; corner: kit_r_panel; role: region; label: pop.name; active: shown }
+        group {
+            move: pad + space_1, pad + (head - gs) / 2
+            PhGlyph(pop.glyph, gs, fg_2)
+        }
+        text pop.name { at: pad + space_1 + gs + space_2, pad + head / 2; anchor: left center; size: size_body
+                        weight: weight_strong; color: fg; family: font; width: inner - gs - space_3; lines: 1 }
+        column pop_list {
+            at: pad, pad + head
+            view: inner, view_h
+            for r in plg_rows {
+                group {
+                    size: inner, (r.g + r.h) * ui
+                    group {
+                        move: 0, r.g * ui
+                        KitRow(r, inner, plg_act, if(r.index == pf, 8, if(sk_on and pk >= 0 and floor(pk / 8) == r.index, pk - r.index * 8, -1)))
+                    }
+                }
+            }
+        }
+        group {
+            show: pf >= 0
+            clip box { from: pad, pad + head; size: inner, view_h }
+            input plg_text {
+                at: pad + if(pf_card, space_3, space_1) + space_3, pad + head + pf_y * ui - pop_list.scroll - 9
+                width: inner - 2 * if(pf_card, space_3, space_1) - 2 * space_3
+                size: 13
+                color: fg
+                family: font
+                selection: accent
+                label: pop.name
+            }
+        }
+        group {
+            show: plg_cy >= 0
+            clip box { from: pad, pad + head; size: inner, view_h }
+            group {
+                move: pad + space_3, pad + head + plg_cy * ui - pop_list.scroll
+                for s in plg_segs { KitSeg(s, inner - 2 * space_3, plg_ch * ui) }
+                for m in plg_marks { KitMark(m, inner - 2 * space_3, plg_ch * ui) }
+                image plg_im0 { show: plg_p0; at: plg_p0x * (inner - 2 * space_3), plg_p0y * plg_ch * ui; size: plg_p0w * (inner - 2 * space_3), plg_p0h * plg_ch * ui; fit: contain }
+                image plg_im1 { show: plg_p1; at: plg_p1x * (inner - 2 * space_3), plg_p1y * plg_ch * ui; size: plg_p1w * (inner - 2 * space_3), plg_p1h * plg_ch * ui; fit: contain }
+                image plg_im2 { show: plg_p2; at: plg_p2x * (inner - 2 * space_3), plg_p2y * plg_ch * ui; size: plg_p2w * (inner - 2 * space_3), plg_p2h * plg_ch * ui; fit: contain }
+                image plg_im3 { show: plg_p3; at: plg_p3x * (inner - 2 * space_3), plg_p3y * plg_ch * ui; size: plg_p3w * (inner - 2 * space_3), plg_p3h * plg_ch * ui; fit: contain }
+            }
+        }
+        box { from: pw - space_1 - 2, pad + head + view_h * pop_list.scroll / max(pop_list.content, 1)
+              size: 2, view_h * view_h / max(pop_list.content, 1); corner: 1
+              color: fg; opacity: if(pop_list.content > view_h + 1, 28%, 0) }
+    }
+
+    on change shown { sk_on = false; pk = -1; pf = -1; pop_list.scroll: 0 }
+    on key Down while shown { sk_on = true; emit plg_key(1) }
+    on key Up while shown { sk_on = true; emit plg_key(-1) }
+    on key Tab while shown { sk_on = true; emit plg_key(1) }
+    // Shift+Tab is ISO_Left_Tab under xkb: both said.
+    on key Shift+Tab while shown { sk_on = true; emit plg_key(-1) }
+    on key Shift+ISO_Left_Tab while shown { sk_on = true; emit plg_key(-1) }
+    on key Right while shown { sk_on = true; emit plg_key(2) }
+    on key Left while shown { sk_on = true; emit plg_key(-2) }
+    on key Return while shown and pk >= 0 { emit plg_key(0) }
+    on key space while shown and pk >= 0 { emit plg_key(0) }
+    // Escape leaves the field being written in; the next closes it.
+    on key Escape while shown and pf >= 0 { pf = -1 }
+    on key Escape while shown and pf < 0 { emit pop_close }
+    on change pf while pf >= 0 { focus plg_text }
+    on change pf while pf < 0 { blur }
+    on submit plg_text { emit plg_write }
+}

@@ -240,6 +240,47 @@ pub fn parse(text: &str, look: &str, look_dir: Option<&std::path::Path>) -> Resu
     Ok(s)
 }
 
+/// What the surfaces VictiDE draws for plugins under a shell look are told
+/// (`ls_*` of lib/theme.scn) besides the theme: each colour role as one
+/// number 0xRRGGBB (-1: VictiDE's own), the corners (-1: VictiDE's), the
+/// glass. Without a style, every one back to VictiDE's. (The scheme and
+/// the typeface go in their theme: `Shell::push_theme`.)
+pub fn scene_lines(s: Option<&Style>) -> Vec<String> {
+    let packed = |c: Option<Color>| c.map_or(-1, |c| (i64::from(c.r) << 16) | (i64::from(c.g) << 8) | i64::from(c.b));
+    let c = s.map(|s| &s.colors);
+    let mut out = vec![
+        format!("fact ls_fg {}", packed(c.map(|c| c.fg))),
+        format!("fact ls_fg_2 {}", packed(c.and_then(|c| c.fg_2))),
+        format!("fact ls_fg_3 {}", packed(c.and_then(|c| c.fg_3))),
+        format!("fact ls_bg {}", packed(c.map(|c| c.bg))),
+        format!("fact ls_surface_0 {}", packed(c.map(|c| c.surface_0))),
+        format!("fact ls_surface_1 {}", packed(c.and_then(|c| c.surface_1))),
+        format!("fact ls_surface_2 {}", packed(c.and_then(|c| c.surface_2))),
+        format!("fact ls_edge_line {}", packed(c.and_then(|c| c.edge_line))),
+        format!("fact ls_tone_danger {}", packed(c.and_then(|c| c.tone_danger))),
+        format!("fact ls_tone_warning {}", packed(c.and_then(|c| c.tone_warning))),
+        format!("fact ls_tone_success {}", packed(c.and_then(|c| c.tone_success))),
+    ];
+    let r = s.and_then(|s| s.radius.as_ref());
+    let n = |v: Option<f64>| v.map_or("-1".to_owned(), |v| format!("{:.1}", v.clamp(0.0, 64.0)));
+    out.push(format!("fact ls_r_panel {}", n(r.map(|r| r.panel))));
+    out.push(format!("fact ls_r_card {}", n(r.map(|r| r.card))));
+    out.push(format!("fact ls_r_control {}", n(r.map(|r| r.control))));
+    let g = s.and_then(|s| s.glass.as_ref());
+    out.push(format!("fact ls_glass {}", g.map_or(-1, |g| i64::from(g.on))));
+    out.push(format!(
+        "fact ls_glass_opacity {:.3}",
+        g.map_or(1.0, |g| g.opacity.clamp(0.0, 1.0))
+    ));
+    out.push(format!(
+        "fact ls_frost {:.3}",
+        g.map_or(1.0, |g| g.frost.clamp(0.0, 1.0))
+    ));
+    out.push(format!("fact ls_rim {:.3}", g.map_or(1.0, |g| g.rim.clamp(0.0, 2.0))));
+    out.push(format!("fact ls_tint {}", packed(g.map(|g| g.tint))));
+    out
+}
+
 /// Where the style is kept for VictiDE's other programs (the lock, the
 /// portal's dialogs, a plugin's kit): `$XDG_RUNTIME_DIR/victi/look-style.json`.
 pub fn path() -> Option<std::path::PathBuf> {
@@ -305,6 +346,26 @@ mod tests {
         let bad = VITREUS.replacen("/run/look/vitreus/fonts", "/run/look/vitreus/../../etc", 1);
         assert!(parse(&bad, "vitreus", Some(dir())).is_err());
         assert!(parse(&"x".repeat(MOST_BYTES + 1), "vitreus", Some(dir())).is_err());
+    }
+
+    /// The surfaces VictiDE draws for plugins are told the look's colours
+    /// packed, its corners and glass, its scheme and typeface; without a
+    /// style, VictiDE's own (every one -1).
+    #[test]
+    fn the_kit_is_told_the_look_s_tokens_and_falls_back_without_them() {
+        let s = parse(VITREUS, "vitreus", Some(dir())).unwrap();
+        let lines = scene_lines(Some(&s));
+        assert!(lines.contains(&format!("fact ls_fg {}", 0xf5f7f5)), "{lines:?}");
+        assert!(lines.contains(&format!("fact ls_tint {}", 0x1b2127)));
+        assert!(lines.contains(&"fact ls_r_card 19.0".to_owned()));
+        assert!(lines.contains(&"fact ls_glass 1".to_owned()));
+        let least = r##"{"version":1,"look":"l","scheme":"light",
+            "colors":{"fg":"#101010","bg":"#ffffff","surface_0":"#f0f0f0","accent":"#2060d0"}}"##;
+        let lines = scene_lines(Some(&parse(least, "l", None).unwrap()));
+        assert!(lines.contains(&"fact ls_fg_2 -1".to_owned()) && lines.contains(&"fact ls_glass -1".to_owned()));
+        for l in scene_lines(None) {
+            assert!(l.ends_with(" -1") || l.ends_with(" 1.000"), "{l}");
+        }
     }
 
     #[test]

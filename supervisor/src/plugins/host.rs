@@ -32,6 +32,7 @@ use victi_config::look::Origin;
 use victi_config::plugin::manifest::{Manifest, host_allowed};
 
 use super::kit;
+use super::picture;
 
 /// A call: steps and time.
 pub const CALL_STEPS: u64 = 2_000_000;
@@ -286,6 +287,11 @@ struct Timer {
 struct Registry {
     handlers: HashMap<String, Vec<Function>>,
     search: Option<Function>,
+    /// The search being answered (its message's `n`) and whether it was:
+    /// a provider's late answer to an earlier one is dropped.
+    search_n: u64,
+    search_answered: bool,
+    search_replies: bool,
     timers: BTreeMap<u64, Timer>,
     next_timer: u64,
     /// Callbacks waiting for a request, a program or an answer.
@@ -294,6 +300,79 @@ struct Registry {
     http_running: usize,
     run_running: usize,
     modules: HashMap<String, LuaValue>,
+    /// The canvas's pictures handed to the shell, by name (`pic:…`), in
+    /// the order they came; and those of the plugin's own files, by file.
+    pictures: Vec<String>,
+    picture_files: HashMap<String, String>,
+    /// The log lines of this minute, and those not logged.
+    log_since: Option<Instant>,
+    log_count: usize,
+    log_dropped: usize,
+}
+
+/// The lines a plugin may log in a minute.
+const LOG_BURST: usize = 60;
+
+/// A picture decoded here is handed to the shell (once), and named; the
+/// oldest is forgotten past [`picture::MAX_PICTURES`].
+fn keep_picture(lua: &Lua, png: &[u8], name: &str) -> String {
+    let pic = format!("pic:{name}");
+    let mut r = reg(lua);
+    if !r.pictures.contains(&pic) {
+        emit(&json!({ "t": "picture", "id": name, "png": picture::hex(png) }));
+        r.pictures.push(pic.clone());
+        while r.pictures.len() > picture::MAX_PICTURES {
+            let old = r.pictures.remove(0);
+            r.picture_files.retain(|_, v| *v != old);
+        }
+    }
+    pic
+}
+
+/// A canvas's pictures named as the shell knows them: a file of the
+/// plugin's own read and decoded here (once), a `pic:` name checked.
+fn resolve_pictures(lua: &Lua, blocks: &mut Value) -> mlua::Result<()> {
+    let Some(list) = blocks.as_array_mut() else {
+        return Ok(());
+    };
+    for b in list {
+        if b["type"] == "card" {
+            resolve_pictures(lua, &mut b["items"])?;
+            continue;
+        }
+        if b["type"] != "canvas" {
+            continue;
+        }
+        let Some(items) = b["items"].as_array_mut() else {
+            continue;
+        };
+        for it in items {
+            if it["kind"] != "image" {
+                continue;
+            }
+            let src = it["src"].as_str().unwrap_or("").to_owned();
+            let pic = if picture::is_name(&src) {
+                if !reg(lua).pictures.contains(&src) {
+                    return Err(rt(format!(
+                        "canvas image: {src} is not a picture of this plugin's (victi.picture)"
+                    )));
+                }
+                src
+            } else if let Some(p) = reg(lua).picture_files.get(&src).cloned() {
+                p
+            } else {
+                let dir = ctx(lua).dir.clone();
+                let path = inside(&dir, &src)?;
+                let bytes = std::fs::read(&path).map_err(|e| rt(format!("canvas image {src}: {e}")))?;
+                let (png, name) = picture::decode(&bytes).map_err(|e| rt(format!("canvas image {src}: {e}")))?;
+                let pic = keep_picture(lua, &png, &name);
+                reg(lua).picture_files.insert(src, pic.clone());
+                pic
+            };
+            it["pic"] = json!(pic.trim_start_matches("pic:"));
+        }
+    }
+    Ok(())
 }
 
 /// What the host knows of its plugin, for the API's checks.
@@ -396,6 +475,75 @@ fn date(fmt: &str, t: f64) -> String {
 
 // ── the requests, in the host's own code ───────────────────────
 
+/// Whether an address is one of the internet's, not of this machine or
+/// its network: loopback, private, link-local, shared (CGNAT), multicast,
+/// documentation, benchmarking, reserved and unspecified addresses are not.
+pub fn public_ip(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(a) => {
+            let [o0, o1, o2, _] = a.octets();
+            !(a.is_loopback()
+                || a.is_private()
+                || a.is_link_local()
+                || a.is_multicast()
+                || a.is_broadcast()
+                || a.is_unspecified()
+                || a.is_documentation()
+                || o0 == 0
+                || o0 >= 240
+                || (o0 == 100 && (64..128).contains(&o1))
+                || (o0 == 198 && (o1 == 18 || o1 == 19))
+                || (o0 == 192 && o1 == 0 && o2 == 0))
+        }
+        IpAddr::V6(a) => {
+            if let Some(v4) = a.to_ipv4_mapped() {
+                return public_ip(IpAddr::V4(v4));
+            }
+            let s = a.segments();
+            !(a.is_loopback()
+                || a.is_unspecified()
+                || a.is_multicast()
+                || (s[0] & 0xfe00) == 0xfc00
+                || (s[0] & 0xffc0) == 0xfe80
+                || (s[0] == 0x2001 && s[1] == 0x0db8)
+                || (s[0] == 0x0064 && s[1] == 0xff9b)
+                || s[0] == 0)
+        }
+    }
+}
+
+/// The address a request to `host` goes to: an address by number only if
+/// it is a public one; a name resolved here, every address it has public
+/// (a name that leads into this machine or its network — DNS rebinding —
+/// is refused), and the request then made to that address alone, so the
+/// name is not asked again between the check and the connection.
+pub fn vetted_address(host: &str) -> Result<std::net::IpAddr, String> {
+    use std::net::ToSocketAddrs;
+    if host.starts_with('[') {
+        return Err("an address by number (IPv6): only names and public IPv4 addresses".into());
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return if public_ip(ip) {
+            Ok(ip)
+        } else {
+            Err(format!("{host} is not on the internet (this machine or its network)"))
+        };
+    }
+    let addrs: Vec<std::net::IpAddr> = (host, 443)
+        .to_socket_addrs()
+        .map_err(|e| format!("{host}: {e}"))?
+        .map(|a| a.ip())
+        .collect();
+    if addrs.is_empty() {
+        return Err(format!("{host}: no address"));
+    }
+    if let Some(bad) = addrs.iter().find(|a| !public_ip(**a)) {
+        return Err(format!("{host} leads to {bad}, which is not on the internet"));
+    }
+    Ok(addrs[0])
+}
+
 /// The host of an `https://` address, refused when it has user data or a
 /// port other than 443.
 pub fn https_host(url: &str) -> Result<String, String> {
@@ -451,6 +599,10 @@ pub fn http(req: &Value, allowed: &[String], id: &str) -> Value {
         if !host_allowed(allowed, &host) {
             return fail(format!("{id} has no permission to reach {host}"));
         }
+        let ip = match vetted_address(&host) {
+            Ok(ip) => ip,
+            Err(e) => return fail(e),
+        };
         let left = timeout - started.elapsed().as_secs_f64();
         if left <= 0.0 {
             return fail("no answer in time".into());
@@ -461,7 +613,17 @@ pub fn http(req: &Value, allowed: &[String], id: &str) -> Value {
             .arg("--max-time")
             .arg(format!("{left:.1}"))
             .args(["--request", &method])
-            .args(["--write-out", "\n%{http_code} %{redirect_url}"]);
+            .args(["--write-out", "\n%{http_code} %{redirect_url}"])
+            // To the address checked, and no other.
+            .arg("--resolve")
+            .arg(match ip {
+                std::net::IpAddr::V4(a) => format!("{host}:443:{a}"),
+                std::net::IpAddr::V6(a) => format!("{host}:443:[{a}]"),
+            })
+            // Nothing from the session's curl settings, no proxy.
+            .args(["--noproxy", "*"])
+            .env_clear()
+            .env("PATH", PINNED_PATH);
         for h in &headers {
             cmd.arg("--header").arg(h);
         }
@@ -508,6 +670,15 @@ pub fn http(req: &Value, allowed: &[String], id: &str) -> Value {
             url = redirect.to_owned();
             continue;
         }
+        // A picture asked for (`picture = true`): decoded here, on this
+        // thread, and handed over as one; the bytes are not given back.
+        if req["picture"] == true && (200..300).contains(&status) {
+            return match picture::decode(&out) {
+                Ok((png, name)) => json!({ "ok": true, "status": status, "body": "", "error": "",
+                    "picture": format!("pic:{name}"), "png": picture::hex(&png) }),
+                Err(e) => json!({ "ok": false, "status": status, "body": "", "error": e }),
+            };
+        }
         return json!({
             "ok": (200..300).contains(&status),
             "status": status,
@@ -518,22 +689,36 @@ pub fn http(req: &Value, allowed: &[String], id: &str) -> Value {
     fail("more than 3 redirects".into())
 }
 
-/// A program by its name on `PATH`, with arguments, no shell, stdin
-/// empty, 10 s, 1 MiB of output.
+/// Where a granted program is looked for, and the only PATH a program or a
+/// request is given: the system's folders.
+pub const PINNED_PATH: &str = "/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin:/run/current-system/sw/bin";
+
+/// A program by its name in the system's folders ([`PINNED_PATH`]), with
+/// arguments, no shell, stdin empty, a minimal environment, 10 s, 1 MiB
+/// of output.
 pub fn run(argv: &[String]) -> Value {
     let fail = |e: String| json!({ "ok": false, "code": -1, "out": "", "err": e });
     let Some(prog) = argv.first() else {
         return fail("no program".into());
     };
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let found = std::env::split_paths(&path)
-        .filter(|d| d.is_absolute())
+    // Found only in the system's folders, whatever the session's PATH says
+    // (a folder of the person's own, writable by any program, could hold
+    // another program under the approved one's name).
+    let found = std::env::split_paths(PINNED_PATH)
         .map(|d| d.join(prog))
         .find(|p| p.is_file());
     let Some(exe) = found else {
         return fail(format!("{prog} is not installed"));
     };
-    let mut child = match std::process::Command::new(exe)
+    let mut cmd = std::process::Command::new(exe);
+    // A minimal environment: the pinned PATH and the language.
+    cmd.env_clear().env("PATH", PINNED_PATH);
+    for k in ["LANG", "LC_ALL"] {
+        if let Some(v) = std::env::var_os(k) {
+            cmd.env(k, v);
+        }
+    }
+    let mut child = match cmd
         .args(&argv[1..])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
@@ -694,7 +879,29 @@ fn install(lua: &Lua) -> mlua::Result<()> {
                 .collect();
             let mut text = words.join(" ");
             text.truncate(text.floor_char_boundary(1000));
-            outbox(lua).lines.push(json!({ "t": "log", "text": text }));
+            // At most LOG_BURST lines a minute reach the session's log; the
+            // rest are counted and said once.
+            let mut r = reg(lua);
+            let mut o = outbox(lua);
+            let now = Instant::now();
+            if r.log_since
+                .is_none_or(|t| now.duration_since(t) >= Duration::from_secs(60))
+            {
+                if r.log_dropped > 0 {
+                    let n = r.log_dropped;
+                    o.lines
+                        .push(json!({ "t": "log", "text": format!("({n} more lines were not logged)") }));
+                }
+                r.log_since = Some(now);
+                r.log_count = 0;
+                r.log_dropped = 0;
+            }
+            if r.log_count < LOG_BURST {
+                r.log_count += 1;
+                o.lines.push(json!({ "t": "log", "text": text }));
+            } else {
+                r.log_dropped += 1;
+            }
             Ok(())
         })?,
     )?;
@@ -747,7 +954,9 @@ fn install(lua: &Lua) -> mlua::Result<()> {
                         provide.name()
                     )));
                 }
-                let b = kit::blocks(&from_lua(&t).map_err(rt)?, max).map_err(rt)?;
+                let mut b = Value::Array(kit::blocks(&from_lua(&t).map_err(rt)?, max).map_err(rt)?);
+                resolve_pictures(lua, &mut b)?;
+                let Value::Array(b) = b else { unreachable!() };
                 let mut o = outbox(lua);
                 if name == "popup" {
                     o.popup = Some(Value::Array(b));
@@ -769,7 +978,13 @@ fn install(lua: &Lua) -> mlua::Result<()> {
             if !has {
                 return Err(rt("a search provider, but [shell] provides has no \"search\""));
             }
-            reg(lua).search = Some(f);
+            // `function(query, reply)`: it answers through `reply`, now or
+            // later; `function(query)`: it returns its results.
+            let info = f.info();
+            let mut r = reg(lua);
+            r.search_replies = info.num_params >= 2;
+            r.search = Some(f);
+            drop(r);
             outbox(lua).lines.push(json!({ "t": "search", "on": true }));
             Ok(())
         })?,
@@ -1058,14 +1273,16 @@ fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     system.set(
         "set",
-        lua.create_function(|lua, (what, args): (String, LuaValue)| {
+        // `f`, if given, is called with what the shell answered: `true`
+        // once it is done, `{ error = … }` if it could not be.
+        lua.create_function(|lua, (what, args, f): (String, LuaValue, Option<Function>)| {
             let granted = ctx(lua).manifest.permissions.control.contains(&what);
             if !granted {
                 let id = ctx(lua).id.clone();
                 return Err(rt(format!("{id} has no permission to control \"{what}\"")));
             }
             let args = from_lua(&args).map_err(rt)?;
-            ask(lua, "set", &what, args, None)
+            ask(lua, "set", &what, args, f)
         })?,
     )?;
     system.set(
@@ -1075,6 +1292,11 @@ fn install(lua: &Lua) -> mlua::Result<()> {
             if !granted {
                 let id = ctx(lua).id.clone();
                 return Err(rt(format!("{id} has no permission to read \"{what}\"")));
+            }
+            if what == "load" {
+                return Err(rt(
+                    "the load has no changes to watch: read it with victi.system.get on a timer",
+                ));
             }
             reg(lua).handlers.entry(format!("system:{what}")).or_default().push(f);
             outbox(lua).lines.push(json!({ "t": "watch", "what": what }));
@@ -1178,6 +1400,47 @@ fn install(lua: &Lua) -> mlua::Result<()> {
     v.set_metatable(Some(meta))?;
     lua.globals().raw_set("victi", v)?;
     Ok(())
+}
+
+/// A provider's results checked: at most 8, each a result of the kit (a
+/// result that is not is left out and said).
+fn search_hits(v: &Value) -> (Vec<Value>, Vec<String>) {
+    let mut errors = Vec::new();
+    let hits = match v {
+        Value::Array(a) => a
+            .iter()
+            .take(8)
+            .filter_map(|r| kit::result(r).map_err(|e| errors.push(e)).ok())
+            .collect(),
+        Value::Null => Vec::new(),
+        Value::Object(o) if o.is_empty() => Vec::new(),
+        _ => {
+            errors.push("search: return a list of results".into());
+            Vec::new()
+        }
+    };
+    (hits, errors)
+}
+
+/// `reply(results)` of the search tagged `n`: sent if it is still the one
+/// asked and not yet answered; dropped otherwise.
+fn answer_search(lua: &Lua, n: u64, v: &LuaValue) {
+    {
+        let mut r = reg(lua);
+        if r.search_n != n || r.search_answered {
+            return;
+        }
+        r.search_answered = true;
+    }
+    let (hits, errors) = match from_lua(v) {
+        Ok(v) => search_hits(&v),
+        Err(e) => (Vec::new(), vec![e]),
+    };
+    let mut o = outbox(lua);
+    for e in errors {
+        o.lines.push(json!({ "t": "error", "text": e }));
+    }
+    o.lines.push(json!({ "t": "hits", "n": n, "v": hits }));
 }
 
 /// A question for the supervisor: its answer comes back as a call of `f`.
@@ -1326,6 +1589,58 @@ impl Host {
                 .map(|v| to_lua(&self.lua, v, true).unwrap_or(LuaValue::Nil))
                 .collect();
             let _ = self.call(&f, a, CALL_STEPS, CALL_TIME);
+        }
+    }
+
+    /// A query for the search provider, the message's `n` its tag. A
+    /// provider of one parameter returns its results; one of two
+    /// (`victi.search(function(query, reply) …)`) answers through `reply`,
+    /// now or later (after reading a file, a question to the shell): only
+    /// its answer to the newest query is sent, once; one to a query asked
+    /// before is dropped, so a slow provider never answers the words typed
+    /// after with what it found for the words before.
+    fn search(&mut self, n: u64, q: &Value) {
+        {
+            let mut r = reg(&self.lua);
+            r.search_n = n;
+            r.search_answered = false;
+        }
+        let Some(f) = reg(&self.lua).search.clone() else {
+            emit(&json!({ "t": "hits", "n": n, "v": [] }));
+            return;
+        };
+        let replies = reg(&self.lua).search_replies;
+        let q = to_lua(&self.lua, q, true).unwrap_or(LuaValue::Nil);
+        let mut args = vec![q];
+        if replies {
+            let reply = self.lua.create_function(move |lua, v: LuaValue| {
+                answer_search(lua, n, &v);
+                Ok(())
+            });
+            match reply {
+                Ok(f) => args.push(LuaValue::Function(f)),
+                Err(_) => {
+                    emit(&json!({ "t": "hits", "n": n, "v": [] }));
+                    return;
+                }
+            }
+        }
+        match self.call(&f, args, CALL_STEPS, CALL_TIME) {
+            // Answered through `reply`, inside the call or later.
+            Ok(_) if replies => {}
+            Ok(v) => {
+                let (hits, errors) = search_hits(&v);
+                for e in errors {
+                    self.fail(&e);
+                }
+                emit(&json!({ "t": "hits", "n": n, "v": hits }));
+            }
+            Err(_) => {
+                if replies {
+                    reg(&self.lua).search_answered = true;
+                }
+                emit(&json!({ "t": "hits", "n": n, "v": [] }));
+            }
         }
     }
 
@@ -1523,12 +1838,20 @@ fn serve(id: &str, dir: &Path) -> Result<(), String> {
                     r.waiting.remove(&id)
                 };
                 if let Some(f) = f {
-                    let v = result
+                    let mut v = result
                         .get("http")
                         .or(result.get("run"))
                         .or(result.get("value"))
                         .cloned()
                         .unwrap_or(Value::Null);
+                    // A picture fetched: handed to the shell, its name to the plugin.
+                    if let (Some(png), Some(pic)) = (v.get("png").and_then(Value::as_str), v["picture"].as_str()) {
+                        let bytes = super::unhex(png).unwrap_or_default();
+                        keep_picture(&host.lua, &bytes, pic.trim_start_matches("pic:"));
+                        if let Some(o) = v.as_object_mut() {
+                            o.remove("png");
+                        }
+                    }
                     let a = to_lua(&host.lua, &v, false).unwrap_or(LuaValue::Nil);
                     let _ = host.call(&f, vec![a], CALL_STEPS, CALL_TIME);
                 }
@@ -1558,30 +1881,7 @@ fn serve(id: &str, dir: &Path) -> Result<(), String> {
                         ctx(&host.lua).options = m["v"].clone();
                         host.event("options", &[]);
                     }
-                    "search" => {
-                        let f = reg(&host.lua).search.clone();
-                        let hits = match f {
-                            Some(f) => {
-                                let q = to_lua(&host.lua, &m["q"], true).unwrap_or(LuaValue::Nil);
-                                match host.call(&f, vec![q], CALL_STEPS, CALL_TIME) {
-                                    Ok(Value::Array(a)) => a
-                                        .iter()
-                                        .take(8)
-                                        .filter_map(|r| kit::result(r).map_err(|e| host.fail(&e)).ok())
-                                        .collect(),
-                                    Ok(Value::Null) => Vec::new(),
-                                    Ok(Value::Object(o)) if o.is_empty() => Vec::new(),
-                                    Ok(_) => {
-                                        host.fail("search: return a list of results");
-                                        Vec::new()
-                                    }
-                                    Err(_) => Vec::new(),
-                                }
-                            }
-                            None => Vec::new(),
-                        };
-                        emit(&json!({ "t": "hits", "n": n, "v": hits }));
-                    }
+                    "search" => host.search(n, &m["q"]),
                     "answer" => {
                         let q = m["q"].as_u64().unwrap_or(0);
                         let f = reg(&host.lua).waiting.remove(&q);
@@ -1601,5 +1901,58 @@ fn serve(id: &str, dir: &Path) -> Result<(), String> {
             }
         }
         next = host.timers();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A request goes only to the internet: an address of this machine or
+    /// its network, by number or by a name that leads there, is refused.
+    #[test]
+    fn a_request_never_reaches_this_machine_or_its_network() {
+        for bad in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.20.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "224.0.0.1",
+            "255.255.255.255",
+            "198.18.0.1",
+            "192.0.2.1",
+            "[::1]",
+            "[fe80::1]",
+            "localhost",
+        ] {
+            assert!(vetted_address(bad).is_err(), "{bad}");
+        }
+        assert!(vetted_address("1.1.1.1").is_ok());
+        for ip in [
+            "::1",
+            "fc00::1",
+            "fe80::1",
+            "::ffff:127.0.0.1",
+            "2001:db8::1",
+            "ff02::1",
+        ] {
+            assert!(!public_ip(ip.parse().unwrap()), "{ip}");
+        }
+        assert!(public_ip("2606:4700::1111".parse().unwrap()));
+        assert!(public_ip("8.8.8.8".parse().unwrap()));
+    }
+
+    #[test]
+    fn an_address_says_its_host_only_when_it_is_plain_https() {
+        assert_eq!(https_host("https://api.example.org/x?y").unwrap(), "api.example.org");
+        assert_eq!(https_host("https://api.example.org:443/").unwrap(), "api.example.org");
+        assert!(https_host("http://api.example.org/").is_err());
+        assert!(https_host("https://u:p@api.example.org/").is_err());
+        assert!(https_host("https://api.example.org:8443/").is_err());
+        assert!(https_host("https://api.example.org/a b").is_err());
+        assert!(https_host("HTTPS://api.example.org/").is_err());
     }
 }

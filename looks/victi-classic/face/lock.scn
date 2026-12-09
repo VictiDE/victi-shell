@@ -1,14 +1,16 @@
-// Victi Classic's lock screen: the face victi-lock shows under its own
-// password field when this look is applied (victi-session's docs/looks.md,
-// "Faces"; docs/writing-a-look.md, §5). As VictiDE looked before its open
-// layout: the time and the date small in the top left corner, the battery
-// in the top right, and low on the screen a band of shade with the user's
-// picture and name over the field.
+// Victi Classic's lock screen: the face victi-lock shows around its own
+// zone when this look is applied (victi-session's docs/looks.md, "Faces";
+// docs/writing-a-look.md, §5). As VictiDE looked before its open layout:
+// the time and the date small in the top left corner, the battery in the
+// top right, and low on the screen a band of shade with the user's picture
+// and name; the lock's zone (the field, what happened, Caps Lock) sits in
+// that band, bottom left (`[lock] anchor = "bottom-left"` in look.toml).
 //
 // A face draws; it does nothing else. victi-lock tells it the facts and
-// texts below (read-only) and draws the field itself, above this face,
-// where `field_x`, `field_y`, `field_w` ask: this face never sees a key, the
-// pointer or what is typed, and the lock's own face is underneath it.
+// texts below (read-only), and draws its zone itself on its own plate,
+// above this face, where look.toml put it (zone.x … zone.h say where): this
+// face never sees a key, the pointer or what is typed, and the lock's own
+// face is underneath it.
 
 language 0.9
 import "../lib/tokens.scn"
@@ -21,17 +23,14 @@ scene ClassicLock {
 
     include "../lib/theme.scn"
 
-    // What victi-lock tells a face (this monitor: its size, and where the
-    // field is on it).
+    // What victi-lock tells a face: this monitor, where its zone is, the
+    // user, the battery.
     fact ow = 0
     fact oh = 0
-    fact fx = 0
-    fact fy = 0
-    fact fw = 0
-    fact fh = 0
-    fact phase: entry | checking | failed | waiting | unlocked = entry
-    fact caps = false
-    fact layouts = false
+    fact zone.x = 0
+    fact zone.y = 0
+    fact zone.w = 0
+    fact zone.h = 0
     fact user_has_face = false
     fact battery.present = false
     fact battery.level = 0
@@ -41,26 +40,19 @@ scene ClassicLock {
     text user_name = ""
     text user_initials = ""
     text user_face = ""
-    text message = ""
-    text layout_name = ""
     image user_pic = from user_face, 0, 0
 
-    // Where the field goes: its centre at 72 % of the height, a little
-    // narrower than the lock's own.
-    let field_y = 0.72
-    let field_w = 288
-
-    let wrong = phase == failed or phase == waiting
     let danger = mix(if(scheme == light, #b3261e, #ff8a80), if(scheme == light, #8c0000, #ff5c5c), high_contrast)
-    let warn = mix(if(scheme == light, #8a5a00, #ffd27a), if(scheme == light, #5c3c00, #ffe08a), high_contrast)
     let edge = space_6 + space_4
     let av_d = 56
+    // The band: from above the user's picture to the bottom of the screen.
+    let band_y = zone.y - av_d - space_8 - space_4
 
-    // The band of shade behind the name and the field (none in high
+    // The band of shade behind the user and the zone (none in high
     // contrast, where the lock's backdrop is plain).
-    box { from: 0, fy - av_d - space_8 - space_6; size: ow, oh - fy + av_d + space_8 + space_6
+    box { from: 0, band_y; size: ow, oh - band_y
           color: #000000; opacity: if(scheme == light, 10%, 30%); show: not contrast_on }
-    box { from: 0, fy - av_d - space_8 - space_6; size: ow, 1
+    box { from: 0, band_y; size: ow, 1
           color: ink; opacity: 16%; show: not contrast_on }
 
     // The time and the date, top left.
@@ -93,53 +85,17 @@ scene ClassicLock {
         ellipse { at: bx - 8, edge + 11; radius: 3; color: accent; show: battery.charging }
     }
 
-    // The user, left above the field.
+    // The user, above the zone, at its left edge.
     group {
-        move: fx, fy - av_d - space_4
+        move: zone.x, zone.y - av_d - space_4
         Avatar(av_d, user_initials, user_pic, user_has_face)
     }
     text user_name {
-        at: fx + av_d + space_3, fy - space_4 - av_d / 2
+        at: zone.x + av_d + space_3, zone.y - space_4 - av_d / 2
         anchor: left center
         size: size_title
         weight: weight_strong
         color: ink
         family: font
-    }
-    text layout_name {
-        at: fx + fw, fy - space_2
-        anchor: right bottom
-        size: size_small
-        color: ink
-        family: font
-        opacity: mix(70%, 100%, high_contrast)
-        show: layouts
-    }
-
-    // Under the field: what happened, or Caps Lock, or how to use it.
-    text message {
-        at: fx + fw / 2, fy + fh + space_4
-        anchor: center top
-        size: size_small
-        weight: weight_medium
-        color: if(wrong, danger, ink)
-        family: font
-    }
-    text "Caps Lock is on" {
-        at: fx + fw / 2, fy + fh + space_4 + size_small * 1.8
-        anchor: center top
-        size: size_small
-        weight: weight_medium
-        color: warn
-        family: font
-        show: caps
-    }
-    text "Enter unlocks · Escape clears" {
-        at: fx + fw / 2, oh - edge
-        anchor: center bottom
-        size: size_small
-        color: ink
-        family: font
-        opacity: mix(70%, 100%, high_contrast)
     }
 }

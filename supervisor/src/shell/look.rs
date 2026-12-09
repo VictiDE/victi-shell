@@ -104,7 +104,7 @@ impl Shell {
     }
 
     /// What a shell look runs instead of the shell's parts, if one is applied.
-    fn shell_run(&self) -> Option<(String, looks::ShellRun)> {
+    pub(super) fn shell_run(&self) -> Option<(String, looks::ShellRun)> {
         let l = self.look.lock().unwrap();
         let a = l.applied.as_ref()?;
         a.shell.clone().map(|r| (a.look.manifest.look.name.clone(), r))
@@ -117,7 +117,12 @@ impl Shell {
     /// victi.toml, now and whenever it changes.
     pub fn set_shared(&self, shared: SharedConfig) {
         // The plugins first: nothing runs for those that are off.
+        let had = self.plugins.any_enabled();
         self.plugins.configure(&shared.plugins);
+        // Under a shell look, the popup's scene runs while one is enabled.
+        if had != self.plugins.any_enabled() && self.shell_run().is_some() {
+            self.wake();
+        }
         let id = shared.look.id.clone();
         let (current, refused) = {
             let mut l = self.look.lock().unwrap();
@@ -952,7 +957,9 @@ impl Shell {
                 Kind::Notifications => "notifications",
                 Kind::Osd => "osd",
                 Kind::SessionMenu => "session",
-                Kind::Widgets(_) => "widgets",
+                // Its plugins' widgets only, inside the look's room
+                // (`widgets_room`).
+                Kind::Widgets(_) => return true,
                 Kind::Player => "player",
                 Kind::Wallpaper(_) => "wallpaper",
                 Kind::Clipboard => "clipboard",
@@ -991,6 +998,18 @@ impl Shell {
             a.extend(["--no-hud".into(), "--stall".into(), "0".into()]);
             a
         };
+        // A plugin's popup, drawn by VictiDE in the look's style: while a
+        // plugin is enabled.
+        if self.plugins.any_enabled() {
+            planned.push(Planned {
+                key: "plugpop".into(),
+                kind: Kind::PluginPopup,
+                say_name: "victi-plugpop".into(),
+                scene: self.scenes().join("plugpop/plugpop.scn"),
+                host: None,
+                terminal: None,
+            });
+        }
         planned.push(proc(
             "look:hypr".into(),
             format!("{name}'s hyprctl"),
