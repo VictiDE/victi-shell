@@ -7636,7 +7636,15 @@ def vitreus_settings(s, report, run_dir):
     s.until(lambda: vget(s, "vd_ok").endswith("true"), "VictiDE's pages in Vitreus's sidebar", timeout=30)
     n = int(float(vget(s, "vd_n").split()[-1]))
     check(n == min(len(pages), 18), f"every page of VictiDE's in the sidebar ({n} of {len(pages)})")
-    ats = {int(float(vget(s, f"vd_at_{g}").split()[-1])) for g in range(17)}
+    ats = {int(float(vget(s, f"vd_at_{g}").split()[-1])) for g in range(18)}
+    # Every page the settings interface lists has a glyph in the sidebar
+    # (its own, or the generic one for an icon Vitreus has none for), and
+    # every icon VictiDE gives its pages is one Vitreus draws.
+    glyphs = int(float(vget(s, "vd_glyphs").split()[-1]))
+    generic = int(float(vget(s, "vd_generic").split()[-1]))
+    check(glyphs == n, f"every page in the sidebar has a glyph ({glyphs} of {n})")
+    icons = sorted({p.get("icon", "") for p in pages[:n]})
+    check(generic == 0, f"each page its own glyph, none the generic one ({generic}; VictiDE's icons {icons})")
     check(all(i in ats for i in range(n)), f"each of VictiDE's pages with its glyph (rows {sorted(ats)})")
     def page_index(pid):
         return next(i for i, p in enumerate(pages) if p["id"] == pid)
