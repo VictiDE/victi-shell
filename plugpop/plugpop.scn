@@ -17,6 +17,7 @@
 //   text pop.key      whose popup it is
 //   text pop.name     its name, text pop.glyph its icon
 //   fact pop.x/y      its top left on that output, fact pop.w/h its size
+//   fact pop.ax/ay    the point its item was pressed at (global), if told
 //   text plugins.popups   every plugin's popup, laid out (as the bar's)
 //
 // One at a time. It closes on a press outside it, on Escape, and when the
@@ -57,6 +58,8 @@ scene PluginPopup {
     fact pop.y = 0
     fact pop.w = 320
     fact pop.h = 200
+    fact pop.ax = 0                // the point it was opened at, global (0, 0: none told)
+    fact pop.ay = 0
     text plugins.popups = "{}"
     text pop.req = ""
 
