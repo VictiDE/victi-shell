@@ -8113,11 +8113,19 @@ def arrange_page_shot(s, name):
     s.spawn(f"arrange-settings-{name}", [settings_bin, "--page", "appearance", "--config-dir", s.config], env=settings_env(s))
     w = new_window(s, "victi-settings", before, f"[{name}] Settings")
     s.wm_action("focus-window", w["id"])
+    # Maximized, so the boards fit under the place's row.
+    time.sleep(0.5)
+    s.wm_action("toggle-maximize")
     time.sleep(1.5)
     s.type("arrange places")
     time.sleep(1)
     s.key("Return")
-    time.sleep(2.5)
+    time.sleep(1.5)
+    # Down to the row under the boards: the boards in view above it.
+    for _ in range(2):
+        s.key("Down")
+        time.sleep(0.4)
+    time.sleep(1.5)
     s.settle()
     s.shot(f"place-{name}-settings")
     close_window(s, w)
