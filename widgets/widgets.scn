@@ -81,6 +81,12 @@ scene Widgets {
     fact wid.editing = false
     fact wid.covered = false
     text wid.req = ""
+    // The widget being carried in the edit mode (its slot, -1 for none) and
+    // how far: what is drawn beside a frame rather than in it (a plugin's
+    // content, types/plugin.scn) goes with it.
+    fact wid.carried = -1
+    fact wid.cdx = 0
+    fact wid.cdy = 0
     // As the bar of this output is told.
     fact wm.present = false
     text wm.state = ""

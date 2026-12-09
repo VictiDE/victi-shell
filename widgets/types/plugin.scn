@@ -12,15 +12,15 @@ part PluginWidget {
     // for all the widgets, not once inside each, since a model unfolds its
     // `max` copies wherever a `for` names it (four widgets × 96 rows made
     // the widgets' scene 60 000 properties).
-    model pw_rows max 96 { wi: number; ox: number; oy: number; ow: number; oh: number
+    model pw_rows max 96 { wi: number; sl: number; ox: number; oy: number; ow: number; oh: number
                            k: number; c: number; st: number; y: number; g: number; h: number
                            t: text; sub: text; value: text; glyph: text; tone: number
                            num: number; lo: number; hi: number; on: bool
                            bs: number; bp: number; b0: text; b1: text; b2: text; b3: text
                             ht: bool; hs: bool; hg: bool }
-    model pw_segs max 512 { wi: number; ox: number; oy: number; ow: number; oh: number; cy: number; ch: number
+    model pw_segs max 512 { wi: number; sl: number; ox: number; oy: number; ow: number; oh: number; cy: number; ch: number
                             x: number; y: number; x2: number; y2: number; tone: number; wd: number; area: bool }
-    model pw_marks max 64 { wi: number; ox: number; oy: number; ow: number; oh: number; cy: number; ch: number
+    model pw_marks max 64 { wi: number; sl: number; ox: number; oy: number; ow: number; oh: number; cy: number; ch: number
                             k: number; x: number; y: number; w: number; h: number; r: number; t: text; tone: number }
     event pw_act ->                 // (n): lib/kit.scn's, the row's place in pw_rows
     // The plugins' canvases' pictures (marks of kind 4), four on an output
@@ -31,6 +31,7 @@ part PluginWidget {
     text pw_pic3 = ""
     fact pw_p0 = false
     fact pw_p0wi = -1
+    fact pw_p0sl = -1
     fact pw_p0ox = 0
     fact pw_p0oy = 0
     fact pw_p0ow = 0
@@ -43,6 +44,7 @@ part PluginWidget {
     fact pw_p0h = 0
     fact pw_p1 = false
     fact pw_p1wi = -1
+    fact pw_p1sl = -1
     fact pw_p1ox = 0
     fact pw_p1oy = 0
     fact pw_p1ow = 0
@@ -55,6 +57,7 @@ part PluginWidget {
     fact pw_p1h = 0
     fact pw_p2 = false
     fact pw_p2wi = -1
+    fact pw_p2sl = -1
     fact pw_p2ox = 0
     fact pw_p2oy = 0
     fact pw_p2ow = 0
@@ -67,6 +70,7 @@ part PluginWidget {
     fact pw_p2h = 0
     fact pw_p3 = false
     fact pw_p3wi = -1
+    fact pw_p3sl = -1
     fact pw_p3ox = 0
     fact pw_p3oy = 0
     fact pw_p3ow = 0
@@ -82,64 +86,83 @@ part PluginWidget {
     image pw_im2 = from pw_pic2, 0, 0
     image pw_im3 = from pw_pic3, 0, 0
 
+    // Each widget's plate, then what its plugin draws over it, in the
+    // widgets' order: `z:` sorts the plates and the pieces of every plugin
+    // widget among themselves (widget i's plate 2i, its pieces 2i + 1), so
+    // one widget over another covers the other's content too. The pieces
+    // stay in one model for all the widgets, drawn once, not once inside
+    // each frame (a model unfolds its `max` copies wherever a `for` names
+    // it). In the edit mode they are dimmed as a frame's own content, and
+    // go with a widget being carried (`wid.carried`, lib/frame.scn).
+    let pw_dim = if(wid.editing, 72%, 100%)
     for c in plugws {
-        Frame(c) {
-            text c.name { at: 20, 22; anchor: left center; size: size_caption; weight: weight_medium; color: fg_3; family: font
-                          width: c.w - 40; lines: 1 }
-            text c.say { show: not c.ready; at: c.w / 2, c.h / 2; anchor: center; size: size_small; color: fg_2; family: font
-                         width: c.w - 32; lines: 3; align: center }
+        group {
+            z: c.index * 2
+            Frame(c) {
+                text c.name { at: 20, 22; anchor: left center; size: size_caption; weight: weight_medium; color: fg_3; family: font
+                              width: c.w - 40; lines: 1 }
+                text c.say { show: not c.ready; at: c.w / 2, c.h / 2; anchor: center; size: size_small; color: fg_2; family: font
+                             width: c.w - 32; lines: 3; align: center }
+            }
         }
     }
-    // What the plugins draw, over their plates, each piece at its widget's
-    // place and cut to its plate under the name. Not while the widgets are
-    // edited: a widget carried then moves without it, and it comes back
-    // where the widget lands.
+    for r in pw_rows {
+        group {
+            z: r.wi * 2 + 1
+            opacity: pw_dim
+            move: r.ox + 12 + if(wid.carried == r.sl, wid.cdx, 0), r.oy + 36 + r.y * ui + if(wid.carried == r.sl, wid.cdy, 0)
+            clip box { from: -12, -r.y * ui; size: r.ow, r.oh - 36 }
+            KitRow(r, r.ow - 24, pw_act, -1)
+        }
+    }
+    for s in pw_segs {
+        group {
+            z: s.wi * 2 + 1
+            opacity: pw_dim
+            move: s.ox + 12 + space_3 + if(wid.carried == s.sl, wid.cdx, 0), s.oy + 36 + s.cy * ui + if(wid.carried == s.sl, wid.cdy, 0)
+            clip box { from: -12 - space_3, -s.cy * ui; size: s.ow, s.oh - 36 }
+            KitSeg(s, s.ow - 24 - 2 * space_3, s.ch * ui)
+        }
+    }
+    for m in pw_marks {
+        group {
+            z: m.wi * 2 + 1
+            opacity: pw_dim
+            move: m.ox + 12 + space_3 + if(wid.carried == m.sl, wid.cdx, 0), m.oy + 36 + m.cy * ui + if(wid.carried == m.sl, wid.cdy, 0)
+            clip box { from: -12 - space_3, -m.cy * ui; size: m.ow, m.oh - 36 }
+            KitMark(m, m.ow - 24 - 2 * space_3, m.ch * ui)
+        }
+    }
     group {
-        show: not wid.editing
-        for r in pw_rows {
-            group {
-                move: r.ox + 12, r.oy + 36 + r.y * ui
-                clip box { from: -12, -r.y * ui; size: r.ow, r.oh - 36 }
-                KitRow(r, r.ow - 24, pw_act, -1)
-            }
-        }
-        for s in pw_segs {
-            group {
-                move: s.ox + 12 + space_3, s.oy + 36 + s.cy * ui
-                clip box { from: -12 - space_3, -s.cy * ui; size: s.ow, s.oh - 36 }
-                KitSeg(s, s.ow - 24 - 2 * space_3, s.ch * ui)
-            }
-        }
-        for m in pw_marks {
-            group {
-                move: m.ox + 12 + space_3, m.oy + 36 + m.cy * ui
-                clip box { from: -12 - space_3, -m.cy * ui; size: m.ow, m.oh - 36 }
-                KitMark(m, m.ow - 24 - 2 * space_3, m.ch * ui)
-            }
-        }
-        group {
-            show: pw_p0
-            move: pw_p0ox + 12 + space_3, pw_p0oy + 36 + pw_p0cy * ui
-            clip box { from: -12 - space_3, -pw_p0cy * ui; size: pw_p0ow, pw_p0oh - 36 }
-            image pw_im0 { at: pw_p0x * (pw_p0ow - 24 - 2 * space_3), pw_p0y * pw_p0ch * ui; size: pw_p0w * (pw_p0ow - 24 - 2 * space_3), pw_p0h * pw_p0ch * ui; fit: contain }
-        }
-        group {
-            show: pw_p1
-            move: pw_p1ox + 12 + space_3, pw_p1oy + 36 + pw_p1cy * ui
-            clip box { from: -12 - space_3, -pw_p1cy * ui; size: pw_p1ow, pw_p1oh - 36 }
-            image pw_im1 { at: pw_p1x * (pw_p1ow - 24 - 2 * space_3), pw_p1y * pw_p1ch * ui; size: pw_p1w * (pw_p1ow - 24 - 2 * space_3), pw_p1h * pw_p1ch * ui; fit: contain }
-        }
-        group {
-            show: pw_p2
-            move: pw_p2ox + 12 + space_3, pw_p2oy + 36 + pw_p2cy * ui
-            clip box { from: -12 - space_3, -pw_p2cy * ui; size: pw_p2ow, pw_p2oh - 36 }
-            image pw_im2 { at: pw_p2x * (pw_p2ow - 24 - 2 * space_3), pw_p2y * pw_p2ch * ui; size: pw_p2w * (pw_p2ow - 24 - 2 * space_3), pw_p2h * pw_p2ch * ui; fit: contain }
-        }
-        group {
-            show: pw_p3
-            move: pw_p3ox + 12 + space_3, pw_p3oy + 36 + pw_p3cy * ui
-            clip box { from: -12 - space_3, -pw_p3cy * ui; size: pw_p3ow, pw_p3oh - 36 }
-            image pw_im3 { at: pw_p3x * (pw_p3ow - 24 - 2 * space_3), pw_p3y * pw_p3ch * ui; size: pw_p3w * (pw_p3ow - 24 - 2 * space_3), pw_p3h * pw_p3ch * ui; fit: contain }
-        }
+        z: pw_p0wi * 2 + 1
+        show: pw_p0
+        opacity: pw_dim
+        move: pw_p0ox + 12 + space_3 + if(wid.carried == pw_p0sl, wid.cdx, 0), pw_p0oy + 36 + pw_p0cy * ui + if(wid.carried == pw_p0sl, wid.cdy, 0)
+        clip box { from: -12 - space_3, -pw_p0cy * ui; size: pw_p0ow, pw_p0oh - 36 }
+        image pw_im0 { at: pw_p0x * (pw_p0ow - 24 - 2 * space_3), pw_p0y * pw_p0ch * ui; size: pw_p0w * (pw_p0ow - 24 - 2 * space_3), pw_p0h * pw_p0ch * ui; fit: contain }
+    }
+    group {
+        z: pw_p1wi * 2 + 1
+        show: pw_p1
+        opacity: pw_dim
+        move: pw_p1ox + 12 + space_3 + if(wid.carried == pw_p1sl, wid.cdx, 0), pw_p1oy + 36 + pw_p1cy * ui + if(wid.carried == pw_p1sl, wid.cdy, 0)
+        clip box { from: -12 - space_3, -pw_p1cy * ui; size: pw_p1ow, pw_p1oh - 36 }
+        image pw_im1 { at: pw_p1x * (pw_p1ow - 24 - 2 * space_3), pw_p1y * pw_p1ch * ui; size: pw_p1w * (pw_p1ow - 24 - 2 * space_3), pw_p1h * pw_p1ch * ui; fit: contain }
+    }
+    group {
+        z: pw_p2wi * 2 + 1
+        show: pw_p2
+        opacity: pw_dim
+        move: pw_p2ox + 12 + space_3 + if(wid.carried == pw_p2sl, wid.cdx, 0), pw_p2oy + 36 + pw_p2cy * ui + if(wid.carried == pw_p2sl, wid.cdy, 0)
+        clip box { from: -12 - space_3, -pw_p2cy * ui; size: pw_p2ow, pw_p2oh - 36 }
+        image pw_im2 { at: pw_p2x * (pw_p2ow - 24 - 2 * space_3), pw_p2y * pw_p2ch * ui; size: pw_p2w * (pw_p2ow - 24 - 2 * space_3), pw_p2h * pw_p2ch * ui; fit: contain }
+    }
+    group {
+        z: pw_p3wi * 2 + 1
+        show: pw_p3
+        opacity: pw_dim
+        move: pw_p3ox + 12 + space_3 + if(wid.carried == pw_p3sl, wid.cdx, 0), pw_p3oy + 36 + pw_p3cy * ui + if(wid.carried == pw_p3sl, wid.cdy, 0)
+        clip box { from: -12 - space_3, -pw_p3cy * ui; size: pw_p3ow, pw_p3oh - 36 }
+        image pw_im3 { at: pw_p3x * (pw_p3ow - 24 - 2 * space_3), pw_p3y * pw_p3ch * ui; size: pw_p3w * (pw_p3ow - 24 - 2 * space_3), pw_p3h * pw_p3ch * ui; fit: contain }
     }
 }
