@@ -1512,7 +1512,7 @@ impl Shell {
 
     /// The launcher starts a program (`launch.req`): the output it was
     /// opened on takes the focus first, so the window opens there, not on
-    /// the output the keyboard was on (2026-12-07: programs opened
+    /// the output the keyboard was on (seen in use, 2026-12-07: programs opened
     /// only on the second monitor).
     fn launch_here(&self, _req: &str) {
         let Some(o) = self.launcher_at.lock().unwrap().clone() else {
