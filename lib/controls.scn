@@ -292,10 +292,17 @@ library Controls {
         follow held = if(hit.pressed > 0.5, 1, 0)
         let k = if(still, if(on, 1, 0), knob)
         let stretch = if(still, 0, held) * 0.3 * kn
-        box { from: 0, 0; size: tw, th; corner: radius_switch; color: mix(fg, accent, k)
-              opacity: if(contrast_on, 100%, mix(16%, 85%, k)) }
+        // Over glass (a look whose floating pieces are not solid,
+        // `float_solid`) the track is stronger: off, 55 % of the text
+        // colour, a grey the white bead reads on at 3:1 or more (16 % was
+        // 1.3:1 on a light sheet, 42 % 2.6:1); on, `glow` (the accent no lighter than mid) at
+        // full strength, for the white bead on it (the accent at 85 % was
+        // 2.6:1).
+        let glassy = if(float_solid > 0.5, 0, 1)
+        box { from: 0, 0; size: tw, th; corner: radius_switch; color: mix(fg, mix(accent, glow, glassy), k)
+              opacity: if(contrast_on, 100%, mix(mix(16%, 55%, glassy), mix(85%, 100%, glassy), k)) }
         box { from: 0.5, 0.5; size: tw - 1, th - 1; corner: radius_switch - 0.5; stroke: 1; color: fg
-              opacity: if(contrast_on, 0%, 14% * (1 - k)) }
+              opacity: if(contrast_on, 0%, mix(14%, 40%, glassy) * (1 - k)) }
         // The bead's shadow, then the bead.
         box { from: inset + k * (tw - 2 * inset - kn - stretch), inset + 1; size: kn + stretch, kn; corner: radius_knob; color: #000000
               opacity: if(contrast_on, 0%, if(scheme == light, 14%, 30%)) }
