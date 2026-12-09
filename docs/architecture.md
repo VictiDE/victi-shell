@@ -482,6 +482,17 @@ victi.toml's `[look] id` names the look the desktop wears (victi-session's `docs
 
 `msg look status|list|apply ID|revert` (Settings uses them). Tests: `looks::tests` (the shipped looks, Classic's tree, a parts look's folder, approvals, a newer VictiDE asked for, a shell look's environment and what it keeps, the trial's verdict, limen.toml and victi.toml written, the state), `lock`'s `look::tests`, and `tests/e2e/run.py OUT --looks`.
 
+## Plugins
+
+Plugins (victi-session's `docs/plugins.md` has the format, the grants and the kit) are found, approved and enabled through victi-config (`plugins::scan`, the approvals by content hash, `[plugins] enabled` in victi.toml). The supervisor (`src/plugins/`) keeps a registry of the enabled shell plugins and nothing else:
+
+- **One host process each** (`victi-shell plugin-host ID`, `host.rs`): Luau in mlua's sandbox, with only the functions its approved grants give (`victi.request` to the listed hosts, `victi.run` of the named programs, its own data folder and key-value store, the read and control grants, the clipboard history), an instruction budget per callback, a memory cap, and timers on whole seconds of the clock. It talks to the supervisor in lines of JSON over its stdin and stdout and sleeps in `poll` with no timeout while nothing is due: an idle plugin wakes nothing.
+- **Watched when asked**: the supervisor waits for an answer only after it asked something; a host that does not answer in time, exceeds its memory or exits is stopped and started again after 1, 2, 4, 8, 16 s; the sixth stop within 10 minutes leaves it `failed` with the reason (`msg plugin status ID`).
+- **Drawn by the look**: what a plugin shows (an indicator, a popup's tree, a widget's tree, a canvas) is checked against the kit (`kit.rs`: role names only, no colour, font or radius) and laid out as rows for `lib/kit.scn`, which the bar (`bar/modules/plugins.scn`, `plgsheet.scn`), the desktop widgets (`widgets/types/plugin.scn`) and the launcher read as texts and models; a look's style restyles them with everything else. For a shell look, each indicator is also a StatusNotifierItem with its menu (`sni.rs`).
+- **Nothing for none**: with no plugin enabled no host runs, the bar has no plugin module and the widget part is left out of the widgets' scene.
+
+`msg plugin list|status|enable|disable|restart|show|search|watch`. Tests: `plugins::tests`, `tests/plugin_host.rs` (each grant, an endless loop, the memory cap, a crash and its back-off, idle wake-ups), and `tests/e2e/run.py OUT --plugins`.
+
 ## The settings of the features
 
 The shell reads them from `shell.toml` through victi-config (`ShellConfig`; the keys, ranges and defaults are in victi-config's docs and in `examples/shell.toml`), and a change applies without a restart. The defaults are the values the shell has without a file.

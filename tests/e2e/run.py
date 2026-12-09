@@ -13,6 +13,12 @@ driven through limen's debug socket like a person would, and photographed.
                                        (VICTI_SHELL_HOST=off: a process each)
     tests/e2e/run.py OUTDIR --dock     only the dock's checks
     tests/e2e/run.py OUTDIR --looks    looks: Victi Classic applied live, reverted, one turned back
+    tests/e2e/run.py OUTDIR --plugins  plugins (the shipped ones, from plugins/, and a hung one of
+                                       the test's): nothing runs while none is on; approval asked
+                                       for; an indicator, its popup, a search provider, a widget,
+                                       a layout and a monitor rule; the look changed under them; a
+                                       hung plugin stopped with the bar answering; all off again
+                                       (pictures OUTDIR/plugins-*.png)
     tests/e2e/run.py OUTDIR --launch-output
                                        only where started programs open: two
                                        outputs of different sizes, the
@@ -172,7 +178,10 @@ KEYS = {
     "Return": 28, "Escape": 1, "Up": 103, "Down": 108, "Left": 105, "Right": 106, "Tab": 15,
     "LeftMeta": 125, "LeftCtrl": 29, "LeftShift": 42, "LeftAlt": 56, "Delete": 111, "BackSpace": 14,
     "Caps_Lock": 58, "Num_Lock": 69,
+    "=": 13, "3": 4, "5": 6, "6": 7, "7": 8, "8": 9, "9": 10,
 }
+# Characters typed with Shift held (a US layout).
+SHIFTED = {"+": "=", "%": "5", "*": "8", "(": "9", ")": "0"}
 BTN_LEFT, BTN_RIGHT, BTN_MIDDLE = 0x110, 0x111, 0x112
 # What is on screen while nothing is open (the dock's surface stays mapped
 # while it is slid away: its edge strip catches the pointer).
@@ -654,6 +663,11 @@ class Session:
         self.debug(f"button {button} release")
 
     def key(self, name):
+        if name in SHIFTED:
+            self.debug(f"key {KEYS['LeftShift']} press")
+            self.key(SHIFTED[name])
+            self.debug(f"key {KEYS['LeftShift']} release")
+            return
         code = KEYS[name]
         self.debug(f"key {code} press")
         self.debug(f"key {code} release")
@@ -6770,6 +6784,259 @@ def shell_wakeups(s, seconds):
         print("  wake-ups/s:", ", ".join(f"{w} {r:.1f}" for r, w in each[:10]))
     return total
 
+# A plugin of the test's own: an indicator whose press never returns (the
+# host's time limit must cut it, the bar must keep answering).
+HANG_TOML = """[plugin]
+id = "e2e-hang"
+name = "Hang"
+version = "1.0.0"
+kind = "shell"
+icon = "warning"
+
+[requires]
+api = 1
+
+[shell]
+main = "main.luau"
+provides = ["indicator"]
+"""
+HANG_LUAU = """victi.indicator({ icon = "warning", text = "hang", tooltip = "Pressing it never returns" })
+victi.on("press", function()
+    while true do
+    end
+end)
+"""
+
+
+def plugins_prepare(s):
+    """The shipped plugins (plugins/) and the test's own folder as the
+    system's; victi-plugin to approve them as a person would."""
+    own = os.path.join(s.rt, "test-plugins")
+    os.makedirs(os.path.join(own, "e2e-hang"))
+    with open(os.path.join(own, "e2e-hang", "plugin.toml"), "w") as f:
+        f.write(HANG_TOML)
+    with open(os.path.join(own, "e2e-hang", "main.luau"), "w") as f:
+        f.write(HANG_LUAU)
+    s.env["VICTI_PLUGINS_SYSTEM"] = os.path.join(REPO, "plugins") + ":" + own
+    s.victi_plugin = binary("VICTI_PLUGIN", "victi-session", "look", "target", "release", "victi-plugin")
+
+
+def plugin_list(s):
+    return {p["id"]: p for p in json.loads(s.msg("plugin", "list"))}
+
+
+def host_wakeups(s, seconds):
+    """Each plugin host's wake-ups a second (every thread's context switches)."""
+    def count():
+        out = {}
+        for pid, name in plugin_hosts(s):
+            n = 0
+            try:
+                for tid in os.listdir(f"/proc/{pid}/task"):
+                    with open(f"/proc/{pid}/task/{tid}/status") as f:
+                        st = dict(l.split(":", 1) for l in f if ":" in l)
+                    n += int(st["voluntary_ctxt_switches"]) + int(st["nonvoluntary_ctxt_switches"])
+            except (OSError, KeyError, ValueError):
+                continue
+            out[name] = n
+        return out
+    a, t0 = count(), time.time()
+    time.sleep(seconds)
+    b, dt = count(), time.time() - t0
+    return {k: round((b[k] - a[k]) / dt, 2) for k in b if k in a}
+
+
+def plugin_hosts(s):
+    """The plugin host processes of the session (pid, id)."""
+    out = []
+    for pid, comm in s.leftovers():
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                words = f.read().split(b"\0")
+        except OSError:
+            continue
+        if b"plugin-host" in words:
+            i = words.index(b"plugin-host")
+            out.append((pid, words[i + 1].decode() if len(words) > i + 1 else ""))
+    return out
+
+
+def plugin_state(s, pid_id):
+    try:
+        return json.loads(s.msg("plugin", "status", pid_id))
+    except (ValueError, Failure):
+        return {}
+
+
+def plugins(s):
+    BAR = "victi-bar-HEADLESS-1"
+    s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=90)
+    listed = plugin_list(s)
+    for pid in ("weather", "system-monitor", "calculator", "clipboard-history", "centred-master", "monitor-rules", "e2e-hang"):
+        check(pid in listed and not listed[pid]["enabled"], f"{pid} is installed and off")
+    check(plugin_hosts(s) == [], "no plugin process while none is on")
+    check(s.zone(BAR, name="p_hit") is None, "no plugin module in the bar while none is on")
+    s.pointer(SIZE[0] // 2, SIZE[1] // 2)
+    time.sleep(2)
+    wake0 = min(shell_wakeups(s, 10) for _ in range(2))
+    print(f"  at rest with no plugin on: {wake0:.2f} wake-ups/s", flush=True)
+
+    # Turning one on needs its approval, which the shell never gives.
+    r = subprocess.run([s.shell, "msg", "plugin", "enable", "system-monitor"], env=s.env, capture_output=True, text=True, timeout=10)
+    check(r.returncode != 0 and "needs approval" in r.stderr, f"an unapproved plugin is refused by the shell ({r.stderr.strip()!r})")
+    info = json.loads(subprocess.run([s.victi_plugin, "info", "clipboard-history", "--json"], env=s.env,
+                                     capture_output=True, text=True, timeout=20).stdout)
+    check(info["clipboard_history"] is True and any("CAN READ EVERYTHING YOU COPY" in p["what"] for p in info["permissions"]),
+          "the clipboard history's permission is said in capitals")
+    for pid in ("system-monitor", "calculator", "clipboard-history", "centred-master", "monitor-rules", "e2e-hang"):
+        r = subprocess.run([s.victi_plugin, "approve", pid], env=s.env, capture_output=True, text=True, timeout=20)
+        check(r.returncode == 0, f"victi-plugin approve {pid} ({r.stderr.strip()})")
+
+    # The system monitor: its indicator in the bar (an option turns it
+    # on), its popup with canvas graphs, its widget on the desktop.
+    s.msg("settings", "set", "plugin:system-monitor:in_bar", "on")
+    check(s.msg("plugin", "enable", "system-monitor") == "", "system-monitor turned on")
+    s.until(lambda: plugin_list(s)["system-monitor"]["state"] == "running", "system-monitor running", timeout=30)
+    hosts = plugin_hosts(s)
+    check([h[1] for h in hosts] == ["system-monitor"], f"one process, the system monitor's ({hosts})")
+    s.until(lambda: s.zone(BAR, name="p_hit") is not None, "its indicator in the bar", timeout=30)
+    s.settle()
+    s.shot("plugins-bar")
+    z = s.zone(BAR, name="p_hit")
+    x, y = centre(z["box"], (s.bar_layer()["rect"][0], s.bar_layer()["rect"][1]))
+    s.click(x, y)
+    s.until(lambda: s.zone(BAR, name="plg_sheet_box") is not None and s.get(BAR, "sheet") == "plg", "its popup", timeout=20)
+    s.until(lambda: int(float(s.get(BAR, "plg_body") or 0)) > 0, "the popup's rows")
+    time.sleep(4.5)
+    s.settle()
+    s.shot("plugins-popup")
+    st = plugin_state(s, "system-monitor")
+    check(st.get("state") == "running", f"the popup open, the plugin runs ({st.get('state')}, {st.get('last_error')})")
+    s.key("Escape")
+    s.until(lambda: s.get(BAR, "sheet") != "plg", "the popup closed")
+    s.pointer(SIZE[0] // 2, SIZE[1] // 2)  # off the indicator: its tooltip goes
+
+    wid = s.msg("widgets", "add", "plugin:system-monitor", "HEADLESS-1")
+    check(wid.startswith("plugin"), f"a widget of the plugin on the desktop ({wid!r})")
+    time.sleep(5)
+    s.settle()
+    s.shot("plugins-widget")
+    s.msg("widgets", "remove", wid)
+
+    # The calculator: a search provider, in the launcher under the programs.
+    check(s.msg("plugin", "enable", "calculator") == "", "calculator turned on")
+    s.until(lambda: plugin_list(s)["calculator"]["state"] == "running", "calculator running", timeout=30)
+    hits = json.loads(s.msg("plugin", "search", "2+3*4"))
+    check(any("14" in h.get("title", "") for h in hits), f"2+3*4 is 14 ({hits})")
+    s.msg("launcher", "toggle")
+    s.until(lambda: (s.layer("victi-launcher") or {}).get("keyboard_interactivity") == "exclusive", "the launcher")
+    s.type("=80+15%")
+    s.until(lambda: s.zone("victi-launcher", label="92") is not None
+            or "92" in json.dumps(s.describe("victi-launcher")), "the calculator's result in the launcher", timeout=20)
+    s.settle()
+    s.shot("plugins-search")
+    s.msg("launcher", "close")
+    s.until(lambda: s.layer("victi-launcher") is None, "the launcher closed")
+
+    # The clipboard history: on, with its indicator; its popup lists.
+    check(s.msg("plugin", "enable", "clipboard-history") == "", "clipboard-history turned on")
+    s.until(lambda: plugin_list(s)["clipboard-history"]["state"] == "running", "clipboard-history running", timeout=30)
+
+    # Idle plugins wake nothing: the calculator (no timer) and the clipboard
+    # history (nothing copied) sleep; the system monitor, its popup closed and
+    # its widget gone, wakes at its floor (a measure every 2 s, a few switches each).
+    rates = host_wakeups(s, 10)
+    print(f"  plugin hosts at rest: {rates}", flush=True)
+    check(rates.get("calculator", 9) <= 0.2 and rates.get("clipboard-history", 9) <= 0.2,
+          f"an idle plugin wakes nothing ({rates})")
+    check(rates.get("system-monitor", 9) <= 3, f"the system monitor wakes about at its floor ({rates})")
+
+    # The look changes under them: nothing of a plugin starts again.
+    before = {pid: plugin_state(s, pid).get("pid") for pid in ("system-monitor", "calculator")}
+    check(look_order(s, "apply", "victi-classic") == "ok", "Victi Classic applied")
+    s.until(lambda: (s.bar_layer() or {}).get("exclusive_zone") == 38, "Classic's bar", timeout=60)
+    s.until(lambda: "starting" not in s.msg("status"), "every scene running again", timeout=90)
+    s.until(lambda: s.zone(BAR, name="p_hit") is not None, "the indicator in Classic's bar", timeout=30)
+    after = {pid: plugin_state(s, pid).get("pid") for pid in ("system-monitor", "calculator")}
+    check(before == after, f"no plugin started again with the look ({before} → {after})")
+    z = s.zone(BAR, name="p_hit")
+    x, y = centre(z["box"], (s.bar_layer()["rect"][0], s.bar_layer()["rect"][1]))
+    s.click(x, y)
+    s.until(lambda: s.get(BAR, "sheet") == "plg", "its popup under Classic", timeout=20)
+    time.sleep(3)
+    s.settle()
+    s.shot("plugins-popup-classic")
+    s.key("Escape")
+    s.pointer(SIZE[0] // 2, SIZE[1] // 2)
+    s.until(lambda: look_status(s)["state"] == "applied", "Classic's trial to end", timeout=90)
+    check(look_order(s, "revert") == "ok", "back to VictiDE's look")
+    s.until(lambda: (s.bar_layer() or {}).get("exclusive_zone") == 46, "the islands back", timeout=60)
+    s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=90)
+
+    # A layout: centred-master, metator's, the middle window in the middle.
+    check(s.msg("plugin", "enable", "centred-master") == "", "centred-master turned on")
+    time.sleep(2)
+    for i, colour in enumerate(("2f5f8f", "8f5f2f", "5f8f2f")):
+        s.window(f"cm-{i}", colour)
+    s.wm_action("set-layout", "centred-master")
+    def middle():
+        ws = [w for w in s.windows() if w["app_id"].startswith("cm-") and w["visible"]]
+        return any(abs(w["rect"][0] + w["rect"][2] / 2 - SIZE[0] / 2) < 24 and w["rect"][2] < SIZE[0] * 0.8 for w in ws)
+    s.until(middle, "a window in the middle column (centred-master)", timeout=20)
+    s.settle()
+    s.shot("plugins-layout")
+
+    # A monitor rule: a window of `cm-rule` opens on the second monitor.
+    s.msg("settings", "set", "plugin:monitor-rules:windows", '["cm-rule = HEADLESS-2"]')
+    check(s.msg("plugin", "enable", "monitor-rules") == "", "monitor-rules turned on")
+    s.debug(f"output-add 1280x720+{SIZE[0]}+0")
+    s.until(lambda: len(s.state()["outputs"]) == 2, "a second output")
+    time.sleep(2)
+    s.window("cm-rule", "6f4f8f")
+    s.until(lambda: any(w["app_id"] == "cm-rule" and w["rect"][0] >= SIZE[0] for w in s.windows()),
+            "the rule's window on the second monitor", timeout=20)
+    check(True, "a monitor rule put its window on HEADLESS-2")
+    s.until(lambda: s.zone("victi-bar-HEADLESS-2", name="p_hit") is not None, "the indicator on the second bar too", timeout=30)
+    s.shot("plugins-second-output")
+
+    # A plugin that never returns: cut by its time limit, the bar answers.
+    check(s.msg("plugin", "enable", "e2e-hang") == "", "the hanging plugin turned on")
+    s.until(lambda: plugin_list(s)["e2e-hang"]["state"] == "running", "e2e-hang running", timeout=30)
+    s.msg("plugin", "press", "e2e-hang")
+    t0 = time.time()
+    s.until(lambda: plugin_list(s)["e2e-hang"]["state"] != "running"
+            or (plugin_state(s, "e2e-hang").get("last_error") or ""), "the hung call cut", timeout=30)
+    took = time.time() - t0
+    st = plugin_state(s, "e2e-hang")
+    check(took < 15, f"the hung call cut in {took:.1f} s ({st.get('state')}: {st.get('last_error')})")
+    t1 = time.time()
+    s.msg("status")
+    check(time.time() - t1 < 2, "the shell answers while a plugin hangs")
+    check(s.zone(BAR, name="clock_hit") is not None, "the bar is drawn")
+    s.shot("plugins-hung")
+
+    # All off: nothing of them runs, the shell at rest as before.
+    for pid in ("e2e-hang", "monitor-rules", "centred-master", "clipboard-history", "calculator", "system-monitor"):
+        s.msg("plugin", "disable", pid)
+    s.until(lambda: plugin_hosts(s) == [], "no plugin process once all are off", timeout=30)
+    s.until(lambda: s.zone(BAR, name="p_hit") is None, "no plugin module in the bar", timeout=30)
+    # As at the first measure: the test's windows closed, one output.
+    for name, p in s.procs:
+        if name.startswith("stub-cm-") and p.poll() is None:
+            p.terminate()
+    s.until(lambda: not any(w["app_id"].startswith("cm-") for w in s.windows()), "the test's windows closed", timeout=20)
+    second = [o["name"] for o in s.state()["outputs"] if o["name"] != "HEADLESS-1"]
+    for o in second:
+        s.debug(f"output-remove {o}")
+    s.until(lambda: len(s.state()["outputs"]) == 1, "back to one output", timeout=20)
+    s.pointer(SIZE[0] // 2, SIZE[1] // 2)
+    # The trial of the look reverted to asks every part once a second: over.
+    s.until(lambda: look_status(s)["state"] == "applied", "the look's trial over", timeout=90)
+    time.sleep(5)
+    wake1 = min(shell_wakeups(s, 10) for _ in range(2))
+    print(f"  at rest with every plugin off again: {wake1:.2f} wake-ups/s", flush=True)
+    check(wake1 <= wake0 * 1.3 + 0.5, f"the shell at rest wakes as before ({wake0:.2f}/s → {wake1:.2f}/s)")
+
 
 def look_status(s):
     return json.loads(s.msg("look", "status"))
@@ -8311,6 +8578,13 @@ def main():
             s.start()
             print("looks:", flush=True)
             looks(s)
+        elif "--plugins" in sys.argv:
+            s.env["VICTI_LOOK_TRIAL"] = "10"
+            s.env["VICTI_LOOKS_SYSTEM"] = os.path.join(REPO, "looks")
+            plugins_prepare(s)
+            s.start()
+            print("plugins:", flush=True)
+            plugins(s)
         elif "--pointer-load" in sys.argv:
             at = sys.argv.index("--pointer-load")
             seconds = float(sys.argv[at + 1]) if len(sys.argv) > at + 1 and not sys.argv[at + 1].startswith("-") else 4.0

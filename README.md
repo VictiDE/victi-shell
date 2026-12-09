@@ -63,6 +63,7 @@ Version 0.3.0 (all nine VictiDE repositories carry the same version and are rele
 - The password dialogs of the session: polkit, and NetworkManager's and BlueZ's.
 - `victi-lock`: the screen lock (`ext-session-lock-v1`, PAM), on request, when idle and before sleep.
 - `victi-greeter`: a login screen for greetd (optional; set up by hand).
+- Plugins: small additions written in Luau (an indicator with its popup, a desktop widget, search results), each in a sandboxed process with only the permissions it was approved for, drawn in the look in use. Six ship, all off: weather, system monitor, calculator, clipboard history, and for the window manager centred-master and monitor rules.
 - Looks: whole setups of the desktop's appearance, applied live and turned back if a part does not come up. Two are built in: VictiDE (`victi`) and Victi Classic (`victi-classic`).
 
 Nothing here contacts the network unless you turn it on: synced lyrics (lrclib.net), the weather widget (Open-Meteo) and the count of pending updates are off by default.
@@ -93,6 +94,7 @@ The session launcher starts `victi-shell` and `victi-lock --daemon`. From a key 
 victi-shell msg launcher toggle     # the launcher (Super+D by default)
 victi-shell msg session             # the session menu
 victi-shell msg look list           # the looks installed; `look apply ID`, `look revert`
+victi-shell msg plugin list         # the plugins and their state; `plugin enable ID`, `plugin disable ID`
 victi-shell msg status              # what runs
 victi-lock                          # lock now (Super+L by default)
 ```
@@ -124,6 +126,7 @@ position = "bottom"
 sh tests/check.sh                 # scaena --check on every scene (SCAENA=path to the binary)
 cd supervisor && cargo test       # likewise in lock/ and greeter/
 tests/e2e/run.py OUT              # the whole shell under headless limen; pictures and logs in OUT
+tests/e2e/run.py OUT --plugins    # the plugins alone
 ```
 
 The end-to-end test runs limen, metator and the shell on private buses, with a fake logind and a private sound server, and drives them through limen's debug socket.
