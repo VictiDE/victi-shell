@@ -266,6 +266,26 @@ def binary(var, *rel):
     return path
 
 
+WPCTL_SHIM = """#!{python}
+import socket, sys
+a = sys.argv[1:]
+if a[:1] == ["set-volume"] and len(a) >= 3:
+    a = [x for i, x in enumerate(a) if x != "-l" and (i == 0 or a[i - 1] != "-l")]
+    kind, v = a[1], a[2]
+    v = (v[-1] + v[:-1]) if v[-1] in "+-" else v
+    line = ("set-source-volume @DEFAULT_SOURCE@ " if "SOURCE" in kind else "set-sink-volume @DEFAULT_SINK@ ") + v
+elif a[:1] == ["set-mute"] and len(a) >= 3:
+    line = ("set-source-mute @DEFAULT_SOURCE@ " if "SOURCE" in a[1] else "set-sink-mute @DEFAULT_SINK@ ") + a[2]
+else:
+    sys.exit("wpctl (test): only set-volume and set-mute")
+c = socket.socket(socket.AF_UNIX)
+c.connect("{ctl}")
+c.sendall((line + "\\n").encode())
+said = c.recv(4096).decode().strip()
+sys.exit(0 if said == "OK" else said)
+"""
+
+
 class Failure(Exception):
     pass
 
@@ -443,6 +463,12 @@ class Session:
             with open(os.path.join(bin_dir, name), "w") as f:
                 f.write(f"#!/bin/sh\necho \"$@\" >> {self.rt}/{name}.ran\n")
             os.chmod(os.path.join(bin_dir, name), 0o755)
+        # wpctl (a look's volume keys) as the fake sound server takes it:
+        # set-volume [-l LIMIT] TARGET N%+|N%-|N% and set-mute TARGET
+        # 0|1|toggle, for the default sink and source (the limit not kept).
+        with open(os.path.join(bin_dir, "wpctl"), "w") as f:
+            f.write(WPCTL_SHIM.format(python=sys.executable, ctl=os.path.join(self.rt, "fake-pulse.ctl")))
+        os.chmod(os.path.join(bin_dir, "wpctl"), 0o755)
         # metator's own `msg` is on the PATH, as installed: the on-screen
         # display asks it whether a full-screen window hides the bar.
         os.symlink(self.metator, os.path.join(bin_dir, "metator"))
