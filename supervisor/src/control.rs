@@ -159,6 +159,9 @@ pub enum LookOrder {
     List,
     Apply(String),
     Revert,
+    /// `look style`: the style the shell look applied gave (null: none);
+    /// `look style set JSON`: the look gives it (its own processes only).
+    Style(Option<String>),
 }
 
 /// A parsed order.
@@ -266,7 +269,9 @@ pub fn parse(words: &[&str]) -> Result<Order, String> {
         ["look", "list"] => Ok(Order::Look(LookOrder::List)),
         ["look", "revert"] => Ok(Order::Look(LookOrder::Revert)),
         ["look", "apply", id] => Ok(Order::Look(LookOrder::Apply((*id).to_owned()))),
-        ["look", ..] => Err("look: status, list, revert or apply ID".into()),
+        ["look", "style"] => Ok(Order::Look(LookOrder::Style(None))),
+        ["look", "style", "set", json] => Ok(Order::Look(LookOrder::Style(Some((*json).to_owned())))),
+        ["look", ..] => Err("look: status, list, revert, apply ID, style or style set JSON".into()),
         ["memory", "trim"] => Ok(Order::Memory(true)),
         ["launcher", e @ ("toggle" | "open")] => summon(Target::Launcher, &format!("emit {e}")),
         ["launcher", "close"] => say(Target::Launcher, "emit close"),
@@ -802,6 +807,12 @@ mod tests {
         );
         assert_eq!(parse(&["look", "revert"]), Ok(Order::Look(LookOrder::Revert)));
         assert_eq!(parse(&["look", "list"]), Ok(Order::Look(LookOrder::List)));
+        assert_eq!(parse(&["look", "style"]), Ok(Order::Look(LookOrder::Style(None))));
+        assert_eq!(
+            parse(&["look", "style", "set", "{}"]),
+            Ok(Order::Look(LookOrder::Style(Some("{}".into()))))
+        );
+        assert!(parse(&["look", "style", "set"]).is_err());
         assert!(parse(&["look", "apply"]).is_err());
         assert_eq!(parse(&["memory", "trim"]), Ok(Order::Memory(true)));
     }

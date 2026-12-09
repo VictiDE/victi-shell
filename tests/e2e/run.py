@@ -7906,6 +7906,233 @@ def vitreus_settings(s, report, run_dir):
     check(not problems, f"every kind's change taken at once ({problems})")
 
 
+def vitreus_style(s, report):
+    """Vitreus tells VictiDE its style (its patch 0031, `msg look style`):
+    its palette in VictiDE's roles, its glass, corners, typeface and the
+    bar's room; VictiDE's own surfaces that stay take its accent (the lock's
+    file too), and a theme change or the glass made flat restyles it at
+    once. Only the look's own processes may set it."""
+    def style():
+        try:
+            return json.loads(s.msg("look", "style"))
+        except (Failure, ValueError):
+            return None
+    s.until(lambda: style() is not None, "Vitreus's style told to VictiDE", timeout=60)
+    st = style()
+    report["style"] = st
+    data = os.path.join(s.env["XDG_DATA_HOME"], "pleamar", "vitreus")
+    pal = json.load(open(os.path.join(data, "palette.json")))
+    check(st["look"] == VITREUS and st["version"] == 1, f"the style is Vitreus's ({st['look']}, version {st['version']})")
+    check(st["colors"]["accent"].lower() == pal["mint"].lower() and st["colors"]["fg"].lower() == pal["ink"].lower()
+          and st["colors"]["surface_0"].lower() == pal["tint"].lower(),
+          f"its roles are its palette (accent {st['colors']['accent']} / {pal['mint']}, fg, surface_0)")
+    check(st["font"]["family"] == "Space Grotesk" and os.path.exists(st["font"].get("file", "")),
+          f"its typeface, with the run copy's file ({st['font']})")
+    check(st["room"]["top"] == 56 and st["glass"]["on"] is True, f"the Island's room and its glass ({st['room']}, {st['glass']})")
+    kept = os.path.join(s.rt, "victi", "look-style.json")
+    check(os.path.exists(kept) and json.load(open(kept)) == st, "kept for VictiDE's other programs (look-style.json)")
+    accent = open(os.path.join(s.rt, "victi", "look-accent")).read().strip().lower()
+    check(accent == st["colors"]["accent"].lower(), f"the lock's and the dialogs' accent is Vitreus's ({accent})")
+
+    # A theme with its own palette (Retro: light, square), then the glass
+    # made flat, then back: each told at once.
+    themes = json.load(open(os.path.join(data, "themes.json")))["themes"]
+    k = next(i for i, t in enumerate(themes) if t.get("id") == "retro")
+    s.say(VITREUS, f"emit theme_pick {k}")
+    s.until(lambda: (style() or {}).get("shape") == "retro", "Retro's style told", timeout=30)
+    st2 = style()
+    report["style_retro"] = st2
+    check(st2["colors"]["accent"].lower() == "#e63a3a" and st2["scheme"] == "light" and st2["radius"]["window"] == 3,
+          f"Retro restyles it live: its accent, a light scheme, its corners ({st2['colors']['accent']}, {st2['scheme']}, {st2['radius']})")
+    s.until(lambda: open(os.path.join(s.rt, "victi", "look-accent")).read().strip().lower() == "#e63a3a",
+            "the lock's accent follows the theme", timeout=10)
+    s.say(VITREUS, "emit glass_obs_toggle")
+    s.until(lambda: (style() or {}).get("glass", {}).get("on") is False, "the glass made flat, told", timeout=30)
+    s.say(VITREUS, "emit glass_obs_toggle")
+    s.until(lambda: (style() or {}).get("glass", {}).get("on") is True, "the glass back, told", timeout=30)
+    s.say(VITREUS, "emit theme_pick 0")
+    s.until(lambda: (style() or {}).get("shape") == "glass", "Glass's style told again", timeout=30)
+    s.say(VITREUS, "emit bar_pick_pos 1")
+    s.until(lambda: (style() or {}).get("room", {}).get("left") == 76, "the Frame's room told", timeout=30)
+    s.say(VITREUS, "emit bar_pick_pos 0")
+    s.until(lambda: (style() or {}).get("room", {}).get("top") == 56, "the Island's room told again", timeout=30)
+
+    # Nobody but the look's own processes.
+    r = subprocess.run([s.shell, "msg", "look", "style", "set", json.dumps(st)], env=s.env, capture_output=True, text=True, timeout=10)
+    check(r.returncode != 0 and "own processes" in r.stderr, f"refused from a process that is not the look's ({r.stderr.strip()})")
+
+
+def vitreus_tray(s, report):
+    """A status-notifier item in Vitreus's bar (its patch 0030), as plugins'
+    indicators come: in every layout (the Island, the Frame on each edge,
+    the Notches) on both outputs, its icon by name and as pixels, what it
+    says on hover, a change of icon, title and status (an idle one left off
+    the bar, one asking for attention marked), the left button (Activate),
+    the middle one (SecondaryActivate), the wheel (Scroll), and its menu
+    (dbusmenu: a submenu in a submenu, checkmarks and radio items, separators,
+    a disabled row) with each row reaching the item."""
+    fifo = os.path.join(s.rt, "sni-control")
+    os.mkfifo(fifo)
+    heard = {"rich": [], "pix": []}
+    import threading
+    for key, title, extra in (("rich", "Rich item", {"SNI_MENU": "rich", "SNI_CONTROL": fifo}),
+                              ("pix", "Pixel item", {"SNI_PIXMAP": "1", "SNI_ID": "victi-test-pixels"})):
+        p = s.spawn(f"tray-{key}", [sys.executable, os.path.join(HERE, "sni_item.py"), "applications-games", title],
+                    env=dict(s.env, **extra), keep_stdout=True)
+        threading.Thread(target=lambda p=p, key=key: [heard[key].append(l.strip()) for l in p.stdout], daemon=True).start()
+
+    def order(line):
+        with open(fifo, "w") as f:
+            f.write(line + "\n")
+
+    def found(label, hidden=False):
+        """Every copy of a zone with that label: (its monitor, its box), the
+        first monitor's first. Each copy of the scene fills its monitor
+        ("main (screen N)"). `hidden`: those scrolled out of view too."""
+        out = []
+
+        def walk(nodes):
+            for n in nodes:
+                if n.get("label") == label and n.get("role") != "text":
+                    yield n
+                yield from walk(n.get("children", []))
+        for p in s.describe(VITREUS):
+            m = re.search(r"screen (\d+)", p.get("name", ""))
+            k = int(m.group(1)) if m else 0
+            out += [(k, n["box"]) for n in walk(p.get("nodes", [])) if (hidden or not n.get("off_view")) and n.get("active", True)]
+        return sorted(out)
+
+    def where(label):
+        """Its centre on the whole desktop, on the first monitor that has it."""
+        copies = found(label)
+        if not copies:
+            return None
+        k, box = copies[0]
+        return centre(box, (SIZE[0] * k, 0))
+
+    def shown(a, b, box):
+        """Whether the two pictures differ inside `box` (x, y, w, h): something drawn there in one."""
+        from PIL import Image, ImageChops, ImageStat
+        x, y, w, h = (int(v) for v in box)
+        with Image.open(a) as ia, Image.open(b) as ib:
+            d = ImageChops.difference(ia.convert("RGB").crop((x, y, x + w, y + h)), ib.convert("RGB").crop((x, y, x + w, y + h)))
+            return sum(ImageStat.Stat(d).mean) / 3
+
+    s.say(VITREUS, "fact panel none")
+    s.until(lambda: len(found("Rich item")) >= 2 and len(found("Pixel item")) >= 2, "both items in the bar on both outputs", timeout=60)
+    s.dump("vitreus-tray", VITREUS)
+    names = {0: "island", 1: "frame-left", 2: "frame-right", 3: "frame-top", 4: "frame-bottom", 5: "notches"}
+    seen = {}
+    for pos, name in names.items():
+        s.say(VITREUS, f"emit bar_pick_pos {pos}")
+        time.sleep(4)
+        s.until(lambda: len(found("Rich item")) >= 2 and len(found("Pixel item")) >= 2,
+                f"[{name}] both items on both outputs", timeout=30)
+        seen[name] = {"rich": found("Rich item"), "pix": found("Pixel item")}
+        s.dump(f"vitreus-tray-{name}", VITREUS)
+        s.shot(f"tray-{pos}-{name}")
+        check(True, f"[{name}] the item by name and the item by pixels in the bar on both outputs ({seen[name]['rich']})")
+    report["tray_layouts"] = seen
+    s.say(VITREUS, "emit bar_pick_pos 0")
+    time.sleep(4)
+
+    # The buttons and the wheel.
+    at = where("Rich item")
+    s.click(*at)
+    s.until(lambda: "activate" in heard["rich"], "the left button to reach the item (Activate)")
+    check(True, "the left button activates the item")
+    s.say(VITREUS, "fact panel none")
+    time.sleep(0.5)
+    s.click(*at, button=BTN_MIDDLE)
+    s.until(lambda: "secondary" in heard["rich"], "the middle button to reach the item (SecondaryActivate)")
+    check(True, "the middle button is its second action")
+    s.pointer(*at)
+    time.sleep(0.3)
+    s.debug("axis vertical 15")
+    s.until(lambda: any(l.startswith("scroll ") for l in heard["rich"]), "the wheel to reach the item (Scroll)")
+    check(True, f"the wheel scrolls it ({[l for l in heard['rich'] if l.startswith('scroll')]})")
+
+    # What it says on hover: a plate under the icon, there only while the
+    # pointer is on it.
+    s.say(VITREUS, "fact panel none")
+    s.pointer(SIZE[0] // 2, SIZE[1] // 2)
+    time.sleep(1.2)
+    away = s.shot("tray-no-hover")
+    s.pointer(*at)
+    time.sleep(1.2)
+    over = s.shot("tray-hover")
+    s.pointer(SIZE[0] // 2, SIZE[1] // 2)
+    under = (at[0] - 90, at[1] + 30, 180, 50)
+    diff = shown(away, over, under)
+    check(diff > 8, f"what it says on hover is shown under it (the place under it changed by {diff:.1f})")
+
+    # Its menu: the right button opens Vitreus's panel with the item's rows.
+    s.click(*where("Rich item"), button=BTN_RIGHT)
+    s.until(lambda: where("Open window") is not None, "the item's menu", timeout=20)
+    time.sleep(1)
+    s.shot("tray-menu")
+    s.dump("vitreus-tray-menu", VITREUS)
+    rows = {label: bool(found(label)) for label in ("Open window", "Mute alerts", "Show badge", "Speed", "Quit")}
+    report["tray_menu_rows"] = rows
+    check(all(rows.values()), f"every row is shown ({rows})")
+    check(not found("Not now"), "a disabled row is shown and cannot be pressed")
+    # Submenus open in place, one inside another.
+    s.click(*where("Speed"))
+    s.until(lambda: found("Deeper") and found("Slow") and found("Normal"), "the submenu opened in place", timeout=10)
+    s.click(*where("Deeper"))
+    s.until(lambda: found("Deepest row", hidden=True), "the submenu inside it", timeout=10)
+    # The menu is taller than the panel's list now: the wheel brings its foot into view.
+    s.pointer(*where("Open window"))
+    for _ in range(12):
+        if found("Deepest row"):
+            break
+        s.debug("axis vertical 15")
+        time.sleep(0.4)
+    s.until(lambda: found("Deepest row"), "the row two submenus deep in view", timeout=10)
+    time.sleep(1)
+    s.shot("tray-menu-submenus")
+    check(True, "a submenu and the one inside it open in place")
+    s.click(*where("Deepest row"))
+    s.until(lambda: any(l.startswith("menu 541") for l in heard["rich"]), "a row two submenus deep to reach the item")
+    check(True, "a row two submenus deep reaches the item (dbusmenu)")
+    s.say(VITREUS, "fact panel none")
+    time.sleep(1)
+    s.click(*where("Rich item"), button=BTN_RIGHT)
+    s.until(lambda: where("Mute alerts") is not None, "the menu again", timeout=20)
+    time.sleep(1)
+    s.click(*where("Mute alerts"))
+    s.until(lambda: any(l.startswith("menu 2") for l in heard["rich"]), "a checkmark row to reach the item")
+    check(True, "a checkmark row reaches the item")
+    s.say(VITREUS, "fact panel none")
+    time.sleep(1)
+    report["tray_heard"] = heard
+
+    # Changes: the title, the icon, the status.
+    order("title Renamed item")
+    s.until(lambda: found("Renamed item"), "the new title in the bar", timeout=20)
+    check(True, "a new title is taken (NewTitle)")
+    order("icon audio-card")
+    time.sleep(2)
+    s.shot("tray-new-icon")
+    order("pixmap e01b24")
+    time.sleep(2)
+    calm = s.shot("tray-new-pixmap")
+    order("status NeedsAttention")
+    time.sleep(2)
+    loud = s.shot("tray-attention")
+    k, box = found("Renamed item")[0]
+    cx, cy = centre(box)
+    diff = shown(calm, loud, (cx + 2, cy - 17, 14, 14))       # (the dot, at the icon's top right)
+    check(diff > 8, f"one asking for attention is marked (its corner changed by {diff:.1f})")
+    order("status Passive")
+    s.until(lambda: not found("Renamed item"), "an idle item off the bar", timeout=20)
+    check(found("Pixel item"), "an idle item is left off the bar, the others stay")
+    s.shot("tray-passive")
+    order("status Active")
+    s.until(lambda: found("Renamed item"), "an active item back on the bar", timeout=20)
+    check(True, "an item made active again comes back")
+
+
 def vitreus_revert_in_settings(s):
     """The Look row of VictiDE's Appearance page, in Vitreus's Settings: VictiDE's
     own look chosen there; the panel goes first, then the look."""
@@ -7965,6 +8192,17 @@ def look_vitreus(s, package, victi_look):
     exits = [l for l in log.splitlines() if l.startswith("victi-shell: look:") and ": exited" in l]
     check(not exits, f"none of its processes ended during the trial ({exits[:4]})")
     time.sleep(5)
+    only = os.environ.get("VICTI_VITREUS_ONLY", "")
+    if only:
+        # Only the checks named (`style`, `tray`, separated by commas), for a
+        # quicker run of one of them.
+        if "style" in only.split(","):
+            vitreus_style(s, report)
+        if "tray" in only.split(","):
+            vitreus_tray(s, report)
+        with open(os.path.join(s.out, "vitreus-report.json"), "w") as f:
+            json.dump(report, f, indent=1)
+        return
     if os.environ.get("VICTI_VITREUS_SETTINGS_SHOTS"):
         # Only pictures of every page of its Settings, named by it.
         prefix = os.environ["VICTI_VITREUS_SETTINGS_SHOTS"]
@@ -8126,6 +8364,8 @@ def look_vitreus(s, package, victi_look):
         helpers[name] = {"exit": r.returncode, "answer": (r.stdout + r.stderr).strip()[:160]}
     report["helpers_hyprctl"] = helpers
 
+    vitreus_style(s, report)
+    vitreus_tray(s, report)
     vitreus_daily_use(s, hypr, look_env, report)
     vitreus_settings(s, report, run_dir)
 
@@ -8162,6 +8402,8 @@ def look_vitreus(s, package, victi_look):
     s.until(lambda: look_status(s)["id"] == "victi", "VictiDE's own look applied again", timeout=90)
     s.until(lambda: look_status(s)["state"] == "applied", "VictiDE's own look through its trial", timeout=120)
     s.until(lambda: not look_pids(s), "every process of the look to end", timeout=30)
+    check(s.msg("look", "style") == "null" and not os.path.exists(os.path.join(s.rt, "victi", "look-style.json")),
+          "the style Vitreus gave goes with it")
     s.until(lambda: "vitreus.plm" not in notifications_owner(s)[1] and notifications_owner(s)[0] is not None,
             "VictiDE's notifications back on the bus", timeout=30)
     report["notifications_owner_after"] = notifications_owner(s)[1][:120]

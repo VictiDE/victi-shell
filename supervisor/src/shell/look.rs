@@ -353,6 +353,9 @@ impl Shell {
     /// look: nothing. The command is tried for a while: the look's
     /// wallpaper program comes up with it.
     fn wallpaper_to_look(&self, now: bool) {
+        // A look that went takes the style it gave with it; the one now
+        // applied gives its own once it runs.
+        self.set_look_style(None);
         let cmd = self.shell_run().map(|(_, r)| (r.wallpaper.clone(), r.env.clone()));
         let generation = self.accent_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         let Some((cmd, env)) = cmd.filter(|(c, _)| !c.is_empty()) else {
@@ -376,6 +379,8 @@ impl Shell {
                         .and_then(|v| v["accent"].as_str().and_then(|h| h.parse::<victi_config::Color>().ok()));
                     if let (Some(shell), Some(c)) = (me.upgrade(), accent)
                         && shell.accent_gen.load(std::sync::atomic::Ordering::SeqCst) == generation
+                        // The look's own accent, when it gave its style, wins.
+                        && shell.look_style().is_none()
                     {
                         shell.set_look_accent(Some(c));
                     }
@@ -659,6 +664,27 @@ impl Shell {
                     return Err("a look is being tried: wait until it is applied".into());
                 }
                 self.apply_look(id, From::Order).map(|()| "ok".to_owned())
+            }
+            LookOrder::Style(None) => Ok(serde_json::to_string(&self.look_style()).unwrap_or_else(|_| "null".into())),
+            LookOrder::Style(Some(json)) => {
+                let (id, dir) = {
+                    let l = self.look.lock().unwrap();
+                    let a = l.applied.as_ref().ok_or("no look is applied")?;
+                    let run = a.shell.as_ref().ok_or("only a shell look gives its style")?;
+                    // Its own processes only: they carry its token.
+                    if crate::control::caller_token().as_deref() != Some(run.token.as_str()) {
+                        return Err("only the look's own processes give its style".into());
+                    }
+                    let dir = run
+                        .env
+                        .iter()
+                        .find(|(k, _)| k == "VICTI_LOOK_DIR")
+                        .map(|(_, v)| std::path::PathBuf::from(v));
+                    (a.id().to_owned(), dir)
+                };
+                let style = crate::lookstyle::parse(json, &id, dir.as_deref())?;
+                self.set_look_style(Some(style));
+                Ok("ok".into())
             }
             LookOrder::Revert => {
                 if self.look_trial_on() {

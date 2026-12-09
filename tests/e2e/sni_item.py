@@ -10,6 +10,22 @@ line each, so the test can check that the bar's clicks reached it.
 
 With ROWS, the menu is that many plain rows, "Row 1" to "Row ROWS" (a menu
 taller than the room under the bar). Needs dbus-python and PyGObject.
+
+Two more, for a tray's whole agreement (a look's own tray, Vitreus's):
+
+    SNI_MENU=rich      a menu with a submenu inside a submenu, checkmarks and
+                       radio items on and off, separators and disabled rows
+    SNI_PIXMAP=1       no icon name: its picture as pixels (IconPixmap), as
+                       Electron and Telegram give theirs
+    SNI_CONTROL=FIFO   it reads orders from that named pipe, a line each, and
+                       says the change on the bus as items do (NewIcon,
+                       NewTitle, NewStatus, NewToolTip):
+                         icon NAME | pixmap RRGGBB | title WORDS |
+                         status Active|Passive|NeedsAttention | tooltip WORDS
+
+What is done to it is written as a line each: `activate`,
+`secondary`, `scroll DELTA ORIENTATION`, `context`, `menu ID LABEL`,
+`about-to-show ID`.
 """
 
 import os
@@ -33,8 +49,42 @@ MENU_TREE = [
 ]
 
 
+RICH_TREE = [
+    (1, "Open window", True, "", False, []),
+    (2, "Mute alerts", True, "checkmark", True, []),
+    (3, "Show badge", True, "checkmark", False, []),
+    (4, "", True, "separator", False, []),
+    (5, "Speed", True, "", False, [
+        (51, "Slow", True, "radio", False, []),
+        (52, "Normal", True, "radio", True, []),
+        (53, "", True, "separator", False, []),
+        (54, "Deeper", True, "", False, [(541, "Deepest row", True, "", False, [])]),
+    ]),
+    (6, "Not now", False, "", False, []),
+    (7, "", True, "separator", False, []),
+    (8, "Quit", True, "", False, []),
+]
+
+
 def say(*words):
     print(*words, flush=True)
+
+
+def pixmap(rgb):
+    """A 22 and a 44 pixel square of that colour with a white diagonal, as
+    ARGB32 in network order (the agreement's IconPixmap)."""
+    r, g, b = (int(rgb[k:k + 2], 16) for k in (0, 2, 4))
+    out = []
+    for side in (22, 44):
+        data = bytearray()
+        for y in range(side):
+            for x in range(side):
+                if abs(x - y) <= side // 11:
+                    data += bytes((255, 255, 255, 255))
+                else:
+                    data += bytes((255, r, g, b))
+        out.append(dbus.Struct((dbus.Int32(side), dbus.Int32(side), dbus.Array(bytes(data), signature="y")), signature=None))
+    return dbus.Array(out, signature="(iiay)")
 
 
 class Item(dbus.service.Object):
@@ -42,19 +92,64 @@ class Item(dbus.service.Object):
         super().__init__(bus, "/StatusNotifierItem")
         self.icon = icon
         self.title = title
+        self.status = "Active"
+        self.tip = "A test item"
+        self.pixels = pixmap("3584e4") if os.environ.get("SNI_PIXMAP") else dbus.Array([], signature="(iiay)")
+        if os.environ.get("SNI_PIXMAP"):
+            self.icon = ""
 
     def props(self):
         return {
             "Category": "ApplicationStatus",
-            "Id": "victi-test-item",
+            "Id": os.environ.get("SNI_ID", "victi-test-item"),
             "Title": self.title,
-            "Status": "Active",
+            "Status": self.status,
             "IconName": self.icon,
+            "IconPixmap": self.pixels,
+            "AttentionIconName": "",
             "IconThemePath": "",
             "Menu": dbus.ObjectPath("/MenuBar"),
             "ItemIsMenu": False,
-            "ToolTip": dbus.Struct(("", dbus.Array([], signature="(iiay)"), self.title, "A test item"), signature=None),
+            "ToolTip": dbus.Struct(("", dbus.Array([], signature="(iiay)"), self.title, self.tip), signature=None),
         }
+
+    def order(self, line):
+        """One line of SNI_CONTROL: the property changed, the signal given."""
+        word, _, rest = line.strip().partition(" ")
+        if word == "icon":
+            self.icon, self.pixels = rest, dbus.Array([], signature="(iiay)")
+            self.NewIcon()
+        elif word == "pixmap":
+            self.icon, self.pixels = "", pixmap(rest)
+            self.NewIcon()
+        elif word == "title":
+            self.title = rest
+            self.NewTitle()
+        elif word == "status":
+            self.status = rest
+            self.NewStatus(rest)
+        elif word == "tooltip":
+            self.tip = rest
+            self.NewToolTip()
+        else:
+            return
+        say("changed", word, rest)
+
+    @dbus.service.signal(ITEM)
+    def NewIcon(self):
+        pass
+
+    @dbus.service.signal(ITEM)
+    def NewTitle(self):
+        pass
+
+    @dbus.service.signal(ITEM, signature="s")
+    def NewStatus(self, status):
+        pass
+
+    @dbus.service.signal(ITEM)
+    def NewToolTip(self):
+        pass
 
     @dbus.service.method(dbus.PROPERTIES_IFACE, in_signature="ss", out_signature="v")
     def Get(self, iface, name):
@@ -91,8 +186,8 @@ class Menu(dbus.service.Object):
         props = {"label": label, "enabled": enabled, "visible": True}
         if kind == "separator":
             props = {"type": "separator", "visible": True}
-        elif kind == "checkmark":
-            props["toggle-type"] = "checkmark"
+        elif kind in ("checkmark", "radio"):
+            props["toggle-type"] = kind
             props["toggle-state"] = dbus.Int32(1 if toggled else 0)
         if children:
             props["children-display"] = "submenu"
@@ -134,6 +229,7 @@ class Menu(dbus.service.Object):
 
     @dbus.service.method(MENU, in_signature="i", out_signature="b")
     def AboutToShow(self, ident):
+        say("about-to-show", ident)
         return False
 
     @dbus.service.method(dbus.PROPERTIES_IFACE, in_signature="ss", out_signature="v")
@@ -151,13 +247,33 @@ def main():
     title = sys.argv[2] if len(sys.argv) > 2 else "Test item"
     if len(sys.argv) > 3:
         MENU_TREE = [(100 + k, f"Row {k + 1}", True, "", False, []) for k in range(int(sys.argv[3]))]
+    elif os.environ.get("SNI_MENU") == "rich":
+        MENU_TREE = RICH_TREE
     DBusGMainLoop(set_as_default=True)
     bus = dbus.SessionBus()
     name = f"org.kde.StatusNotifierItem-{os.getpid()}-1"
     held = dbus.service.BusName(name, bus)
-    Item(bus, icon, title)
+    item = Item(bus, icon, title)
     Menu(bus)
     loop = GLib.MainLoop()
+
+    control = os.environ.get("SNI_CONTROL")
+    if control:
+        # Opened read-write so that it never sees an end when a writer goes.
+        fd = os.open(control, os.O_RDWR | os.O_NONBLOCK)
+        pending = [b""]
+
+        def readable(_fd, _cond):
+            try:
+                pending[0] += os.read(fd, 4096)
+            except BlockingIOError:
+                return True
+            while b"\n" in pending[0]:
+                line, pending[0] = pending[0].split(b"\n", 1)
+                item.order(line.decode(errors="replace"))
+            return True
+
+        GLib.io_add_watch(fd, GLib.IO_IN, readable)
 
     def register():
         try:
