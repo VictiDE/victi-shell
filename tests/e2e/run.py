@@ -7814,6 +7814,46 @@ def pop_open(s, key=None):
         return False
 
 
+def plugin_shortcuts(s):
+    """A plugin's declared shortcuts: listed in Settings under Plugins,
+    the free one bound and heard as its action's name only, the one on a
+    chord the window manager has left unbound with a note; rebound and
+    removed from Settings; gone when the plugin is off (checked after)."""
+    keys = {k["action"]: k for k in json.loads(s.msg("plugin", "keys"))}
+    check(keys["ping"]["chord"] == "Super+Alt+K", f"its free shortcut bound ({keys['ping']})")
+    check(keys["taken"]["chord"] is None and "already" in keys["taken"]["note"],
+          f"the one on Super+D left unbound, saying why ({keys['taken']})")
+    rows = {r["id"]: r for r in json.loads(s.msg("settings", "rows", "shortcuts"))}
+    ping = rows.get("pkey:e2e-kit:ping")
+    check(ping is not None and ping["section"] == "Plugins" and "Kit" in ping["label"],
+          f"listed in Settings, Shortcuts, under Plugins ({ping})")
+    def heard():
+        return json.loads(s.msg("plugin", "show", "e2e-kit"))["indicator"].get("text")
+    time.sleep(1)  # metator registers them in its next update
+    s.chord("LeftMeta", "LeftAlt", "k")
+    s.until(lambda: heard() == "key ping", "Super+Alt+K heard as its action's name", timeout=10)
+    # Rebound in Settings: the old chord does nothing, the new one works.
+    s.msg("settings", "set", "pkey:e2e-kit:ping", "Super+Alt+J")
+    s.until(lambda: {k["action"]: k for k in json.loads(s.msg("plugin", "keys"))}["ping"]["chord"] == "Super+Alt+J",
+            "rebound from Settings", timeout=10)
+    s.msg("plugin", "key", "e2e-kit", "taken")  # back to a known word
+    s.until(lambda: heard() == "key taken", "a word to compare with")
+    time.sleep(1)
+    s.chord("LeftMeta", "LeftAlt", "k")
+    time.sleep(1)
+    check(heard() == "key taken", "the old chord no longer reaches it")
+    s.chord("LeftMeta", "LeftAlt", "j")
+    s.until(lambda: heard() == "key ping", "the new chord does", timeout=10)
+    # Removed: unbound, said so; then back to what it proposes.
+    s.msg("settings", "set", "pkey:e2e-kit:ping", "")
+    s.until(lambda: {k["action"]: k for k in json.loads(s.msg("plugin", "keys"))}["ping"]["note"] == "removed in Settings",
+            "removed from Settings", timeout=10)
+    s.msg("settings", "reset", "pkey:e2e-kit:ping")
+    # A hostile request: an action it does not declare is refused.
+    r = subprocess.run([s.shell, "msg", "plugin", "key", "e2e-kit", "nothing"], env=s.env, capture_output=True, text=True, timeout=10)
+    check(r.returncode != 0 and "no shortcut" in r.stderr, f"an undeclared action is refused ({r.stderr.strip()!r})")
+
+
 def plugins_kit(s, BAR):
     """The kit's test plugin: a popup opened from the bar's keyboard path
     (drawn by the plugins' popup scene, never the bar), Tab and the arrows
@@ -7824,6 +7864,7 @@ def plugins_kit(s, BAR):
     check(s.msg("plugin", "enable", "e2e-kit") == "", "e2e-kit turned on")
     s.until(lambda: plugin_list(s)["e2e-kit"]["state"] == "running", "e2e-kit running", timeout=30)
     s.until(lambda: "e2e-kit" in (s.get(BAR, "plugins.bar") or ""), "its indicator in the bar", timeout=30)
+    plugin_shortcuts(s)
     rows = json.loads(s.msg("settings", "rows", "plugin:e2e-kit"))
     size = next((r for r in rows if r.get("id") == "plugin:e2e-kit:size"), None)
     check(size is not None and size.get("kind") == "choice" and size.get("menu") is True,
