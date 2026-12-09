@@ -694,6 +694,25 @@ local function take_plugins()
     model.pw_rows = prows
     model.pw_segs = psegs
     model.pw_marks = pmarks
+    -- Their pictures, into the four slots.
+    local n = 0
+    for _, m in ipairs(pmarks) do
+        if m.k == 4 and n < 4 then
+            text["pw_pic" .. n] = m.t or ""
+            fact["pw_p" .. n .. "wi"] = m.wi
+            fact["pw_p" .. n .. "cy"] = m.cy
+            fact["pw_p" .. n .. "ch"] = m.ch
+            fact["pw_p" .. n .. "x"] = m.x or 0
+            fact["pw_p" .. n .. "y"] = m.y or 0
+            fact["pw_p" .. n .. "w"] = m.w or 0
+            fact["pw_p" .. n .. "h"] = m.h or 0
+            fact["pw_p" .. n] = true
+            n += 1
+        end
+    end
+    for i = n, 3 do
+        fact["pw_p" .. i] = false
+    end
 end
 table.insert(after_layout, take_plugins)
 on("text:plugins.widgets", function(raw)

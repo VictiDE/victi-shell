@@ -16,6 +16,48 @@ part PluginWidget {
     model pw_segs max 512 { wi: number; cy: number; ch: number; x: number; y: number; x2: number; y2: number; tone: number; wd: number; area: bool }
     model pw_marks max 64 { wi: number; cy: number; ch: number; k: number; x: number; y: number; w: number; h: number; r: number; t: text; tone: number }
     event pw_act ->                 // (n): lib/kit.scn's, the row's place in pw_rows
+    // The plugins' canvases' pictures (marks of kind 4), four on an output
+    // at most: each slot's file, widget, canvas and place.
+    text pw_pic0 = ""
+    text pw_pic1 = ""
+    text pw_pic2 = ""
+    text pw_pic3 = ""
+    fact pw_p0 = false
+    fact pw_p0wi = -1
+    fact pw_p0cy = 0
+    fact pw_p0ch = 0
+    fact pw_p0x = 0
+    fact pw_p0y = 0
+    fact pw_p0w = 0
+    fact pw_p0h = 0
+    fact pw_p1 = false
+    fact pw_p1wi = -1
+    fact pw_p1cy = 0
+    fact pw_p1ch = 0
+    fact pw_p1x = 0
+    fact pw_p1y = 0
+    fact pw_p1w = 0
+    fact pw_p1h = 0
+    fact pw_p2 = false
+    fact pw_p2wi = -1
+    fact pw_p2cy = 0
+    fact pw_p2ch = 0
+    fact pw_p2x = 0
+    fact pw_p2y = 0
+    fact pw_p2w = 0
+    fact pw_p2h = 0
+    fact pw_p3 = false
+    fact pw_p3wi = -1
+    fact pw_p3cy = 0
+    fact pw_p3ch = 0
+    fact pw_p3x = 0
+    fact pw_p3y = 0
+    fact pw_p3w = 0
+    fact pw_p3h = 0
+    image pw_im0 = from pw_pic0, 0, 0
+    image pw_im1 = from pw_pic1, 0, 0
+    image pw_im2 = from pw_pic2, 0, 0
+    image pw_im3 = from pw_pic3, 0, 0
 
     for c in plugws {
         Frame(c) {
@@ -31,7 +73,7 @@ part PluginWidget {
                     group {
                         show: r.wi == c.index
                         move: 12, 36 + r.y * ui
-                        KitRow(r, pw_in, pw_act, 0)
+                        KitRow(r, pw_in, pw_act, -1)
                     }
                 }
                 for s in pw_segs {
@@ -47,6 +89,26 @@ part PluginWidget {
                         move: 12 + space_3, 36 + m.cy * ui
                         KitMark(m, pw_in - 2 * space_3, m.ch * ui)
                     }
+                }
+                group {
+                    show: pw_p0 and pw_p0wi == c.index
+                    move: 12 + space_3, 36 + pw_p0cy * ui
+                    image pw_im0 { at: pw_p0x * (pw_in - 2 * space_3), pw_p0y * pw_p0ch * ui; size: pw_p0w * (pw_in - 2 * space_3), pw_p0h * pw_p0ch * ui; fit: contain }
+                }
+                group {
+                    show: pw_p1 and pw_p1wi == c.index
+                    move: 12 + space_3, 36 + pw_p1cy * ui
+                    image pw_im1 { at: pw_p1x * (pw_in - 2 * space_3), pw_p1y * pw_p1ch * ui; size: pw_p1w * (pw_in - 2 * space_3), pw_p1h * pw_p1ch * ui; fit: contain }
+                }
+                group {
+                    show: pw_p2 and pw_p2wi == c.index
+                    move: 12 + space_3, 36 + pw_p2cy * ui
+                    image pw_im2 { at: pw_p2x * (pw_in - 2 * space_3), pw_p2y * pw_p2ch * ui; size: pw_p2w * (pw_in - 2 * space_3), pw_p2h * pw_p2ch * ui; fit: contain }
+                }
+                group {
+                    show: pw_p3 and pw_p3wi == c.index
+                    move: 12 + space_3, 36 + pw_p3cy * ui
+                    image pw_im3 { at: pw_p3x * (pw_in - 2 * space_3), pw_p3y * pw_p3ch * ui; size: pw_p3w * (pw_in - 2 * space_3), pw_p3h * pw_p3ch * ui; fit: contain }
                 }
             }
         }

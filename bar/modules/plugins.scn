@@ -3,7 +3,7 @@
 // plugin says what (supervisor/src/plugins: `text plugins.bar`); how it
 // looks is this bar's. A state is drawn as the bar draws its own: active
 // is lit glass, attention a dot of the accent, warning the warning tone,
-// busy the secondary text colour.
+// busy and idle the secondary text colour.
 //
 // A press on one with an applet drops its sheet (plgsheet.scn); on one
 // without, the plugin hears the press. The right button opens its menu, if
