@@ -443,6 +443,8 @@ fn run(cli: Cli) -> ExitCode {
             move |what, stream| {
                 if what == "plugin" {
                     listener.plugins.listen(stream);
+                } else if let Some(dir) = what.strip_prefix("plugin dev ") {
+                    listener.plugins.dev(dir, stream);
                 } else {
                     listener.settings_listen(stream);
                 }

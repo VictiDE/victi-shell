@@ -582,7 +582,22 @@ pub fn items_on<'a>(items: &'a [WidgetItem], screen: &Screen, all: &[Screen]) ->
 /// One output's widgets as its scene reads them (`text wid.layout`): each
 /// with its place kept on the output (whatever the file says), its size in
 /// pixels, and its options. `bounds` is the output's logical size.
+#[cfg(test)]
 pub fn layout_json(items: &[&WidgetItem], bounds: (i64, i64)) -> String {
+    layout_json_in(items, bounds, [0; 4])
+}
+
+/// The items a look that draws a shell of its own leaves to VictiDE: the
+/// plugins' widgets only (its own desktop is its business).
+pub fn plugin_items(items: Vec<&WidgetItem>) -> Vec<&WidgetItem> {
+    items.into_iter().filter(|i| i.kind.starts_with("plugin:")).collect()
+}
+
+/// As [`layout_json`], each widget kept inside the room a look's bar
+/// leaves (`room`: top, right, bottom, left, in pixels), wherever the file
+/// says it is.
+pub fn layout_json_in(items: &[&WidgetItem], bounds: (i64, i64), room: [i64; 4]) -> String {
+    let [top, right, bottom, left] = room.map(|v| v.clamp(0, 512));
     let list: Vec<Value> = items
         .iter()
         .enumerate()
@@ -596,14 +611,19 @@ pub fn layout_json(items: &[&WidgetItem], bounds: (i64, i64)) -> String {
             let (w, h) = size_px(size);
             let r = place(
                 Rect {
-                    x: item.x,
-                    y: item.y,
+                    x: item.x - left,
+                    y: item.y - top,
                     w,
                     h,
                 },
-                bounds,
+                ((bounds.0 - left - right).max(w), (bounds.1 - top - bottom).max(h)),
                 1,
             );
+            let r = Rect {
+                x: r.x + left,
+                y: r.y + top,
+                ..r
+            };
             let mut v = json!({
                 "id": item.id,
                 "type": t.map_or("missing", |t| t.name),
@@ -1232,6 +1252,33 @@ mod tests {
         assert_eq!(v[2]["type"], "missing");
         assert_eq!(v[2]["kind"], "steam");
         assert_eq!(v[2]["w"], 160);
+    }
+
+    /// Under a look that draws a shell of its own, only the plugins'
+    /// widgets are VictiDE's, and each stays inside the room its bar
+    /// leaves, wherever the file put it.
+    #[test]
+    fn under_a_shell_look_a_plugin_s_widget_stays_inside_the_room() {
+        let c = item("c", "clock", "DP-1", 0, 0, M);
+        let p = item("p", "plugin:sysmon", "DP-1", 0, 0, M);
+        let q = item("q", "plugin:notes", "DP-1", 5000, 5000, M);
+        let all = [&c, &p, &q];
+        let kept = plugin_items(all.to_vec());
+        assert_eq!(kept.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["p", "q"]);
+        let v: Value = serde_json::from_str(&layout_json_in(&kept, (1920, 1080), [56, 0, 72, 64])).unwrap();
+        assert_eq!((v[0]["x"].as_i64(), v[0]["y"].as_i64()), (Some(64), Some(56)));
+        let (x, y, w, h) = (
+            v[1]["x"].as_i64().unwrap(),
+            v[1]["y"].as_i64().unwrap(),
+            v[1]["w"].as_i64().unwrap(),
+            v[1]["h"].as_i64().unwrap(),
+        );
+        assert_eq!((x + w, y + h), (1920, 1080 - 72));
+        // Without a room, the same as ever.
+        assert_eq!(
+            layout_json_in(&all, (1280, 720), [0; 4]),
+            layout_json(&all, (1280, 720))
+        );
     }
 
     #[test]

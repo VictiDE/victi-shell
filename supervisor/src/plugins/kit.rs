@@ -25,7 +25,12 @@ pub const TEXT_STYLES: [&str; 5] = ["body", "secondary", "caption", "large", "di
 /// A button's styles.
 pub const BUTTON_STYLES: [&str; 3] = ["normal", "primary", "danger"];
 /// An indicator's states.
-pub const STATES: [&str; 5] = ["normal", "active", "attention", "warning", "busy"];
+/// An indicator's states. `idle` is one with nothing to say now: VictiDE's
+/// bar draws it as `busy`, and a look's tray may hide it (its item is
+/// Passive).
+pub const STATES: [&str; 6] = ["normal", "active", "attention", "warning", "busy", "idle"];
+/// How deep an indicator's menu goes: its items, and one level of submenus.
+pub const MENU_DEPTH: usize = 2;
 
 /// The most blocks a popup holds (a card's counted), and a widget.
 pub const MAX_POPUP: usize = 64;
@@ -159,31 +164,8 @@ pub fn indicator(v: &Value) -> Result<Option<Value>, String> {
     }
     let m = obj(v, "indicator")?;
     only(&m, &["icon", "text", "tooltip", "state", "menu"], "indicator")?;
-    let menu = list(m.get("menu"), "indicator.menu")?;
-    if menu.len() > MAX_MENU {
-        return Err(format!("indicator.menu: at most {MAX_MENU} items"));
-    }
-    let mut items = Vec::new();
-    for it in &menu {
-        if it.as_str() == Some("-") {
-            items.push(json!({ "separator": true, "id": "", "label": "", "checked": -1, "enabled": true }));
-            continue;
-        }
-        let im = obj(it, "a menu item")?;
-        only(&im, &["id", "label", "checked", "enabled"], "a menu item")?;
-        let checked = match im.get("checked") {
-            None | Some(Value::Null) => -1,
-            Some(Value::Bool(b)) => i64::from(*b),
-            Some(_) => return Err("a menu item's checked: true or false".into()),
-        };
-        items.push(json!({
-            "separator": false,
-            "id": id(&im, "a menu item", true)?,
-            "label": text(&im, "label", "a menu item", 80)?,
-            "checked": checked,
-            "enabled": !matches!(im.get("enabled"), Some(Value::Bool(false))),
-        }));
-    }
+    let mut count = 0;
+    let items = menu_items(m.get("menu"), "indicator.menu", 1, &mut count)?;
     Ok(Some(json!({
         "icon": icon(&m, "icon", "indicator")?,
         "text": text(&m, "text", "indicator", 24)?,
@@ -191,6 +173,54 @@ pub fn indicator(v: &Value) -> Result<Option<Value>, String> {
         "state": choice(&m, "state", "indicator", &STATES, "normal")?,
         "menu": items,
     })))
+}
+
+/// A menu's items, checked: each an id, a label, maybe a checkmark, maybe
+/// off, maybe a submenu (`items`, [`MENU_DEPTH`] deep at most); "-" a
+/// separator. [`MAX_MENU`] items in all, submenus' counted.
+fn menu_items(v: Option<&Value>, what: &str, depth: usize, count: &mut usize) -> Result<Vec<Value>, String> {
+    let menu = list(v, what)?;
+    let mut items = Vec::new();
+    for it in &menu {
+        *count += 1;
+        if *count > MAX_MENU {
+            return Err(format!("indicator.menu: at most {MAX_MENU} items, a submenu's counted"));
+        }
+        if it.as_str() == Some("-") {
+            items.push(json!({ "separator": true, "id": "", "label": "", "checked": -1, "enabled": true }));
+            continue;
+        }
+        let im = obj(it, "a menu item")?;
+        only(&im, &["id", "label", "checked", "enabled", "items"], "a menu item")?;
+        let checked = match im.get("checked") {
+            None | Some(Value::Null) => -1,
+            Some(Value::Bool(b)) => i64::from(*b),
+            Some(_) => return Err("a menu item's checked: true or false".into()),
+        };
+        let mut item = json!({
+            "separator": false,
+            "label": text(&im, "label", "a menu item", 80)?,
+            "checked": checked,
+            "enabled": !matches!(im.get("enabled"), Some(Value::Bool(false))),
+        });
+        match im.get("items") {
+            None | Some(Value::Null) => item["id"] = json!(id(&im, "a menu item", true)?),
+            Some(_) if depth >= MENU_DEPTH => {
+                return Err(format!("{what}: a submenu in a submenu (one level at most)"));
+            }
+            Some(sub) => {
+                // A submenu is opened, not chosen: its id is optional.
+                item["id"] = json!(id(&im, "a menu item", false)?);
+                let sub = menu_items(Some(sub), &format!("{what}.items"), depth + 1, count)?;
+                if sub.is_empty() {
+                    return Err(format!("{what}: a submenu with nothing in it"));
+                }
+                item["items"] = Value::Array(sub);
+            }
+        }
+        items.push(item);
+    }
+    Ok(items)
 }
 
 /// Blocks as the plugin gives them, checked and normalised (`max` blocks,
@@ -398,10 +428,12 @@ fn canvas_items(v: Option<&Value>) -> Result<Vec<Value>, String> {
                     _ => {
                         only(&m, &["kind", "x", "y", "w", "h", "src"], &w)?;
                         let src = text(&m, "src", &w, 255)?;
-                        if !victi_config::look::manifest::valid_inner_path(&src)
-                            || !victi_config::look::manifest::is_picture_name(&src)
-                        {
-                            return Err(format!("{w}.src: a picture of the plugin's own (.png, .jpg, .webp)"));
+                        let own_file = victi_config::look::manifest::valid_inner_path(&src)
+                            && victi_config::look::manifest::is_picture_name(&src);
+                        if !own_file && !super::picture::is_name(&src) {
+                            return Err(format!(
+                                "{w}.src: a picture of the plugin's own (.png, .jpg, .webp) or one it fetched (victi.picture's name)"
+                            ));
                         }
                         out.push(json!({ "kind": kind, "x": coord(&m, "x", &w)?, "y": coord(&m, "y", &w)?, "w": coord(&m, "w", &w)?, "h": coord(&m, "h", &w)?, "src": src }));
                     }
@@ -747,8 +779,8 @@ pub fn scene_rows(rows: &[Value]) -> (Vec<Value>, f64) {
 /// A canvas as a scene draws it from two models: its lines and areas as
 /// segments (`x`, `y`, `x2`, `y2` from 0 to 1, `tone`, `wd`, `area`), and
 /// its rectangles, circles and words (`k` 1, 2, 3; `x`, `y`, `w`, `h`, `r`,
-/// `t`, `tone`). A picture is not drawn by the shell's own scenes in this
-/// version.
+/// `t`, `tone`), and its pictures (`k` 4, `x`, `y`, `w`, `h`, `t` the
+/// picture's name: the supervisor makes it the path of its file).
 pub fn scene_canvas(series: &[Value], shapes: &[Value]) -> (Vec<Value>, Vec<Value>) {
     let mut segs = Vec::new();
     for s in series {
@@ -772,8 +804,15 @@ pub fn scene_canvas(series: &[Value], shapes: &[Value]) -> (Vec<Value>, Vec<Valu
             "rect" => 1,
             "circle" => 2,
             "text" => 3,
+            "image" if s["pic"].is_string() => 4,
             _ => continue,
         };
+        if k == 4 {
+            out.push(
+                json!({ "k": 4, "x": s["x"], "y": s["y"], "w": s["w"], "h": s["h"], "r": 0, "t": s["pic"], "tone": 0 }),
+            );
+            continue;
+        }
         out.push(json!({
             "k": k, "x": s["x"], "y": s["y"], "w": s["w"], "h": s["h"], "r": s["r"],
             "t": s["text"], "tone": s["tone"],

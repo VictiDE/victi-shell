@@ -1,0 +1,205 @@
+//! A plugin's popup under a shell look (plugpop/plugpop.scn): opened by its
+//! tray item's press at the point the press was (the item's `Activate` x
+//! and y), placed by [`super::place`], one at a time; closed by a press
+//! outside it, Escape, a second press of its item, or its plugin going.
+//! The plugin hears `open` and `close` with "popup", as with the bar's
+//! sheet.
+
+use std::sync::Arc;
+
+use serde_json::{Value, json};
+use victi_config::plugin::manifest::Provide;
+
+use super::Plugins;
+
+/// Where the popup of a press at a point goes: given the point (global
+/// logical pixels) and the height its rows take (in units of `ui`), the
+/// output, the popup's place on it, its width and height. The shell gives
+/// it (it knows the outputs, the look's room and the font size); `None`
+/// when no output holds the point and none has the focus.
+pub type Placer = Arc<dyn Fn(f64, f64, f64) -> Option<Placed> + Send + Sync>;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Placed {
+    pub output: String,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+/// The popup open now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Open {
+    pub key: String,
+    pub at: (f64, f64),
+    pub placed: Placed,
+}
+
+impl Plugins {
+    /// How the shell places a popup (see [`Placer`]).
+    pub fn set_placer(&self, p: Placer) {
+        *self.placer.lock().unwrap() = Some(p);
+    }
+
+    /// Whether `key` provides an applet (a popup).
+    fn has_applet(&self, key: &str) -> bool {
+        self.with(key, |e| {
+            e.plugin
+                .manifest
+                .shell
+                .as_ref()
+                .is_some_and(|s| s.provides(Provide::Applet))
+        })
+        .unwrap_or(false)
+    }
+
+    /// The tray item's left button (`Activate x y`): its popup opened at
+    /// the point, or closed if it is open; a plugin without one hears the
+    /// press.
+    pub fn activated(&self, key: &str, x: i32, y: i32) {
+        if !self.has_applet(key) {
+            let _ = self.event(key, "press", vec![json!("left")]);
+            return;
+        }
+        let was = self.popup_open.lock().unwrap().as_ref().map(|o| o.key.clone());
+        self.popup_close();
+        if was.as_deref() == Some(key) {
+            return;
+        }
+        let body = self
+            .with(key, |e| super::drawn(key, &e.popup)["h"].as_f64().unwrap_or(0.0))
+            .unwrap_or(0.0);
+        let placer = self.placer.lock().unwrap().clone();
+        let Some(placed) = placer.and_then(|p| p(f64::from(x), f64::from(y), body)) else {
+            return;
+        };
+        *self.popup_open.lock().unwrap() = Some(Open {
+            key: key.to_owned(),
+            at: (f64::from(x), f64::from(y)),
+            placed,
+        });
+        let _ = self.event(key, "open", vec![json!("popup")]);
+        self.popup_say();
+    }
+
+    /// Closes the popup open, if any (its plugin hears `close`).
+    pub fn popup_close(&self) {
+        let was = self.popup_open.lock().unwrap().take();
+        if let Some(o) = was {
+            let _ = self.event(&o.key, "close", vec![json!("popup")]);
+            self.popup_say();
+        }
+    }
+
+    /// Its plugin went: its popup closes (it is not told).
+    pub(super) fn popup_gone(&self, key: &str) {
+        let mut open = self.popup_open.lock().unwrap();
+        if open.as_ref().is_some_and(|o| o.key == key) {
+            *open = None;
+            drop(open);
+            self.popup_say();
+        }
+    }
+
+    /// The popup open, if any.
+    #[cfg(test)]
+    pub fn popup_shown(&self) -> Option<Open> {
+        self.popup_open.lock().unwrap().clone()
+    }
+
+    /// What the popup's scene asks (`pop.req` "SEQ close" or "SEQ plugin …").
+    pub fn popup_request(&self, line: &str) {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        match words.as_slice() {
+            [_seq, "close"] => self.popup_close(),
+            [_seq, "plugin", rest @ ..] => {
+                // Only the popup open: a scene asks nothing of another plugin.
+                let open = self.popup_open.lock().unwrap().as_ref().map(|o| o.key.clone());
+                if matches!(rest, ["act" | "field", key, "popup", ..] if open.as_deref() == Some(*key)) {
+                    self.scene_request(rest);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The popup's height follows its rows; it goes when its plugin stops
+    /// showing one (stopped, disabled, no applet).
+    pub(super) fn popup_follow(&self, popups: &serde_json::Map<String, Value>) {
+        let open = self.popup_open.lock().unwrap().clone();
+        let Some(o) = open else {
+            self.popup_say_with(popups);
+            return;
+        };
+        let Some(p) = popups.get(&o.key) else {
+            *self.popup_open.lock().unwrap() = None;
+            self.popup_say_with(popups);
+            return;
+        };
+        let body = p["h"].as_f64().unwrap_or(0.0);
+        let placer = self.placer.lock().unwrap().clone();
+        if let Some(placed) = placer.and_then(|f| f(o.at.0, o.at.1, body))
+            && placed != o.placed
+            && let Some(now) = self.popup_open.lock().unwrap().as_mut()
+            && now.key == o.key
+        {
+            now.placed = placed;
+        }
+        self.popup_say_with(popups);
+    }
+
+    fn popup_say(&self) {
+        let popups = self.popups_now();
+        self.popup_say_with(&popups);
+    }
+
+    fn popups_now(&self) -> serde_json::Map<String, Value> {
+        let inner = self.inner.lock().unwrap();
+        let mut popups = serde_json::Map::new();
+        for id in &inner.enabled {
+            let Some(e) = inner.entries.get(id) else { continue };
+            if e.plugin
+                .manifest
+                .shell
+                .as_ref()
+                .is_some_and(|s| s.provides(Provide::Applet))
+            {
+                popups.insert(id.clone(), super::drawn(id, &e.popup));
+            }
+        }
+        popups
+    }
+
+    /// The popup's scene told what is open, where, and the popups' rows.
+    fn popup_say_with(&self, popups: &serde_json::Map<String, Value>) {
+        let open = self.popup_open.lock().unwrap().clone();
+        let (name, glyph) = open
+            .as_ref()
+            .and_then(|o| {
+                self.with(&o.key, |e| {
+                    (
+                        e.plugin.manifest.plugin.name.clone(),
+                        super::kit::glyph(e.indicator["icon"].as_str().unwrap_or(&e.plugin.manifest.plugin.icon)),
+                    )
+                })
+            })
+            .unwrap_or_default();
+        let one = |s: &str| s.replace(['\n', '\r'], " ");
+        let mut lines = vec![format!("text plugins.popups {}", Value::Object(popups.clone()))];
+        match &open {
+            Some(o) => lines.extend([
+                format!("fact pop.x {:.0}", o.placed.x),
+                format!("fact pop.y {:.0}", o.placed.y),
+                format!("fact pop.w {:.0}", o.placed.w),
+                format!("fact pop.h {:.0}", o.placed.h),
+                format!("text pop.name {}", one(&name)),
+                format!("text pop.glyph {glyph}"),
+                format!("text pop.key {}", o.key),
+                format!("text pop.screen {}", one(&o.placed.output)),
+            ]),
+            None => lines.extend(["text pop.screen ".to_owned(), "text pop.key ".to_owned()]),
+        }
+        self.popup_feed.set(lines);
+    }
+}

@@ -611,6 +611,16 @@ pub fn listen(
                     watch(&w[0], writer);
                     return;
                 }
+                // `plugin dev DIR` (victi-plugin run): the plugin runs for as
+                // long as the connection stays open (plugins/dev.rs).
+                if let Ok(w) = split(line.trim_end())
+                    && w.len() == 3
+                    && w[0] == "plugin"
+                    && w[1] == "dev"
+                {
+                    watch(&format!("plugin dev {}", w[2]), writer);
+                    return;
+                }
                 let reply = match split(line.trim_end()) {
                     Ok(owned) => {
                         let words: Vec<&str> = owned.iter().map(String::as_str).collect();
@@ -634,6 +644,10 @@ pub fn listen(
 pub fn send(words: &[String]) -> Result<String, String> {
     if words == ["settings", "watch"] || words == ["plugin", "watch"] {
         return watch_lines(&words[0], &mut io::stdout());
+    }
+    // A plugin run from its folder while this runs (victi-plugin run).
+    if words.len() == 3 && words[0] == "plugin" && words[1] == "dev" {
+        return stream_lines(&format!("plugin dev {}", quote(&words[2])), &mut io::stdout());
     }
     let path = socket_path()?;
     let mut stream =
@@ -668,10 +682,16 @@ pub fn send(words: &[String]) -> Result<String, String> {
 /// comes, until it ends the connection (a look's logic reads them one by
 /// one: `spawn` in a scene's Luau).
 pub fn watch_lines(what: &str, out: &mut dyn Write) -> Result<String, String> {
+    stream_lines(&format!("{what} watch"), out)
+}
+
+/// Sends an order whose connection stays open, and prints every line it
+/// is told until the supervisor ends it.
+fn stream_lines(order: &str, out: &mut dyn Write) -> Result<String, String> {
     let path = socket_path()?;
     let mut stream =
         crate::sockpath::connect(&path).map_err(|e| format!("no victi-shell answers on {}: {e}", path.display()))?;
-    writeln!(stream, "{what} watch").map_err(|e| e.to_string())?;
+    writeln!(stream, "{order}").map_err(|e| e.to_string())?;
     let mut lines = BufReader::new(stream).lines();
     match lines.next() {
         Some(Ok(first)) if first.starts_with("ok") => {}
