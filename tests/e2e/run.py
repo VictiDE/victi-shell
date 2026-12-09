@@ -4357,23 +4357,39 @@ def centre_scroll(s):
     after = rest()
     check(abs(after - before - step) <= 0.5,
           f"four quarters of a high-resolution wheel's notch add up to a step ({after - before:.2f})")
-    # A flick: eight movements of 12 px 10 ms apart (some 1200 px/s), lifted at once.
-    for _ in range(8):
-        s.debug("scroll 0 12")
-        time.sleep(0.01)
-    s.debug("scroll stop")
-    lifted = after + 96
+
+    def flick(dy):
+        """Eight movements of `dy` px 10 ms apart (some 1200 px/s), lifted at
+        once, from rest. limen stamps each when it comes: a flick that took
+        the debug socket much longer than its 90 ms (a busy machine) was slow
+        fingers, or fingers that rested before they were lifted, which glide
+        on little or not at all, as they should. Such a flick is done again
+        from where it came to rest (up to five times). Returns where the last
+        began and how long each took, in ms."""
+        took = []
+        for _ in range(5):
+            began = rest()
+            start = time.monotonic()
+            for _ in range(8):
+                s.debug(f"scroll 0 {dy}")
+                time.sleep(0.01)
+            s.debug("scroll stop")
+            took.append(time.monotonic() - start)
+            if took[-1] < 0.2:
+                break
+        return began, ", ".join(f"{t * 1000:.0f}" for t in took)
+
+    # A flick, lifted at once.
+    began, took = flick(12)
+    lifted = began + 96
     time.sleep(0.12)
     gliding = at()
     stopped = rest()
     check(gliding > lifted + 10 and stopped > gliding + 10,
           f"fingers lifted while still going glide on, then stop (lifted at {lifted:.0f}, "
-          f"{gliding:.0f} 120 ms later, stopped at {stopped:.0f})")
+          f"{gliding:.0f} 120 ms later, stopped at {stopped:.0f}; the flicks took {took} ms)")
     # Flicked back up, then fingers landing: it stops at once, where it is.
-    for _ in range(8):
-        s.debug("scroll 0 -12")
-        time.sleep(0.01)
-    s.debug("scroll stop")
+    flick(-12)
     time.sleep(0.06)
     s.debug("gesture hold begin 2")
     time.sleep(0.06)
