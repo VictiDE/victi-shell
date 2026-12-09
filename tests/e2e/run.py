@@ -163,6 +163,9 @@ It also fails, and kills the process at once, when limen's or the
 shell's resident size (victi-shell with every process under it) goes past
 its ceiling, looked at every second: VICTI_E2E_MAX_LIMEN_MIB and
 VICTI_E2E_MAX_SHELL_MIB, 4096 each. The peaks are said at the end.
+A part a mode cannot run here (the Vitreus package not named, victi-look
+or victi-settings not built) says `SKIPPED: WHAT: WHY` at once and again
+at the end; with VICTI_TEST_STRICT=1 the run then fails.
 
 The features after them (see `features`): the wallpaper (VictiDE's own
 picture by default, the shell's own gradient when shell.toml says
@@ -1041,6 +1044,17 @@ def proc_ended(pid):
 # else fails with it), failing at the end.
 SOFT = os.environ.get("VICTI_E2E_SOFT") == "1"
 SOFT_FAILED = []
+
+
+# Parts of a mode that could not run here (a package or a program not
+# built): said as `SKIPPED: WHAT: WHY` at once and again at the end; with
+# VICTI_TEST_STRICT=1 (victi-session's dev/e2e-all) the run fails on them.
+SKIPPED = []
+
+
+def skipped(what, why):
+    SKIPPED.append(f"{what}: {why}")
+    print(f"SKIPPED: {what}: {why}", flush=True)
 
 
 def check(cond, what):
@@ -8394,7 +8408,7 @@ def look_planum(s):
     # VICTI_LOOK): without it, nothing to approve with.
     victi_look = os.environ.get("VICTI_LOOK") or os.path.join(ROOT, "victi-session", "look", "target", "release", "victi-look")
     if not os.path.exists(victi_look):
-        print(f"look planum: skipped (no victi-look at {victi_look}: build it, or set VICTI_LOOK)", flush=True)
+        skipped("look planum", f"no victi-look at {victi_look}: build it, or set VICTI_LOOK")
         return
     s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=90)
     if len(s.state()["outputs"]) < 2:
@@ -9394,7 +9408,7 @@ def look_approvals(s):
     # Settings' card: what was added, as the notification said.
     settings = os.environ.get("VICTI_SETTINGS") or os.path.join(ROOT, "victi-settings", "target", "release", "victi-settings")
     if not os.path.exists(settings):
-        print(f"  Settings' card: skipped ({settings} not built)", flush=True)
+        skipped("Settings' card", f"{settings} not built (or set VICTI_SETTINGS)")
     else:
         env = dict(s.env, VICTI_SHELL_BIN=s.shell, VICTI_LOOK=s.victi_look)
         p = subprocess.Popen([settings, "--page", "appearance", "--config-dir", s.config], env=env,
@@ -11900,7 +11914,7 @@ def main():
             if "--with-vitreus" in sys.argv:
                 package = os.environ.get("VICTI_LOOK_VITREUS", "")
                 if not os.path.exists(package):
-                    print("pointer load: skipped (VICTI_LOOK_VITREUS names no package)", flush=True)
+                    skipped("pointer load with Vitreus", "VICTI_LOOK_VITREUS names no package")
                 else:
                     victi_look = vitreus_prepare(s, out)
                     if hz:
@@ -11939,7 +11953,7 @@ def main():
                 vitreus_apply(s, package, victi_look)
                 launch_output(s, look=True)
             else:
-                print("launch output with Vitreus: skipped (VICTI_LOOK_VITREUS names no package)", flush=True)
+                skipped("launch output with Vitreus", "VICTI_LOOK_VITREUS names no package")
         elif "--look-vitreus" in sys.argv:
             # Vitreus, the look package victi-session's looks/vitreus/build.sh
             # makes: named by VICTI_LOOK_VITREUS, else skipped (it is not
@@ -11947,7 +11961,7 @@ def main():
             # screenshots are; the trial shortened.
             package = os.environ.get("VICTI_LOOK_VITREUS", "")
             if not os.path.exists(package):
-                print("look vitreus: skipped (VICTI_LOOK_VITREUS names no package)", flush=True)
+                skipped("look vitreus", "VICTI_LOOK_VITREUS names no package")
             else:
                 victi_look = vitreus_prepare(s, out)
                 plugins_prepare(s)
@@ -11997,7 +12011,7 @@ def main():
                 print("legibility, Vitreus's widgets:", flush=True)
                 vitreus_legibility(s, every, themes=("glass", "milk"), strict=False)
             elif only in (None, "vitreus"):
-                print("legibility with Vitreus: skipped (VICTI_LOOK_VITREUS names no package)", flush=True)
+                skipped("legibility with Vitreus", "VICTI_LOOK_VITREUS names no package")
         else:
             s.start()
             print("checks:", flush=True)
@@ -12045,6 +12059,10 @@ def main():
             failed = failed or e
     if SOFT_FAILED and not failed:
         failed = Failure(f"{len(SOFT_FAILED)} checks: {SOFT_FAILED}")
+    for line in SKIPPED:
+        print(f"SKIPPED: {line}", flush=True)
+    if SKIPPED and not failed and os.environ.get("VICTI_TEST_STRICT") == "1":
+        failed = Failure(f"{len(SKIPPED)} part(s) skipped, which VICTI_TEST_STRICT=1 forbids")
     if failed:
         print(f"FAILED: {failed}\n(logs and pictures in {out})", flush=True)
         sys.exit(1)
