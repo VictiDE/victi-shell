@@ -22,6 +22,7 @@
 //! | `osd volume up\|down\|mute` · `osd mic mute` · `osd brightness up\|down` | change it and show it (key bindings) |
 //! | `osd layout NAME` · `osd caps on\|off` · `osd num on\|off` | show a keyboard change |
 //! | `session [toggle\|open\|close]` · `session lock\|logout\|suspend\|hibernate\|reboot\|poweroff` | the session menu (where the launcher opens); an action asks first |
+//! | `session lock\|logout\|suspend\|hibernate\|reboot\|poweroff now` | the action at once, not asked again: for a surface that has asked already (a shell look's power menu, whose button is held to confirm; victi-hypr's `dispatch exit`). As the menu does it: `[session] actions` decides what may be done, log out ends the session through its launcher, the rest is asked of logind (whose polkit questions VictiDE's dialog asks); an inhibitor that blocks it is said in the log, and logind's own rules decide. Answers once it is done or refused (or, if logind is still asking for a password, once it was asked) |
 //! | `session locked` | the screen lock says it locked (the clipboard history is cleared; the polkit dialog shows nothing until the unlock) |
 //! | `session unlocked` | the screen lock says it unlocked (the polkit dialog shows what waited) |
 //! | `screenshot [region\|window\|output]` | a screenshot: pick a region or a window (shown first on the output the pointer is on), or the whole output the pointer is on now (where the launcher opens) |
@@ -181,6 +182,8 @@ pub enum Order {
     Screenshot(ShotMode),
     /// Lock at once; any other action opens the menu on it, which asks first.
     Session(Power),
+    /// `session ACTION now`: at once, asked already by whoever asks.
+    SessionNow(Power),
     /// The lock says the session is locked (`session locked`).
     SessionLocked,
     /// The lock says the session was unlocked (`session unlocked`).
@@ -346,6 +349,9 @@ pub fn parse(words: &[&str]) -> Result<Order, String> {
         ["session", "unlocked"] => Ok(Order::SessionUnlocked),
         ["session", action] if Power::parse(action).is_some() => {
             Ok(Order::Session(Power::parse(action).expect("checked")))
+        }
+        ["session", action, "now"] if Power::parse(action).is_some() => {
+            Ok(Order::SessionNow(Power::parse(action).expect("checked")))
         }
         ["screenshot"] => Ok(Order::Screenshot(ShotMode::Region)),
         ["screenshot", "region" | "area"] => Ok(Order::Screenshot(ShotMode::Region)),
@@ -885,6 +891,19 @@ mod tests {
         assert_eq!(parse(&["session"]), summon(Target::SessionMenu, "emit toggle"));
         assert_eq!(parse(&["session", "close"]), say(Target::SessionMenu, "emit close"));
         assert_eq!(parse(&["session", "restart"]), Ok(Order::Session(Power::Reboot)));
+        assert_eq!(
+            parse(&["session", "logout", "now"]),
+            Ok(Order::SessionNow(Power::Logout))
+        );
+        assert_eq!(
+            parse(&["session", "poweroff", "now"]),
+            Ok(Order::SessionNow(Power::Poweroff))
+        );
+        assert_eq!(
+            parse(&["session", "sleep", "now"]),
+            Ok(Order::SessionNow(Power::Suspend))
+        );
+        assert!(parse(&["session", "logout", "later"]).is_err());
         assert_eq!(parse(&["session", "locked"]), Ok(Order::SessionLocked));
         assert_eq!(parse(&["session", "unlocked"]), Ok(Order::SessionUnlocked));
         assert_eq!(parse(&["screenshot"]), Ok(Order::Screenshot(ShotMode::Region)));
