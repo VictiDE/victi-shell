@@ -194,6 +194,9 @@ impl Plugins {
                 format!("fact pop.y {:.0}", o.placed.y),
                 format!("fact pop.w {:.0}", o.placed.w),
                 format!("fact pop.h {:.0}", o.placed.h),
+                // The point it was opened at (global; 0, 0: none was told).
+                format!("fact pop.ax {:.0}", o.at.0),
+                format!("fact pop.ay {:.0}", o.at.1),
                 format!("text pop.name {}", one(&name)),
                 format!("text pop.glyph {glyph}"),
                 format!("text pop.key {}", o.key),

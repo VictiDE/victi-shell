@@ -9617,6 +9617,16 @@ def vitreus_plugins(s, report):
     at = centre(box, (SIZE[0] * k, 0))
     s.click(*at)
     s.until(lambda: s.get(POP, "pop.key") == "e2e-kit" and s.get(POP, "shown") == "true", "its popup open", timeout=20)
+    # The tray says where it was clicked (Activate x y, scaena's press point),
+    # so the popup goes by the icon, not the middle of the bar's edge.
+    ax, ay = float(s.get(POP, "pop.ax")), float(s.get(POP, "pop.ay"))
+    gx, gy = box[0] + SIZE[0] * k, box[1]
+    report["popup_anchor"] = {"anchor": [ax, ay], "icon": [gx, gy, box[2], box[3]],
+                              "popup": [s.get(POP, f"pop.{c}") for c in "xywh"]}
+    check(gx <= ax <= gx + box[2] and gy <= ay <= gy + box[3],
+          f"the popup's anchor in the icon's rect ({report['popup_anchor']})")
+    px, pw = float(s.get(POP, "pop.x")), float(s.get(POP, "pop.w"))
+    check(px <= ax - SIZE[0] * k <= px + pw, f"and the popup across it ({report['popup_anchor']})")
     st = style()
     check(int(float(s.get(POP, "ls_fg"))) == packed(st["colors"]["fg"])
           and int(float(s.get(POP, "ls_surface_0"))) == packed(st["colors"]["surface_0"]),
