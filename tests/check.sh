@@ -24,15 +24,19 @@ for f in $files; do
     if grep -q '^[[:space:]]*scene[[:space:]]' "$f"; then
         target=$f
         case $f in
-        ./looks/*/face/*.scn)
+        ./looks/*/*/*.scn)
             # A look's face is compiled beside the shell's lib/, in a copy
-            # (lock/src/faceshow.rs): checked the same way.
+            # (lock/src/faceshow.rs), and a look's part runs in the look's
+            # tree, its folder beside lib/ (supervisor/src/looks.rs): both
+            # are checked the same way.
             look=$(echo "$f" | cut -d/ -f3)
-            rm -rf "$faces/$look"
-            mkdir -p "$faces/$look"
-            cp -R "looks/$look/face" "$faces/$look/face"
-            ln -s "$PWD/lib" "$faces/$look/lib"
-            target="$faces/$look/face/$(basename "$f")"
+            part=$(echo "$f" | cut -d/ -f4)
+            if [ ! -d "$faces/$look/$part" ]; then
+                mkdir -p "$faces/$look"
+                cp -R "looks/$look/$part" "$faces/$look/$part"
+                [ -e "$faces/$look/lib" ] || ln -s "$PWD/lib" "$faces/$look/lib"
+            fi
+            target="$faces/$look/$part/$(basename "$f")"
             ;;
         esac
         if out=$("$scaena" --check "$target" 2>&1); then
@@ -78,6 +82,24 @@ else
     echo "FAIL  bar height: token '$token', reserve '$reserve' must be equal"
     status=1
 fi
+
+# A look's own bar keeps its room the same way: its `reserve:` line is
+# marked once, and the room it says is its islands' 30 px and twice its
+# `island_gap` (the token as the look sets it, else the shell's).
+for scene in looks/*/bar/bar.scn; do
+    [ -f "$scene" ] || continue
+    look=$(echo "$scene" | cut -d/ -f2)
+    marks=$(grep -c 'reserve:.*// @bar-height' "$scene")
+    gap=$(sed -n 's/^island_gap[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p' "looks/$look/look.toml")
+    [ -n "$gap" ] || gap=$(sed -n 's/^[[:space:]]*let island_gap[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p' lib/tokens.scn)
+    reserve=$(sed -n 's/^[[:space:]]*reserve:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$scene")
+    if [ "$marks" = 1 ] && [ "$reserve" = $((30 + 2 * gap)) ]; then
+        echo "ok    $look's bar: its reserve ($reserve) carries @bar-height and is 30 + 2 × $gap"
+    else
+        echo "FAIL  $look's bar: $marks reserve lines carry @bar-height (1 needed), reserve '$reserve' should be 30 + 2 × $gap"
+        status=1
+    fi
+done
 
 # The dock's surface and its icons' size take plain numbers too: the
 # supervisor writes its sizes into the lines marked @dock-height,
