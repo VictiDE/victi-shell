@@ -15,11 +15,16 @@ kind = "style"
 # Made by tests/e2e/render-previews.
 previews = ["previews/dark.png", "previews/light.png"]
 
-[face]
 # Layout and style only (victi-session's docs/writing-a-look.md, §5): the
-# lock draws the password field and the login screen its card above them.
-lock = "face/lock.scn"
-greeter = "face/greeter.scn"
+# lock draws its zone (the password field, what happened, Caps Lock) and the
+# login screen its card above them, opaque, where these say.
+[lock]
+face = "face/lock.scn"
+anchor = "bottom-left"
+
+[greeter]
+face = "face/greeter.scn"
+anchor = "left-third"
 
 [requires]
 victide = ">=0.3.0"

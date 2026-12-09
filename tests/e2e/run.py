@@ -3,7 +3,8 @@
 private runtime directory, a private session bus and a private sound server,
 driven through limen's debug socket like a person would, and photographed.
 
-    tests/e2e/run.py OUTDIR            the checks (exit status 1 on a failure)
+    tests/e2e/run.py OUTDIR            the checks (exit status 1 on a failure), the last a
+                                       look's face on the real lock (as with --looks, below)
     tests/e2e/run.py OUTDIR --gallery  the checks, then pictures of every
                                        surface in dark, light, high contrast
                                        and a large font
@@ -12,7 +13,11 @@ driven through limen's debug socket like a person would, and photographed.
                                        overlay was shown once
                                        (VICTI_SHELL_HOST=off: a process each)
     tests/e2e/run.py OUTDIR --dock     only the dock's checks
-    tests/e2e/run.py OUTDIR --looks    looks: Victi Classic applied live, reverted, one turned back
+    tests/e2e/run.py OUTDIR --looks    looks: Victi Classic applied live, reverted, one turned back;
+                                       then a look with a moving face on the real lock (VICTI_LOCK,
+                                       else lock/target/debug/victi-lock built with `test-auth`):
+                                       locked, pictures, unlocked by typing while it moves, reverted,
+                                       the lock's own face (pictures OUTDIR/lockface-*.png)
     tests/e2e/run.py OUTDIR --plugins  plugins (the shipped ones, from plugins/, and a hung one of
                                        the test's): nothing runs while none is on; approval asked
                                        for; an indicator, its popup, a search provider, a widget,
@@ -7173,6 +7178,129 @@ def looks(s):
     print("looks: passed", flush=True)
 
 
+# ── a look's face on the real lock ─────────────────────────────────────
+
+LOCKFACE_PASSWORD = "lockface"
+
+LOCKFACE_LOOK = """[look]
+id = "e2e-face"
+name = "E2E face"
+version = "1.0.0"
+kind = "style"
+
+[lock]
+face = "face/lock.scn"
+anchor = "left-third"
+motion = "continuous"
+"""
+
+# A face that moves: a dark wash over the lock's backdrop, the time, and a
+# square that sweeps along the top (it reads `time`, so it says
+# `motion = "continuous"`).
+LOCKFACE_SCENE = """language 0.9
+import "../lib/tokens.scn"
+scene E2EFace {
+    surface { size: full, full }
+    include "../lib/theme.scn"
+    fact ow = 0
+    fact oh = 0
+    fact zone.x = 0
+    fact zone.y = 0
+    fact zone.w = 0
+    fact zone.h = 0
+    text clock_text = ""
+    box { from: 0, 0; size: ow, oh; color: #203a5c }
+    box { from: 80 + (ow - 240) * (0.5 + 0.5 * sin(time * 3)), 40; size: 80, 80; corner: 8; color: #f0c040 }
+    text clock_text { at: ow * 2 / 3, oh / 2; anchor: center center; size: 72; color: #ffffff; family: font }
+}
+"""
+
+
+class LockDaemon:
+    """The real victi-lock's daemon (a debug build with `test-auth`), on the
+    session's limen, with its stdout lines kept."""
+
+    def __init__(self, s):
+        lock = binary("VICTI_LOCK", os.path.basename(REPO), "lock", "target", "debug", "victi-lock")
+        self.socket = os.path.join(s.rt, "victi-lock-e2e-face.sock")
+        env = dict(s.env, VICTI_LOCK_TEST_PASSWORD=LOCKFACE_PASSWORD, VICTI_LOCK_SOCKET=self.socket)
+        self.p = s.spawn("victi-lock-daemon", [lock, "--daemon", "--idle-after", "86400",
+                                               "--scene", os.path.join(REPO, "lock", "lock.scn"),
+                                               "--config-dir", s.config], env=env, keep_stdout=True)
+        self.lines = []
+        import threading
+        threading.Thread(target=lambda: [self.lines.append(l.strip()) for l in self.p.stdout], daemon=True).start()
+        s.until(lambda: os.path.exists(self.socket), "the lock daemon's socket", timeout=60)
+
+    def count(self, line):
+        return sum(1 for l in self.lines if l == line)
+
+    def lock(self):
+        import socket as sk
+        c = sk.socket(sk.AF_UNIX, sk.SOCK_STREAM)
+        c.settimeout(30)
+        c.connect(self.socket)
+        c.sendall(b"lock\n")
+        answer = c.makefile().readline().strip()
+        c.close()
+        return answer
+
+
+def lock_face(s):
+    """A look with a face applied: the real lock locks with its own face
+    first, then shows the look's, moving, around its own zone; the password
+    typed while the face moves unlocks; the look reverted, the next lock
+    has the lock's own face again."""
+    looks_dir = os.path.join(s.env["XDG_DATA_HOME"], "victi", "looks", "e2e-face")
+    os.makedirs(os.path.join(looks_dir, "face"), exist_ok=True)
+    with open(os.path.join(looks_dir, "look.toml"), "w") as f:
+        f.write(LOCKFACE_LOOK)
+    with open(os.path.join(looks_dir, "face", "lock.scn"), "w") as f:
+        f.write(LOCKFACE_SCENE)
+    d = LockDaemon(s)
+    s.until(lambda: d.count("face none") + d.count("face ready") >= 1, "the lock to prepare VictiDE's own look", timeout=60)
+    out = look_order(s, "apply", "e2e-face")
+    check(out == "ok", f"msg look apply e2e-face ({out})")
+    s.until(lambda: look_status(s)["state"] == "applied", "the look applied (its trial over)", timeout=120)
+    s.until(lambda: d.count("face ready") >= 1, "the lock to prepare the look's face", timeout=90)
+    check(True, "applying the look prepares its face in the lock")
+
+    check(d.lock() == "locked", "the lock locks")
+    s.until(lambda: d.count("shown") == 1, "the lock's own picture", timeout=60)
+    s.until(lambda: d.count("face shown") == 1, "the look's face", timeout=60)
+    check(d.lines.index("shown") < d.lines.index("face shown"), "locked with the lock's own face first, then the look's")
+    a = s.shot("lockface-1-face")
+    time.sleep(0.4)
+    b = s.shot("lockface-2-face-moving")
+    check(open(a, "rb").read() != open(b, "rb").read(), "the face moves")
+    # Typed while it moves: the lock's field, the unlock.
+    s.type(LOCKFACE_PASSWORD[:3])
+    time.sleep(0.3)
+    s.shot("lockface-3-typing")
+    s.type(LOCKFACE_PASSWORD[3:])
+    s.key("Return")
+    s.until(lambda: d.count("unlocked") == 1, "the unlock, typed while the face moves", timeout=60)
+    check("face fallback" not in d.lines, "the face was not dropped")
+    s.shot("lockface-4-unlocked")
+
+    out = look_order(s, "revert")
+    check(out == "ok", f"msg look revert ({out})")
+    s.until(lambda: look_status(s)["state"] == "applied", "VictiDE's own look applied again", timeout=120)
+    s.until(lambda: d.lines[-1:] == ["face none"], "the lock to prepare VictiDE's own look again", timeout=60)
+    check(d.lock() == "locked", "the lock locks again")
+    s.until(lambda: d.count("shown") == 2, "the lock's own picture", timeout=60)
+    time.sleep(1.5)
+    s.shot("lockface-5-builtin")
+    check(d.count("face shown") == 1, "the built-in face after the revert")
+    s.type(LOCKFACE_PASSWORD)
+    s.key("Return")
+    s.until(lambda: d.count("unlocked") == 2, "the unlock", timeout=60)
+    d.p.terminate()
+    import shutil
+    shutil.rmtree(looks_dir)
+    print("lock face: passed", flush=True)
+
+
 # ── Vitreus as a shell look (victi-session's looks/vitreus) ─────────────
 
 VITREUS = "vitreus"
@@ -9135,6 +9263,8 @@ def main():
             s.start()
             print("looks:", flush=True)
             looks(s)
+            print("lock face:", flush=True)
+            lock_face(s)
         elif "--plugins" in sys.argv:
             s.env["VICTI_LOOK_TRIAL"] = "10"
             s.env["VICTI_LOOKS_SYSTEM"] = os.path.join(REPO, "looks")
@@ -9246,6 +9376,8 @@ def main():
             lock_keys(s)
             print("launch output:", flush=True)
             launch_output(s)
+            print("lock face:", flush=True)
+            lock_face(s)
     except Failure as e:
         failed = e
         try:

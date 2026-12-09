@@ -12,8 +12,16 @@ mod app;
 mod choice;
 mod face;
 // A look's face while it is shown: the lock's, so both run one the same way.
+#[path = "../../lock/src/facebox.rs"]
+mod facebox;
+#[path = "../../lock/src/facerelay.rs"]
+mod facerelay;
 #[path = "../../lock/src/faceshow.rs"]
 mod faceshow;
+#[path = "../../lock/src/facewire.rs"]
+mod facewire;
+#[path = "../../lock/src/facework.rs"]
+mod facework;
 // The lock's clock and password buffer, compiled in so there is one of each.
 #[path = "../../lock/src/clock.rs"]
 mod clock;
@@ -286,6 +294,11 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.len() == 2 && args[0] == "--check-face" {
         return faceshow::check_main(std::path::Path::new(&args[1]));
+    }
+    // The chosen face's worker (lock/src/facework.rs), started by the login
+    // screen itself, as the greeter user, in the same box as the lock's.
+    if args.first().is_some_and(|a| a == "--face-worker") {
+        return facework::main(&args[1..]);
     }
     let cli = match parse_args(args) {
         Ok(Parsed::Run(cli)) => cli,

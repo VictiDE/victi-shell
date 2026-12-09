@@ -41,12 +41,14 @@
 //                  (the name drawn in the field is inside the field's zone,
 //                  whose words are not told)
 //   face_on        the look's face is shown (src/face.rs): it draws the
-//                  clock, the date, the avatar, the name, the messages, on a
-//                  surface of its own between the backdrop and the
-//                  subsurface; this scene then draws the backdrop without
-//                  them, and the subsurface holds the field alone, 16 px
-//                  round it (cw × ch is the field and that margin), where
-//                  the face asked for it. Taken away (the face failed or is
+//                  clock, the date, the avatar, the name, on a surface of
+//                  its own between the backdrop and the subsurface, drawn
+//                  by a worker of its own; this scene then draws the
+//                  backdrop without them, and the subsurface is the lock's
+//                  zone: an opaque plate (cw × ch) at the place the look
+//                  chose, with the user's name, the field, what happened,
+//                  and Caps Lock or the hints, all the lock's own and
+//                  above the face. Taken away (the face failed, or was
 //                  slow), this scene is as it always is.
 //
 // Keyboard only: typing, Backspace, Enter, Escape. The field always has the
@@ -120,6 +122,9 @@ scene Lock {
     let glow_out = mix(backdrop, back_glow, 4% - 4% * high_contrast)
     let danger = mix(if(scheme == light, #b3261e, #ff8a80), if(scheme == light, #8c0000, #ff5c5c), high_contrast)
     let warn = mix(if(scheme == light, #8a5a00, #ffd27a), if(scheme == light, #5c3c00, #ffe08a), high_contrast)
+    // The zone's plate with a face, and its field: opaque.
+    let zone_plate = mix(if(scheme == light, #f3f5f8, #15181d), if(scheme == light, #ffffff, #000000), high_contrast)
+    let zone_field = mix(zone_plate, ink, 7%)
 
     // Secondary words (the field's placeholder, the hints): over the open
     // backdrop of the light scheme 60 % of the text colour read at 2.3:1 and
@@ -143,12 +148,14 @@ scene Lock {
     let av_d = round(90 * k_s)
     let av_y = round(14 * k_s)
     let name_y = av_y + av_d + round(12 * k_s)
-    // With a face, the field fills the subsurface but for its margin.
-    let face_m = 16
+    // With a face, the subsurface is the zone (132 px high at 11 pt):
+    // the name's line, the field, what happened, the hints, 16 px in.
+    let k_z = ch / 132
+    let face_m = round(16 * k_z)
     let fw = if(face_on, cw - 2 * face_m, min(cw - 2 * space_6, round(312 * k_s)))
     let fx = if(face_on, face_m, (cw - fw) / 2)
-    let fh = if(face_on, ch - 2 * face_m, field_height * font_size / 11)
-    let fy = if(face_on, face_m, name_y + round(40 * k_s))
+    let fh = if(face_on, round(40 * k_z), field_height * font_size / 11)
+    let fy = if(face_on, round(34 * k_z), name_y + round(40 * k_s))
     let dot_gap = 3 * dot_radius
     let shown_dots = min(dots, 32)
     let dot_x0 = fx + fw / 2 - (shown_dots - 1) * dot_gap / 2
@@ -218,6 +225,25 @@ scene Lock {
                 family: font
             }
 
+            // With a face: the zone's plate, opaque, the lock's own, under
+            // everything of the lock's and over everything of the face's;
+            // the user's name on it, so it is always the lock's that asks.
+            group {
+                show: face_on
+                box { from: 0, 0; size: cw, ch; corner: radius_tile; color: zone_plate }
+                box { from: 0, 0; size: cw, ch; corner: radius_tile; stroke: 1; color: accent
+                      opacity: mix(45%, 100%, high_contrast) }
+                text user_name {
+                    at: face_m, round(17 * k_z)
+                    anchor: left center
+                    size: size_small
+                    weight: weight_strong
+                    color: ink
+                    family: font
+                }
+                box { from: fx, fy; size: fw, fh; corner: radius_tile; color: zone_field }
+            }
+
             // For assistive technology (victi-lock tells this scene over
             // AT-SPI): the field is named and nothing else. The password is
             // not in this scene at all (typing never reaches it), and the
@@ -231,6 +257,7 @@ scene Lock {
                 move: shake_now, 0
                 group {
                     move: fx, fy
+                    show: not face_on
                     FieldGlass(fw, fh, radius_tile)
                     LitGlass(fw, fh, radius_tile, fill_now)
                 }
@@ -267,8 +294,7 @@ scene Lock {
 
             // What happened, under the field (the face's, when it has one).
             text message {
-                show: not face_on
-                at: cw / 2, fy + fh + space_3
+                at: cw / 2, if(face_on, fy + fh + round(5 * k_z), fy + fh + space_3)
                 anchor: center top
                 size: size_small
                 weight: weight_medium
@@ -284,7 +310,7 @@ scene Lock {
                 weight: weight_medium
                 color: warn
                 family: font
-                show: caps and not face_on
+                show: caps
             }
             text "Enter unlocks · Escape clears" {
                 at: cw / 2, ch - space_2
@@ -293,7 +319,7 @@ scene Lock {
                 color: ink
                 family: font
                 opacity: mix(muted, 100%, high_contrast)
-                show: not caps and not face_on
+                show: not caps
             }
         }
     }

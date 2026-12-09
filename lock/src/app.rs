@@ -27,8 +27,8 @@ use pleamar::embed::{Host, KeyState, Release, Released};
 
 use crate::{
     auth::Checker,
-    clock,
-    face::{self, Running},
+    clock, face,
+    facerelay::{BufData, FrameData, Relay},
     scene::{FALLBACK_CARD, LockScene, LookSource, SLOTS, Starting},
     state::{Action, Key, Lock, Phase},
     triggers::{Screen as ScreenPhase, Triggers},
@@ -153,6 +153,8 @@ pub struct Wl {
     /// What the monitors' notification said last and is not acted on yet:
     /// `Some(true)` idle (power off), `Some(false)` resumed (power on).
     monitors_idle: Option<bool>,
+    /// The monitors are powered off (a face that moves pauses).
+    monitors_dark: bool,
 }
 
 /// The user data of the monitors' idle notification, apart from the lock's.
@@ -201,6 +203,7 @@ impl Client {
             monitors_after: None,
             monitors: None,
             monitors_idle: None,
+            monitors_dark: false,
         };
         for g in list.contents().clone_list() {
             if g.interface == "wl_output" {
@@ -281,6 +284,7 @@ impl Client {
                 power.set_mode(mode);
             }
         }
+        self.wl.monitors_dark = off;
         println!("monitors {}", if off { "off" } else { "on" });
         let _ = self.connection.flush();
     }
@@ -431,13 +435,16 @@ impl Client {
             begun,
             shown: false,
             face_expected,
+            pending_face: None,
             face: None,
+            faces_due: false,
+            face_live: false,
             face_shown: false,
-            face_leftover: None,
-            orphans: Vec::new(),
+            revealing: Vec::new(),
+            face_values: Vec::new(),
             battery: face::battery(),
             theme: crate::theme::lines(&settings.appearance),
-            host: self.wl.host.clone(),
+            reduced_motion: settings.appearance.reduced_motion,
         };
         let result = self.run(&mut screen, checker, triggers);
         triggers.ended(!matches!(result, Ok(Ended::Unlocked)));
@@ -450,7 +457,6 @@ impl Client {
         };
         screen.teardown();
         let _ = self.sync();
-        screen.forget_orphans();
         if let Some(scene) = screen.scene.take() {
             scene.close();
         }
@@ -636,22 +642,35 @@ impl Client {
             if let Some(scene) = &screen.scene {
                 scene.drain_events();
             }
-            if let Some(why) = screen.face.as_mut().and_then(Running::trouble) {
-                screen.face_down(&why);
-            }
-            screen.reap_orphans();
             screen.show(&self.wl, now);
             // Once every monitor shows the scene's frames (and not the plain
             // colour of the start), say so: the log and the tests follow it.
+            // Only then does the look's face start: the session is locked
+            // and shown with the lock's own face first.
             if !screen.shown && screen.presented() {
                 screen.shown = true;
                 println!("shown");
-                screen.attach_faces();
+                screen.attach_faces(&self.globals, &self.qh);
             }
-            if !screen.face_shown && screen.face.as_ref().is_some_and(Running::presented) {
-                screen.face_shown = true;
-                println!("face shown");
+            if screen.faces_due {
+                screen.attach_faces(&self.globals, &self.qh);
             }
+            let hold = screen.battery_low() || screen.reduced_motion || self.wl.monitors_dark;
+            if let Some(f) = &mut screen.face {
+                f.pause(hold);
+                f.poll();
+            }
+            if let Some(why) = screen.face.as_mut().and_then(Relay::trouble) {
+                screen.face_down(&why);
+            }
+            // Every monitor's copy has drawn: the lock's zone goes where the
+            // look put it, the lock's own clock and name make way, the face
+            // shows.
+            if !screen.face_live && screen.face.as_ref().is_some_and(Relay::ready) {
+                screen.go_live();
+            }
+            screen.reveal_when_drawn();
+            let _ = self.connection.flush();
 
             // Sleep until the next thing to do.
             let mut wake = screen.next_clock;
@@ -664,6 +683,9 @@ impl Client {
             if let Some(t) = triggers.next_wake() {
                 wake = wake.min(t);
             }
+            if let Some(t) = screen.face.as_ref().and_then(Relay::next_wake) {
+                wake = wake.min(t);
+            }
             let timeout = wake
                 .saturating_duration_since(Instant::now())
                 .max(Duration::from_millis(1));
@@ -673,17 +695,14 @@ impl Client {
                 wake_fds.push(scene.events_fd());
             }
             if let Some(f) = &screen.face {
-                wake_fds.extend(f.fds());
-            }
-            if let Some(l) = &screen.face_leftover {
-                wake_fds.push(l.events_fd());
+                wake_fds.push(f.fd());
             }
             let starting_fd = screen.starting.as_ref().map(Starting::wake_fd);
             if let Some(Some(fd)) = starting_fd {
                 wake_fds.push(fd);
             }
             // A resize waiting for its commit is looked at again soon.
-            let timeout = if screen.surfaces.iter().any(|s| s.resizing.is_some()) {
+            let timeout = if screen.surfaces.iter().any(|s| s.resizing.is_some()) || !screen.revealing.is_empty() {
                 timeout.min(Duration::from_millis(10))
             } else {
                 timeout
@@ -837,20 +856,27 @@ struct Screen {
     shown: bool,
     /// The look has a face: each lock surface gets a subsurface for it.
     face_expected: bool,
-    /// The look's face, while it is shown.
-    face: Option<Running>,
+    /// The look's face, checked, until the lock's own is shown and it starts.
+    pending_face: Option<Arc<face::Face>>,
+    /// The look's face, while it runs (its worker, src/facerelay.rs).
+    face: Option<Relay<Wl>>,
+    /// A monitor came once the lock was shown: its face is to be attached.
+    faces_due: bool,
+    /// It is shown: the lock's zone is where the look put it.
+    face_live: bool,
     /// `face shown` was said.
     face_shown: bool,
-    /// A face taken away, until its render has let go of its surfaces.
-    face_leftover: Option<face::Leftover>,
-    /// Those surfaces: (the sheet that showed on it, the surface).
-    orphans: Vec<(pleamar::embed::SheetId, WlSurface)>,
+    /// The zone's first frames on its plate (one a monitor): the face is
+    /// shown once all are on screen, never next to the lock's own field.
+    revealing: Vec<pleamar::embed::Commit>,
+    /// What the face is told of the user and the wallpaper.
+    face_values: Vec<crate::wallpaper::Value>,
     /// The battery, for the face, read each minute.
     battery: [(&'static str, String); 3],
     /// The theme's facts and texts, for the face.
     theme: Vec<crate::theme::Line>,
-    /// scaena's side of the connection, to show the face on.
-    host: Arc<Host>,
+    /// Reduced motion: a moving face is still.
+    reduced_motion: bool,
 }
 
 /// The user's own picture for the avatar: `~/.face`, else `~/.face.icon`
@@ -886,30 +912,16 @@ fn tell_place(scene: &mut LockScene, k: usize, size: (u32, u32), card: (i32, i32
     scene.fact("ch", &ch.to_string());
 }
 
-/// Tells monitor `k`'s copy of the face its size and where the field is
-/// (the card less its margin).
-fn tell_face_place(f: &mut Running, k: usize, size: (u32, u32), card: (i32, i32, u32, u32)) {
-    let m = face::FIELD_MARGIN;
-    let (cx, cy, cw, ch) = card;
-    f.set_on(k, "ow", &size.0.to_string());
-    f.set_on(k, "oh", &size.1.to_string());
-    f.set_on(k, "fx", &(cx + m).to_string());
-    f.set_on(k, "fy", &(cy + m).to_string());
-    f.set_on(k, "fw", &cw.saturating_sub(2 * m as u32).to_string());
-    f.set_on(k, "fh", &ch.saturating_sub(2 * m as u32).to_string());
-}
-
-/// Where the card goes when a look's face is shown: the field where the
-/// face asks for it (src/face.rs), with [`face::FIELD_MARGIN`] round it for
-/// its focus ring and its shake.
-pub fn field_card_rect(
+/// Where the lock's zone goes with a face: one of the fixed places the
+/// look chose from (`[lock] anchor`), at its size (`[lock] size`) for the
+/// font size (victi-config's `look::face::place`).
+pub fn zone_rect(
     size: (u32, u32),
     font_size: f64,
-    request: &victi_config::look::face::Request,
+    how: &victi_config::look::manifest::ScreenFace,
 ) -> (i32, i32, u32, u32) {
-    let (x, y, w, h) = request.place(size, face::FIELD, font_size, face::FIELD_AT);
-    let m = face::FIELD_MARGIN;
-    (x - m, y - m, w + 2 * m as u32, h + 2 * m as u32)
+    use victi_config::look::face as lf;
+    lf::place(how.anchor, size, lf::zone_size(how.size, font_size))
 }
 
 /// Where the card goes on a monitor of `size`, for the font size: centred
@@ -991,14 +1003,8 @@ impl Screen {
             return;
         };
         let mut s = self.surfaces.remove(i);
-        if let (Some(f), Some(k)) = (&mut self.face, s.slot)
-            && !f.remove(k)
-        {
-            // Its render has not let go of it yet: not destroyed.
-            s.face_surface = None;
-            if let Some(sub) = s.face_sub.take() {
-                sub.destroy();
-            }
+        if let (Some(f), Some(k)) = (&mut self.face, s.slot) {
+            f.remove(k);
         }
         if let (Some(scene), Some((backdrop, card))) = (&self.scene, s.sheets.take()) {
             scene.detach(card);
@@ -1023,7 +1029,8 @@ impl Screen {
         qh: &QueueHandle<Wl>,
     ) {
         let (font_size, card_base) = (self.font_size, self.card_base);
-        let request = self.face.as_ref().map(|f| f.face.request);
+        let zone_how = self.live_how();
+        let pending_how = self.pending_how();
         let Some(s) = self.surfaces.iter_mut().find(|s| s.output == output) else {
             return;
         };
@@ -1040,8 +1047,8 @@ impl Screen {
             }
             return;
         }
-        s.card_rect = match &request {
-            Some(r) => field_card_rect(size, font_size, r),
+        s.card_rect = match &zone_how {
+            Some(how) => zone_rect(size, font_size, how),
             None => card_rect(size, font_size, card_base),
         };
         let (cx, cy, cw, ch) = s.card_rect;
@@ -1050,9 +1057,10 @@ impl Screen {
         if let (Some(scene), Some(k)) = (&mut self.scene, s.slot) {
             tell_place(scene, k, size, s.card_rect);
         }
-        if let (Some(f), Some(k)) = (&mut self.face, s.slot) {
-            tell_face_place(f, k, size, s.card_rect);
-            f.resize(k, size, scale);
+        if let (Some(f), Some(k), Some(how)) = (&mut self.face, s.slot, &pending_how)
+            && f.has(k)
+        {
+            f.resize(k, size, scale as u32, zone_rect(size, font_size, how));
         }
         if let (Some(scene), Some((backdrop, card))) = (&self.scene, &s.sheets) {
             // A new size: the ack (and the card's place) go right before the
@@ -1098,6 +1106,7 @@ impl Screen {
             None => values.push((false, "user_has_face", "false".into())),
         }
         values.extend(self.wall.iter().cloned());
+        self.face_values = values.clone();
         for (text, name, value) in &values {
             if *text {
                 scene.text(name, value);
@@ -1108,38 +1117,15 @@ impl Screen {
         if !scene.draws_glass() {
             eprintln!("victi-lock: the compositor has no limen_materials_v1: scaena draws the card's glass");
         }
-        // The look's face, layered in: the lock's own face stays under it
-        // (its backdrop, without the clock and the date, which the face
-        // draws), the field above it.
-        if let Some(f) = scene.face.take() {
-            match Running::new(f, SLOTS) {
-                Ok(mut running) => {
-                    for line in &self.theme {
-                        match line {
-                            crate::theme::Line::Fact(n, v) => running.set(false, n, v),
-                            crate::theme::Line::Text(n, v) => running.set(true, n, v),
-                        }
-                    }
-                    for (text, name, value) in &values {
-                        running.set(*text, name, value);
-                    }
-                    for (name, value) in &self.battery {
-                        running.set(false, name, value);
-                    }
-                    scene.fact("face_on", "true");
-                    self.face = Some(running);
-                }
-                Err(e) => eprintln!("victi-lock: the look's face cannot start ({e}); the lock's own face"),
-            }
+        // The look's face starts once the lock's own is shown (`shown`).
+        self.pending_face = scene.face.take();
+        if self.pending_face.is_none() {
+            self.face_expected = false;
         }
         self.card_base = scene.card_size();
-        let request = self.face.as_ref().map(|f| f.face.request);
         for s in &mut self.surfaces {
             let Some(size) = s.size else { continue };
-            s.card_rect = match &request {
-                Some(r) => field_card_rect(size, self.font_size, r),
-                None => card_rect(size, self.font_size, self.card_base),
-            };
+            s.card_rect = card_rect(size, self.font_size, self.card_base);
             // Applied with the lock surface's next commit: the scene's first frame.
             s.subsurface.set_position(s.card_rect.0, s.card_rect.1);
             if let Some(k) = s.slot {
@@ -1186,37 +1172,159 @@ impl Screen {
             }
         }
         // A monitor that comes once the lock's own picture is shown gets the
-        // face at once.
+        // face at once (`attach_faces`, from the loop).
         if self.shown {
-            self.attach_faces();
+            self.faces_due = true;
         }
     }
 
-    /// The look's face under the card of every monitor that shows the
-    /// lock's scene: started only once the lock's own picture is shown
-    /// (`shown`), so a face never holds up the lock's first frames.
-    fn attach_faces(&mut self) {
-        let mut failed = None;
-        if let Some(f) = &mut self.face {
-            for s in &self.surfaces {
-                let (Some(size), Some(k), Some(_), Some(fs)) = (s.size, s.slot, &s.sheets, &s.face_surface) else {
-                    continue;
-                };
-                if f.has_sheet(k) {
-                    continue;
+    /// The look's face under the zone of every monitor that shows the
+    /// lock's scene: its worker started only once the lock's own picture is
+    /// shown (`shown`), so a face never holds up the lock, and told what
+    /// the contract gives it.
+    fn attach_faces(&mut self, g: &Globals, qh: &QueueHandle<Wl>) {
+        self.faces_due = false;
+        if self.face.is_none()
+            && let Some(f) = self.pending_face.clone()
+        {
+            let folder = f.copy.folder.parent().unwrap_or(&f.copy.folder).to_owned();
+            // The pictures it may read: the wallpaper, the user's own.
+            let read = self
+                .face_values
+                .iter()
+                .filter(|(text, name, v)| {
+                    *text && victi_config::look::face::PICTURE_TEXTS.contains(name) && !v.is_empty()
+                })
+                .map(|(_, _, v)| std::path::PathBuf::from(v))
+                .collect();
+            let start = crate::facerelay::Start {
+                folder: &folder,
+                scene: &f.copy.scene,
+                read,
+                moving: f.how.motion == victi_config::look::manifest::FaceMotion::Continuous,
+                still: self.reduced_motion,
+                facts: victi_config::look::face::LOCK_FACTS,
+                texts: victi_config::look::face::LOCK_TEXTS,
+            };
+            match Relay::spawn(&start, qh, &g.shm) {
+                Ok(mut relay) => {
+                    for line in &self.theme {
+                        match line {
+                            crate::theme::Line::Fact(n, v) => relay.set_theme(false, n, v),
+                            crate::theme::Line::Text(n, v) => relay.set_theme(true, n, v),
+                        }
+                    }
+                    for (text, name, value) in &self.face_values {
+                        relay.set(*text, name, value);
+                    }
+                    for (name, value) in &self.battery {
+                        relay.set(false, name, value);
+                    }
+                    // No player is read yet: nothing plays, no title (one
+                    // would be told only with `[lock] media_title`).
+                    relay.set(false, "media.playing", "false");
+                    relay.set(true, "media.title", "");
+                    // The time now, so its first frame has it.
+                    relay.set(true, "clock_text", &clock::time());
+                    relay.set(true, "date_text", &clock::date());
+                    eprintln!(
+                        "victi-lock: the face of the look {} starts (worker {})",
+                        f.id,
+                        relay.pid()
+                    );
+                    self.face = Some(relay);
                 }
-                let started = f.ensure(k).and_then(|()| {
-                    tell_face_place(f, k, size, s.card_rect);
-                    f.attach(k, &self.host, fs, size, s.scale)
-                });
-                if let Err(e) = started {
-                    failed = Some(e);
-                    break;
+                Err(e) => {
+                    self.pending_face = None;
+                    eprintln!("victi-lock: the look's face cannot start ({e}); the lock's own face");
+                    println!("face fallback");
+                    self.drop_face_surfaces();
+                    return;
                 }
             }
         }
-        if let Some(e) = failed {
-            self.face_down(&format!("it cannot show on a monitor ({e})"));
+        let (Some(f), Some(how)) = (&mut self.face, self.pending_face.as_ref().map(|p| p.how.clone())) else {
+            return;
+        };
+        for s in &self.surfaces {
+            let (Some(size), Some(k), Some(_), Some(fs)) = (s.size, s.slot, &s.sheets, &s.face_surface) else {
+                continue;
+            };
+            if f.has(k) {
+                continue;
+            }
+            f.attach(k, fs, size, s.scale as u32, zone_rect(size, self.font_size, &how));
+        }
+    }
+
+    /// The face's anchor and size, while a face is (or is to be) shown.
+    fn pending_how(&self) -> Option<victi_config::look::manifest::ScreenFace> {
+        self.pending_face.as_ref().map(|f| f.how.clone())
+    }
+
+    /// The face's anchor and size, once it is shown (the zone is there).
+    fn live_how(&self) -> Option<victi_config::look::manifest::ScreenFace> {
+        if self.face_live { self.pending_how() } else { None }
+    }
+
+    /// Every copy of the face has drawn: the zone goes to the look's place
+    /// on its plate, the lock's own clock and name make way, and the face's
+    /// frames are shown, all with the next frames.
+    fn go_live(&mut self) {
+        let Some(how) = self.pending_how() else { return };
+        self.face_live = true;
+        self.revealing.clear();
+        if let Some(scene) = &mut self.scene {
+            scene.fact("face_on", "true");
+            for s in &mut self.surfaces {
+                let Some(size) = s.size else { continue };
+                s.card_rect = zone_rect(size, self.font_size, &how);
+                let (cx, cy, cw, ch) = s.card_rect;
+                if let Some(k) = s.slot {
+                    tell_place(scene, k, size, s.card_rect);
+                }
+                s.subsurface.set_position(cx, cy);
+                if let Some((_, card)) = &s.sheets {
+                    self.revealing.push(scene.resize(card, (cw, ch), s.scale, || {}));
+                }
+            }
+        }
+        self.reveal_when_drawn();
+    }
+
+    /// Once the zone is on its plate on every monitor, the face shows.
+    fn reveal_when_drawn(&mut self) {
+        if !self.face_live || (self.face_shown && self.revealing.is_empty()) {
+            return;
+        }
+        if !self.revealing.iter().all(|c| c.poll().is_some()) {
+            return;
+        }
+        self.revealing.clear();
+        if let Some(f) = &mut self.face {
+            f.reveal();
+        }
+        if !self.face_shown {
+            self.face_shown = true;
+            println!("face shown");
+        }
+    }
+
+    /// On battery (and not charging): a moving face pauses.
+    fn battery_low(&self) -> bool {
+        self.battery[0].1 == "true" && self.battery[2].1 != "true"
+    }
+
+    /// The face's surfaces are not needed any more (it is gone for this lock).
+    fn drop_face_surfaces(&mut self) {
+        self.face_expected = false;
+        for s in &mut self.surfaces {
+            if let Some(sub) = s.face_sub.take() {
+                sub.destroy();
+            }
+            if let Some(f) = s.face_surface.take() {
+                f.destroy();
+            }
         }
     }
 
@@ -1274,12 +1382,10 @@ impl Screen {
         let shown = self.state.shown(now);
         let (layout, layouts) = wl.layout();
         if let Some(f) = &mut self.face {
-            // The face is told what the lock shows, never what is typed.
-            f.set(false, "phase", shown.phase.name());
-            f.set(false, "caps", if wl.caps_lock() { "true" } else { "false" });
+            // The face is told the time, the layout, the battery: never what
+            // is typed, nor how much, nor what happened, nor Caps Lock.
             f.set(false, "layouts", if layouts { "true" } else { "false" });
             f.set(true, "layout_name", &layout);
-            f.set(true, "message", &shown.message);
             f.set(true, "clock_text", &clock::time());
             f.set(true, "date_text", &clock::date());
             for (name, value) in &self.battery {
@@ -1304,16 +1410,11 @@ impl Screen {
     }
 
     fn teardown(&mut self) {
-        // The face first: its sheets let go of, its copies stopped. A
-        // surface whose render did not let go in time is not destroyed.
-        let kept = self.face.take().map(Running::close).unwrap_or_default();
+        // The face first: its worker killed, its buffers let go of.
+        if let Some(f) = self.face.take() {
+            f.close();
+        }
         for mut s in std::mem::take(&mut self.surfaces) {
-            if s.slot.is_some_and(|k| kept.contains(&k)) {
-                s.face_surface = None;
-                if let Some(sub) = s.face_sub.take() {
-                    sub.destroy();
-                }
-            }
             if let (Some(scene), Some((backdrop, card))) = (&self.scene, s.sheets.take()) {
                 scene.detach(card);
                 scene.detach(backdrop);
@@ -1325,34 +1426,25 @@ impl Screen {
 
 impl Screen {
     /// The look's face is taken away: hidden at once (its subsurfaces
-    /// destroyed: the compositor unmaps them then), the lock's own face
-    /// back under the field (the clock, the date, the avatar, the card in
-    /// its own place), and the face's copies stopped without waiting for
-    /// them. The screen never shows less than the lock's own face, and the
-    /// lock goes on as it was.
+    /// destroyed: the compositor unmaps them then), its worker killed
+    /// without waiting for it, the lock's own face back around the field
+    /// (the clock, the date, the avatar, the card in its own place). The
+    /// screen never shows less than the lock's own face, and the lock goes
+    /// on as it was: the keyboard was never the face's.
     fn face_down(&mut self, why: &str) {
-        let Some(running) = self.face.take() else {
+        let Some(relay) = self.face.take() else {
             return;
         };
-        eprintln!(
-            "victi-lock: the face of the look {} is taken away: {why}; the lock's own face",
-            running.face.id
-        );
+        let id = self.pending_face.take().map(|f| f.id.clone()).unwrap_or_default();
+        eprintln!("victi-lock: the face of the look {id} is taken away: {why}; the lock's own face");
         println!("face fallback");
-        for s in &mut self.surfaces {
-            if let Some(sub) = s.face_sub.take() {
-                sub.destroy();
-            }
+        relay.close();
+        self.drop_face_surfaces();
+        self.revealing.clear();
+        let was_live = std::mem::replace(&mut self.face_live, false);
+        if !was_live {
+            return;
         }
-        let leftover = running.take_down();
-        for s in &mut self.surfaces {
-            let Some(surface) = s.face_surface.take() else { continue };
-            match leftover.waiting.iter().find(|(k, _)| Some(*k) == s.slot) {
-                Some((_, id)) => self.orphans.push((*id, surface)),
-                None => surface.destroy(),
-            }
-        }
-        self.face_leftover = Some(leftover);
         if let Some(scene) = &mut self.scene {
             scene.fact("face_on", "false");
             for s in &mut self.surfaces {
@@ -1370,42 +1462,6 @@ impl Screen {
                 }
             }
         }
-    }
-
-    /// Destroys the surfaces of a face taken away as its render lets go of them.
-    fn reap_orphans(&mut self) {
-        let Some(l) = &mut self.face_leftover else {
-            return;
-        };
-        for id in l.let_go() {
-            if let Some(i) = self.orphans.iter().position(|(s, _)| *s == id) {
-                self.orphans.remove(i).1.destroy();
-            }
-        }
-        if l.waiting.is_empty() {
-            self.face_leftover = None;
-        }
-    }
-
-    /// At the end of the lock: what is left of a face taken away, waited
-    /// for 2 s at most; a surface its render still holds is left alone
-    /// (never destroyed under it).
-    fn forget_orphans(&mut self) {
-        let until = Instant::now() + Duration::from_secs(2);
-        while self.face_leftover.is_some() && Instant::now() < until {
-            self.reap_orphans();
-            if self.face_leftover.is_some() {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        }
-        if !self.orphans.is_empty() {
-            eprintln!(
-                "victi-lock: {} surface(s) of the face taken away are still held by its render; left as they are",
-                self.orphans.len()
-            );
-        }
-        self.orphans.clear();
-        self.face_leftover = None;
     }
 }
 
@@ -1684,6 +1740,36 @@ impl Dispatch<WlCallback, ()> for Wl {
     ) {
         if let wl_callback::Event::Done { .. } = event {
             state.inbox.synced = true;
+        }
+    }
+}
+
+impl Dispatch<WlBuffer, BufData> for Wl {
+    fn event(
+        _: &mut Self,
+        _: &WlBuffer,
+        event: wayland_client::protocol::wl_buffer::Event,
+        data: &BufData,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wayland_client::protocol::wl_buffer::Event::Release = event {
+            data.released();
+        }
+    }
+}
+
+impl Dispatch<WlCallback, FrameData> for Wl {
+    fn event(
+        _: &mut Self,
+        _: &WlCallback,
+        event: wl_callback::Event,
+        data: &FrameData,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_callback::Event::Done { callback_data } = event {
+            data.done(callback_data);
         }
     }
 }

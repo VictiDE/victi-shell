@@ -77,7 +77,7 @@ greeter/
     theme.rs        victi.toml and the accessibility menu as the theme facts
     scene.rs        the scene through pleamar::embed: three sheets per monitor; the facts
     choice.rs       which system look's face the login screen shows: the administrator's choice (set-face)
-    face.rs         that face: checked and loaded on a thread, what it is told (the lock's faceshow.rs runs it)
+    face.rs         that face: checked and loaded on a thread, what it is told (the lock's face*.rs run it)
     bin/victi-greeter-session/
       main.rs       limen's kiosk mode with the greeter (or the two apart); the sockets, the environment, the end
       keyboard.rs   the system's keyboard layouts as a limen.toml
@@ -89,7 +89,7 @@ greeter/
     fake_logind.py  logind's power calls on a private bus
 ```
 
-The lock's `secret.rs`, `clock.rs` and `faceshow.rs` and the supervisor's `facts.rs` and `exec.rs` are compiled in (`#[path]`), so there is one of each.
+The lock's `secret.rs`, `clock.rs`, `faceshow.rs`, `facework.rs`, `facerelay.rs`, `facewire.rs` and `facebox.rs` and the supervisor's `facts.rs` and `exec.rs` are compiled in (`#[path]`), so there is one of each.
 
 ## Security
 
@@ -114,10 +114,11 @@ sudo victi-greeter-session set-face dusk                # checks it, writes /etc
 sudo victi-greeter-session set-face none                # the login screen's own face again
 ```
 
-- **Nobody's "apply" reaches it.** A person's look is in their home, which the `greeter` user cannot read, and the login screen looks only in the system's folders of looks (`/usr/share/victi/looks`, `$XDG_DATA_DIRS`) for the look `greeter-face.toml` names. Nothing runs as root but `set-face`'s check and its write, done by the administrator.
-- **The files that were chosen, or none.** `set-face` checks the face as `victi-look verify` does (`victi-config`'s `look::face`) and writes the look's id and the hash of the face's files. At each start the login screen checks the face again on a thread of its own, compiles it in a process of its own (`victi-greeter --check-face`, 3 s), copies it with the scenes' `lib/` into its private runtime folder and compares the hash: a face changed since it was chosen, or one that no longer passes, is not shown (`face refused`, and why in the journal), and the login screen is its own.
-- **Under the card, never in the way.** The face is a subsurface of each monitor's backdrop, below the card and the chrome, with an empty input region: a press goes where it went without a face, and keys never reach it (they never reach any scene). It is told `GREETER_FACTS` and `GREETER_TEXTS` only (the person picked, never what is typed or how much: `face::values`, tested), and may ask where the card's middle goes (`field_x`, `field_y`; the card stays on the monitor and clear of the bar). While it shows, the login screen leaves the clock and the date to it.
-- **Slow or stopped: taken away.** Three answers of its instances slower than 500 ms in a row, or one that stops, and the face is taken away at once (its subsurfaces destroyed), the card back in its own place, the clock and the date the login screen's again (`face fallback`).
+- **Nobody's "apply" reaches it.** A person's look is in their home, which the `greeter` user cannot read, and the login screen looks only in the system's folders of looks (`/usr/share/victi/looks`, `$XDG_DATA_DIRS`) for the look `greeter-face.toml` names; it never switches to the look of the person picked. Nothing runs as root but `set-face`'s check and its write, done by the administrator.
+- **Root's files, the ones that were chosen, or none.** `set-face` checks the face as `victi-look verify` does (`victi-config`'s `look::face`), and that the look's folder, its manifest and the face's files are root's, writable by neither group nor others, with no link, and every folder above them root's and not writable by others (`look::face::check_owned`); it writes the look's id and the hash of the face's files. At each start the login screen checks all of this again on a thread of its own, compiles the face in a process of its own (`victi-greeter --check-face`, 3 s), copies it with the scenes' `lib/` into its private runtime folder, and shows it only if the hash is still the chosen one (`face refused` otherwise, with why).
+- **Drawn apart.** The face runs in a worker process of its own (`victi-greeter --face-worker`, the lock's `facework.rs`) as the greeter's user, in the lock's box (no network, no sockets, no programs, no files but its copy and the wallpaper's; Landlock and seccomp), within the lock's budgets; its frames come back as sealed shared memory and are shown on a subsurface of each monitor's backdrop with an empty input region. The worker is started once the login screen's own face is shown.
+- **Around the card, never in the way.** The card goes where the look said (`[greeter] anchor`: centre, left third, right third, bottom left; its own size, clear of the bar) and is drawn opaque above the face, its glass replaced by plain plates. The face is told `GREETER_FACTS` and `GREETER_TEXTS` only (`face::values`, tested): never who is picked, never what is typed or how much, never an answer or a failure.
+- **Failed, slow or over its budget: dropped.** A worker that stops, crashes, breaks the wire's rules, is late with its first frame (4 s) or an answer (2.5 s), or uses more processor time or memory than allowed is killed at once (its subsurfaces destroyed), the card back in its own place, the clock and the date the login screen's again (`face fallback`).
 
 ## Wallpapers
 
