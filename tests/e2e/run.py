@@ -7363,6 +7363,13 @@ def vitreus_session_buttons(s, report):
         out["Power off refused by [session] actions"] = "said in a notification" if refused else "not said"
         check(refused, "Power off left out of [session] actions: nothing done, and Vitreus's notification says why")
     s.write_config("shell.toml", SHELL_TOML)
+    # Vitreus's notice of it is critical, kept until closed: closed here (its
+    # server's ids are small numbers), so it is not left over what follows.
+    for i in range(1, 40):
+        subprocess.run(["gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications",
+                        "--object-path", "/org/freedesktop/Notifications",
+                        "--method", "org.freedesktop.Notifications.CloseNotification", str(i)],
+                       env=s.env, capture_output=True, timeout=10)
     time.sleep(2)
 
     # The dashboard's power card: the power button slides the session row in.
