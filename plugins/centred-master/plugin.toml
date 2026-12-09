@@ -1,0 +1,43 @@
+[plugin]
+id = "centred-master"
+name = "Centred master"
+version = "1.0.0"
+author = "VictiDE"
+licence = "GPL-3.0-or-later"
+description = "A window layout: the main windows in a column in the middle, the others in a column on each side. Good on a wide monitor."
+kind = "layout"
+icon = "columns"
+
+[requires]
+api = 1
+victide = ">=0.3.0"
+
+[metator]
+scripts = ["layout.luau"]
+
+[options.ratio]
+kind = "slider"
+label = "Middle column's width"
+help = "Its share of the monitor when a workspace starts using the layout; Super + right drag changes it after."
+default = 50
+min = 20
+max = 80
+step = 5
+unit = "%"
+
+[options.masters]
+kind = "number"
+label = "Windows in the middle"
+default = 1
+min = 1
+max = 4
+step = 1
+
+[options.single]
+kind = "choice"
+label = "One window alone"
+default = "centre"
+choices = [
+    { value = "centre", label = "In the middle column" },
+    { value = "fill", label = "Fills the monitor" },
+]

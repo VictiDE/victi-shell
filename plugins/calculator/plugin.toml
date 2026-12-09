@@ -1,0 +1,35 @@
+[plugin]
+id = "calculator"
+name = "Calculator"
+version = "1.0.0"
+author = "VictiDE"
+licence = "GPL-3.0-or-later"
+description = "Sums typed in the launcher: 2 + 2, (3 × 4)², sqrt(2), 15 % of 80. Enter copies the answer."
+kind = "shell"
+icon = "calculator"
+
+[requires]
+api = 1
+victide = ">=0.3.0"
+
+[shell]
+main = "main.luau"
+provides = ["search"]
+
+[shell.search]
+prefix = "="
+why = "Works out what is typed when it is a sum."
+
+[permissions]
+clipboard_write = true
+
+[permissions.why]
+clipboard_write = "Choosing an answer copies it."
+
+[options.decimals]
+kind = "number"
+label = "Decimals at most"
+default = 10
+min = 0
+max = 15
+step = 1

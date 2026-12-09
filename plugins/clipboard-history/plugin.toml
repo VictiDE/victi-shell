@@ -1,0 +1,43 @@
+[plugin]
+id = "clipboard-history"
+name = "Clipboard history"
+version = "1.0.0"
+author = "VictiDE"
+licence = "GPL-3.0-or-later"
+description = "Finds what you copied, from the launcher (\"clip\" and words) or a popup in the bar, and puts it back on the clipboard."
+kind = "shell"
+icon = "clipboard-text"
+
+[requires]
+api = 1
+victide = ">=0.3.0"
+
+[shell]
+main = "main.luau"
+provides = ["indicator", "applet", "search"]
+
+[shell.search]
+prefix = "clip "
+why = "Finds copied text that has the words typed."
+
+[permissions]
+clipboard_history = true
+clipboard_write = true
+
+[permissions.why]
+clipboard_history = "To list and search what you copied. It reads the history only when its popup opens or you search."
+clipboard_write = "To put the entry you choose back on the clipboard."
+
+[options.shown]
+kind = "slider"
+label = "Entries in the popup"
+default = 12
+min = 5
+max = 40
+step = 1
+
+[options.everywhere]
+kind = "toggle"
+label = "Search without \"clip\""
+help = "Search the history for any words typed in the launcher, not only after \"clip\"."
+default = false

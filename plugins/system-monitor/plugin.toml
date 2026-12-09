@@ -1,0 +1,51 @@
+[plugin]
+id = "system-monitor"
+name = "System monitor"
+version = "1.0.0"
+author = "VictiDE"
+licence = "GPL-3.0-or-later"
+description = "The processor's and memory's use over the last minutes, as graphs on the desktop and in a popup; the processor's in the bar if you want it."
+kind = "shell"
+icon = "cpu"
+
+[requires]
+api = 1
+victide = ">=0.3.0"
+
+[shell]
+main = "main.luau"
+provides = ["indicator", "applet", "widget"]
+# Every `every` seconds while something of it is seen (2 by default); once a
+# minute for the bar alone; nothing while none of it is shown.
+timer = 2
+
+[permissions]
+read = ["load"]
+
+[permissions.why]
+read = "To show how busy the processor and memory are."
+
+[options.every]
+kind = "slider"
+label = "Measure every"
+default = 2
+min = 2
+max = 10
+step = 1
+unit = "s"
+
+[options.in_bar]
+kind = "toggle"
+label = "Processor in the bar"
+help = "Measured once a minute while nothing else of it is shown."
+default = false
+
+[options.history]
+kind = "choice"
+label = "Graphs show"
+default = "2"
+choices = [
+    { value = "1", label = "The last minute" },
+    { value = "2", label = "The last 2 minutes" },
+    { value = "4", label = "The last 4 minutes" },
+]

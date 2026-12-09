@@ -1,0 +1,42 @@
+[plugin]
+id = "monitor-rules"
+name = "Monitor rules"
+version = "1.0.0"
+author = "VictiDE"
+licence = "GPL-3.0-or-later"
+description = "Sends programs' windows to the monitor you name when it is connected, and gives each monitor's workspaces the layout you name."
+kind = "automation"
+icon = "monitor"
+
+[requires]
+api = 1
+victide = ">=0.3.0"
+
+[metator]
+scripts = ["rules.luau"]
+
+[permissions]
+wm = ["control"]
+
+[permissions.why]
+wm = "To move windows that are already open to a monitor as it is connected, and to set its workspaces' layout."
+
+[options.windows]
+kind = "list"
+label = "Programs and their monitor"
+help = "One a line: a program's id, \"=\", a monitor's connector (as Settings, Displays shows it). Example: org.mozilla.firefox = DP-1"
+default = []
+placeholder = "org.mozilla.firefox = DP-1"
+
+[options.layouts]
+kind = "list"
+label = "Monitors and their layout"
+help = "One a line: a connector, \"=\", a layout (scrolling's columns are not a layout: tiling's are: grid, master-stack, monocle, spiral, dwindle, or one a plugin adds). Example: HDMI-A-1 = monocle"
+default = []
+placeholder = "HDMI-A-1 = monocle"
+
+[options.move_open]
+kind = "toggle"
+label = "Move windows already open"
+help = "When a named monitor is connected, its programs' open windows go to it too, not only new ones."
+default = true

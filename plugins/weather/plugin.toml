@@ -1,0 +1,57 @@
+[plugin]
+id = "weather"
+name = "Weather"
+version = "1.0.0"
+author = "VictiDE"
+licence = "GPL-3.0-or-later"
+description = "Today's weather and the next days for a place you name, from Open-Meteo, in the bar, a popup and a desktop widget."
+kind = "shell"
+icon = "cloud-sun"
+
+[requires]
+api = 1
+victide = ">=0.3.0"
+
+[shell]
+main = "main.luau"
+provides = ["indicator", "applet", "widget"]
+# The forecast is asked for every `interval` minutes (30 by default), and a
+# place's name is looked up once: nothing wakes it more often than this.
+timer = 900
+
+[permissions]
+network = ["api.open-meteo.com", "geocoding-api.open-meteo.com"]
+
+[permissions.why]
+network = "The forecast and where the place you name is come from Open-Meteo (no account, no key)."
+
+[options.place]
+kind = "text"
+label = "Place"
+help = "A town or city, as you would search for it. Nothing is asked of the internet until one is written."
+default = ""
+placeholder = "Lisbon"
+max_len = 80
+
+[options.units]
+kind = "choice"
+label = "Units"
+default = "metric"
+choices = [
+    { value = "metric", label = "°C, km/h" },
+    { value = "imperial", label = "°F, mph" },
+]
+
+[options.interval]
+kind = "number"
+label = "Refresh every"
+default = 30
+min = 15
+max = 180
+step = 15
+unit = "min"
+
+[options.in_bar]
+kind = "toggle"
+label = "Show in the bar"
+default = true
