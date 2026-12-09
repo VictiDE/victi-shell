@@ -7273,8 +7273,8 @@ def vitreus_session_buttons(s, report):
     opened = power_window(by_key_only=True)
     out["Super+Escape opens the Power window"] = "ok" if opened else "no"
     check(opened, "Super+Escape opens Vitreus's Power window")
-    s.shot("pow22-01-power-window")
-    s.dump("pow22-power-window", VITREUS)
+    s.shot("vitreus-session-01-power-window")
+    s.dump("vitreus-session-power-window", VITREUS)
     # The keyboard: the window has it (Escape closes it), and opened again
     # by the same key it is the Power window again.
     s.key("Escape")
@@ -7292,11 +7292,11 @@ def vitreus_session_buttons(s, report):
         s.key("Right")
         ring = seen(lambda: vget(s, "pw_kf").split()[-1:] in (["1"], ["1.0"]), "Right twice to put the ring on Sleep", timeout=5)
         time.sleep(0.6)
-        s.shot("pow22-07-keyboard-ring-on-sleep")
+        s.shot("vitreus-session-07-keyboard-ring-on-sleep")
         e = expect("suspend")
         s.debug(f"key {KEYS['Return']} press")
         time.sleep(0.5)
-        s.shot("pow22-08-keyboard-return-held")
+        s.shot("vitreus-session-08-keyboard-return-held")
         time.sleep(0.6)
         s.debug(f"key {KEYS['Return']} release")
         if ring:
@@ -7337,7 +7337,7 @@ def vitreus_session_buttons(s, report):
         under = s.debug(f"under {int(at[0])} {int(at[1])}")
         out[label + " (under)"] = under
         e = expect(want)
-        hold_at(s, *at, 1.0, shot=f"pow22-02-held-{POWER_TILES[i].lower().replace(' ', '-')}" if i in (1, 4) else None)
+        hold_at(s, *at, 1.0, shot=f"vitreus-session-02-held-{POWER_TILES[i].lower().replace(' ', '-')}" if i in (1, 4) else None)
         outcome(e, want, label)
         seen(lambda: panel(s) == "none", "the window to close once the tile shattered", timeout=10)
     # A short press does nothing (each tile acts only once held).
@@ -7358,7 +7358,7 @@ def vitreus_session_buttons(s, report):
         e = expect("poweroff")
         hold_at(s, *at, 1.0)
         time.sleep(3)
-        s.shot("pow22-03-refused")
+        s.shot("vitreus-session-03-refused")
         refused = not e["poweroff"]() and "not among the actions" in json.dumps(s.describe(VITREUS))
         out["Power off refused by [session] actions"] = "said in a notification" if refused else "not said"
         check(refused, "Power off left out of [session] actions: nothing done, and Vitreus's notification says why")
@@ -7375,7 +7375,7 @@ def vitreus_session_buttons(s, report):
             s.click(int(pb[0]), int(pb[1]))
             seen(lambda: vget(s, "dsh_pw").endswith("true"), "the dashboard's session row")
             time.sleep(1.2)
-            s.shot("pow22-04-dashboard-card")
+            s.shot("vitreus-session-04-dashboard-card")
             # dsh_po.$o, labelled with what each does.
             nodes = []
             def walk(ns):
@@ -7388,7 +7388,7 @@ def vitreus_session_buttons(s, report):
             sleep = next((n for n in nodes if n.get("label") == "Sleep"), None)
             if sleep:
                 e = expect("suspend")
-                hold_at(s, *centre(sleep["box"], (rect[0], rect[1])), 1.0, shot="pow22-05-dashboard-held")
+                hold_at(s, *centre(sleep["box"], (rect[0], rect[1])), 1.0, shot="vitreus-session-05-dashboard-held")
                 outcome(e, "suspend", "Dashboard: Sleep held")
             else:
                 out["Dashboard: Sleep held"] = "no Sleep button"
@@ -7409,7 +7409,7 @@ def vitreus_session_buttons(s, report):
             s.chord("LeftShift", ".")
             s.type(query)
             time.sleep(1.2)
-            s.shot(f"pow22-09-launcher-{query.split()[0]}")
+            s.shot(f"vitreus-session-09-launcher-{query.split()[0]}")
             out[f"Launcher: {query!r} typed"] = vget(s, "lq")
             e = expect(want)
             s.key("Return")
@@ -7446,7 +7446,7 @@ def vitreus_session_buttons(s, report):
     if power_window():
         at = vitreus_zone_at(s, "pw_t2")
         e = expect("logout")
-        hold_at(s, *at, 1.0, shot="pow22-06-held-log-out")
+        hold_at(s, *at, 1.0, shot="vitreus-session-06-held-log-out")
         if outcome(e, "logout", label):
             check(s.launcher.returncode == -signal.SIGTERM, f"log out sends SIGTERM to the session launcher ({s.launcher.returncode})")
     else:
