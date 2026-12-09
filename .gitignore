@@ -1,2 +1,5 @@
 target/
 .DS_Store
+# local working papers
+/.work/
+__pycache__/
