@@ -8353,6 +8353,8 @@ def plugins_planum(s, BAR):
         return
     r = subprocess.run([victi_look, "approve", PLANUM], env=s.env, capture_output=True, text=True, timeout=60)
     check(r.returncode == 0, f"victi-look approve {PLANUM} ({r.stdout.strip()} {r.stderr.strip()})")
+    # A look is not applied over one on trial.
+    s.until(lambda: look_status(s)["state"] == "applied", "the look before applied", timeout=90)
     check(look_order(s, "apply", PLANUM) == "ok", "Planum applied under the plugins")
     s.until(lambda: s.zone(BAR, label="Applications") is not None, "Planum's panel", timeout=90)
     s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=90)
