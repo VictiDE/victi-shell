@@ -386,9 +386,31 @@ mod pulse {
         seq: u32,
     }
 
+    /// The sound server's socket, as PulseAudio's clients find it: the
+    /// `unix:` of `PULSE_SERVER`, `native` in `PULSE_RUNTIME_PATH`, then
+    /// `pulse/native` in `XDG_RUNTIME_DIR`; the first that is there. (The
+    /// crate's own lookup puts `pulse/native` under `PULSE_RUNTIME_PATH`,
+    /// which already is the `pulse` folder, and gives up at the first one
+    /// missing.)
+    pub fn socket_path() -> Option<std::path::PathBuf> {
+        socket_path_in(|k| std::env::var_os(k))
+    }
+
+    pub fn socket_path_in(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<std::path::PathBuf> {
+        use std::path::PathBuf;
+        let server =
+            var("PULSE_SERVER").and_then(|s| s.to_str().and_then(|s| s.strip_prefix("unix:")).map(PathBuf::from));
+        let runtime = var("PULSE_RUNTIME_PATH").map(|d| PathBuf::from(d).join("native"));
+        let xdg = var("XDG_RUNTIME_DIR").map(|d| PathBuf::from(d).join("pulse/native"));
+        [server, runtime, xdg]
+            .into_iter()
+            .flatten()
+            .find(|p| p.is_absolute() && std::fs::metadata(p).is_ok())
+    }
+
     impl Pulse {
         pub fn connect(name: &str) -> R<Pulse> {
-            let path = pulseaudio::socket_path_from_env().ok_or("no sound server")?;
+            let path = socket_path().ok_or("no sound server")?;
             let stream = UnixStream::connect(path).map_err(|e| format!("the sound server: {e}"))?;
             stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
             let mut sock = BufReader::new(stream);
@@ -937,5 +959,44 @@ mod tests {
     fn without_network_manager_the_kernel_says_whether_there_is_a_way_out() {
         let v = kernel_value();
         assert!(v["online"].is_boolean() && v["kind"].is_string());
+    }
+}
+
+#[cfg(test)]
+mod sound_server_tests {
+    use super::pulse::socket_path_in;
+    use std::ffi::OsString;
+
+    /// `PULSE_RUNTIME_PATH` is the `pulse` folder itself; one that is not
+    /// there leaves the next place to look.
+    #[test]
+    fn the_sound_server_is_found_where_its_clients_look() {
+        let t = tempfile::tempdir().unwrap();
+        let pulse = t.path().join("pulse");
+        std::fs::create_dir_all(&pulse).unwrap();
+        std::fs::write(pulse.join("native"), b"").unwrap();
+        let var = |pairs: Vec<(&'static str, OsString)>| {
+            move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone())
+        };
+        let p = pulse.clone().into_os_string();
+        let rt = t.path().as_os_str().to_owned();
+        assert_eq!(
+            socket_path_in(var(vec![("PULSE_RUNTIME_PATH", p.clone())])),
+            Some(pulse.join("native"))
+        );
+        assert_eq!(
+            socket_path_in(var(vec![("XDG_RUNTIME_DIR", rt.clone())])),
+            Some(pulse.join("native"))
+        );
+        let gone = OsString::from("unix:/nowhere/native");
+        assert_eq!(
+            socket_path_in(var(vec![("PULSE_SERVER", gone), ("XDG_RUNTIME_DIR", rt)])),
+            Some(pulse.join("native"))
+        );
+        assert_eq!(
+            socket_path_in(var(vec![("PULSE_RUNTIME_PATH", OsString::from("relative"))])),
+            None
+        );
+        assert_eq!(socket_path_in(var(vec![])), None);
     }
 }
