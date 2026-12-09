@@ -83,10 +83,12 @@ impl Settings {
         shell_look: Option<String>,
         owns: BTreeMap<String, String>,
         options: Option<(String, String, victi_config::options::Schema)>,
+        arrange: Option<victi_config::settings::arrangement::ArrangeContext>,
     ) {
         let mut c = self.ctx.lock().unwrap();
         c.shell_look = shell_look;
         c.owns = owns;
+        c.arrange = arrange;
         c.look_options = None;
         if let Some((id, name, o)) = options {
             *c = c.clone().with_look_options(&id, &name, &o);
@@ -156,7 +158,11 @@ impl Settings {
             ["add", id, value @ ..] => {
                 {
                     let mut store = self.store.lock().unwrap();
-                    victi_config::settings::lists::add(&mut store, id, &value.join(" "))?;
+                    if victi_config::settings::arrangement::is_arrange(id) {
+                        victi_config::settings::arrangement::add(&mut store, &ctx, id, &value.join(" "))?;
+                    } else {
+                        victi_config::settings::lists::add(&mut store, id, &value.join(" "))?;
+                    }
                 }
                 eprintln!("victi-shell: settings: {id}: added");
                 self.changed();
@@ -166,7 +172,11 @@ impl Settings {
                 let n: usize = n.parse().map_err(|_| format!("“{n}” is not a place in the list"))?;
                 {
                     let mut store = self.store.lock().unwrap();
-                    victi_config::settings::lists::remove(&mut store, id, n)?;
+                    if victi_config::settings::arrangement::is_arrange(id) {
+                        victi_config::settings::arrangement::remove(&mut store, &ctx, id, n)?;
+                    } else {
+                        victi_config::settings::lists::remove(&mut store, id, n)?;
+                    }
                 }
                 eprintln!("victi-shell: settings: {id}: {n} taken out");
                 self.changed();
@@ -178,7 +188,11 @@ impl Settings {
                 };
                 {
                     let mut store = self.store.lock().unwrap();
-                    victi_config::settings::lists::move_to(&mut store, id, from, to)?;
+                    if victi_config::settings::arrangement::is_arrange(id) {
+                        victi_config::settings::arrangement::move_to(&mut store, &ctx, id, from, to)?;
+                    } else {
+                        victi_config::settings::lists::move_to(&mut store, id, from, to)?;
+                    }
                 }
                 eprintln!("victi-shell: settings: {id}: {from} moved to {to}");
                 self.changed();

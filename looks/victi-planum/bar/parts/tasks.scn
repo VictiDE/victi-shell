@@ -36,6 +36,7 @@ part Tasks {
     let tk_line = if(top_edge, 0, item_h - 2)
 
     group {
+        show: tasks_on
         clip box { from: tk_x0, item_y; size: tk_room, item_h }
         row {
             at: tk_x0, item_y

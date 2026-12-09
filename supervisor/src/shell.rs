@@ -208,6 +208,8 @@ pub struct Shell {
     settings_iface: std::sync::OnceLock<Option<Arc<crate::settings::Settings>>>,
     /// The enabled shell plugins' hosts and what they show (plugins/mod.rs).
     pub plugins: Arc<crate::plugins::Plugins>,
+    /// The applied look's places and items, arranged (crate::places).
+    places: crate::places::Places,
     /// What the plugins that watch the window manager were last told.
     plugins_wm_seen: Mutex<HashMap<&'static str, serde_json::Value>>,
     /// The desktop widgets: the edit mode, the outputs, each one's feeds.
@@ -621,6 +623,7 @@ impl Shell {
             night: Mutex::new(None),
             settings_iface: std::sync::OnceLock::new(),
             plugins: crate::plugins::Plugins::new(),
+            places: crate::places::Places::default(),
             plugins_wm_seen: Mutex::new(HashMap::new()),
             night_feed: Arc::new(Feed::new(night_lines(None))),
             locked: Mutex::new(false),
@@ -651,6 +654,15 @@ impl Shell {
         shell.plugins.set_asker(Arc::new(move |id, m, what, name, args| {
             let shell = me.upgrade().ok_or("the shell is stopping")?;
             shell.plugin_asks(id, m, what, name, args)
+        }));
+        // A plugin's arrangement or indicators changed: the places again.
+        let me = Arc::downgrade(&shell);
+        shell.plugins.on_arranged(Arc::new(move || {
+            if let Some(shell) = me.upgrade() {
+                let (layers, live) = shell.plugins.arrangement();
+                shell.places.set_plugins(layers, live);
+                shell.places.push();
+            }
         }));
         // Where a plugin's popup goes under a shell look.
         let me = Arc::downgrade(&shell);
@@ -893,7 +905,39 @@ impl Shell {
         self.dock_settings.set(facts::dock_lines(&config.dock));
         self.notification_settings
             .set(facts::notification_lines(&config.notifications));
+        self.push_places(&config.bar);
         self.wake();
+    }
+
+    /// The applied look's places, worked out again (its table, shell.toml's
+    /// bar, victi.toml's arrangement) and told to the scenes.
+    pub(crate) fn push_places(&self, bar: &victi_config::BarConfig) {
+        let (id, name, table, look_default, person) = {
+            let l = self.look.lock().unwrap();
+            let Some(a) = l.applied.as_ref() else { return };
+            let table = crate::places::table_for(&self.paths.scenes, &a.look, bar);
+            (
+                a.id().to_owned(),
+                a.look.manifest.look.name.clone(),
+                table,
+                None,
+                l.shared
+                    .as_ref()
+                    .map(|s| s.look.arrangement.clone())
+                    .unwrap_or_default(),
+            )
+        };
+        self.places.set_look(&id, &name, table, look_default);
+        self.places.set_person(&person);
+        let (layers, live) = self.plugins.arrangement();
+        self.places.set_plugins(layers, live);
+        self.places.push();
+    }
+
+    /// `msg arrange`: the places of the look applied, what each shows and
+    /// who put it there.
+    pub(crate) fn arrange_report(&self) -> String {
+        self.places.report().to_string()
     }
 
     /// Runs the on-screen display and the session menu from a copy with
@@ -1565,6 +1609,7 @@ impl Shell {
                     self.shell_look_name(),
                     self.shell_look_owns(),
                     self.applied_look_options(),
+                    self.places.context(),
                 );
                 s.listen(stream);
             }
@@ -1657,6 +1702,7 @@ impl Shell {
                     self.shell_look_name(),
                     self.shell_look_owns(),
                     self.applied_look_options(),
+                    self.places.context(),
                 );
                 let out = s.answer(words)?;
                 // Appearance starts with the look.
@@ -1693,6 +1739,19 @@ impl Shell {
                 self.settings_change_allowed()?;
             }
             return self.plugins.order(rest, self.paths.config_dir.as_deref());
+        }
+        // The applied look's places (victi-config's arrange): `msg arrange`
+        // says them; the person's changes go through `msg settings` rows
+        // `arrange:PLACE`, `msg arrange reset` puts the look's back.
+        match words {
+            ["arrange"] | ["arrange", "status"] => return Ok(self.arrange_report()),
+            ["arrange", "reset"] => return self.settings_order(&["reset", "arrange"]),
+            ["arrange", ..] => {
+                return Err(
+                    "arrange: status, reset (changes: msg settings add|remove|move|reset arrange:PLACE)".into(),
+                );
+            }
+            _ => {}
         }
         if let ["settings", sub, rest @ ..] = words
             && matches!(
@@ -3260,6 +3319,7 @@ impl Shell {
                 if self.takes_look_options(scene) {
                     feeds.push(self.look_options.clone());
                 }
+                feeds.extend(self.places.feed_for("bar", scene));
                 feeds
             }
             Kind::Bar(None) => {
@@ -3279,6 +3339,7 @@ impl Shell {
                 if self.takes_look_options(scene) {
                     feeds.push(self.look_options.clone());
                 }
+                feeds.extend(self.places.feed_for("bar", scene));
                 feeds
             }
             Kind::Notifications => vec![
@@ -3317,11 +3378,15 @@ impl Shell {
                 self.osd_settings.clone(),
                 self.osd_covered.clone(),
             ],
-            Kind::SessionMenu => vec![
-                self.theme.clone(),
-                self.current_output.clone(),
-                self.session_info.clone(),
-            ],
+            Kind::SessionMenu => {
+                let mut feeds = vec![
+                    self.theme.clone(),
+                    self.current_output.clone(),
+                    self.session_info.clone(),
+                ];
+                feeds.extend(self.places.feed_for("session", scene));
+                feeds
+            }
             Kind::Screenshot => vec![self.theme.clone()],
             Kind::Clipboard => vec![self.theme.clone(), self.current_output.clone(), self.clip_feed.clone()],
             Kind::Player => vec![

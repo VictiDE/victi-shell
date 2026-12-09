@@ -42,7 +42,7 @@ pub struct LookNow {
     trial: Option<Trial>,
     state: &'static str,
     reason: String,
-    shared: Option<SharedConfig>,
+    pub(crate) shared: Option<SharedConfig>,
     generation: u32,
     /// The id victi.toml last named whose apply failed (not tried again
     /// until victi.toml names another).
@@ -183,6 +183,8 @@ impl Shell {
             self.apply_limen();
         }
         self.push_look_options();
+        let bar = self.settings.lock().unwrap().0.bar.clone();
+        self.push_places(&bar);
     }
 
     fn approvals() -> Approvals {

@@ -7639,6 +7639,10 @@ def plugins_prepare(s):
             f.write(body)
     with open(os.path.join(own, "e2e-kit", "icon.png"), "wb") as f:
         f.write(kit_icon_png())
+    os.makedirs(os.path.join(own, "e2e-arrange"))
+    for name, body in (("plugin.toml", ARRANGE_TOML), ("main.luau", ARRANGE_LUAU)):
+        with open(os.path.join(own, "e2e-arrange", name), "w") as f:
+            f.write(body)
     os.makedirs(os.path.join(own, "e2e-grants"))
     for name, body in (("plugin.toml", GRANTS_TOML), ("main.luau", GRANTS_LUAU)):
         with open(os.path.join(own, "e2e-grants", name), "w") as f:
@@ -7883,7 +7887,8 @@ def plugins(s):
                                      capture_output=True, text=True, timeout=20).stdout)
     check(info["clipboard_history"] is True and any("CAN READ EVERYTHING YOU COPY" in p["what"] for p in info["permissions"]),
           "the clipboard history's permission is said in capitals")
-    for pid in ("system-monitor", "calculator", "clipboard-history", "centred-master", "monitor-rules", "e2e-hang", "e2e-kit", "e2e-grants"):
+    for pid in ("system-monitor", "calculator", "clipboard-history", "centred-master", "monitor-rules", "e2e-hang", "e2e-kit", "e2e-grants",
+                "e2e-arrange"):
         r = subprocess.run([s.victi_plugin, "approve", pid], env=s.env, capture_output=True, text=True, timeout=20)
         check(r.returncode == 0, f"victi-plugin approve {pid} ({r.stderr.strip()})")
 
@@ -7951,6 +7956,8 @@ def plugins(s):
 
     plugins_kit(s, BAR)
     plugins_grants(s, BAR)
+    print("  a plugin arranging the shell:", flush=True)
+    plugins_arrange(s, BAR)
 
     # The look changes under them: nothing of a plugin starts again.
     before = {pid: plugin_state(s, pid).get("pid") for pid in ("system-monitor", "calculator")}
@@ -7973,6 +7980,8 @@ def plugins(s):
     check(look_order(s, "revert") == "ok", "back to VictiDE's look")
     s.until(lambda: (s.bar_layer() or {}).get("exclusive_zone") == 46, "the islands back", timeout=60)
     s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=90)
+    print("  Planum under the plugins:", flush=True)
+    plugins_planum(s, BAR)
 
     # A layout: centred-master, metator's, the middle window in the middle.
     check(s.msg("plugin", "enable", "centred-master") == "", "centred-master turned on")
@@ -8037,6 +8046,313 @@ def plugins(s):
     wake1 = min(shell_wakeups(s, 10) for _ in range(2))
     print(f"  at rest with every plugin off again: {wake1:.2f} wake-ups/s", flush=True)
     check(wake1 <= wake0 * 1.3 + 0.5, f"the shell at rest wakes as before ({wake0:.2f}/s → {wake1:.2f}/s)")
+
+
+# ── Places: what a look's panel and menus show, and where ────────────
+# (victi-config's arrange; lib/places.toml, a look's places.toml; victi-session's
+# docs/looks.md, "Places and items")
+
+ARRANGE_TOML = """[plugin]
+id = "e2e-arrange"
+name = "Tidy"
+version = "1.0.0"
+kind = "shell"
+icon = "note"
+
+[requires]
+api = 1
+
+[shell]
+main = "main.luau"
+provides = ["indicator"]
+
+[permissions]
+arrange = true
+
+[permissions.why]
+arrange = "To show that a plugin may tidy the panel"
+"""
+ARRANGE_LUAU = """victi.indicator({ icon = "note", text = "tidy" })
+victi.on("action", function(id, v)
+    if id == "hide" then
+        victi.arrange.hide(v, function(r) victi.log("hide " .. v .. " " .. victi.json.encode(r)) end)
+    elseif id == "place" then
+        local item, place = string.match(v, "^(%S+) (%S+)$")
+        victi.arrange.place(item, place, nil, function(r) victi.log("place " .. v .. " " .. victi.json.encode(r)) end)
+    elseif id == "protected" then
+        local ok, e = pcall(victi.arrange.hide, v)
+        victi.log("protected " .. v .. " " .. (if ok then "allowed" else tostring(e)))
+    elseif id == "reset" then
+        victi.arrange.reset()
+    end
+end)
+"""
+
+
+def arrange_settings(s, *words):
+    """`msg settings WORDS…`: whether it was done, and what was said."""
+    r = subprocess.run([s.shell, "msg", "settings", *words], env=s.env, capture_output=True, text=True, timeout=30)
+    return r.returncode == 0, (r.stdout + r.stderr).strip()
+
+
+def fact_is(s, scene, name, value):
+    try:
+        return float(s.get(scene, name)) == value
+    except ValueError:
+        return False
+
+
+def arrange_page_shot(s, name):
+    """Settings on Appearance, at Arrange (found by its words, as a person
+    would): a picture place-NAME-settings.png."""
+    settings_bin = os.environ.get("VICTI_SETTINGS") or os.path.join(ROOT, "victi-settings", "target", "release", "victi-settings")
+    if not os.path.exists(settings_bin):
+        print(f"  Settings' Arrange: no picture (no victi-settings at {settings_bin})", flush=True)
+        return
+    before = window_ids(s, "victi-settings")
+    s.spawn(f"arrange-settings-{name}", [settings_bin, "--page", "appearance", "--config-dir", s.config], env=settings_env(s))
+    w = new_window(s, "victi-settings", before, f"[{name}] Settings")
+    s.wm_action("focus-window", w["id"])
+    time.sleep(1.5)
+    s.type("arrange places")
+    time.sleep(1)
+    s.key("Return")
+    time.sleep(2.5)
+    s.settle()
+    s.shot(f"place-{name}-settings")
+    close_window(s, w)
+
+
+def arrange_shell_bar(s, name, bar):
+    """A look whose bar is VictiDE's (victi, victi-classic): the clock hidden,
+    the workspaces moved to the right, the recording indicator refused,
+    the session menu's Settings moved to its end; all reset with one order.
+    Pictures place-NAME-*.png."""
+    s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=90)
+    rep = json.loads(s.msg("arrange"))
+    ids = [p["id"] for p in rep["places"]]
+    check({"bar_start", "bar_centre", "bar_end", "bar_plugins", "bar_tray", "session_rows"} <= set(ids),
+          f"[{name}] VictiDE's places, with the bar's and the session menu's ({ids})")
+    check(set(rep["protected"]) >= {"capture", "screen_sampling", "lock"}, f"[{name}] what is protected is said ({rep['protected']})")
+    s.until(lambda: fact_is(s, bar, "arr.clock", 101), f"[{name}] the bar told where its clock is")
+    s.settle()
+    s.shot(f"place-{name}-0-before")
+    arrange_page_shot(s, name)
+
+    # The clock hidden.
+    ok, said = arrange_settings(s, "add", "arrange:hidden", "clock")
+    check(ok, f"[{name}] msg settings add arrange:hidden clock ({said})")
+    s.until(lambda: fact_is(s, bar, "arr.clock", -1), f"[{name}] the bar told its clock is not shown")
+    with open(os.path.join(s.config, "victi.toml")) as f:
+        vt = f.read()
+    check("[look.arrangement." in vt and '"clock"' in vt, f"[{name}] the arrangement is in victi.toml")
+    time.sleep(1)
+    s.settle()
+    s.shot(f"place-{name}-1-clock-hidden")
+
+    # The workspaces to the right end's start.
+    ok, said = arrange_settings(s, "add", "arrange:bar_end", "workspaces", "0")
+    check(ok, f"[{name}] the workspaces moved ({said})")
+    s.until(lambda: fact_is(s, bar, "arr.workspaces", 200), f"[{name}] the bar told the workspaces are at its right")
+    z = s.still_zone(bar, label="Workspaces")
+    check(z is not None and z["box"][0] > SIZE[0] // 2, f"[{name}] the workspaces drawn at the right ({z and z['box']})")
+    s.settle()
+    s.shot(f"place-{name}-2-pager-moved")
+
+    # What VictiDE protects.
+    ok, said = arrange_settings(s, "add", "arrange:hidden", "capture")
+    check(not ok and "cannot be hidden" in said, f"[{name}] the recording indicator cannot be hidden ({said})")
+
+    # The session menu: Settings at its end, Hibernate not shown.
+    ok, said = arrange_settings(s, "add", "arrange:session_rows", "settings")
+    check(ok, f"[{name}] Settings moved in the session menu ({said})")
+    s.msg("session")
+    s.keyboard_on(MENU, f"[{name}] the session menu")
+    s.until(lambda: s.zone(MENU, label="Settings") is not None and s.zone(MENU, label="Power off") is not None,
+            f"[{name}] its tiles")
+    s.until(lambda: s.zone(MENU, label="Settings")["box"][0] > s.zone(MENU, label="Power off")["box"][0],
+            f"[{name}] Settings after Power off")
+    time.sleep(0.8)
+    s.settle()
+    s.shot(f"place-{name}-3-session-menu")
+    s.key("Escape")
+    s.until(lambda: s.layer(MENU) is None, f"[{name}] the session menu closed")
+
+    # One order puts it all back.
+    s.msg("arrange", "reset")
+    s.until(lambda: fact_is(s, bar, "arr.clock", 101) and fact_is(s, bar, "arr.workspaces", 0),
+            f"[{name}] the bar as it comes after a reset")
+    with open(os.path.join(s.config, "victi.toml")) as f:
+        vt = f.read()
+    check("[look.arrangement." not in vt, f"[{name}] the reset leaves no arrangement in victi.toml")
+    time.sleep(1)
+    s.settle()
+    s.shot(f"place-{name}-4-reset")
+
+
+def arrange_planum(s, bar1, shot):
+    """Planum's places (looks/victi-planum/places.toml): the clock hidden,
+    the pager moved to the end, Lock and Log out on the menu's foot, a
+    desktop menu row added; Settings' Arrange; reset."""
+    rep = json.loads(s.msg("arrange"))
+    ids = [p["id"] for p in rep["places"]]
+    check({"panel_start", "panel_end", "panel_status", "panel_tray", "menu_footer", "menu_more", "desktop_menu",
+           "session_rows"} <= set(ids), f"Planum's places, and VictiDE's session menu's ({ids})")
+    check(not any(i.startswith("bar_") for i in ids), f"none of VictiDE's bar's places under Planum ({ids})")
+    s.until(lambda: fact_is(s, bar1, "arr.clock", 202), "Planum's panel told where its clock is")
+    shot("20-arrange-before")
+    arrange_page_shot(s, "planum")
+    ok, said = arrange_settings(s, "add", "arrange:hidden", "clock")
+    check(ok, f"Planum's clock hidden ({said})")
+    s.until(lambda: fact_is(s, bar1, "arr.clock", -1), "the panel told its clock is not shown")
+    s.until(lambda: s.zone(bar1, name="clock_hit") is None, "no clock on the panel")
+    time.sleep(0.8)
+    shot("21-arrange-clock-hidden")
+    ok, said = arrange_settings(s, "add", "arrange:panel_end", "pager", "0")
+    check(ok, f"Planum's pager to the end ({said})")
+    s.until(lambda: fact_is(s, bar1, "arr.pager", 200), "the panel told its pager is at the end")
+    z = s.still_zone(bar1, label="Workspace 1")
+    check(z is not None and z["box"][0] > SIZE[0] // 2, f"the pager drawn at the panel's end ({z and z['box']})")
+    time.sleep(0.8)
+    shot("22-arrange-pager-moved")
+    # Lock and Log out on the foot, Sleep behind More.
+    for words in (("add", "arrange:menu_footer", "menu_lock", "0"), ("add", "arrange:menu_footer", "menu_logout", "1"),
+                  ("add", "arrange:menu_more", "menu_sleep")):
+        ok, said = arrange_settings(s, *words)
+        check(ok, f"msg settings {' '.join(words)} ({said})")
+    s.click(*centre(s.zone(bar1, label="Applications")["box"], (s.layer(bar1)["rect"][0], s.layer(bar1)["rect"][1])))
+    s.until(lambda: s.get(bar1, "pop") == "menu", "the menu open")
+    s.until(lambda: s.zone(bar1, label="Lock") is not None, "Lock on the menu's foot")
+    time.sleep(1)
+    shot("23-arrange-menu-foot")
+    s.key("Escape")
+    s.until(lambda: s.get(bar1, "pop") == "none", "the menu closed")
+    # The recording indicator is VictiDE's to keep.
+    ok, said = arrange_settings(s, "add", "arrange:hidden", "capture")
+    check(not ok and "cannot be hidden" in said, f"Planum's recording indicator cannot be hidden ({said})")
+    s.msg("arrange", "reset")
+    s.until(lambda: fact_is(s, bar1, "arr.clock", 202) and fact_is(s, bar1, "arr.pager", 1), "Planum's panel as it comes")
+    time.sleep(0.8)
+    shot("24-arrange-reset")
+
+
+def plugins_arrange(s, BAR):
+    """A plugin granted "arrange the shell": its consent said loudly; it
+    hides the clock and moves the workspaces (said in Settings as its own);
+    the person's choice wins; what VictiDE protects is refused to it; its
+    changes undone when it is turned off."""
+    info = json.loads(subprocess.run([s.victi_plugin, "info", "e2e-arrange", "--json"], env=s.env,
+                                     capture_output=True, text=True, timeout=20).stdout)
+    check(any("CAN HIDE, MOVE AND ADD THINGS IN YOUR PANEL AND MENUS" in p["what"] for p in info["permissions"]),
+          "arranging the shell is asked for in capitals")
+    check(s.msg("plugin", "enable", "e2e-arrange") == "", "e2e-arrange turned on")
+    s.until(lambda: plugin_list(s)["e2e-arrange"]["state"] == "running", "e2e-arrange running", timeout=30)
+    log_path = os.path.join(s.out, "shell.log")
+
+    def said(prefix):
+        with open(log_path, errors="replace") as f:
+            lines = [l.split("plugin e2e-arrange: ", 1)[1].strip() for l in f if "plugin e2e-arrange: " in l]
+        return [l[len(prefix):].strip() for l in lines if l.startswith(prefix)]
+
+    s.settle()
+    s.shot("place-plugin-0-before")
+    s.msg("plugin", "action", "e2e-arrange", "hide", "clock")
+    s.until(lambda: fact_is(s, BAR, "arr.clock", -1), "the plugin hid the clock")
+    s.msg("plugin", "action", "e2e-arrange", "place", "workspaces bar_end")
+    s.until(lambda: float(s.get(BAR, "arr.workspaces") or 0) >= 200, "the plugin moved the workspaces")
+    hidden = json.loads(s.msg("settings", "get", "arrange:hidden"))
+    helps = [i.get("help") for i in hidden.get("items", []) if i.get("value") == "clock"]
+    check(helps == ["Moved by Tidy"], f"Settings says who hid the clock ({helps})")
+    rep = json.loads(s.msg("arrange"))
+    check(any(h["item"] == "clock" and h["by"].get("plugin") == "e2e-arrange" for h in rep["hidden"]),
+          "the shell says the plugin hid it")
+    time.sleep(1)
+    s.settle()
+    s.shot("place-plugin-1-rearranged")
+    # What VictiDE protects: refused in the plugin itself.
+    s.msg("plugin", "action", "e2e-arrange", "protected", "capture")
+    s.until(lambda: said("protected capture"), "the plugin's word on the recording indicator", timeout=15)
+    check("no plugin may hide or move it" in said("protected capture")[-1], f"refused to the plugin ({said('protected capture')[-1]})")
+    s.msg("plugin", "action", "e2e-arrange", "protected", "lock")
+    s.until(lambda: said("protected lock"), "the plugin's word on Lock", timeout=15)
+    check("no plugin may hide or move it" in said("protected lock")[-1], f"Lock refused to the plugin ({said('protected lock')[-1]})")
+    # The person's choice wins: the workspaces back at the left.
+    ok, words = arrange_settings(s, "add", "arrange:bar_start", "workspaces", "0")
+    check(ok, f"the person puts the workspaces back ({words})")
+    s.until(lambda: fact_is(s, BAR, "arr.workspaces", 0), "the person's choice over the plugin's")
+    # Turned off: its changes go, the person's stay.
+    check(s.msg("plugin", "disable", "e2e-arrange") == "", "e2e-arrange turned off")
+    s.until(lambda: fact_is(s, BAR, "arr.clock", 101), "the clock back once the plugin is off")
+    rep = json.loads(s.msg("arrange"))
+    check(not any(h["by"].get("plugin") == "e2e-arrange" for h in rep["hidden"]), "nothing left of the plugin's")
+    time.sleep(1)
+    s.settle()
+    s.shot("place-plugin-2-undone")
+    s.msg("arrange", "reset")
+
+
+def foot_zones(s, bar1):
+    """The zones of the buttons along Planum's menu's foot."""
+    out = []
+
+    def walk(nodes):
+        for n in nodes:
+            if n.get("name", "").startswith("f_hit") and n.get("role") != "text":
+                out.append(n)
+            walk(n.get("children", []))
+    for p in s.describe(bar1):
+        walk(p.get("nodes", []))
+    return out
+
+
+def plugin_in_planum_foot(s, bar1, plugin):
+    """Under Planum: a plugin's indicator added to the application menu's
+    foot (as a person does from Settings), shown there beside the session's
+    buttons, then taken out again."""
+    lx, ly = s.layer(bar1)["rect"][0], s.layer(bar1)["rect"][1]
+
+    def open_menu():
+        s.click(*centre(s.zone(bar1, label="Applications")["box"], (lx, ly)))
+        s.until(lambda: s.get(bar1, "pop") == "menu", "the menu open")
+        time.sleep(1)
+        s.settle()
+    open_menu()
+    before = len(foot_zones(s, bar1))
+    s.shot("place-planum-foot-0")
+    s.key("Escape")
+    ok, said = arrange_settings(s, "add", "arrange:menu_footer", f"plugin:{plugin}")
+    check(ok, f"{plugin}'s indicator added to the menu's foot ({said})")
+    open_menu()
+    s.until(lambda: len(foot_zones(s, bar1)) == before + 1,
+            f"{plugin}'s indicator on the menu's foot ({before} buttons before)")
+    labels = [z.get("label") for z in foot_zones(s, bar1)]
+    check(labels[-1] not in ("Sleep", "Restart", "Shut down"), f"the foot ends with the plugin's indicator ({labels})")
+    s.shot("place-planum-foot-1")
+    s.key("Escape")
+    s.msg("arrange", "reset")
+    open_menu()
+    s.until(lambda: len(foot_zones(s, bar1)) == before, "the foot as Planum has it again")
+    s.key("Escape")
+
+
+def plugins_planum(s, BAR):
+    """Planum under the plugins: an indicator of theirs added to its menu's
+    foot (places), and pressed on its panel."""
+    victi_look = os.environ.get("VICTI_LOOK") or os.path.join(ROOT, "victi-session", "look", "target", "release", "victi-look")
+    if not os.path.exists(victi_look):
+        print(f"  Planum: skipped (no victi-look at {victi_look})", flush=True)
+        return
+    r = subprocess.run([victi_look, "approve", PLANUM], env=s.env, capture_output=True, text=True, timeout=60)
+    check(r.returncode == 0, f"victi-look approve {PLANUM} ({r.stdout.strip()} {r.stderr.strip()})")
+    check(look_order(s, "apply", PLANUM) == "ok", "Planum applied under the plugins")
+    s.until(lambda: s.zone(BAR, label="Applications") is not None, "Planum's panel", timeout=90)
+    s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=90)
+    plugin_in_planum_foot(s, BAR, "clipboard-history")
+    s.pointer(SIZE[0] // 2, SIZE[1] // 2)
+    s.until(lambda: look_status(s)["state"] == "applied", "Planum's trial to end", timeout=90)
+    check(look_order(s, "revert") == "ok", "back to VictiDE's look")
+    s.until(lambda: (s.bar_layer() or {}).get("exclusive_zone") == 46, "the islands back", timeout=60)
+    s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=90)
 
 
 def look_status(s):
@@ -8671,6 +8987,9 @@ def look_planum(s):
     # with the look's style written in (its radii, its solid surfaces, its
     # window colours, a flat sidebar), as the shell's parts.
     planum_settings(s, shot)
+
+    # Its places arranged: what the panel and the menus show, and where.
+    arrange_planum(s, bar1, shot)
 
     # At rest: nothing moves, nothing wakes more than once a second.
     s.pointer(W // 2, H // 3)
@@ -11754,6 +12073,8 @@ def main():
             s.until(lambda: (s.bar_layer() or {}).get("exclusive_zone") == 38, "Classic's bar", timeout=60)
             workspace_switch(s, "classic", lambda: s.wm_action("switch-workspace-down"),
                              lambda: s.wm_action("switch-workspace-up"))
+            print("places under Victi Classic:", flush=True)
+            arrange_shell_bar(s, "classic", "victi-bar-HEADLESS-1")
             print("look planum:", flush=True)
             look_planum(s)
         elif "--plugins" in sys.argv:
@@ -11901,6 +12222,8 @@ def main():
             print("checks:", flush=True)
             checks(s)
             features(s)
+            print("places:", flush=True)
+            arrange_shell_bar(s, "victi", "victi-bar-HEADLESS-1")
             if "--gallery" in sys.argv:
                 print("gallery:", flush=True)
                 gallery(s)

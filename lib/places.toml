@@ -1,0 +1,223 @@
+# VictiDE's own places and items: what a person (Settings, Appearance,
+# "Arrange", or `victi-shell msg settings`) and a plugin granted "arrange
+# the shell" may hide, move and add, in the scenes of VictiDE's own looks
+# (victi, victi-classic) and of every look that keeps these parts.
+# victi-session's docs/looks.md, "Places and items", is the contract; a
+# `parts` look that replaces a part ships a places.toml of its own for it,
+# and these places of that part are then gone.
+#
+# The bar's three sides start from shell.toml's `[bar] modules_left`,
+# `modules_center` and `modules_right` when that file sets them (the
+# supervisor puts them in these defaults), so a bar arranged before places
+# keeps its arrangement.
+
+format = 1
+
+# ── the bar ──────────────────────────────────────────────────────
+
+[[place]]
+id = "bar_start"
+facts = true
+part = "bar"
+group = "Bar"
+label = "Left"
+takes = ["module"]
+default = ["workspaces", "title"]
+
+[[place]]
+id = "bar_centre"
+facts = true
+part = "bar"
+group = "Bar"
+label = "Centre"
+takes = ["module"]
+default = ["media", "clock"]
+
+[[place]]
+id = "bar_end"
+facts = true
+part = "bar"
+group = "Bar"
+label = "Right"
+takes = ["module"]
+default = ["capture", "session", "tray", "night_light", "updates", "network", "bluetooth", "volume", "battery", "plugins", "keyboard", "bell"]
+
+# The plugins' indicators, in their own island of the bar.
+[[place]]
+id = "bar_plugins"
+part = "bar"
+group = "Indicators"
+label = "Plugins' indicators"
+takes = ["indicator"]
+default = ["plugin:*"]
+max = 8
+
+# The tray's items (`tray:ID`, ID the item's own id; `tray:*` the rest).
+[[place]]
+id = "bar_tray"
+part = "bar"
+group = "Tray"
+label = "Tray"
+takes = ["tray"]
+default = ["tray:*"]
+max = 8
+
+[[item]]
+id = "workspaces"
+part = "bar"
+label = "Workspaces"
+kind = "module"
+
+[[item]]
+id = "title"
+part = "bar"
+label = "Window title"
+kind = "module"
+
+[[item]]
+id = "clock"
+part = "bar"
+label = "Clock"
+kind = "module"
+
+[[item]]
+id = "media"
+part = "bar"
+label = "Now playing"
+kind = "module"
+help = "Shown while something plays"
+
+[[item]]
+id = "tray"
+part = "bar"
+label = "Tray"
+kind = "module"
+
+[[item]]
+id = "night_light"
+part = "bar"
+label = "Night light"
+kind = "module"
+
+[[item]]
+id = "updates"
+part = "bar"
+label = "Updates"
+kind = "module"
+help = "Shown while updates wait"
+
+[[item]]
+id = "network"
+part = "bar"
+label = "Network"
+kind = "module"
+
+[[item]]
+id = "bluetooth"
+part = "bar"
+label = "Bluetooth"
+kind = "module"
+
+[[item]]
+id = "volume"
+part = "bar"
+label = "Volume"
+kind = "module"
+
+[[item]]
+id = "battery"
+part = "bar"
+label = "Battery"
+kind = "module"
+
+[[item]]
+id = "plugins"
+part = "bar"
+label = "Plugins' indicators"
+kind = "module"
+
+[[item]]
+id = "keyboard"
+part = "bar"
+label = "Keyboard layout"
+kind = "module"
+
+[[item]]
+id = "bell"
+part = "bar"
+label = "Notifications"
+kind = "module"
+
+[[item]]
+id = "session"
+part = "bar"
+label = "Power button"
+kind = "module"
+
+# Shown while the screen is shared or recorded: VictiDE's to protect (never
+# hidden, never moved off its side; it may be moved along it).
+[[item]]
+id = "capture"
+part = "bar"
+label = "Screen sharing"
+kind = "module"
+
+# ── the session menu ─────────────────────────────────────────────
+
+[[place]]
+id = "session_rows"
+facts = true
+part = "session"
+group = "Session menu"
+label = "Session menu"
+takes = ["action"]
+default = ["settings", "lock", "logout", "suspend", "hibernate", "restart", "poweroff"]
+max = 7
+
+[[item]]
+id = "settings"
+part = "session"
+label = "Settings"
+kind = "action"
+
+# Lock: the person may hide or move it; no plugin may.
+[[item]]
+id = "lock"
+part = "session"
+label = "Lock"
+kind = "action"
+
+[[item]]
+id = "logout"
+part = "session"
+label = "Log out"
+kind = "action"
+
+[[item]]
+id = "suspend"
+part = "session"
+label = "Suspend"
+kind = "action"
+
+[[item]]
+id = "hibernate"
+part = "session"
+label = "Hibernate"
+kind = "action"
+help = "Shown where the system can hibernate"
+
+[[item]]
+id = "restart"
+part = "session"
+label = "Restart"
+kind = "action"
+
+[[item]]
+id = "poweroff"
+part = "session"
+label = "Power off"
+kind = "action"
+
+# ── extension points (derived looks replace these components) ────
+# Each a component alone in its file, the inputs it is given, and the room
+# it has; `version` goes up whenever either changes incompatibly.

@@ -11,8 +11,34 @@
 local WORDS = { [0] = "lock", "logout", "suspend", "hibernate", "reboot", "poweroff" }
 local NAMES = { [0] = "Lock", "Log out", "Suspend", "Hibernate", "Restart", "Power off", "Settings" }
 local SETTINGS = 6
--- The tiles from left to right, as the keys go along them.
-local ORDER = { SETTINGS, 0, 1, 2, 3, 4, 5 }
+-- The tiles from left to right, as the keys go along them: the
+-- arrangement's (`text arrange.session_rows`), else VictiDE's own.
+local DEFAULT_ORDER = { SETTINGS, 0, 1, 2, 3, 4, 5 }
+local BY_NAME = { settings = SETTINGS, lock = 0, logout = 1, suspend = 2, hibernate = 3, restart = 4, poweroff = 5 }
+local ORDER = DEFAULT_ORDER
+on("text:arrange.session_rows", function(raw)
+    local ok, names = pcall(json.decode, raw or "")
+    if not ok or type(names) ~= "table" then
+        ORDER = DEFAULT_ORDER
+        return
+    end
+    local order = {}
+    for _, n in ipairs(names) do
+        if BY_NAME[n] ~= nil then
+            order[#order + 1] = BY_NAME[n]
+        end
+    end
+    ORDER = order
+end)
+
+local function shown(k)
+    for _, o in ipairs(ORDER) do
+        if o == k then
+            return true
+        end
+    end
+    return false
+end
 local COUNTDOWN = 10 -- seconds before a destructive action goes ahead
 
 local seq = 0
@@ -79,7 +105,8 @@ local function open_menu(where)
         text["session.where"] = (where ~= nil and where ~= "") and where or text["out.current"]
     end
     to_menu()
-    fact.sel = 0
+    -- The first tile that can be used, Lock where it is shown.
+    fact.sel = if shown(0) then 0 else (ORDER[1] or 0)
     fact.kb_used = false
     fact.shown = true
     request("refresh")
@@ -225,6 +252,9 @@ end)
 on("move", function(d)
     fact.kb_used = true
     if fact.stage == "menu" then
+        if #ORDER == 0 then
+            return
+        end
         local at = 1
         for i, k in ipairs(ORDER) do
             if k == fact.sel then

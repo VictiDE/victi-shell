@@ -72,6 +72,23 @@ impl Shell {
                 n.send(&m.plugin.name, title, body, "", None, &[], Box::new(|_| {}))?;
                 Ok(Value::Null)
             }
+            // Arranging the shell (victi.arrange): its whole arrangement,
+            // or the places as they are.
+            "arrange" => {
+                if !p.arrange {
+                    return Err(format!("{id} has no permission to arrange the shell"));
+                }
+                match name {
+                    "set" => {
+                        let ops: Vec<victi_config::arrange::Op> =
+                            serde_json::from_value(args.clone()).map_err(|e| format!("arrange: {e}"))?;
+                        self.plugins.set_arrange(id, ops)?;
+                        Ok(Value::Bool(true))
+                    }
+                    "places" => Ok(self.places.report()),
+                    other => Err(format!("arrange: no \"{other}\"")),
+                }
+            }
             other => Err(format!("no question \"{other}\"")),
         }
     }

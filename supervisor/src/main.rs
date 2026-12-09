@@ -47,6 +47,7 @@ mod nightlight;
 mod notify;
 mod palette;
 mod picture;
+mod places;
 mod plan;
 mod plugins;
 mod policy;

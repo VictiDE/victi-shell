@@ -388,6 +388,9 @@ struct Context {
     store: Map<String, Value>,
     last_notify: Option<Instant>,
     jobs: mpsc::Sender<Msg>,
+    /// Its arrangement of the shell (`victi.arrange`), all of it: sent whole
+    /// each time it changes, so the supervisor's copy is always this.
+    arrange: Vec<victi_config::arrange::Op>,
 }
 
 /// What wakes the main loop.
@@ -1360,6 +1363,78 @@ fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
+    // `victi.arrange`: hide, move and add items of the look's places, with
+    // the grant "arrange the shell" (victi-session's docs/plugins.md). The
+    // whole of its changes goes to the supervisor each time; items VictiDE
+    // protects are refused here and there.
+    let arr = lua.create_table()?;
+    fn arrange_send(lua: &Lua, op: Option<victi_config::arrange::Op>, f: Option<Function>) -> mlua::Result<()> {
+        let all = {
+            let mut c = ctx(lua);
+            if !c.manifest.permissions.arrange {
+                return Err(rt("no permission to arrange the shell"));
+            }
+            let mut all = c.arrange.clone();
+            if let Some(op) = op {
+                victi_config::arrange::check_ops(std::slice::from_ref(&op)).map_err(rt)?;
+                // The newest change of an item is the one kept.
+                all.retain(|o| o.item() != op.item());
+                all.push(op);
+                victi_config::arrange::check_ops(&all).map_err(rt)?;
+            } else {
+                all.clear();
+            }
+            c.arrange = all.clone();
+            all
+        };
+        ask(
+            lua,
+            "arrange",
+            "set",
+            serde_json::to_value(&all).unwrap_or(Value::Null),
+            f,
+        )
+    }
+    arr.set(
+        "place",
+        lua.create_function(
+            |lua, (item, place, how, f): (String, String, Option<LuaValue>, Option<Function>)| {
+                let how = match how {
+                    Some(h) => from_lua(&h).map_err(rt)?,
+                    None => Value::Null,
+                };
+                let op = victi_config::arrange::Op::Place {
+                    item,
+                    place,
+                    before: how["before"].as_str().map(str::to_owned),
+                    at: how["at"].as_u64().map(|n| n as usize),
+                };
+                arrange_send(lua, Some(op), f)
+            },
+        )?,
+    )?;
+    arr.set(
+        "hide",
+        lua.create_function(|lua, (item, f): (String, Option<Function>)| {
+            arrange_send(lua, Some(victi_config::arrange::Op::Hide { item }), f)
+        })?,
+    )?;
+    arr.set(
+        "reset",
+        lua.create_function(|lua, f: Option<Function>| arrange_send(lua, None, f))?,
+    )?;
+    arr.set(
+        "places",
+        lua.create_function(|lua, f: Function| {
+            if !ctx(lua).manifest.permissions.arrange {
+                return Err(rt("no permission to arrange the shell"));
+            }
+            ask(lua, "arrange", "places", Value::Null, Some(f))
+        })?,
+    )?;
+    arr.set_readonly(true);
+    v.set("arrange", arr)?;
+
     // `require`: a module of the plugin's own folder.
     lua.globals().raw_set(
         "require",
@@ -1786,6 +1861,7 @@ fn serve(id: &str, dir: &Path) -> Result<(), String> {
         options: first["options"].clone(),
         store,
         last_notify: None,
+        arrange: Vec::new(),
         jobs: tx.clone(),
     };
     let budget = Arc::new(Budget::new());

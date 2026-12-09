@@ -45,8 +45,11 @@
 //   the theme (lib/theme.scn), and from shell.toml
 //     bar_edge            top | bottom             [bar] position
 //     bar_h               number                   [bar] height (and the font size)
-//     place.MODULE        off | left | center | right
-//     order.MODULE        number                   its place within its side
+//     place.MODULE        off | left | center | right  (no longer read)
+//     order.MODULE        number                   (no longer read)
+//   the arrangement of the bar's places (lib/places.toml; victi-config's arrange)
+//     arr.ITEM            number                   100 × its place + its position, -1 not shown
+//     text arrange.PLACE  JSON                     a place's items in order
 //     text clock.format   strftime                 [bar.clock] format
 //     clock.show_date     bool                     [bar.clock] show_date
 //     notif.enabled       bool                     [notifications] enabled
@@ -163,6 +166,34 @@ scene Bar {
     fact notif.count = 0
     fact notif.dnd = false
     fact capture.active = false
+    // The arrangement (victi-config's arrange; the shell's places in
+    // lib/places.toml, the person's and the plugins' changes worked out by
+    // the supervisor): where each module is, the plugins' indicators and
+    // the tray's items in order. The defaults are VictiDE's own bar. The
+    // `place.*` and `order.*` above are shell.toml's lists as they were
+    // said before places: still told, no longer read here.
+    fact arr.workspaces = 0
+    fact arr.title = 1
+    fact arr.clock = 101
+    fact arr.tray = 202
+    fact arr.battery = 208
+    fact arr.network = 205
+    fact arr.volume = 207
+    fact arr.bell = 211
+    fact arr.capture = 200
+    fact arr.session = 201
+    fact arr.keyboard = 210
+    fact arr.night_light = 203
+    fact arr.media = 100
+    fact arr.bluetooth = 206
+    fact arr.updates = 204
+    fact arr.plugins = 209
+    text arrange.bar_start = "*"
+    text arrange.bar_centre = "*"
+    text arrange.bar_end = "*"
+    text arrange.bar_plugins = "*"
+    text arrange.bar_tray = "*"
+    text arrange.hidden = "[]"
 
     // What the bar asks of the shell: "SEQ TARGET WORDS…" (see bar.luau).
     text shell.req = ""
@@ -194,49 +225,49 @@ scene Bar {
 
     // ── the layout: where each module goes ───────────────────────
     // Modules, by number: 0 workspaces, 1 title, 2 clock, 3 tray, 4 battery
-    // (and the power profile), 5 network, 6 volume, 11 the night light, four
-    // that always go on the right: 10 the keyboard layout and 7 the
-    // notification bell at its end, 8 the capture indicator and 9 the power
-    // button before it; 12 what plays, just before the clock in its island
-    // (on the right without one); and in the network's island (the status
-    // island; on the right without one), 13 Bluetooth just after the
-    // network and 14 the pending updates just before it; 15 the plugins'
-    // indicators, on the right before the keyboard layout and the bell.
+    // (and the power profile), 5 network, 6 volume, 7 the notification bell,
+    // 8 the capture indicator, 9 the power button, 10 the keyboard layout,
+    // 11 the night light, 12 what plays, 13 Bluetooth, 14 the pending
+    // updates, 15 the plugins' indicators. Each one's side and its rank
+    // there come from the arrangement (`fact arr.ITEM`: 100 × the place,
+    // bar_start, bar_centre, bar_end, + its position; -1 not shown); the
+    // capture indicator and the power button each keep an island of their
+    // own wherever they are.
     let side[16]
-    side[0] = pick(place.workspaces, 0, 1, 2, 3)
-    side[1] = pick(place.title, 0, 1, 2, 3)
-    side[2] = pick(place.clock, 0, 1, 2, 3)
-    side[3] = pick(place.tray, 0, 1, 2, 3)
-    side[4] = pick(place.battery, 0, 1, 2, 3)
-    side[5] = pick(place.network, 0, 1, 2, 3)
-    side[6] = pick(place.volume, 0, 1, 2, 3)
-    side[7] = 3
-    side[8] = 3
-    side[9] = 3
-    side[10] = 3
-    side[11] = pick(place.night_light, 0, 1, 2, 3)
-    side[12] = if(side[2] > 0, side[2], 3)
-    side[13] = if(side[5] > 0, side[5], 3)
-    side[14] = if(side[5] > 0, side[5], 3)
-    side[15] = 3
+    side[0] = if(arr.workspaces < 0, 0, floor(arr.workspaces / 100) + 1)
+    side[1] = if(arr.title < 0, 0, floor(arr.title / 100) + 1)
+    side[2] = if(arr.clock < 0, 0, floor(arr.clock / 100) + 1)
+    side[3] = if(arr.tray < 0, 0, floor(arr.tray / 100) + 1)
+    side[4] = if(arr.battery < 0, 0, floor(arr.battery / 100) + 1)
+    side[5] = if(arr.network < 0, 0, floor(arr.network / 100) + 1)
+    side[6] = if(arr.volume < 0, 0, floor(arr.volume / 100) + 1)
+    side[7] = if(arr.bell < 0, 0, floor(arr.bell / 100) + 1)
+    side[8] = if(arr.capture < 0, 0, floor(arr.capture / 100) + 1)
+    side[9] = if(arr.session < 0, 0, floor(arr.session / 100) + 1)
+    side[10] = if(arr.keyboard < 0, 0, floor(arr.keyboard / 100) + 1)
+    side[11] = if(arr.night_light < 0, 0, floor(arr.night_light / 100) + 1)
+    side[12] = if(arr.media < 0, 0, floor(arr.media / 100) + 1)
+    side[13] = if(arr.bluetooth < 0, 0, floor(arr.bluetooth / 100) + 1)
+    side[14] = if(arr.updates < 0, 0, floor(arr.updates / 100) + 1)
+    side[15] = if(arr.plugins < 0, 0, floor(arr.plugins / 100) + 1)
     let rank[16]
-    rank[0] = order.workspaces
-    rank[1] = order.title
-    rank[2] = order.clock
-    rank[3] = order.tray
-    rank[4] = order.battery
-    rank[5] = order.network
-    rank[6] = order.volume
-    rank[7] = 100
-    rank[8] = -2
-    rank[9] = -1
-    rank[10] = 99
-    rank[11] = order.night_light
-    rank[12] = if(side[2] > 0, rank[2] - 0.5, -0.5)
-    rank[13] = if(side[5] > 0, rank[5] + 0.4, 50)
-    rank[14] = if(side[5] > 0, rank[5] - 0.4, 49)
-    rank[15] = 98
-    // Whether each has something to show (its data source is there).
+    rank[0] = mod(arr.workspaces, 100)
+    rank[1] = mod(arr.title, 100)
+    rank[2] = mod(arr.clock, 100)
+    rank[3] = mod(arr.tray, 100)
+    rank[4] = mod(arr.battery, 100)
+    rank[5] = mod(arr.network, 100)
+    rank[6] = mod(arr.volume, 100)
+    rank[7] = mod(arr.bell, 100)
+    rank[8] = mod(arr.capture, 100)
+    rank[9] = mod(arr.session, 100)
+    rank[10] = mod(arr.keyboard, 100)
+    rank[11] = mod(arr.night_light, 100)
+    rank[12] = mod(arr.media, 100)
+    rank[13] = mod(arr.bluetooth, 100)
+    rank[14] = mod(arr.updates, 100)
+    rank[15] = mod(arr.plugins, 100)
+
     let has[16]
     has[0] = wm.present
     has[1] = wm.present and wm.has_focus

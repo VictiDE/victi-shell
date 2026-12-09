@@ -26,9 +26,17 @@ part Menu {
     fact msel_h = 0
     fact msearch = false            // something is typed
     fact m_more = false             // the foot's overflow (Lock, Log out) is open
+    // The foot and its overflow, as the place `menu_footer` and `menu_more`
+    // say (logic/menu.luau): `kind` 0 a session's button (`glyph` 0 lock,
+    // 1 log out, 2 sleep, 3 restart, 4 shut down), 1 a plugin's indicator
+    // (`label` its words), 2 a space.
+    model foot max 6 { kind: number; glyph: number; label: text }
+    model fmore max 5 { glyph: number; label: text }
     measure s_w0
     measure s_w1
     measure s_w2
+    measure s_w3
+    measure s_w4
     text me.name = ""
     text me.initial = ""
     text m_empty = ""               // what an empty list says
@@ -37,6 +45,8 @@ part Menu {
     event menu_cat_step ->          // (±1)
     event menu_fav ->               // (i)
     event menu_session ->           // (0 lock, 1 log out, 2 sleep, 3 restart, 4 shut down)
+    event foot_press ->             // (i): the foot's i-th
+    event more_press ->             // (i): the overflow's i-th
     event menu_settings ->
     event menu_escape ->
     event menu_step ->              // (±1)
@@ -46,7 +56,8 @@ part Menu {
     let m_room = if(top_edge, py + P, H - py) + pl_gap
     let mw = round(min(640 * ui, W - 12))
     let mh = round(min(540 * ui, H - m_room - 8))
-    let mx0 = px0
+    // Over the launcher, wherever it is (the panel's start by default).
+    let mx0 = clamp(if(lc_on, lc_x, px0), px0, max(pr - mw, px0))
     let my0 = if(top_edge, m_room, H - m_room - mh)
     let m_head_h = round(56 * ui)
     let foot_h = round(44 * ui)
@@ -191,52 +202,57 @@ part Menu {
               opacity: if(mlist.content > body_h - 2 * pl_pad + 1, 30%, 0) }
 
         // ── the foot: the session ───────────────────────────────
-        // Sleep, Restart and Shut down as flat buttons with their words;
-        // Lock and Log out behind the last button's overflow.
+        // Its buttons as flat buttons with their words (by default Sleep,
+        // Restart and Shut down), a plugin's indicator as a square button,
+        // and the overflow's (by default Lock and Log out) behind the last
+        // button: the places `menu_footer` and `menu_more`.
         group {
             move: mx0, my0 + mh - foot_h
             box { from: 0, 0; size: mw, border_w; color: fg; opacity: pl_line_a }
             let bh = round(30 * ui)
-            let by0 = round((foot_h - bh) / 2)
+            let ic = round(pl_icon_xs * ui)
             // The buttons' words, measured apart from the buttons whose
             // widths they give (a measure inside its own sized group feeds
             // back on itself).
-            text "Sleep" { at: 0, 0; size: size_body; family: font; opacity: 0; measure: s_w0 }
-            text "Restart" { at: 0, 0; size: size_body; family: font; opacity: 0; measure: s_w1 }
-            text "Shut down" { at: 0, 0; size: size_body; family: font; opacity: 0; measure: s_w2 }
+            text "Lock" { at: 0, 0; size: size_body; family: font; opacity: 0; measure: s_w0 }
+            text "Log out" { at: 0, 0; size: size_body; family: font; opacity: 0; measure: s_w1 }
+            text "Sleep" { at: 0, 0; size: size_body; family: font; opacity: 0; measure: s_w2 }
+            text "Restart" { at: 0, 0; size: size_body; family: font; opacity: 0; measure: s_w3 }
+            text "Shut down" { at: 0, 0; size: size_body; family: font; opacity: 0; measure: s_w4 }
             row s_row {
                 at: mw - pl_pad, foot_h / 2
                 anchor: right middle
                 gap: 4
-                group {
-                    size: s_w0.width + 30 + round(pl_icon_xs * ui), bh
-                    ButtonVeil(s_w0.width + 30 + round(pl_icon_xs * ui), bh, s_hit0.hover, s_hit0.pressed, 0, pl_radius_sm)
-                    group { move: 10, round((bh - pl_icon_xs * ui) / 2); IconMoon(round(pl_icon_xs * ui), fg) }
-                    text "Sleep" { at: 10 + round(pl_icon_xs * ui) + 6, bh / 2; anchor: left center; size: size_body; family: font; color: fg }
-                    zone box s_hit0 { from: 0, 0; size: s_w0.width + 30 + round(pl_icon_xs * ui), bh; corner: pl_radius_sm; cursor: pointer
-                                     role: button; label: "Sleep"; active: pop == menu }
-                    on press s_hit0 { m_more = false; emit menu_session(2) }
-                }
-                group {
-                    size: s_w1.width + 30 + round(pl_icon_xs * ui), bh
-                    ButtonVeil(s_w1.width + 30 + round(pl_icon_xs * ui), bh, s_hit1.hover, s_hit1.pressed, 0, pl_radius_sm)
-                    group { move: 10, round((bh - pl_icon_xs * ui) / 2); IconRestart(round(pl_icon_xs * ui), fg) }
-                    text "Restart" { at: 10 + round(pl_icon_xs * ui) + 6, bh / 2; anchor: left center; size: size_body; family: font; color: fg }
-                    zone box s_hit1 { from: 0, 0; size: s_w1.width + 30 + round(pl_icon_xs * ui), bh; corner: pl_radius_sm; cursor: pointer
-                                     role: button; label: "Restart"; active: pop == menu }
-                    on press s_hit1 { m_more = false; emit menu_session(3) }
-                }
-                group {
-                    size: s_w2.width + 30 + round(pl_icon_xs * ui), bh
-                    ButtonVeil(s_w2.width + 30 + round(pl_icon_xs * ui), bh, s_hit2.hover, s_hit2.pressed, 0, pl_radius_sm)
-                    group { move: 10, round((bh - pl_icon_xs * ui) / 2); IconPower(round(pl_icon_xs * ui), fg) }
-                    text "Shut down" { at: 10 + round(pl_icon_xs * ui) + 6, bh / 2; anchor: left center; size: size_body; family: font; color: fg }
-                    zone box s_hit2 { from: 0, 0; size: s_w2.width + 30 + round(pl_icon_xs * ui), bh; corner: pl_radius_sm; cursor: pointer
-                                     role: button; label: "Shut down"; active: pop == menu }
-                    on press s_hit2 { m_more = false; emit menu_session(4) }
+                for f in foot {
+                    group {
+                        size: if(f.kind == 0, pick(f.glyph, s_w0.width, s_w1.width, s_w2.width, s_w3.width, s_w4.width) + 30 + ic,
+                                 if(f.kind == 1, bh, 12)), bh
+                        let fw = if(f.kind == 0, pick(f.glyph, s_w0.width, s_w1.width, s_w2.width, s_w3.width, s_w4.width) + 30 + ic,
+                                    if(f.kind == 1, bh, 12))
+                        group {
+                            show: f.kind != 2
+                            ButtonVeil(fw, bh, f_hit.hover, f_hit.pressed, 0, pl_radius_sm)
+                        }
+                        group {
+                            move: 10, round((bh - ic) / 2)
+                            show: f.kind == 0
+                            IconLock(ic, fg) { show: f.glyph == 0 }
+                            IconLogout(ic, fg) { show: f.glyph == 1 }
+                            IconMoon(ic, fg) { show: f.glyph == 2 }
+                            IconRestart(ic, fg) { show: f.glyph == 3 }
+                            IconPower(ic, fg) { show: f.glyph == 4 }
+                        }
+                        text f.label { at: 10 + ic + 6, bh / 2; anchor: left center; size: size_body; family: font; color: fg
+                                       show: f.kind == 0 }
+                        text f.label { at: bh / 2, bh / 2; anchor: center; size: size_small; family: font; color: fg; show: f.kind == 1 }
+                        zone box f_hit { from: 0, 0; size: fw, bh; corner: pl_radius_sm; cursor: pointer; role: button; label: f.label
+                                         active: pop == menu and f.kind != 2 }
+                        on press f_hit { m_more = false; pop_from = pointer.x; emit foot_press(f.index) }
+                    }
                 }
                 group {
                     size: bh, bh
+                    show: fmore.count > 0
                     ButtonVeil(bh, bh, more_hit.hover, more_hit.pressed, if(m_more, 1, 0), pl_radius_sm)
                     box { from: bh / 2 - 1.5, bh / 2 - 6.5; size: 3, 3; color: fg }
                     box { from: bh / 2 - 1.5, bh / 2 - 1.5; size: 3, 3; color: fg }
@@ -247,28 +263,34 @@ part Menu {
                 }
             }
         }
-        // The overflow: Lock and Log out, a small menu over the foot.
+        // The overflow: a small menu over the foot.
         group {
-            show: m_more
+            show: m_more and fmore.count > 0
             let ow = round(160 * ui)
             let orow = round(pl_row_small * ui)
             let ox = mx0 + mw - pl_pad - ow
-            let oy = my0 + mh - foot_h - 2 * orow - 2 * pl_gap - 4
-            group { move: ox, oy; Popup(ow, 2 * orow + 2 * pl_gap) }
-            repeat k in 0..2 {
-                group {
-                    move: ox + pl_gap, oy + pl_gap + k * orow
-                    Veil(ow - 2 * pl_gap, orow, o_hit.hover, o_hit.pressed, 0, pl_radius_sm)
+            let oy = my0 + mh - foot_h - fmore.count * orow - 2 * pl_gap - 4
+            group { move: ox, oy; Popup(ow, fmore.count * orow + 2 * pl_gap) }
+            column {
+                at: ox + pl_gap, oy + pl_gap
+                gap: 0
+                for o in fmore {
                     group {
-                        move: 8, round((orow - pl_icon_xs * ui) / 2)
-                        IconLock(round(pl_icon_xs * ui), fg) { show: k == 0 }
-                        IconLogout(round(pl_icon_xs * ui), fg) { show: k == 1 }
+                        size: ow - 2 * pl_gap, orow
+                        Veil(ow - 2 * pl_gap, orow, o_hit.hover, o_hit.pressed, 0, pl_radius_sm)
+                        group {
+                            move: 8, round((orow - ic) / 2)
+                            IconLock(ic, fg) { show: o.glyph == 0 }
+                            IconLogout(ic, fg) { show: o.glyph == 1 }
+                            IconMoon(ic, fg) { show: o.glyph == 2 }
+                            IconRestart(ic, fg) { show: o.glyph == 3 }
+                            IconPower(ic, fg) { show: o.glyph == 4 }
+                        }
+                        text o.label { at: 8 + ic + 8, orow / 2; anchor: left center; size: size_body; family: font; color: fg }
+                        zone box o_hit { from: 0, 0; size: ow - 2 * pl_gap, orow; corner: pl_radius_sm; cursor: pointer; role: item
+                                         label: o.label; active: pop == menu and m_more }
+                        on press o_hit { m_more = false; emit more_press(o.index) }
                     }
-                    text pick(k, "Lock", "Log out") { at: 8 + round(pl_icon_xs * ui) + 8, orow / 2; anchor: left center; size: size_body
-                                                      family: font; color: fg }
-                    zone box o_hit { from: 0, 0; size: ow - 2 * pl_gap, orow; corner: pl_radius_sm; cursor: pointer; role: item
-                                     label: pick(k, "Lock", "Log out"); active: pop == menu and m_more }
-                    on press o_hit { m_more = false; emit menu_session(k) }
                 }
             }
         }

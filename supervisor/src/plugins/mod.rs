@@ -119,6 +119,9 @@ struct Entry {
     pictures: Pictures,
     /// Which start of it runs: the thread of an older one says nothing more.
     run: u64,
+    /// Its arrangement of the shell (`victi.arrange`, the grant "arrange
+    /// the shell"): kept while it runs, gone when it stops.
+    arrange: Vec<victi_config::arrange::Op>,
 }
 
 /// A plugin's pictures kept in the runtime folder (its id, their names,
@@ -157,10 +160,12 @@ impl Entry {
             dev_say: None,
             run: 0,
             pictures: Pictures::default(),
+            arrange: Vec::new(),
         }
     }
 
     fn clear_shown(&mut self) {
+        self.arrange.clear();
         self.indicator = Value::Null;
         self.popup = json!([]);
         self.widget = json!([]);
@@ -219,6 +224,9 @@ pub struct Plugins {
     popup_open: Mutex<Option<popup::Open>>,
     /// The running plugins' folders, watched ([`filewatch`]).
     files: Mutex<filewatch::Watch>,
+    /// Told after each publish: the plugins' arrangements and indicators
+    /// may have changed (the shell works the places out again).
+    arranged: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 /// The data folder of a plugin.
@@ -248,7 +256,63 @@ impl Plugins {
             placer: Mutex::new(None),
             popup_open: Mutex::new(None),
             files: Mutex::new(filewatch::Watch::default()),
+            arranged: Mutex::new(None),
         })
+    }
+
+    /// What to tell when the plugins' arrangements or indicators may have
+    /// changed.
+    pub fn on_arranged(&self, f: Arc<dyn Fn() + Send + Sync>) {
+        *self.arranged.lock().unwrap() = Some(f);
+    }
+
+    /// A plugin's whole arrangement, as it now asks (checked: its grant,
+    /// nothing VictiDE protects).
+    pub fn set_arrange(&self, id: &str, ops: Vec<victi_config::arrange::Op>) -> Result<(), String> {
+        victi_config::arrange::check_ops(&ops)?;
+        let changed = self
+            .with(id, |e| {
+                if !e.plugin.manifest.permissions.arrange {
+                    return Err(format!("{id} has no permission to arrange the shell"));
+                }
+                if !matches!(e.state, "running" | "starting") {
+                    return Err(format!("{id} is not running"));
+                }
+                let changed = e.arrange != ops;
+                e.arrange = ops;
+                Ok(changed)
+            })
+            .ok_or_else(|| format!("{id} is not enabled"))??;
+        if changed {
+            eprintln!("victi-shell: plugin {id}: arranges the shell");
+            self.publish();
+        }
+        Ok(())
+    }
+
+    /// The running plugins' arrangements, in the order they were enabled,
+    /// and the plugins that show an indicator now (id, name).
+    pub fn arrangement(&self) -> (Vec<victi_config::arrange::Layer>, Vec<(String, String)>) {
+        let inner = self.inner.lock().unwrap();
+        let mut layers = Vec::new();
+        let mut live = Vec::new();
+        for id in &inner.enabled {
+            let Some(e) = inner.entries.get(id) else { continue };
+            if !e.arrange.is_empty()
+                && e.plugin.manifest.permissions.arrange
+                && matches!(e.state, "running" | "starting")
+            {
+                layers.push(victi_config::arrange::Layer {
+                    plugin: id.clone(),
+                    name: e.plugin.manifest.plugin.name.clone(),
+                    ops: e.arrange.clone(),
+                });
+            }
+            if !e.indicator.is_null() {
+                live.push((id.clone(), e.plugin.manifest.plugin.name.clone()));
+            }
+        }
+        (layers, live)
     }
 
     #[cfg(test)]
@@ -652,6 +716,10 @@ impl Plugins {
         drop(w);
         if let Some(x) = self.export.lock().unwrap().as_mut() {
             x.update(&list);
+        }
+        let arranged = self.arranged.lock().unwrap().clone();
+        if let Some(f) = arranged {
+            f();
         }
     }
 
