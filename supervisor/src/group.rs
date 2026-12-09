@@ -1601,7 +1601,7 @@ mod tests {
         run: &str,
     ) -> (GroupSpec, Arc<Mutex<Vec<String>>>) {
         let script = format!(
-            "date +%s%N >> {log}; echo 'host   · the compositor ended the connection over a protocol error of scene {scene} (wl_surface@208: error 2: attached buffer is not a multiple of the scale): every scene leaves with it, and the host exits with 1 for its keeper to start it again' >&2; sleep {run}; exit 1",
+            "date +%s%N >> {log}; echo 'host   · the compositor ended the connection over a protocol error of scene {scene} (wl_surface@208: error 2: attached buffer is not a multiple of the scale): every scene leaves with it, and the host exits with 1 for its keeper to start it again' >&2; sleep {run}; date +%s%N >> {log}.ends; exit 1",
             log = log.display()
         );
         let mut spec = sh(name, &script, vec![]);
@@ -1681,15 +1681,25 @@ mod tests {
         stop.trigger();
         assert_eq!(handle.join().unwrap(), Outcome::Stopped);
         let t = starts(&log);
-        let gap = |i: usize| ((t[i + 1] - t[i]) / 1_000_000) as u64;
-        // Runs of 0.45 s: restarted after 5 ms twice, then after 0.6 s, 1.2 s, 1.2 s.
-        assert!(gap(0) < 1000 && gap(1) < 1000, "{} {}", gap(0), gap(1));
-        assert!(
-            gap(2) >= 1000,
-            "the third exit in the window did not wait: {} ms",
-            gap(2)
+        let ends = starts(&log.with_extension("ends"));
+        // From a run's end (its last line) to the next start: the wait the
+        // keeper chose, and what starting a shell took, never the run
+        // itself, whose length a busy machine stretches.
+        let wait = |i: usize| ((t[i + 1] - ends[i]) / 1_000_000) as u64;
+        eprintln!(
+            "start to start {:?} ms, end to start {:?} ms",
+            (0..4).map(|i| (t[i + 1] - t[i]) / 1_000_000).collect::<Vec<_>>(),
+            (0..4).map(wait).collect::<Vec<_>>()
         );
-        assert!(gap(3) >= 1600, "the wait did not grow: {} ms", gap(3));
+        // Restarted after 5 ms twice, then after 0.6 s, 1.2 s, 1.2 s: the
+        // quick ones stay well under the first wait.
+        assert!(wait(0) < 600 && wait(1) < 600, "{} {}", wait(0), wait(1));
+        assert!(
+            wait(2) >= 600,
+            "the third exit in the window did not wait: {} ms",
+            wait(2)
+        );
+        assert!(wait(3) >= 1200, "the wait did not grow: {} ms", wait(3));
         assert!(heard.lock().unwrap().len() >= 4);
     }
 
