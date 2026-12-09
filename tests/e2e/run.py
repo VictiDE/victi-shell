@@ -145,9 +145,10 @@ Rendering is software Vulkan (lavapipe) unless VICTI_E2E_GPU=hardware.
 VICTI_E2E_SOFT=1 goes on past a failed check, failing at the end with all.
 Nothing of the caller's session is used: XDG_RUNTIME_DIR is a fresh 0700
 directory, HOME a folder in it (the launcher's files index only that), DBUS_SESSION_BUS_ADDRESS a dbus-daemon started here, the system
-bus an address that does not exist, the sound server a pipewire +
-pipewire-pulse + wireplumber of the test's own with every hardware monitor
-off and a null sink as the only output. At the end the test fails if any
+bus an address that does not exist, the sound server a fake speaking
+PulseAudio's protocol (supervisor/examples/fake-pulse.rs: one output, one
+microphone, nothing of the machine's looked at; `cargo build --release
+--examples` in supervisor/ builds it, VICTI_FAKE_PULSE names another). At the end the test fails if any
 process with that runtime directory is still alive.
 
 The features after them (see `features`): the wallpaper (VictiDE's own
@@ -171,8 +172,8 @@ Lock pressed in limen (the display on each change, the bar's Caps Lock
 sign, nothing shown by a metator started again with Caps Lock on).
 
 Needs python3 with PIL (pictures), dbus-python and PyGObject (the tray item,
-sni_item.py, fake_login1.py), dbus-daemon, notify-send, pipewire,
-wireplumber, pactl, wl-copy and wl-paste (wl-clipboard 2.2 or newer).
+sni_item.py, fake_login1.py), dbus-daemon, notify-send, wl-copy and
+wl-paste (wl-clipboard 2.2 or newer).
 """
 
 import json
@@ -250,21 +251,6 @@ gap = 8.0
 outer_gap = 8.0
 """
 
-WIREPLUMBER_CONF = """wireplumber.profiles = {
-  main = {
-    monitor.alsa = disabled
-    monitor.alsa-midi = disabled
-    monitor.bluez = disabled
-    monitor.bluez.seat-monitoring = disabled
-    monitor.v4l2 = disabled
-    monitor.libcamera = disabled
-    support.reserve-device = disabled
-    support.logind = disabled
-  }
-}
-"""
-
-
 # The dock's programs: desktop id (= app id), name, icon, colour.
 DOCK_APPS = [
     ("victi-dock-a", "Dock A", "utilities-terminal", "2f5f8f"),
@@ -316,7 +302,11 @@ class Session:
             self.metator = binary("VICTI_METATOR", "metator", "target", "release", "metator")
             self.scaena = binary("VICTI_SCAENA", "scaena", "target", "release", "scaena")
             self.shell = binary("VICTI_SHELL", os.path.basename(REPO), "supervisor", "target", "release", "victi-shell")
-            self.scenes = REPO
+            # VICTI_E2E_SCENES: another tree's scenes (an older shell measured
+            # against this one, with its own VICTI_SHELL and VICTI_SCAENA).
+            self.scenes = os.environ.get("VICTI_E2E_SCENES") or REPO
+        self.fake_pulse = binary("VICTI_FAKE_PULSE", os.path.basename(REPO), "supervisor", "target", "release", "examples",
+                                 "fake-pulse")
         self.rt = tempfile.mkdtemp(prefix="victi-shell-e2e-", dir="/tmp")
         os.chmod(self.rt, 0o700)
         self.config = os.path.join(self.rt, "config")
@@ -368,10 +358,6 @@ class Session:
         os.makedirs(os.path.join(self.rt, "xdg-config"), exist_ok=True)
         with open(os.path.join(self.rt, "xdg-config", "mimeapps.list"), "w") as f:
             f.write("[Default Applications]\nimage/png=victi-e2e-viewer.desktop\n")
-        wp = os.path.join(self.rt, "xdg-config", "wireplumber", "wireplumber.conf.d")
-        os.makedirs(wp)
-        with open(os.path.join(wp, "90-victi-test.conf"), "w") as f:
-            f.write(WIREPLUMBER_CONF)
         # A home of the test's own: the launcher's files index it, never the
         # account's.
         self.home = os.path.join(self.rt, "home")
@@ -422,18 +408,16 @@ class Session:
         self.write_config("victi.toml", victi_toml or "version = 1\n")
         self.spawn("dbus", ["dbus-daemon", "--session", f"--address=unix:path={self.rt}/bus", "--nofork", "--nopidfile"])
         self.wait_path(os.path.join(self.rt, "bus"), "the session bus")
-        self.spawn("pipewire", ["pipewire"])
-        self.wait_path(os.path.join(self.rt, "pipewire-0"), "pipewire")
-        self.spawn("wireplumber", ["wireplumber"])
-        self.spawn("pipewire-pulse", ["pipewire-pulse"])
-        self.wait_path(os.path.join(self.rt, "pulse", "native"), "pipewire-pulse")
-        self.pactl("load-module", "module-null-sink", "sink_name=victi_test", "sink_properties=device.description=Speakers")
-        self.until(lambda: "victi_test" in self.pactl("get-default-sink"), "the null sink to be the default")
+        # The sound server: a fake speaking PulseAudio's protocol
+        # (supervisor/examples/fake-pulse.rs) with one output and one
+        # microphone, never a real one, which would look for the machine's
+        # sound cards, cameras and Bluetooth.
+        self.spawn("fake-pulse", [self.fake_pulse, os.path.join(self.rt, "pulse", "native"),
+                                  os.path.join(self.rt, "fake-pulse.ctl")])
+        self.wait_path(os.path.join(self.rt, "fake-pulse.ctl"), "the fake sound server")
+        self.wait_path(os.path.join(self.rt, "pulse", "native"), "the fake sound server")
+        self.until(lambda: "victi_test" in self.pactl("get-default-sink"), "the output to be the default")
         self.pactl("set-sink-volume", "@DEFAULT_SINK@", "62%")
-        # A microphone of its own: a virtual source, the default one.
-        self.pactl("load-module", "module-null-sink", "media.class=Audio/Source/Virtual", "sink_name=victi_mic",
-                   "sink_properties=device.description=Microphone")
-        self.pactl("set-default-source", "victi_mic")
 
         # A system bus of the test's own with a fake logind, so the session
         # menu has something to ask that can turn nothing off.
@@ -765,8 +749,24 @@ class Session:
         return self.say(scene, f"get {name}").strip()
 
     def pactl(self, *args):
-        r = subprocess.run(["pactl", *args], env=self.env, capture_output=True, text=True, timeout=10)
-        return r.stdout.strip()
+        """`pactl ARGS`, as the fake sound server answers it (its control
+        socket takes pactl's words for what these tests ask)."""
+        c = socket.socket(socket.AF_UNIX)
+        c.settimeout(10)
+        try:
+            c.connect(os.path.join(self.rt, "fake-pulse.ctl"))
+            c.sendall((" ".join(args) + "\n").encode())
+            buf = b""
+            while not buf.endswith(b"\n"):
+                chunk = c.recv(4096)
+                if not chunk:
+                    break
+                buf += chunk
+            return buf.decode().strip()
+        except OSError:
+            return ""
+        finally:
+            c.close()
 
     def window(self, app_id, color):
         env = dict(self.env)
@@ -2988,6 +2988,10 @@ def osd(s):
         s.until(lambda: ("yes" in s.pactl("get-source-mute", "@DEFAULT_SOURCE@")) != muted, "the microphone mute key")
         s.until(lambda: text_of(s, OSD, "osd.label") == "Microphone", "the microphone shown")
         s.msg("osd", "mic", "mute")
+        # Back as it was, and its report in, before the next display: a late
+        # one would show the microphone over it.
+        s.until(lambda: ("yes" in s.pactl("get-source-mute", "@DEFAULT_SOURCE@")) == muted, "the microphone as it was")
+        time.sleep(0.5)
         check(True, "the microphone mute key mutes the default source and shows it")
     else:
         print(f"  NOT TESTED: no microphone to mute (the default source is {source!r})", flush=True)
@@ -6406,6 +6410,48 @@ def shell_memory(s):
     return len(pids), rss // 1024, vram
 
 
+def shell_pss(s):
+    """The scene processes' proportional set size, MiB (shared pages
+    counted once), from /proc/PID/smaps_rollup."""
+    kib = 0
+    for pid, comm in s.leftovers():
+        if comm != "scaena":
+            continue
+        try:
+            with open(f"/proc/{pid}/smaps_rollup") as f:
+                kib += next(int(l.split()[1]) for l in f if l.startswith("Pss:"))
+        except (OSError, StopIteration):
+            pass
+    return kib / 1024
+
+
+def malloc_in_use(s):
+    """What the scene hosts' malloc holds after a trim, MB: each host's
+    line of `msg memory trim` ("ROLE: malloc in-use N free F mapped M …"),
+    in use plus mapped (the supervisor's own first line left out)."""
+    said = s.msg("memory", "trim")
+    total = 0
+    for line in said.splitlines()[1:]:
+        m = re.search(r"malloc in-use (\d+) free \d+ mapped (\d+)", line)
+        if m:
+            total += int(m.group(1)) + int(m.group(2))
+    return total / 1e6, said
+
+
+def measure_sample(s, what):
+    """One sample: PSS, resident and malloc in use (VICTI_E2E_MEASURE_SAMPLES
+    of them, a few seconds apart)."""
+    for k in range(int(os.environ.get("VICTI_E2E_MEASURE_SAMPLES", "1"))):
+        if k:
+            time.sleep(4)
+        n, rss, _ = shell_memory(s)
+        pss = shell_pss(s)
+        heap, said = malloc_in_use(s)
+        print(f"MEASURE {what} #{k + 1}: {n} scaena processes, PSS {pss:.1f} MiB, {rss} MB resident, malloc in use {heap:.1f} MB", flush=True)
+        if os.environ.get("VICTI_E2E_MEASURE_RAW"):
+            print(said, flush=True)
+
+
 def measure(s):
     """Memory of every scene at rest, then after each overlay has been shown once."""
     s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=90)
@@ -6413,6 +6459,20 @@ def measure(s):
     time.sleep(8)
     n, rss, vram = shell_memory(s)
     print(f"MEASURE at rest: {n} scaena processes, {rss} MB resident" + (f", {vram} MiB video" if vram is not None else ""), flush=True)
+    measure_sample(s, "at rest, no plugin")
+    # VICTI_E2E_MEASURE_PLUGINS=a,b,…: those enabled (approved first), then idle.
+    wanted = [p for p in os.environ.get("VICTI_E2E_MEASURE_PLUGINS", "").split(",") if p]
+    if wanted:
+        for pid in wanted:
+            subprocess.run([s.victi_plugin, "approve", pid], env=s.env, capture_output=True, text=True, timeout=20)
+            s.msg("plugin", "enable", pid)
+        s.until(lambda: all(plugin_list(s).get(p, {}).get("state") == "running" for p in wanted),
+                f"{len(wanted)} plugins running", timeout=90)
+        time.sleep(12)
+        measure_sample(s, f"{len(wanted)} plugins on, idle")
+        for pid in wanted:
+            s.msg("plugin", "disable", pid)
+        time.sleep(4)
     s.msg("osd", "volume", "up")
     s.until(lambda: osd_shown(s), "the display")
     s.msg("launcher", "open")
@@ -6774,7 +6834,7 @@ def idle(s, seconds):
             # The card driver's threads: lavapipe's, NVIDIA's, and those it
             # starts from scaena's `card` thread (named after it).
             own = sum(v for (tid, name), v in per.items() if not name.startswith(DRIVER_THREADS))
-            if key[1] not in ("limen", "metator", "dbus-daemon", "pipewire", "wireplumber", "pipewire-pulse",
+            if key[1] not in ("limen", "metator", "dbus-daemon", "fake-pulse",
                               "python3", "sleep"):
                 shell_total += total
                 shell_own += own
@@ -7385,7 +7445,7 @@ def shell_wakeups(s, seconds):
     b, dt = threads_of(s), time.time() - t0
     total, each = 0.0, []
     for key in b:
-        if key[1] in ("limen", "metator", "dbus-daemon", "pipewire", "wireplumber", "pipewire-pulse", "python3", "sleep"):
+        if key[1] in ("limen", "metator", "dbus-daemon", "fake-pulse", "python3", "sleep"):
             continue
         before = a.get(key, {})
         for (tid, name), n in b[key].items():
@@ -8506,7 +8566,7 @@ def look_wakeups(s, seconds, token=None):
     """Wake-ups a second of every process of the session but the fixtures
     (limen, metator, the buses, the sound server), the look's helpers
     included (python3 among them), each process's threads summed."""
-    fixtures = ("limen", "metator", "dbus-daemon", "pipewire", "wireplumber", "pipewire-pulse", "sleep")
+    fixtures = ("limen", "metator", "dbus-daemon", "fake-pulse", "sleep")
     looks_own = set(look_pids(s, token)) if token else set()
     a, t0 = threads_of(s), time.time()
     time.sleep(seconds)
@@ -10637,6 +10697,8 @@ def main():
             at = sys.argv.index("--idle")
             idle(s, float(sys.argv[at + 1]) if len(sys.argv) > at + 1 else 30.0)
         elif "--measure" in sys.argv:
+            if os.environ.get("VICTI_E2E_MEASURE_PLUGINS"):
+                plugins_prepare(s)
             s.start()
             measure(s)
         elif "--dock" in sys.argv:
