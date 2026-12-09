@@ -4,8 +4,8 @@
 // gap, a type size or a spring is always named here. Colours are not here:
 // they follow the scheme and accent facts and live in lib/theme.scn.
 //
-// The design language is the earlier design's glass, taken over by design, not by code
-//: rounded rectangles with fixed small
+// The design language is the earlier design's glass, taken over by design, not by code:
+// rounded rectangles with fixed small
 // radii (no capsules), floating bar islands, state as lit glass, and
 // critically damped motion with no bounce. The earlier design's sizes are taken as they
 // are; its type is taken as ratios on the user's own size (11 pt by default).

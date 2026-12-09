@@ -6998,7 +6998,7 @@ def solid_png(path, rgb, accent=None):
 
 
 def vitreus_daily_use(s, hypr, look_env, report):
-    """The defects found in daily use with Vitreus applied (2026-12-07), each checked
+    """Defects found in daily use with Vitreus applied (2026-12-07), each checked
     as they met it: the launcher and what it starts on the pointer's
     output (5), windows kept clear of the bar and the frame and every edge
     of them taking its own clicks (6), the mode keys and Vitreus's layout
