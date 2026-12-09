@@ -7251,6 +7251,50 @@ def vitreus_settings(s, report, run_dir):
     s.say(VITREUS, f"emit vd_edit {j}", f"text vd_field {old['value'] or ''}", "emit vd_save")
     s.until(lambda: "Ctrl+Alt+K" not in conf_text("metator.toml"), "the shortcut set back", timeout=15)
 
+    # A shortcut added: it alone is marked changed (not a default that does
+    # the same thing as another), and its own page removes it (patch 0018).
+    s.msg("settings", "add", "bindings", '{ action = "spawn", chord = "Ctrl+Alt+J", command = "true" }')
+    s.until(lambda: "Ctrl+Alt+J" in conf_text("metator.toml"), "the added shortcut written", timeout=15)
+    open_page("shortcuts")
+    rows_of["shortcuts"] = json.loads(s.msg("settings", "rows", "shortcuts"))
+    rows = shown(rows_of["shortcuts"])
+    dots = [r["value"] for r in rows if r["kind"] == "binding" and r.get("modified")]
+    check(dots == ["Ctrl+Alt+J"], f"only the added shortcut is marked changed ({dots})")
+    j = next(j for j, r in enumerate(rows) if r["kind"] == "binding" and r.get("value") == "Ctrl+Alt+J")
+    scroll_to(j)
+    time.sleep(1)
+    s.shot("uset-after-shortcuts-added")
+    record = rows[j]["record"]
+    s.say(VITREUS, f"emit vd_item {j * 10 + 3}")
+    fields = json.loads(s.msg("settings", "rows", record))
+    k = len(fields) + 1
+    s.until(lambda: drawn(1) and "\u2039" in slot(0, "label") and slot(1, "label").endswith(fields[0]["label"]),
+            "the added shortcut's own page", timeout=15)
+    scroll_to(k)
+    s.until(lambda: slot(k, "label").endswith("Remove this shortcut"), "Remove on the shortcut's own page", timeout=15)
+    time.sleep(1)
+    s.shot("uset-after-shortcut-own-page-remove")
+    s.say(VITREUS, f"emit vd_open {k}")
+    s.until(lambda: "Ctrl+Alt+J" not in conf_text("metator.toml"), "the added shortcut removed from its own page", timeout=15)
+    rows_of["shortcuts"] = json.loads(s.msg("settings", "rows", "shortcuts"))
+    check(not any(r.get("modified") for r in shown(rows_of["shortcuts"]) if r["kind"] == "binding"),
+          "after its removal no shortcut is marked changed")
+
+    # A new window rule's page: each field's example in its own units.
+    open_page("rules")
+    rows_of["rules"] = json.loads(s.msg("settings", "rows", "rules"))
+    j = next(j for j, r in enumerate(shown(rows_of["rules"])) if r["kind"] == "records")
+    s.say(VITREUS, f"emit vd_open {j}")
+    s.until(lambda: drawn(0) and "\u2039" in slot(0, "label") and slot(0, "label").endswith("Window rules"),
+            "a new window rule's page", timeout=15)
+    time.sleep(1)
+    s.shot("uset-after-rule-new")
+    h = float(vget(s, "vd_h").split()[-1])
+    s.say(VITREUS, f"fact vd_scroll_to {h}", f"emit vd_scrolled {h}")
+    time.sleep(1)
+    s.shot("uset-after-rule-new-end")
+    s.say(VITREUS, "fact vd_scroll_to 0", "emit vd_scrolled 0", "emit vd_open 0")
+
     # The parts only VictiDE's Settings draws: one button, that opens it there.
     s.stand_in("victi-settings", f'echo "$@" >> {s.rt}/victi-settings.ran')
     hand = next(((p, j, r) for p, rows in rows_of.items() for j, r in enumerate(shown(rows))
