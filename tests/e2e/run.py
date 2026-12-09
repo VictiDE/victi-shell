@@ -6931,6 +6931,18 @@ def vitreus_settings(s, report, run_dir):
     def page_index(pid):
         return next(i for i, p in enumerate(pages) if p["id"] == pid)
 
+    def shown(rows):
+        """The rows as the page draws them (logic/victi_settings.luau,
+        `expand`): a list's or a set of records' row, then a row for each of
+        its entries."""
+        out = []
+        for r in rows:
+            out.append(r)
+            if r["kind"] in ("list", "records"):
+                out.extend({"id": r["id"], "kind": "item", "label": it.get("label") or ""}
+                           for it in r.get("items") or [])
+        return out
+
     # The scene draws a page's rows in 16 slots, row r in slot r mod 16, for
     # the rows round the part in view (logic/victi_settings.luau, `fill`).
     base = []
@@ -6975,7 +6987,7 @@ def vitreus_settings(s, report, run_dir):
 
     def walk(pid):
         """Every row of the page drawn, scrolling down it: what each slot shows is its row's."""
-        rows, seen, bad = rows_of[pid], set(), []
+        rows, seen, bad = shown(rows_of[pid]), set(), []
         h = float(vget(s, "vd_h").split()[-1])
         y = 0
         while True:
@@ -7010,14 +7022,15 @@ def vitreus_settings(s, report, run_dir):
             time.sleep(1)
             s.shot(f"uset-after-{p['id']}-2")
         seen, bad = walk(p["id"])
-        check(len(seen) == len(rows_of[p["id"]]) and not bad,
-              f"every row of {p['id']} drawn ({len(seen)} of {len(rows_of[p['id']])}; wrong: {bad[:3]})")
+        drawn_rows = shown(rows_of[p["id"]])
+        check(len(seen) == len(drawn_rows) and not bad,
+              f"every row of {p['id']} drawn ({len(seen)} of {len(drawn_rows)}; wrong: {bad[:3]})")
     s.say(VITREUS, "fact panel none")
     time.sleep(1)
     report["vitreus_own_pages"] = vitreus_own_pages(s, "uset-after")
 
     def index(pid, rid):
-        return next(i for i, r in enumerate(rows_of[pid]) if r["id"] == rid)
+        return next(i for i, r in enumerate(shown(rows_of[pid])) if r["id"] == rid)
 
     def live_row(rid):
         return json.loads(s.msg("settings", "get", rid))
@@ -7158,7 +7171,7 @@ def vitreus_settings(s, report, run_dir):
     kinds["owned"] = f"accent, font, wallpaper: Vitreus's {sorted(set(owned.values()))} pages; the rows open them"
 
     # A choice stepped through (a list longer than three, or long names).
-    step = next(((p, j, r) for p, rows in rows_of.items() for j, r in enumerate(rows)
+    step = next(((p, j, r) for p, rows in rows_of.items() for j, r in enumerate(shown(rows))
                  if r["kind"] == "choice" and r["id"] != "look" and r["enabled"] and not r.get("owner")
                  and (len(r["choices"]) > 3 or any(len(c["label"]) > 9 for c in r["choices"]))), None)
     if step:
@@ -7172,7 +7185,8 @@ def vitreus_settings(s, report, run_dir):
 
     # A shortcut (metator.toml): recorded from the keys pressed, metator obeys it at once.
     open_page("shortcuts")
-    rows = rows_of["shortcuts"] = json.loads(s.msg("settings", "rows", "shortcuts"))
+    rows_of["shortcuts"] = json.loads(s.msg("settings", "rows", "shortcuts"))
+    rows = shown(rows_of["shortcuts"])
     j = next(j for j, r in enumerate(rows) if r["kind"] == "binding" and "close" in (r["label"] + r["help"]).lower())
     old = rows[j]
     s.say(VITREUS, f"emit vd_edit {j}")
@@ -7196,14 +7210,14 @@ def vitreus_settings(s, report, run_dir):
     kinds["shortcut"] = f"{old['id']} ({old['label']}): metator.toml, metator obeys Ctrl+Alt+K at once" + \
         ("" if recorded else " (typed: the keys did not reach the recorder)")
     open_page("shortcuts")
-    rows = json.loads(s.msg("settings", "rows", "shortcuts"))
+    rows = shown(json.loads(s.msg("settings", "rows", "shortcuts")))
     j = next(j for j, r in enumerate(rows) if r["id"] == old["id"])
     s.say(VITREUS, f"emit vd_edit {j}", f"text vd_field {old['value'] or ''}", "emit vd_save")
     s.until(lambda: "Ctrl+Alt+K" not in conf_text("metator.toml"), "the shortcut set back", timeout=15)
 
     # The parts only VictiDE's Settings draws: one button, that opens it there.
     s.stand_in("victi-settings", f'echo "$@" >> {s.rt}/victi-settings.ran')
-    hand = next(((p, j, r) for p, rows in rows_of.items() for j, r in enumerate(rows)
+    hand = next(((p, j, r) for p, rows in rows_of.items() for j, r in enumerate(shown(rows))
                  if r["kind"] == "open" and r["id"] != "open:displays:arrangement" and not r.get("owner")), None)
     if hand:
         p, j, r = hand
