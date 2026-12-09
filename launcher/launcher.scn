@@ -192,7 +192,7 @@ scene Launcher {
             selection: accent
             label: "Search applications and files"
         }
-        text "{matched} found" { tabular: true; at: px + pw - space_5, m + field_h / 2; anchor: right center; size: size_caption; color: fg_3; family: font
+        text "{matched} found" { tabular: true; at: px + pw - space_5, m + field_h / 2; anchor: right center; size: size_caption; color: fg_2; family: font
                                  show: searching and matched > 0 }
 
         // ── the hits ─────────────────────────────────────────────
@@ -230,7 +230,7 @@ scene Launcher {
                         gap: 1
                         text h.name { size: size_body; weight: weight_medium; color: fg; family: font
                                       width: pw - 2 * pad - icon_lg * ui - 2 * space_4 - space_3 - 80 * ui; lines: 1 }
-                        text h.detail { size: size_small; color: if(on, fg, fg_3); family: font
+                        text h.detail { size: size_small; color: if(on, fg, fg_2); family: font
                                         width: pw - 2 * pad - icon_lg * ui - 2 * space_4 - space_3 - 80 * ui; lines: 1 }
                     }
                     // Enter opens the chosen one; a terminal entry says where it goes.
@@ -272,7 +272,7 @@ scene Launcher {
                         anchor: left middle
                         gap: 1
                         text r.title { size: size_body; weight: weight_medium; color: fg; family: font; width: tw; lines: 1 }
-                        text r.subtitle { size: size_small; color: if(on, fg, fg_3); family: font; width: tw; lines: 1 }
+                        text r.subtitle { size: size_small; color: if(on, fg, fg_2); family: font; width: tw; lines: 1 }
                     }
                     text "↵" { at: pw - 2 * pad - space_4, row_h / 2; anchor: right center; size: size_caption; weight: weight_medium; color: fg; family: font; opacity: l }
                     zone box res_hit { from: 0, 0; size: pw - 2 * pad, row_h; corner: radius_inner; cursor: pointer; role: item; label: "{r.title}{?, {r.subtitle}}"; selected: on }
@@ -314,7 +314,7 @@ scene Launcher {
                             text f.post { size: size_body; weight: weight_medium; color: fg; family: font
                                           width: max(tw - pre_w.width - mid_w.width, 8); lines: 1 }
                         }
-                        text f.place { size: size_small; color: if(on, fg, fg_3); family: font; width: tw; lines: 1 }
+                        text f.place { size: size_small; color: if(on, fg, fg_2); family: font; width: tw; lines: 1 }
                     }
                     // When it was modified; Enter's sign on the chosen one.
                     row {
@@ -322,7 +322,7 @@ scene Launcher {
                         anchor: right middle
                         gap: space_2
                         align: center
-                        text f.when { size: size_caption; color: if(on, fg, fg_3); family: font; tabular: true }
+                        text f.when { size: size_caption; color: if(on, fg, fg_2); family: font; tabular: true }
                         text "↵" { size: size_caption; weight: weight_medium; color: fg; family: font; opacity: l }
                     }
                     zone box file_hit { from: 0, 0; size: pw - 2 * pad, row_h; corner: radius_inner; cursor: pointer; role: item; label: f.say; selected: on }
@@ -331,8 +331,8 @@ scene Launcher {
                 }
             }
         }
-        text "Nothing matches" { at: px + pw / 2, m + field_h + pad + list_h / 2; anchor: center; size: size_body; color: fg_3; family: font; show: empty and searching }
-        text "Type to search applications and files" { at: px + pw / 2, m + field_h + pad + list_h / 2; anchor: center; size: size_body; color: fg_3; family: font; show: empty and not searching }
+        text "Nothing matches" { at: px + pw / 2, m + field_h + pad + list_h / 2; anchor: center; size: size_body; color: fg_2; family: font; show: empty and searching }
+        text "Type to search applications and files" { at: px + pw / 2, m + field_h + pad + list_h / 2; anchor: center; size: size_body; color: fg_2; family: font; show: empty and not searching }
 
         // ── hints ────────────────────────────────────────────────
         box { from: px, m + ph_now - foot_h; size: pw, border_w; color: edge; opacity: edge_alpha }
@@ -348,16 +348,20 @@ scene Launcher {
             Hint("ctrl C", "copy path") { show: on_file }
             Hint("tab", "complete") { show: on_file and pathmode }
         }
-        text "{total} applications" { tabular: true; at: px + pw - space_5, m + ph_now - foot_h / 2; anchor: right center; size: size_caption; color: fg_3; family: font }
+        text "{total} applications" { tabular: true; at: px + pw - space_5, m + ph_now - foot_h / 2; anchor: right center; size: size_caption; color: fg_2; family: font }
     }
 
     // A section's caption: "Applications", "Files".
     component Caption(words: text) {
         size: pw - 2 * pad, cap_h
-        text words { at: space_4, cap_h / 2; anchor: left center; size: size_caption; weight: weight_medium; color: fg_3; family: font }
+        text words { at: space_4, cap_h / 2; anchor: left center; size: size_caption; weight: weight_medium; color: fg_2; family: font }
     }
 
-    // A key and what it does.
+    // A key and what it does: the key's name in the strongest text colour
+    // (on its 10 % plate the secondary one read at about 3.3:1 over a light
+    // wallpaper). The launcher's quieter words (these, the counts, a row's
+    // second line) are in the secondary colour, not the tertiary one: over
+    // a busy wallpaper the tertiary one read at about 3.6:1 through its glass.
     component Hint(key: text, what: text) {
         size: hint.width, round(20 * ui)
         row hint {
@@ -371,10 +375,10 @@ scene Launcher {
                     size: hint_key.width + 8, round(16 * ui)
                     box { from: 0, 0; size: hint_key.width + 8, round(16 * ui); corner: radius_sm; color: fg; opacity: if(contrast_on, 0%, 10%) }
                     box { from: 0, 0; size: hint_key.width + 8, round(16 * ui); corner: radius_sm; stroke: 1; color: fg; opacity: if(contrast_on, 100%, 0%) }
-                    text key { at: 4, round(8 * ui); anchor: left center; size: size_caption; weight: weight_medium; color: fg_2; family: font; measure: hint_key }
+                    text key { at: 4, round(8 * ui); anchor: left center; size: size_caption; weight: weight_medium; color: fg; family: font; measure: hint_key }
                 }
             }
-            text what { size: size_caption; color: fg_3; family: font }
+            text what { size: size_caption; color: fg_2; family: font }
         }
         measure hint_key
     }
