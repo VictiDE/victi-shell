@@ -7209,7 +7209,10 @@ def plugins(s):
     # The calculator: a search provider, in the launcher under the programs.
     check(s.msg("plugin", "enable", "calculator") == "", "calculator turned on")
     s.until(lambda: plugin_list(s)["calculator"]["state"] == "running", "calculator running", timeout=30)
-    hits = json.loads(s.msg("plugin", "search", "2+3*4"))
+    found = json.loads(s.msg("plugin", "search", "2+3*4"))
+    check(found.get("q") == "2+3*4", f"the answer names its words ({found.get('q')!r})")
+    hits = found["hits"]
+    check(all(h.get("plugin") and h.get("activate") for h in hits), f"each hit with its plugin and its order ({hits})")
     check(any("14" in h.get("title", "") for h in hits), f"2+3*4 is 14 ({hits})")
     s.msg("launcher", "toggle")
     s.until(lambda: (s.layer("victi-launcher") or {}).get("keyboard_interactivity") == "exclusive", "the launcher")
