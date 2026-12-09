@@ -159,6 +159,10 @@ bus an address that does not exist, the sound server a pipewire +
 pipewire-pulse + wireplumber of the test's own with every hardware monitor
 off and a null sink as the only output. At the end the test fails if any
 process with that runtime directory is still alive.
+It also fails, and kills the process at once, when limen's or the
+shell's resident size (victi-shell with every process under it) goes past
+its ceiling, looked at every second: VICTI_E2E_MAX_LIMEN_MIB and
+VICTI_E2E_MAX_SHELL_MIB, 4096 each. The peaks are said at the end.
 
 The features after them (see `features`): the wallpaper (VictiDE's own
 picture by default, the shell's own gradient when shell.toml says
@@ -194,6 +198,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -336,6 +341,92 @@ def installed(*rel):
     return path
 
 
+# The memory guard: limen's resident size, and the shell's (victi-shell and
+# every process under it: the scene hosts, plugin hosts, a look's own
+# programs), are looked at every second; past these ceilings (MiB) the run
+# fails and the process is killed before it takes the machine down (a limen
+# once reached 17 GiB in a run and the kernel killed it).
+MAX_RSS_MIB = {
+    "limen": int(os.environ.get("VICTI_E2E_MAX_LIMEN_MIB", "4096")),
+    "shell": int(os.environ.get("VICTI_E2E_MAX_SHELL_MIB", "4096")),
+}
+
+
+class MemoryGuard:
+    def __init__(self, s):
+        self.s = s
+        self.peak = {"limen": 0, "shell": 0}
+        self.over = []
+        self.stopped = threading.Event()
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.thread.start()
+
+    @staticmethod
+    def rss(pid):
+        try:
+            with open(f"/proc/{pid}/status") as f:
+                for line in f:
+                    if line.startswith("VmRSS:"):
+                        return int(line.split()[1]) // 1024
+        except OSError:
+            pass
+        return 0
+
+    @staticmethod
+    def children():
+        kids = {}
+        for pid in os.listdir("/proc"):
+            if not pid.isdigit():
+                continue
+            try:
+                with open(f"/proc/{pid}/stat") as f:
+                    ppid = int(f.read().rsplit(")", 1)[1].split()[1])
+            except (OSError, ValueError, IndexError):
+                continue
+            kids.setdefault(ppid, []).append(int(pid))
+        return kids
+
+    def sample(self):
+        alive = [(n, p.pid) for n, p in list(self.s.procs) if p.poll() is None]
+        kids = None
+        for name, pid in alive:
+            if name == "limen":
+                what, pids = "limen", [pid]
+            elif name == "shell":
+                kids = kids or self.children()
+                pids, todo = [], [pid]
+                while todo:
+                    q = todo.pop()
+                    pids.append(q)
+                    todo.extend(kids.get(q, []))
+                what = "shell"
+            else:
+                continue
+            mib = sum(self.rss(q) for q in pids)
+            self.peak[what] = max(self.peak[what], mib)
+            if mib > MAX_RSS_MIB[what]:
+                line = f"{what} at {mib} MiB resident, over the ceiling of {MAX_RSS_MIB[what]} MiB"
+                self.over.append(line)
+                print(f"  MEMORY GUARD: {line}; killed", flush=True)
+                for q in pids:
+                    try:
+                        os.kill(q, signal.SIGKILL)
+                    except OSError:
+                        pass
+
+    def run(self):
+        while not self.stopped.wait(1.0):
+            try:
+                self.sample()
+            except Exception as e:  # the guard never ends the run itself
+                print(f"  memory guard: {e}", flush=True)
+
+    def stop(self):
+        self.stopped.set()
+        self.thread.join(5)
+        return self.over
+
+
 class Session:
     def __init__(self, out):
         self.out = out
@@ -361,6 +452,7 @@ class Session:
         self.procs = []
         self.debug_sock = None
         self.env = self.make_env()
+        self.memory = MemoryGuard(self)
 
     # ── the environment ─────────────────────────────────────────
 
@@ -586,7 +678,11 @@ class Session:
         self.polkit.stdin.flush()
 
     def stop(self):
-        """Stops everything; fails if a process of the session is left."""
+        """Stops everything; fails if a process of the session is left, or
+        if limen or the shell went over its memory ceiling."""
+        over = self.memory.stop()
+        print(f"  peak resident size: limen {self.memory.peak['limen']} MiB, "
+              f"the shell {self.memory.peak['shell']} MiB", flush=True)
         shell = [p for n, p in self.procs if n == "shell"]
         for p in shell:
             p.send_signal(signal.SIGTERM)
@@ -594,7 +690,7 @@ class Session:
                 p.wait(10)
             except subprocess.TimeoutExpired:
                 raise Failure("victi-shell did not stop on SIGTERM")
-            if p.returncode != 0:
+            if p.returncode != 0 and not over:
                 raise Failure(f"victi-shell exited with {p.returncode}")
         time.sleep(0.3)
         for name, p in reversed(self.procs):
@@ -622,6 +718,8 @@ class Session:
             except OSError:
                 pass
         shutil.rmtree(self.rt, ignore_errors=True)
+        if over:
+            raise Failure(f"memory: {'; '.join(over)}")
         if left:
             raise Failure(f"processes left after the session stopped: {left}")
 
