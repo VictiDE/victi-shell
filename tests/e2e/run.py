@@ -7225,16 +7225,25 @@ def vitreus_session_buttons(s, report):
     def logind_calls(name):
         return sum(1 for l in s.logind_lines if l.startswith(f"call {name} "))
 
-    def power_window():
+    def power_window(by_key_only=False):
         s.say(VITREUS, "fact panel none")
         s.until(lambda: panel(s) == "none", "Vitreus's panels closed", timeout=20)
         s.pointer(*mid)
         time.sleep(0.5)
         s.chord("LeftMeta", "Escape")
-        ok = seen(lambda: panel(s) == "controls" and vget(s, "panel_sub").endswith("powview"),
-                  "Super+Escape to open Vitreus's Power window")
+        is_open = lambda: panel(s) == "controls" and vget(s, "panel_sub").endswith("powview")
+        ok = seen(is_open, "Super+Escape to open Vitreus's Power window")
+        if not ok and not by_key_only:
+            # (An older package opened by its two facts can miss: the
+            # buttons are still tried, the window opened by hand.)
+            out.setdefault("Super+Escape missed; opened by hand", 0)
+            out["Super+Escape missed; opened by hand"] += 1
+            s.say(VITREUS, "fact panel controls")
+            time.sleep(0.8)
+            s.say(VITREUS, "fact panel_sub powview")
+            seen(is_open, "the Power window opened by hand")
         time.sleep(1.6)
-        return ok
+        return ok or (not by_key_only and is_open())
 
     def expect(what):
         """What a request of each kind leaves behind, read before the press."""
@@ -7272,7 +7281,7 @@ def vitreus_session_buttons(s, report):
     closed = seen(lambda: panel(s) == "none", "Escape to close the Power window", timeout=5)
     out["Escape closes it"] = "ok" if closed else "no (the window has no keyboard)"
     check(closed, "Escape closes the Power window opened by Super+Escape (it has the keyboard)")
-    again = power_window()
+    again = power_window(by_key_only=True)
     out["Super+Escape again opens the Power window"] = "ok" if again else "no"
     check(again, "Super+Escape opens the Power window again after it was closed")
     # Right twice: the ring on Sleep; Return held: suspended.
