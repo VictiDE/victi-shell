@@ -7270,7 +7270,7 @@ def vitreus_session_buttons(s, report):
         return got
 
     # The Power window, its tiles where they are drawn.
-    opened = power_window()
+    opened = power_window(by_key_only=True)
     out["Super+Escape opens the Power window"] = "ok" if opened else "no"
     check(opened, "Super+Escape opens Vitreus's Power window")
     s.shot("pow22-01-power-window")
