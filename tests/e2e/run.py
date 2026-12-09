@@ -8242,6 +8242,10 @@ def vitreus_plugins(s, report):
     check(float(s.get(POP, "ls_r_panel")) == float(st["radius"]["panel"]), "and its corners")
     y = float(s.get(POP, "pop.y"))
     check(y >= st["room"]["top"], f"under Vitreus's bar, inside the room ({y} >= {st['room']['top']})")
+    pic = s.get(POP, "plg_pic0")
+    report["popup_picture"] = {"path": pic, "shown": s.get(POP, "plg_p0"), "exists": os.path.exists(pic),
+                               "box": [s.get(POP, f"plg_p0{c}") for c in "xywh"]}
+    check(os.path.exists(pic) and s.get(POP, "plg_p0") == "true", f"its canvas's picture given to the popup ({report['popup_picture']})")
     time.sleep(1.5)
     s.settle()
     s.shot("vitreus-plugin-popup")
@@ -8279,8 +8283,9 @@ def vitreus_plugins(s, report):
     w = next(x for x in lay if x["kind"] == "plugin:e2e-kit")
     room = style()["room"]
     check(w["y"] >= room["top"] and w["x"] >= room["left"], f"the widget inside the room ({w['x']}, {w['y']}; {room})")
+    s.until(lambda: s.layer(WID) is not None, f"the widgets' surface ({s.mapped_layers()})", timeout=30)
     lw = s.layer(WID)
-    check(lw is not None and lw.get("layer") in ("background", "bottom"), f"on the desktop's level, under the look's panels ({lw and lw.get('layer')})")
+    check(lw.get("layer") in ("background", "bottom"), f"on the desktop's level, under the look's panels ({lw.get('layer')})")
     time.sleep(3)
     s.settle()
     s.shot("vitreus-plugin-widget")

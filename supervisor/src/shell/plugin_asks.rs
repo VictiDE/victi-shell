@@ -205,7 +205,9 @@ impl Shell {
         let wm = self.wm.lock().unwrap();
         let st = wm.state.as_ref()?;
         let holds = |r: [f64; 4]| x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3];
-        let given = x >= 0.0 && y >= 0.0;
+        // (0, 0) is what a tray that does not know the point sends (the
+        // status-notifier convention, and scaena's `tray.activate`): no point.
+        let given = x >= 0.0 && y >= 0.0 && (x, y) != (0.0, 0.0);
         let out = st
             .outputs
             .iter()
