@@ -3056,7 +3056,8 @@ impl Shell {
                     } else if let Some(v) = say::text_value(line, "files.req")
                         && !v.is_empty()
                     {
-                        shell.files.request(&v);
+                        let from = shell.launcher_at.lock().unwrap().clone();
+                        shell.files.request(&v, from);
                     }
                 }),
             }),

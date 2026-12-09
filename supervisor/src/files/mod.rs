@@ -323,7 +323,10 @@ impl Files {
     }
 
     /// The launcher's request (`text files.req`).
-    pub fn request(&self, line: &str) {
+    ///
+    /// `from`: the output the launcher was opened on, where what it opens
+    /// shows its windows.
+    pub fn request(&self, line: &str, from: Option<String>) {
         let mut it = line.splitn(3, ' ');
         // The first word only makes two equal requests two changes.
         let (Some(_), Some(what)) = (it.next(), it.next()) else {
@@ -349,7 +352,7 @@ impl Files {
                     .next()
                     .filter(|t| !t.is_empty() && t.len() < 512 && t.bytes().all(|b| b.is_ascii_graphic()))
                     .map(str::to_owned);
-                act(&self.inner, what, round, i, token);
+                act(&self.inner, what, round, i, token, from);
             }
             _ => eprintln!("victi-shell: the launcher asked the files for something unknown: {what}"),
         }
@@ -1225,8 +1228,8 @@ pub fn highlight(name: &str, words: &[Vec<u8>]) -> (String, String, String) {
     (pre, name[h.start..h.end].to_owned(), name[h.end..].to_owned())
 }
 
-/// The launcher's order on row `i` of generation `round`.
-fn act(inner: &Arc<Inner>, what: &str, round: u64, i: usize, token: Option<String>) {
+/// The launcher's order on row `i` of generation `round`, given on `from`.
+fn act(inner: &Arc<Inner>, what: &str, round: u64, i: usize, token: Option<String>, from: Option<String>) {
     let path = {
         let s = inner.shown.lock().unwrap();
         s.lists
@@ -1246,7 +1249,7 @@ fn act(inner: &Arc<Inner>, what: &str, round: u64, i: usize, token: Option<Strin
         }
         "reveal" => {
             std::thread::spawn(move || {
-                if let Err(e) = open::reveal(&path, token.as_deref()) {
+                if let Err(e) = open::reveal(&path, token.as_deref(), from.as_deref()) {
                     eprintln!("victi-shell: files: cannot show {}: {e}", path.display());
                 }
             });
@@ -1255,10 +1258,10 @@ fn act(inner: &Arc<Inner>, what: &str, round: u64, i: usize, token: Option<Strin
             remember_opened(inner, &path);
             std::thread::spawn(move || {
                 let r = match open::how(&path, &open::opener) {
-                    open::How::Run(words) => crate::exec::spawn_activated(&words, token.as_deref())
+                    open::How::Run(words) => crate::exec::spawn_activated(&words, token.as_deref(), from.as_deref())
                         .map(|_| ())
                         .map_err(|e| e.to_string()),
-                    open::How::Reveal => open::reveal(&path, token.as_deref()),
+                    open::How::Reveal => open::reveal(&path, token.as_deref(), from.as_deref()),
                 };
                 if let Err(e) = r {
                     eprintln!("victi-shell: files: cannot open {}: {e}", path.display());
