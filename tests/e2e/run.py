@@ -8278,9 +8278,15 @@ def vitreus_plugins(s, report):
     wid = s.msg("widgets", "add", "plugin:e2e-kit", "HEADLESS-1")
     check(wid.startswith("plugin"), f"a widget of the plugin ({wid!r})")
     WID = "victi-widgets-HEADLESS-1"
-    s.until(lambda: "plugin:e2e-kit" in (s.get(WID, "wid.layout") or ""), "the widget's scene", timeout=60)
-    lay = json.loads(s.get(WID, "wid.layout"))
-    w = next(x for x in lay if x["kind"] == "plugin:e2e-kit")
+    def placed():
+        # Read whole: the scene's text may be asked while it is set.
+        try:
+            lay = json.loads(s.get(WID, "wid.layout") or "")
+        except ValueError:
+            return None
+        return next((x for x in lay if isinstance(x, dict) and x.get("kind") == "plugin:e2e-kit"), None)
+    s.until(lambda: placed() is not None, "the widget's scene", timeout=60)
+    w = placed()
     room = style()["room"]
     check(w["y"] >= room["top"] and w["x"] >= room["left"], f"the widget inside the room ({w['x']}, {w['y']}; {room})")
     s.until(lambda: s.layer(WID) is not None, f"the widgets' surface ({s.mapped_layers()})", timeout=30)
