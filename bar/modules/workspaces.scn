@@ -37,6 +37,9 @@ part Workspaces {
     // What the wide mark adds to a mark's width.
     let ws_extra = ws_wide - ws_mark
     let ws_cells_w = 2 * ws_pad + max(ws.count, 1) * ws_cw + ws_extra
+    // The mode's glyph: full ink over glass, where the quieter ink fell under
+    // 3:1 on a busy wallpaper; a solid bar keeps its quieter one.
+    let mode_tone = if(float_solid > 0.5, fg_2, fg)
 
     // The module as one thing, for the wheel (anywhere on it) and for
     // assistive technology. Declared before the cells and the mode, so a press
@@ -104,17 +107,17 @@ part Workspaces {
             group {
                 move: (item_h - icon_s) / 2, (item_h - icon_s) / 2
                 show: wm.mode == scrolling
-                IconScrolling(icon_s, fg_2)
+                IconScrolling(icon_s, mode_tone)
             }
             group {
                 move: (item_h - icon_s) / 2, (item_h - icon_s) / 2
                 show: wm.mode == tiling
-                IconTiling(icon_s, fg_2)
+                IconTiling(icon_s, mode_tone)
             }
             group {
                 move: (item_h - icon_s) / 2, (item_h - icon_s) / 2
                 show: wm.mode == stacking
-                IconStacked(icon_s, fg_2)
+                IconStacked(icon_s, mode_tone)
             }
             FocusRing(item_h, item_h, radius_button, if(ring_at == 10, 1, 0))
             zone box mode_hit {
