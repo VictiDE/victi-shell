@@ -211,7 +211,16 @@ impl Session {
         Self::start_opts(name, false, Some(keyboard))
     }
 
+    /// A session on these headless outputs (limen's `--outputs`).
+    fn start_on(name: &str, outputs: &str) -> Option<Self> {
+        Self::start_full(name, false, None, Some(outputs))
+    }
+
     fn start_opts(name: &str, with_channel: bool, keyboard: Option<&str>) -> Option<Self> {
+        Self::start_full(name, with_channel, keyboard, None)
+    }
+
+    fn start_full(name: &str, with_channel: bool, keyboard: Option<&str>, outputs: Option<&str>) -> Option<Self> {
         let Some((limen_bin, stub)) = programs() else {
             eprintln!("skipped: set VICTI_LIMEN and VICTI_STUB_CLIENT to limen's binaries");
             return None;
@@ -224,9 +233,12 @@ impl Session {
         let socket = dir.join("wayland");
         let debug = dir.join("debug");
         let mut limen = Command::new(limen_bin);
+        limen.args(["--backend", "headless", "--fallback-placement"]);
+        match outputs {
+            Some(spec) => limen.arg("--outputs").arg(spec),
+            None => limen.arg("--size").arg(format!("{}x{}", SIZE.0, SIZE.1)),
+        };
         limen
-            .args(["--backend", "headless", "--fallback-placement", "--size"])
-            .arg(format!("{}x{}", SIZE.0, SIZE.1))
             .arg("--socket")
             .arg(&socket)
             .arg("--debug-socket")
@@ -1263,8 +1275,8 @@ fn the_lock_in_each_scheme() {
         session.wait("the lock surface drawn", |s| {
             s["lock"]["surfaces"][0]["size"][0] == SIZE.0
         });
-        // The plain surface is dark grey, as the dark backdrop is.
-        let picture = session.picture_when(name, |p| name == "dark" || p.pixel(8, 8) != [0x0b, 0x0d, 0x11]);
+        // The plain surface is black, as the dark backdrop nearly is.
+        let picture = session.picture_when(name, |p| name != "light" || p.pixel(8, 8) != [0, 0, 0]);
         let corner = picture.pixel(8, 8);
         match name {
             "dark" => assert!(corner.iter().all(|c| *c < 40), "the dark backdrop is {corner:?}"),
@@ -1871,4 +1883,166 @@ fn idle_locks_then_the_monitors_go_off_and_a_key_wakes_them_to_the_lock() {
     session.key(KEY_ENTER);
     // (It locks again a second later: the idle timeout is a second.)
     wait_line(&daemon, "unlocked");
+}
+
+/// The frames limen kept since `record-frames` (or the last call), with the
+/// output each is of; saved under `DIR/` and copied to `target/e2e/<name>-<label>-N-<output>.png`
+/// for people to look at.
+fn recorded(session: &Session, label: &str) -> Vec<(String, bool, Picture)> {
+    let dir = session.dir.join(label);
+    let reply = session.request(&format!("recorded-frames {}", dir.display()));
+    let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/e2e");
+    std::fs::create_dir_all(&out).unwrap();
+    let mut frames = Vec::new();
+    for (i, f) in reply["frames"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .enumerate()
+    {
+        let path = Path::new(f["path"].as_str().unwrap()).to_owned();
+        let output = f["output"].as_str().unwrap_or("?").to_owned();
+        let _ = std::fs::copy(&path, out.join(format!("{}-{label}-{i:03}-{output}.png", session.name)));
+        frames.push((output, f["locked"] == true, Picture::read(&path)));
+    }
+    frames
+}
+
+/// How bright the backdrop is, left of the middle column (away from the
+/// text, whose glyphs may come a frame after the rest).
+fn backdrop(p: &Picture) -> f64 {
+    let mut sum = 0u64;
+    let mut n = 0u64;
+    for y in (300..420).step_by(4) {
+        for x in (40..200).step_by(4) {
+            sum += p.pixel(x, y).iter().map(|c| u64::from(*c)).sum::<u64>();
+            n += 3;
+        }
+    }
+    sum as f64 / n as f64
+}
+
+/// The lock comes in from black on both monitors: every frame from the
+/// request until it rests is locked, has nothing of the session in it, and
+/// some are on the way (darker than where it ends, brighter than black).
+/// After the right password, the lock fades out over the session: no frame
+/// shows the session's background bare where the window is.
+#[test]
+fn the_lock_comes_in_from_black_and_goes_out_over_the_session() {
+    let Some(session) = Session::start_on("transitions", "1280x720,1280x720") else {
+        return;
+    };
+    let before = session.picture("before");
+    assert!(
+        before.count(is_session_red) > 1000,
+        "the window is not on the first monitor"
+    );
+    // Where the window is, and what is around it.
+    let (mut wx, mut wy, mut n) = (0u64, 0u64, 0u64);
+    for y in 0..SIZE.1 {
+        for x in 0..SIZE.0 {
+            if is_session_red(before.pixel(x, y)) {
+                (wx, wy, n) = (wx + u64::from(x), wy + u64::from(y), n + 1);
+            }
+        }
+    }
+    let centre = ((wx / n) as u32, (wy / n) as u32);
+
+    session.request("record-frames");
+    let mut lock = session.lock(&[("VICTI_LOCK_TEST_PASSWORD", PASSWORD)], &[]);
+    session.wait_locked(&lock);
+    wait_line(&lock, "shown");
+    session.quiet();
+    let frames = recorded(&session, "in");
+    for output in ["HEADLESS-1", "HEADLESS-2"] {
+        let mine: Vec<&Picture> = frames.iter().filter(|f| f.0 == output).map(|f| &f.2).collect();
+        assert!(!mine.is_empty(), "no frame of {output}");
+        let end = backdrop(mine.last().unwrap());
+        assert!(end > 4.0, "{output}: the lock is not drawn");
+        if output == "HEADLESS-1" {
+            assert!(
+                mine.iter().any(|p| {
+                    let b = backdrop(p);
+                    b > 0.5 && b < end - 0.5
+                }),
+                "{output}: no frame on the way in ({} frames)",
+                mine.len()
+            );
+        }
+    }
+    for (i, (output, locked, picture)) in frames.iter().enumerate() {
+        assert!(*locked, "frame {i} ({output}) after the lock request was not locked");
+        assert_eq!(
+            picture.count(is_session_red),
+            0,
+            "frame {i} ({output}) shows the session"
+        );
+    }
+
+    session.type_text(PASSWORD);
+    session.key(KEY_ENTER);
+    wait_line(&lock, "unlocked");
+    assert!(wait_exit(&mut lock).success());
+    session.wait("the session back", |s| {
+        s["lock"]["locked"] == false && s["settled"] == true
+    });
+    session.quiet();
+    let frames = recorded(&session, "out");
+    let after: Vec<&Picture> = frames
+        .iter()
+        .filter(|f| f.0 == "HEADLESS-1" && !f.1)
+        .map(|f| &f.2)
+        .collect();
+    assert!(after.len() >= 2, "{} frames after the unlock", after.len());
+    assert!(
+        after.last().unwrap().count(is_session_red) > 1000,
+        "the session is not back"
+    );
+    let bg = before.pixel(2, SIZE.1 - 2);
+    for (i, p) in after.iter().enumerate() {
+        let c = p.pixel(centre.0, centre.1);
+        assert!(
+            c.iter().zip(bg).any(|(a, b)| a.abs_diff(b) > 8) || is_session_red(bg),
+            "frame {i} after the unlock shows the bare background where the window is: {c:?}"
+        );
+    }
+    // The first frame after the unlock is still the lock (it fades out).
+    assert_eq!(after[0].count(is_session_red), 0, "the session at once, no fade");
+}
+
+/// With reduced motion the lock is shown at once: no frame between black
+/// and the lock as it rests.
+#[test]
+fn with_reduced_motion_the_lock_comes_at_once() {
+    let Some(session) = Session::start("transitions-still") else {
+        return;
+    };
+    std::fs::write(
+        session.dir.join("config/victi.toml"),
+        "version = 1\n[appearance]\nreduced_motion = true\n",
+    )
+    .unwrap();
+    session.request("record-frames");
+    let mut lock = session.lock(&[("VICTI_LOCK_TEST_PASSWORD", PASSWORD)], &[]);
+    session.wait_locked(&lock);
+    wait_line(&lock, "shown");
+    session.quiet();
+    let frames = recorded(&session, "in");
+    let end = backdrop(&frames.last().unwrap().2);
+    assert!(end > 4.0, "the lock is not drawn");
+    for (i, (_, locked, p)) in frames.iter().enumerate() {
+        assert!(*locked);
+        let b = backdrop(p);
+        // Black (the compositor's, or the plain surface), or the lock's
+        // backdrop as it rests.
+        assert!(
+            b < 0.5 || (b - end).abs() < 1.0,
+            "frame {i} is on the way in: {b} (the lock: {end})"
+        );
+    }
+    session.type_text(PASSWORD);
+    session.key(KEY_ENTER);
+    wait_line(&lock, "unlocked");
+    assert!(wait_exit(&mut lock).success());
 }

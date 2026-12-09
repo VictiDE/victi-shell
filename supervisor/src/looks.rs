@@ -829,6 +829,9 @@ pub fn limen_keys(m: &Manifest, dir: Option<&Path>) -> BTreeMap<String, toml_edi
     if let Some(d) = mo.damping_ratio {
         out.insert("motion.damping_ratio".into(), d.into());
     }
+    if let Some(w) = mo.workspace {
+        out.insert("motion.workspace".into(), w.name().into());
+    }
     if let Some(dir) = dir {
         for (kind, p) in mo.shaders() {
             out.insert(
@@ -861,6 +864,7 @@ fn limen_default(key: &str) -> Option<String> {
     Some(match key {
         "motion.spring_stiffness" => toml_edit::Value::from(d.motion.spring_stiffness).to_string(),
         "motion.damping_ratio" => toml_edit::Value::from(d.motion.damping_ratio).to_string(),
+        "motion.workspace" => toml_edit::Value::from(d.motion.workspace.name()).to_string(),
         "motion.shaders.open_duration" => toml_edit::Value::from(i64::from(d.motion.shaders.open_duration)).to_string(),
         "motion.shaders.close_duration" => {
             toml_edit::Value::from(i64::from(d.motion.shaders.close_duration)).to_string()

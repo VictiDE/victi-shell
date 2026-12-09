@@ -40,6 +40,8 @@
 //                  ", " and the layout's name while there is more than one
 //                  (the name drawn in the field is inside the field's zone,
 //                  whose words are not told)
+//   entered        the scene is shown on the lock surfaces: it comes in
+//                  (below, the entrance)
 //   face_on        the look's face is shown (src/face.rs): it draws the
 //                  clock, the date, the avatar, the name, the messages, on a
 //                  surface of its own between the backdrop and the
@@ -55,6 +57,14 @@
 // one damped shake. Reduced motion: no shake, the error ring changes at
 // once. High contrast: a black or white backdrop without the picture, an
 // opaque field with a full-strength border.
+//
+// The entrance: from the lock request on, the compositor shows only the
+// lock's surfaces, over black, and victi-lock covers every monitor with
+// plain black at once; when this scene is shown there, it comes in from
+// that black (the backdrop out of the dark, the clock and the middle column
+// rising a little into place), with the look's `motion_smooth`; at once with
+// reduced motion. The session is never under it: there is nothing to reveal,
+// only the lock to show.
 
 language 0.9
 import "../lib/tokens.scn"
@@ -89,6 +99,7 @@ scene Lock {
     fact caps = false
     fact layouts = false
     fact face_on = false
+    fact entered = false
     text clock_text = "--:--"
     text date_text = ""
     text message = ""
@@ -138,6 +149,12 @@ scene Lock {
     on change phase while phase == failed and not still { impulse shake -280 }
     let shake_now = if(still, 0, shake)
 
+    // ── the entrance, from black ─────────────────────────────────
+    prop enter = 0 ~motion_smooth
+    follow enter = if(entered, 1, 0)
+    let enter_now = if(still, if(entered, 1, 0), enter)
+    let rise = round(24 * (1 - enter_now))
+
     // ── down the middle, in the subsurface's own coordinates ─────
     let k_s = cw / card_w
     let av_d = round(90 * k_s)
@@ -180,11 +197,15 @@ scene Lock {
             }
             box { from: 0, 0; size: ow.$k, oh.$k; color: if(scheme == light, #ffffff, #000000)
                   opacity: if(scheme == light, 30%, 34%); show: walled }
+            // The black it comes out of.
+            box { from: 0, 0; size: ow.$k, oh.$k; color: #000000
+                  opacity: 1 - enter_now; show: enter_now < 1 }
         }
         // The clock, 17 % of the monitor's height, and the date under it,
         // over the middle column (the face's, when it has one).
         group {
-            move: k * 16384, 0
+            move: k * 16384, rise
+            opacity: enter_now
             show: ow.$k > 0 and not face_on
             let clock_s = max(round(oh.$k * 0.17), size_body * 3)
             LitClock(clock_text, ow.$k / 2, cy.$k - space_4 - size_large * 1.15 - space_1, clock_s, materials_on)
@@ -201,7 +222,8 @@ scene Lock {
 
         // The middle column of monitor k.
         group {
-            move: k * 16384 + 12288, 0
+            move: k * 16384 + 12288, rise
+            opacity: enter_now
             show: ow.$k > 0
             group {
                 move: (cw - av_d) / 2, av_y

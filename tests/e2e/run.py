@@ -7042,6 +7042,82 @@ def look_status(s):
     return json.loads(s.msg("look", "status"))
 
 
+def frames_at_rest(s, seconds=2.0):
+    """Frames limen drew a second over `seconds`."""
+    a, t0 = s.state()["frames"], time.monotonic()
+    time.sleep(seconds)
+    return (s.state()["frames"] - a) / (time.monotonic() - t0)
+
+
+def workspace_switch(s, label, down, up):
+    """Switching workspace is one transition (metator, `[motion] workspace`
+    of limen.toml): every frame limen draws while the shown workspace goes
+    down shows, down the window's middle column, the window that leaves
+    and the one that comes at once, a constant distance apart (one sheet),
+    then the one that came alone; at rest limen draws nothing. `down` and
+    `up` switch (metator's socket, or the look's own way). A look whose
+    bar draws at rest (a clock with seconds, a meter) is held to what it
+    draws before the switch."""
+    from PIL import Image
+    A, B = (0xa3, 0xf0, 0x5a), (0x5a, 0x7f, 0xf0)
+    a, b = f"ws-{label}-a", f"ws-{label}-b"
+
+    def shown(app):
+        return any(w["app_id"] == app and w["visible"] for w in s.windows())
+    s.window(a, "a3f05a")
+    down()
+    s.until(lambda: not shown(a), f"{label}: the empty workspace below")
+    s.window(b, "5a7ff0")
+    up()
+    s.until(lambda: shown(a), f"{label}: back up")
+    s.settle()
+    time.sleep(1)
+    s.settle()
+    win = next(w for w in s.windows() if w["app_id"] == a)["rect"]
+    # The output the window is on (where the switch is): its frames.
+    cx, cy = win[0] + win[2] // 2, win[1] + win[3] // 2
+    out = next(o for o in s.state()["outputs"]
+               if o["rect"][0] <= cx < o["rect"][0] + o["rect"][2] and o["rect"][1] <= cy < o["rect"][1] + o["rect"][3])
+    output = out["name"]
+    x = int((cx - out["rect"][0]) * out.get("scale", 1))
+    before = frames_at_rest(s)
+    s.debug("record-frames")
+    t0 = time.monotonic()
+    down()
+    s.until(lambda: not shown(a), f"{label}: the switch down")
+    s.settle()
+    took = time.monotonic() - t0
+    time.sleep(0.5)
+    s.settle()
+    d = os.path.join(s.out, f"switch-{label}")
+    frames = [f for f in s.debug(f"recorded-frames {d}")["frames"] if f.get("output", output) == output]
+    both, gaps, last = 0, [], None
+    for f in frames:
+        with Image.open(f["path"]) as im:
+            col = list(im.convert("RGB").crop((x, 0, x + 1, im.height)).getdata())
+            im_h = im.height
+        ra = [y for y, p in enumerate(col) if near(p, A, 4)]
+        rb = [y for y, p in enumerate(col) if near(p, B, 4)]
+        if ra and rb:
+            both += 1
+            # Measured where neither edge can be under the bar or a dock.
+            if 120 <= ra[-1] < im_h - 160 and 120 <= rb[0] < im_h - 160:
+                gaps.append(rb[0] - ra[-1])
+        last = (ra, rb)
+    print(f"  {label}: {len(frames)} frames of {output} in {took:.2f} s ({len(frames) / max(took, 0.01):.0f}/s), "
+          f"{both} with both workspaces, gaps {sorted(set(gaps))}", flush=True)
+    check(both > 0, f"{label}: frames on the way show both workspaces")
+    check(not gaps or max(gaps) - min(gaps) <= 3, f"{label}: the two workspaces move as one ({sorted(set(gaps))})")
+    check(last is not None and not last[0] and last[1], f"{label}: the last frame shows the new workspace alone")
+    rate = frames_at_rest(s)
+    print(f"  {label}: {rate:.2f} frames/s at rest ({before:.2f} before the switch)", flush=True)
+    check(rate < before + 1.0, f"{label}: nothing more drawn at rest than before ({before:.2f} → {rate:.2f} frames/s)")
+    for name, p in s.procs:
+        if name in (f"stub-{a}", f"stub-{b}") and p.poll() is None:
+            p.terminate()
+    s.until(lambda: not any(w["app_id"] in (a, b) for w in s.windows()), f"{label}: its windows closed")
+
+
 def look_order(s, *words):
     """`msg look …` that may check a whole look first (every scene: seconds)."""
     r = subprocess.run([s.shell, "msg", "look", *words], env=s.env, capture_output=True, text=True, timeout=180)
@@ -8982,6 +9058,13 @@ def look_vitreus(s, package, victi_look):
           "nor the look's token or Hyprland's instance")
     os.kill(app, signal.SIGTERM)
 
+    # Switching workspace as Vitreus does (hyprctl, answered by victi-hypr
+    # with metator's actions): drawn once, by metator, as for every look.
+    def hypr_workspace(where):
+        r = subprocess.run([hypr, "dispatch", "workspace", where], env=look_env, capture_output=True, text=True, timeout=10)
+        check(r.returncode == 0, f"hyprctl dispatch workspace {where} ({r.stdout.strip()} {r.stderr.strip()})")
+    workspace_switch(s, "vitreus", lambda: hypr_workspace("e+1"), lambda: hypr_workspace("e-1"))
+
     # The hyprctl calls of Vitreus's bin/ helpers (vitreus-view, -keep,
     # -report), as they make them, answered by victi-hypr: what each gets.
     a = next((w.get("address") for w in json.loads(subprocess.run([hypr, "-j", "clients"], env=look_env, capture_output=True,
@@ -9464,6 +9547,12 @@ def main():
             looks(s)
             print("look approvals:", flush=True)
             look_approvals(s)
+            print("switching workspace under Victi Classic:", flush=True)
+            s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=90)
+            check(look_order(s, "apply", "victi-classic") == "ok", "Victi Classic applied for the switch")
+            s.until(lambda: (s.bar_layer() or {}).get("exclusive_zone") == 38, "Classic's bar", timeout=60)
+            workspace_switch(s, "classic", lambda: s.wm_action("switch-workspace-down"),
+                             lambda: s.wm_action("switch-workspace-up"))
         elif "--plugins" in sys.argv:
             s.env["VICTI_LOOK_TRIAL"] = "10"
             s.env["VICTI_LOOKS_SYSTEM"] = os.path.join(REPO, "looks")
@@ -9575,6 +9664,9 @@ def main():
             lock_keys(s)
             print("launch output:", flush=True)
             launch_output(s)
+            print("switching workspace:", flush=True)
+            workspace_switch(s, "victide", lambda: s.wm_action("switch-workspace-down"),
+                             lambda: s.wm_action("switch-workspace-up"))
     except Failure as e:
         failed = e
         try:
