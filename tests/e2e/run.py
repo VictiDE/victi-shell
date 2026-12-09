@@ -7065,9 +7065,10 @@ def plugins_grants(s, BAR):
     s.until(lambda: any(w["app_id"] == "e2e-grants-win" and w.get("focused") for w in s.windows()), "control windows: focused", timeout=15)
     set_("windows", {"window": win["id"], "action": "close"})
     s.until(lambda: not any(w["app_id"] == "e2e-grants-win" for w in s.windows()), "control windows: closed", timeout=15)
-    for w in s.windows():
-        if w["app_id"] == "e2e-grants-other":
-            s.wm_action("close-window", str(w["id"]))
+    # The other window closed the same way, so it is not left for what follows.
+    other = next(w for w in get("windows") if w.get("app_id") == "e2e-grants-other")
+    set_("windows", {"window": other["id"], "action": "close"})
+    s.until(lambda: not any(w["app_id"] == "e2e-grants-other" for w in s.windows()), "the other window closed", timeout=15)
     set_("notifications", {"dnd": True})
     s.until(lambda: s.get(BAR, "notif.dnd") == "true", "control notifications: do not disturb on", timeout=15)
     set_("notifications", {"dnd": False})
