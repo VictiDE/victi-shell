@@ -25,6 +25,7 @@ mod group;
 mod hold;
 mod log;
 mod looks;
+mod lookstyle;
 mod lyrics;
 mod memory;
 mod metator;

@@ -100,6 +100,9 @@ pub struct Shell {
     /// (`victi-shell palette`, as Iris makes them): VictiDE's own surfaces
     /// that stay with the look (dialogs, the lock) take it too.
     look_accent: Mutex<Option<victi_config::Color>>,
+    /// The style the shell look applied gave itself (`msg look style set`):
+    /// its accent wins over the one worked out from the wallpaper.
+    look_style: Mutex<Option<crate::lookstyle::Style>>,
     /// The output the launcher was last opened on: what it starts opens
     /// there (`launch.req`), as what the dock starts opens on its output.
     launcher_at: Mutex<Option<String>>,
@@ -504,6 +507,7 @@ impl Shell {
             timing,
             theme: Arc::new(Feed::new(facts::theme_lines(&appearance))),
             look_accent: Mutex::new(None),
+            look_style: Mutex::new(None),
             launcher_at: Mutex::new(None),
             accent_gen: std::sync::atomic::AtomicU64::new(0),
             bar_settings: Arc::new(Feed::default()),
@@ -667,6 +671,42 @@ impl Shell {
             }
         }
         self.push_theme();
+    }
+
+    /// The style the shell look applied gives (None: it is gone): kept,
+    /// written to `$XDG_RUNTIME_DIR/victi/look-style.json` for VictiDE's
+    /// other programs, and its accent given to VictiDE's own surfaces as
+    /// [`Shell::set_look_accent`] does.
+    pub fn set_look_style(&self, s: Option<crate::lookstyle::Style>) {
+        let accent = s.as_ref().map(|s| s.colors.accent);
+        {
+            let mut now = self.look_style.lock().unwrap();
+            if *now == s {
+                return;
+            }
+            *now = s.clone();
+        }
+        if let Some(path) = crate::lookstyle::path() {
+            match &s {
+                Some(s) => {
+                    let text = serde_json::to_string(s).unwrap_or_default() + "\n";
+                    if let Err(e) = crate::looks::write_file(&path, &text) {
+                        eprintln!("victi-shell: {}: {e}", path.display());
+                    }
+                }
+                None => {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+        }
+        if accent.is_some() {
+            self.set_look_accent(accent);
+        }
+    }
+
+    /// The style the shell look applied gave, if any.
+    pub fn look_style(&self) -> Option<crate::lookstyle::Style> {
+        self.look_style.lock().unwrap().clone()
     }
 
     pub fn set_shell_config(&self, config: ShellConfig) {
