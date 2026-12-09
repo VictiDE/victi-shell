@@ -9685,9 +9685,6 @@ def vitreus_daily_use(s, hypr, look_env, report):
         s.until(lambda: first.group(1) in shown(), "Vitreus's own wallpaper back", timeout=30)
 
 
-vitreus_daily_use = vitreus_daily_use  # the earlier name, for callers not renamed yet
-
-
 # Vitreus's own pages of its Settings (rc2's had the Hyprland, Idle, Night
 # mode, Lock screen, Greeter and Keybinds pages; patch 0012 draws VictiDE's
 # pages in their place).
