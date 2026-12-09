@@ -7127,9 +7127,12 @@ def plugins_kit(s, BAR):
     s.shot("plugins-kit-picture")
     check(any("plugin-pictures" in (s.get(BAR, f"plg_pic{i}") or "") for i in range(4)),
           "the canvas's picture is a file the shell keeps")
-    # Escape: the popup closes, the keyboard back on its indicator.
+    # Escape leaves the field, the popup still open; Escape again closes
+    # it, the keyboard back on its indicator.
     if float(s.get(BAR, "pf") or -1) >= 0:
         s.key("Escape")
+        s.until(lambda: float(s.get(BAR, "pf") or -1) < 0, "Escape left the field")
+        check(s.get(BAR, "sheet") == "plg", "the popup still open after leaving its field")
     s.key("Escape")
     s.until(lambda: s.get(BAR, "sheet") != "plg", "Escape closed the popup")
     check(s.get(BAR, "kb") == "true" and bar_ring_to_plugin(s, BAR, "e2e-kit"),

@@ -78,6 +78,7 @@ part PlgSheet {
     on key Left while sheet == plg { sk_on = true; emit plg_key(-2) }
     on key Return while sheet == plg and pk >= 0 { emit plg_key(0) }
     on key space while sheet == plg and pk >= 0 { emit plg_key(0) }
+    on key Escape while sheet == plg and pf >= 0 { pf = -1 }
     on change pf while pf >= 0 { focus plg_text }
     on change pf while pf < 0 { blur }
     on change sheet while sheet != plg { pf = -1; pk = -1 }
