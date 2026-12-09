@@ -82,6 +82,7 @@ library Tokens {
     let bar_height        = 46   // island_h + 2 * island_gap: also written out in bar/bar.scn's surface reserve, which takes no names
     let frame_border      = 1.5   // width of the line round a window frame
     let frame_title_height = 24   // the thin strip with the title
+    let frame_app_icon    = 0     // 1: the program's icon at the title bar's left (a look's)
     let focus_ring_width  = 2
     let focus_ring_gap    = 1     // space between a thing and its focus ring
     let field_height      = 40    // a text field, at the default font size
