@@ -7170,11 +7170,11 @@ def vitreus_zone_at(s, name, output=None):
             if n.get("name", "").split("#")[0] == name and n.get("role") != "text":
                 yield n
             yield from walk(n.get("children", []))
-    found = [(i, n) for i, p in enumerate(parts) for n in walk(p.get("nodes", []))]
+    # One part a copy, named for it: "main (screen N)".
+    found = [(p.get("name", ""), n) for p in parts for n in walk(p.get("nodes", []))]
     if not found:
         return None
-    # The copy's own part when the scene tells one per copy; else the one.
-    i, node = next(((i, n) for i, n in found if copy is not None and len(parts) > 1 and i == copy), found[0])
+    node = next((n for name, n in found if copy is not None and name.endswith(f"(screen {copy})")), found[0][1])
     return centre(node["box"], (rect[0], rect[1]))
 
 
@@ -7266,12 +7266,42 @@ def vitreus_session_buttons(s, report):
     check(opened, "Super+Escape opens Vitreus's Power window")
     s.shot("pow22-01-power-window")
     s.dump("pow22-power-window", VITREUS)
-    layer_under = s.debug(f"under {mid[0]} {mid[1]}")
-    out["under the middle"] = layer_under
-    # The keyboard: does the window have it (Escape closes it)?
+    # The keyboard: the window has it (Escape closes it), and opened again
+    # by the same key it is the Power window again.
     s.key("Escape")
     closed = seen(lambda: panel(s) == "none", "Escape to close the Power window", timeout=5)
     out["Escape closes it"] = "ok" if closed else "no (the window has no keyboard)"
+    check(closed, "Escape closes the Power window opened by Super+Escape (it has the keyboard)")
+    again = power_window()
+    out["Super+Escape again opens the Power window"] = "ok" if again else "no"
+    check(again, "Super+Escape opens the Power window again after it was closed")
+    # Right twice: the ring on Sleep; Return held: suspended.
+    if again:
+        s.key("Right")
+        s.key("Right")
+        ring = seen(lambda: vget(s, "pw_kf").split()[-1:] in (["1"], ["1.0"]), "Right twice to put the ring on Sleep", timeout=5)
+        s.shot("pow22-07-keyboard-ring-on-sleep")
+        e = expect("suspend")
+        s.debug(f"key {KEYS['Return']} press")
+        time.sleep(0.5)
+        s.shot("pow22-08-keyboard-return-held")
+        time.sleep(0.6)
+        s.debug(f"key {KEYS['Return']} release")
+        if ring:
+            outcome(e, "suspend", "Power window: Return held on Sleep")
+        else:
+            out["Power window: Return held on Sleep"] = f"no ring ({vget(s, 'pw_kf')})"
+            check(False, "the keyboard's ring on Sleep")
+        # Return let go early does nothing.
+        if power_window():
+            s.key("Right")
+            e = expect("lock")
+            s.debug(f"key {KEYS['Return']} press")
+            time.sleep(0.3)
+            s.debug(f"key {KEYS['Return']} release")
+            time.sleep(2)
+            out["Power window: Return let go early on Lock"] = "nothing (as meant)" if not e["lock"]() else "locked"
+            check(not e["lock"](), "Return let go before 0.7 s does nothing")
 
     for i, want in ((1, "suspend"), (3, "reboot"), (4, "poweroff"), (0, "lock")):
         label = f"Power window: {POWER_TILES[i]} held"
@@ -7357,6 +7387,8 @@ def vitreus_session_buttons(s, report):
             time.sleep(1)
             s.type(query)
             time.sleep(1.2)
+            s.shot(f"pow22-09-launcher-{query.split()[0]}")
+            out[f"Launcher: {query!r} typed"] = vget(s, "lq")
             e = expect(want)
             s.key("Return")
             outcome(e, want, f"Launcher: {query!r} and Enter")
