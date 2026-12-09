@@ -137,7 +137,7 @@ The end-to-end test runs limen, metator and the shell on private buses, with a f
 - The battery, the backlight, Wi-Fi and Bluetooth have been tested with fakes only.
 - The night light has no sunset schedule and has not been tried on a real monitor.
 - If the supervisor itself stops, the bar, the dock and the wallpaper are gone until the session launcher starts it again, a second or two later.
-- The lock, the login screen, the password dialogs and the portal's pickers are never replaced by a look.
+- The lock, the login screen, the password dialogs and the portal's pickers are never replaced by a look; a look may only give the lock and the login screen a face around their password field, drawn by a sandboxed worker, which the field, the keyboard and the buttons stay out of.
 
 ## Contributing and security
 
