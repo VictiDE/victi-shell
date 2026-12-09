@@ -53,6 +53,11 @@ impl Inotify {
         self.fd.as_raw_fd()
     }
 
+    /// A second descriptor of the same inotify (to wait on with others).
+    pub fn try_clone_fd(&self) -> std::io::Result<OwnedFd> {
+        self.fd.try_clone()
+    }
+
     /// Watches a folder (not one a symbolic link leads to).
     pub fn add(&self, path: &Path) -> std::io::Result<i32> {
         let c = CString::new(path.as_os_str().as_bytes()).map_err(std::io::Error::other)?;

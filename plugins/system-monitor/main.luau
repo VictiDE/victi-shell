@@ -32,10 +32,17 @@ local function push(list, v)
     end
 end
 
+-- The graph across the whole width from the first measure: the time
+-- before it is drawn at the first measure's height, so it never starts as a
+-- stub on the right that grows leftwards.
 local function points(list)
     local out = {}
     local n = keep()
     local start = n - #list
+    if #list > 0 and start > 0 then
+        out[1] = 0
+        out[2] = 1 - math.clamp(list[1], 0, 1) * 0.92
+    end
     for i, v in ipairs(list) do
         out[#out + 1] = (start + i - 1) / math.max(n - 1, 1)
         out[#out + 1] = 1 - math.clamp(v, 0, 1) * 0.92

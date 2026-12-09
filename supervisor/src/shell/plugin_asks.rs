@@ -30,7 +30,7 @@ impl Shell {
                 if !p.control.iter().any(|c| c == name) {
                     return Err(format!("{id} has no permission to control \"{name}\""));
                 }
-                self.plugin_control(name, args).map(|()| Value::Null)
+                self.plugin_control(name, args).map(|()| Value::Bool(true))
             }
             "history" => {
                 if !p.clipboard_history {
@@ -99,8 +99,15 @@ impl Shell {
         Ok(Value::Array(list))
     }
 
-    /// `read` grants the shell answers itself (`load` the host reads).
+    /// `read` grants the shell answers itself (`load` the host reads):
+    /// the window manager's, the notifications', and those the plugins'
+    /// sources read once for all (plugins/system.rs).
     pub(super) fn plugin_read(&self, name: &str) -> Result<Value, String> {
+        match name {
+            "battery" | "volume" | "network" | "media" => return self.plugins.system_read(name),
+            "notifications" => return Ok(self.notifications_for_plugins()),
+            _ => {}
+        }
         let wm = self.wm.lock().unwrap();
         let state = wm.state.as_ref().ok_or("the window manager has said nothing yet")?;
         Ok(match name {
@@ -144,18 +151,35 @@ impl Shell {
         };
         match name {
             "workspaces" => {
-                let n = word("workspace").ok_or("workspaces: { workspace = N }")?;
+                let n = word("workspace")
+                    .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+                    .ok_or("workspaces: { workspace = N }")?;
                 self.wm_act(&["focus-workspace".to_owned(), n])
             }
             "windows" => {
-                let w = word("window").ok_or("windows: { window = ID, action = \"focus\" | \"close\" }")?;
-                let action = match args["action"].as_str().unwrap_or("focus") {
-                    "focus" => "focus-window",
-                    "close" => "close-window",
-                    other => return Err(format!("windows: no action \"{other}\"")),
-                };
-                self.wm_act(&[action.to_owned(), w])
+                const HOW: &str =
+                    "windows: { window = ID, action = \"focus\" | \"close\" | \"minimize\" | \"move\", workspace = N }";
+                // A window's id as the `windows` read gives it, of a window
+                // the window manager has now.
+                let w = word("window").filter(|w| !w.is_empty()).ok_or(HOW)?;
+                let state = self.wm_state().ok_or("no window manager")?;
+                if !state.windows.iter().any(|x| x.window == w) {
+                    return Err(format!("windows: no window {w}"));
+                }
+                match args["action"].as_str().unwrap_or("focus") {
+                    "focus" => self.wm_act(&["focus-window".to_owned(), w]),
+                    "close" => self.wm_act(&["close-window".to_owned(), w]),
+                    "minimize" => self.wm_act(&["minimize-window".to_owned(), w]),
+                    "move" => {
+                        let ws = word("workspace")
+                            .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+                            .ok_or(HOW)?;
+                        self.wm_act(&["move-window-to-workspace".to_owned(), ws, "--window".to_owned(), w])
+                    }
+                    other => Err(format!("windows: no action \"{other}\" ({HOW})")),
+                }
             }
+            "volume" | "media" => self.plugins.system_control(name, args),
             "notifications" => {
                 let on = args["dnd"].as_bool().ok_or("notifications: { dnd = true | false }")?;
                 self.answer(&["notifications", "dnd", if on { "on" } else { "off" }])
@@ -166,6 +190,225 @@ impl Shell {
                 self.answer(&["night-light", if on { "on" } else { "off" }]).map(|_| ())
             }
             other => Err(format!("\"{other}\" cannot be controlled by plugins in this version")),
+        }
+    }
+
+    /// Where a plugin's popup goes under a shell look: on the output that
+    /// holds the point (global logical pixels; none given, the one the
+    /// pointer is on, else the focused one, and the middle of the edge its
+    /// bar is on), placed by `plugins::place` with the room the look's
+    /// style says, its width and height from the font size and its rows.
+    pub(crate) fn place_popup(&self, x: f64, y: f64, body: f64) -> Option<crate::plugins::popup::Placed> {
+        use crate::plugins::place;
+        let font = self.settings.lock().unwrap().1.font_size;
+        let ui = font / 11.0;
+        let room = self
+            .look_style()
+            .and_then(|s| s.room)
+            .map_or([0.0; 4], |r| [r.top, r.right, r.bottom, r.left]);
+        let wm = self.wm.lock().unwrap();
+        let st = wm.state.as_ref()?;
+        let holds = |r: [f64; 4]| x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3];
+        // (0, 0) is what a tray that does not know the point sends (the
+        // status-notifier convention, and scaena's `tray.activate`): no point.
+        let given = x >= 0.0 && y >= 0.0 && (x, y) != (0.0, 0.0);
+        let out = st
+            .outputs
+            .iter()
+            .find(|o| given && holds(o.rect))
+            .or_else(|| st.outputs.iter().find(|o| o.pointer))
+            .or_else(|| st.outputs.iter().find(|o| o.focused))
+            .or_else(|| st.outputs.first())?;
+        let r = out.rect;
+        let at = if given && holds(r) {
+            (x, y)
+        } else {
+            // The middle of the edge the look's bar is on (the top without one).
+            let [top, right, bottom, left] = room;
+            let most = top.max(right).max(bottom).max(left);
+            if most > 0.0 && most == bottom {
+                (r[0] + r[2] / 2.0, r[1] + r[3])
+            } else if most > 0.0 && most == left {
+                (r[0], r[1] + r[3] / 2.0)
+            } else if most > 0.0 && most == right && most != top {
+                (r[0] + r[2], r[1] + r[3] / 2.0)
+            } else {
+                (r[0] + r[2] / 2.0, r[1])
+            }
+        };
+        let w = (320.0 * ui).round();
+        let want = 2.0 * 12.0 + (36.0 * ui).round() + body * ui + 4.0;
+        let usable = out.usable_area.unwrap_or(r);
+        let (px, py, h) = place::place(r, usable, room, at, (w, want));
+        Some(crate::plugins::popup::Placed {
+            output: out.name.clone(),
+            x: px,
+            y: py,
+            w,
+            h,
+        })
+    }
+
+    /// `read = ["notifications"]`: how many the centre holds and whether
+    /// do not disturb is on; never what they say.
+    pub(crate) fn notifications_for_plugins(&self) -> Value {
+        let v = self.relay_values.lock().unwrap();
+        json!({ "count": v.0.parse::<u64>().unwrap_or(0), "dnd": v.1 == "true" })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Every grant the shell answers: refused without it (the error names
+    //! it), answered with it, and a change refused without the control
+    //! grant even when the read grant is there.
+
+    use serde_json::json;
+    use victi_config::plugin::manifest::Manifest;
+
+    fn manifest(perms: &str) -> Manifest {
+        Manifest::parse(&format!(
+            "[plugin]\nid = \"g\"\nname = \"G\"\nversion = \"1.0.0\"\nkind = \"shell\"\n[requires]\napi = 1\n\
+             [shell]\nmain = \"main.luau\"\nprovides = [\"indicator\"]\n[permissions]\n{perms}\n"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn each_read_and_control_grant_is_served_and_refused_without_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let shell = super::super::tests::bare_shell(dir.path());
+        {
+            let mut s = shell.plugins.sources.lock().unwrap();
+            s.fake.insert(
+                "battery".into(),
+                json!({ "present": true, "percent": 81, "charging": false, "full": false }),
+            );
+            s.fake.insert(
+                "volume".into(),
+                json!({ "present": true, "volume": 0.4, "muted": false }),
+            );
+            s.fake.insert(
+                "network".into(),
+                json!({ "online": true, "kind": "wifi", "name": "home" }),
+            );
+            s.fake.insert(
+                "media".into(),
+                json!({ "present": true, "playing": true, "title": "Song" }),
+            );
+        }
+        shell.notifications_said("fact notif.count 3");
+        let none = manifest("");
+        for what in ["battery", "volume", "network", "media", "notifications"] {
+            let e = shell.plugin_asks("g", &none, "get", what, &json!(null)).unwrap_err();
+            assert!(e.contains(&format!("no permission to read \"{what}\"")), "{what}: {e}");
+            let with = manifest(&format!("read = [\"{what}\"]"));
+            let v = shell.plugin_asks("g", &with, "get", what, &json!(null)).unwrap();
+            assert!(v.is_object(), "{what}: {v}");
+        }
+        let with = manifest("read = [\"notifications\"]");
+        assert_eq!(
+            shell
+                .plugin_asks("g", &with, "get", "notifications", &json!(null))
+                .unwrap(),
+            json!({ "count": 3, "dnd": false })
+        );
+        let with = manifest("read = [\"battery\"]");
+        assert_eq!(
+            shell.plugin_asks("g", &with, "get", "battery", &json!(null)).unwrap()["percent"],
+            81
+        );
+
+        // Control: refused with only the read grant; done with the control grant.
+        for (what, args) in [
+            ("volume", json!({ "volume": 0.5 })),
+            ("media", json!({ "action": "next" })),
+        ] {
+            let read_only = manifest(&format!("read = [\"{what}\"]"));
+            let e = shell.plugin_asks("g", &read_only, "set", what, &args).unwrap_err();
+            assert!(
+                e.contains(&format!("no permission to control \"{what}\"")),
+                "{what}: {e}"
+            );
+            let control = manifest(&format!("control = [\"{what}\"]"));
+            shell.plugin_asks("g", &control, "set", what, &args).unwrap();
+        }
+        let done = shell.plugins.sources.lock().unwrap().controlled.clone();
+        assert_eq!(
+            done,
+            [
+                ("volume".to_owned(), json!({ "volume": 0.5 })),
+                ("media".to_owned(), json!({ "action": "next" }))
+            ]
+        );
+        // The window manager's grants: refused without, and their arguments
+        // checked (no words for a window's id or a workspace).
+        for what in ["windows", "workspaces", "notifications", "night-light"] {
+            let read_only = manifest(if what == "night-light" {
+                ""
+            } else {
+                "read = [\"windows\"]"
+            });
+            let e = shell.plugin_asks("g", &read_only, "set", what, &json!({})).unwrap_err();
+            assert!(
+                e.contains(&format!("no permission to control \"{what}\"")),
+                "{what}: {e}"
+            );
+        }
+        let c = manifest("control = [\"windows\", \"workspaces\"]");
+        // A window is named by the id the `windows` read gives, and only one
+        // the window manager has is passed on to it.
+        let e = shell
+            .plugin_asks(
+                "g",
+                &c,
+                "set",
+                "windows",
+                &json!({ "window": "limen-window-7", "action": "close" }),
+            )
+            .unwrap_err();
+        assert!(e.contains("no window manager"), "{e}");
+        shell.wm.lock().unwrap().state = Some(crate::metator::State {
+            windows: vec![crate::metator::WindowGeom {
+                window: "limen-window-7".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        for (args, why) in [
+            (
+                json!({ "window": "1; rm", "action": "close" }),
+                "windows: no window 1; rm",
+            ),
+            (json!({ "window": "", "action": "close" }), "windows: {"),
+            (
+                json!({ "window": "limen-window-7", "action": "move", "workspace": "x y" }),
+                "windows: {",
+            ),
+            (
+                json!({ "window": "limen-window-7", "action": "explode" }),
+                "windows: no action",
+            ),
+        ] {
+            let e = shell.plugin_asks("g", &c, "set", "windows", &args).unwrap_err();
+            assert!(e.contains(why), "{args}: {e}");
+        }
+        assert!(
+            shell
+                .plugin_asks("g", &c, "set", "workspaces", &json!({ "workspace": "--follow" }))
+                .is_err()
+        );
+        // The clipboard and notifications: each its own grant.
+        for (what, args, why) in [
+            ("history", json!(null), "read the clipboard history"),
+            ("restore", json!(1), "use the clipboard history"),
+            ("copy", json!("x"), "permission to copy"),
+            ("notify", json!({ "title": "t" }), "permission to notify"),
+        ] {
+            let e = shell
+                .plugin_asks("g", &manifest("read = [\"windows\"]"), what, "", &args)
+                .unwrap_err();
+            assert!(e.contains(why), "{what}: {e}");
         }
     }
 }

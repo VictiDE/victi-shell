@@ -78,6 +78,9 @@ struct Wm {
     cycle: Option<crate::dock::Cycle>,
     /// Each output's share for its dock.
     dock_feeds: HashMap<String, Arc<Feed>>,
+    /// Each output's windows for a look's panel with task buttons (one
+    /// whose scene declares `text wm.windows`).
+    task_feeds: HashMap<String, Arc<Feed>>,
     /// The size each output's dock says it has at rest (width, height).
     dock_boxes: HashMap<String, (f64, f64)>,
 }
@@ -104,6 +107,9 @@ pub struct Shell {
     /// The style the shell look applied gave itself (`msg look style set`):
     /// its accent wins over the one worked out from the wallpaper.
     look_style: Mutex<Option<crate::lookstyle::Style>>,
+    /// The style told to the surfaces VictiDE draws for plugins under a
+    /// shell look (`ls_*` of lib/theme.scn).
+    look_style_feed: Arc<Feed>,
     /// The output the launcher was last opened on: what it starts opens
     /// there (`launch.req`), as what the dock starts opens on its output.
     launcher_at: Mutex<Option<String>>,
@@ -121,6 +127,9 @@ pub struct Shell {
     /// What the notifications scene says that the bars show (count, do not disturb).
     relay: Arc<Feed>,
     relay_values: Mutex<(String, String)>,
+    /// The latest notifications, for a bar that lists them itself (`text
+    /// notif.list`, a look's bell card).
+    notif_list: Arc<Feed>,
     /// For a bar with no window manager to talk about.
     no_wm: Arc<Feed>,
     /// The primary output (`text out.primary`), where what shows by itself
@@ -145,6 +154,9 @@ pub struct Shell {
     bar_scene: Mutex<Option<(u32, PathBuf)>>,
     /// The dock's settings (`[dock]`).
     dock_settings: Arc<Feed>,
+    /// The applied look's own switches (`fact opt.NAME`: its `[options]`,
+    /// as victi.toml's `[look.options.ID]` sets them).
+    look_options: Arc<Feed>,
     /// For a dock with no window manager to talk about.
     no_wm_dock: Arc<Feed>,
     /// Whether each icon a dock asked about is there.
@@ -402,8 +414,50 @@ fn span(d: Duration) -> String {
     }
 }
 
-/// The Settings pages a bar's status sheet may open.
-const BAR_SETTINGS_PAGES: [&str; 3] = ["network", "bluetooth", "power"];
+/// What a scene of a look declares for each of the look's options, and
+/// is told: `fact opt.KEY` for a toggle (`true`/`false`), a number or a
+/// slider, and a choice (its value: the scene declares the choices as the
+/// fact's words); `text opt.KEY` for a text and a list (the list as JSON).
+fn look_option_lines(
+    options: &victi_config::options::Schema,
+    id: &str,
+    shared: Option<&victi_config::SharedConfig>,
+) -> Vec<String> {
+    use victi_config::options::OptionKind;
+    let given = shared.and_then(|s| s.look.options.get(id));
+    let (values, _) = victi_config::options::values(options, given);
+    options
+        .iter()
+        .filter_map(|(key, spec)| {
+            let v = values.get(key)?;
+            Some(match spec.kind {
+                OptionKind::Toggle => format!("fact opt.{key} {}", v.as_bool().unwrap_or(false)),
+                OptionKind::Number | OptionKind::Slider => {
+                    let n = v.as_float().or_else(|| v.as_integer().map(|i| i as f64)).unwrap_or(0.0);
+                    format!("fact opt.{key} {n}")
+                }
+                OptionKind::Choice => format!("fact opt.{key} {}", v.as_str().unwrap_or("")),
+                OptionKind::Text => format!("text opt.{key} {}", say::one_line(v.as_str().unwrap_or(""))),
+                OptionKind::List => format!(
+                    "text opt.{key} {}",
+                    serde_json::to_string(
+                        &v.as_array()
+                            .map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>())
+                            .unwrap_or_default()
+                    )
+                    .unwrap_or_default()
+                ),
+            })
+        })
+        .collect()
+}
+
+/// Whether a bar may open Settings on that page: one Settings knows
+/// (its id, title or another name of it, as `victi-settings --page` takes
+/// them). Opening Settings is all a bar's link does.
+fn bar_settings_page(page: &str) -> bool {
+    victi_config::settings::catalog::Page::from_id(page).is_some()
+}
 
 /// What of a bar is traced at debug: its calendar, its tray menu, its
 /// tooltip and its status sheets opening and closing (`fact cal_open true` …).
@@ -513,6 +567,12 @@ impl Shell {
             theme: Arc::new(Feed::new(facts::theme_lines(&appearance))),
             look_accent: Mutex::new(None),
             look_style: Mutex::new(None),
+            look_style_feed: Arc::new(Feed::new(
+                facts::theme_lines(&appearance)
+                    .into_iter()
+                    .chain(crate::lookstyle::scene_lines(None))
+                    .collect(),
+            )),
             launcher_at: Mutex::new(None),
             accent_gen: std::sync::atomic::AtomicU64::new(0),
             bar_settings: Arc::new(Feed::default()),
@@ -520,6 +580,7 @@ impl Shell {
             dnd: Arc::new(Feed::new(facts::dnd_lines(config.notifications.do_not_disturb))),
             relay: Arc::new(Feed::default()),
             relay_values: Mutex::new(("0".into(), "false".into())),
+            notif_list: Arc::new(Feed::new(vec!["text notif.list []".into()])),
             no_wm: Arc::new(Feed::new(vec!["fact wm.present false".into()])),
             primary_output: Arc::new(Feed::default()),
             osd_covered: Arc::new(Feed::new(osd_covered_lines(false))),
@@ -528,6 +589,7 @@ impl Shell {
             wm: Mutex::new(Wm::default()),
             bar_scene: Mutex::new(None),
             dock_settings: Arc::new(Feed::new(facts::dock_lines(&config.dock))),
+            look_options: Arc::new(Feed::default()),
             no_wm_dock: Arc::new(Feed::new(vec![
                 "fact wm.present false".into(),
                 "text dock.wm {\"programs\":[],\"mode\":\"tiling\"}".into(),
@@ -589,6 +651,12 @@ impl Shell {
         shell.plugins.set_asker(Arc::new(move |id, m, what, name, args| {
             let shell = me.upgrade().ok_or("the shell is stopping")?;
             shell.plugin_asks(id, m, what, name, args)
+        }));
+        // Where a plugin's popup goes under a shell look.
+        let me = Arc::downgrade(&shell);
+        shell.plugins.set_placer(Arc::new(move |x, y, body| {
+            let shell = me.upgrade()?;
+            shell.place_popup(x, y, body)
         }));
         shell
     }
@@ -656,6 +724,22 @@ impl Shell {
             a.accent = c;
         }
         self.theme.set(facts::theme_lines(&a));
+        // What VictiDE draws for plugins (the desktop widgets, the popup
+        // under a shell look): in the shell look's style, its scheme and
+        // typeface among it, when it gave one.
+        let style = self.look_style();
+        if let Some(s) = &style {
+            a.scheme = match s.scheme {
+                crate::lookstyle::Scheme::Dark => victi_config::Scheme::Dark,
+                crate::lookstyle::Scheme::Light => victi_config::Scheme::Light,
+            };
+            if let Some(f) = &s.font {
+                a.font = f.family.clone();
+            }
+        }
+        let mut lines = facts::theme_lines(&a);
+        lines.extend(crate::lookstyle::scene_lines(style.as_ref()));
+        self.look_style_feed.set(lines);
     }
 
     /// The shell look's accent (None: the person's own again), for the
@@ -715,6 +799,10 @@ impl Shell {
         if accent.is_some() {
             self.set_look_accent(accent);
         }
+        // The plugins' popup and widgets restyled at once, and the widgets
+        // kept inside the look's room.
+        self.push_theme();
+        self.refresh_widgets();
     }
 
     /// The style the shell look applied gave, if any.
@@ -1012,7 +1100,7 @@ impl Shell {
 
     /// What plugins watch of the window manager's state, when it changed.
     fn tell_plugins_wm(&self) {
-        for what in ["windows", "workspaces", "outputs"] {
+        for what in ["windows", "workspaces", "outputs", "layout"] {
             if self.plugins.watched(what)
                 && let Ok(v) = self.plugin_read(what)
             {
@@ -1042,6 +1130,13 @@ impl Shell {
                         format!("text wm.state {}", s.share(name)),
                     ];
                     wm.feeds
+                        .entry(name.clone())
+                        .or_insert_with(|| Arc::new(Feed::default()))
+                        .set(lines);
+                }
+                for name in &names {
+                    let lines = vec![format!("text wm.windows {}", s.taskbar(name))];
+                    wm.task_feeds
                         .entry(name.clone())
                         .or_insert_with(|| Arc::new(Feed::default()))
                         .set(lines);
@@ -1080,6 +1175,9 @@ impl Shell {
                 wm.state = None;
                 for feed in wm.feeds.values() {
                     feed.set(vec!["fact wm.present false".into()]);
+                }
+                for feed in wm.task_feeds.values() {
+                    feed.set(vec!["text wm.windows []".into()]);
                 }
                 self.osd_covered.set(osd_covered_lines(false));
                 // Without metator a dock shows what is kept in it and the
@@ -1130,6 +1228,17 @@ impl Shell {
             .clone()
     }
 
+    /// One output's windows for a look's taskbar (`text wm.windows`).
+    fn task_feed(&self, output: &str) -> Arc<Feed> {
+        self.wm
+            .lock()
+            .unwrap()
+            .task_feeds
+            .entry(output.to_owned())
+            .or_insert_with(|| Arc::new(Feed::new(vec!["text wm.windows []".into()])))
+            .clone()
+    }
+
     fn wm_feed(&self, output: &str) -> Arc<Feed> {
         self.wm
             .lock()
@@ -1152,6 +1261,10 @@ impl Shell {
             ("wm", [action, args @ ..]) => {
                 if !metator::BAR_ACTIONS.contains(action) {
                     eprintln!("victi-shell: a bar asked for '{action}', which bars may not ask for");
+                    return;
+                }
+                if !metator::window_action_ok(action, args) {
+                    eprintln!("victi-shell: a bar asked for '{action}' without naming its window: {request}");
                     return;
                 }
                 let Some(path) = metator::socket_path() else { return };
@@ -1184,6 +1297,13 @@ impl Shell {
                 );
                 crate::debug!("the centre's toggle queued for {n} notifications scene(s)");
             }
+            // A panel's own list of the notifications (a look's bell card).
+            ("notifications", ["dnd"]) => {
+                self.deliver(&Target::Notifications, &["emit dnd_toggle".to_owned()]);
+            }
+            ("notifications", ["clear"]) => {
+                self.deliver(&Target::Notifications, &["emit clear_all".to_owned()]);
+            }
             ("session", ["menu"]) => {
                 let n = self.deliver(&Target::SessionMenu, &crate::control::here_lines(output, "toggle"));
                 crate::debug!("the session menu's toggle queued for {n} scene(s)");
@@ -1201,9 +1321,39 @@ impl Shell {
                 }
             }
             // A status sheet's link: Settings on its page.
-            ("settings", [page]) if BAR_SETTINGS_PAGES.contains(page) => {
+            ("settings", [page]) if bar_settings_page(page) => {
                 if let Err(e) = self.open_settings(Some(page)) {
                     eprintln!("victi-shell: the bar's settings link: {e}");
+                }
+            }
+            ("settings", []) => {
+                if let Err(e) = self.open_settings(None) {
+                    eprintln!("victi-shell: the bar's settings link: {e}");
+                }
+            }
+            // A panel's application menu: the session's actions, as `msg
+            // session ACTION` takes them (the lock through victi-lock, the
+            // others through the session menu, which asks first).
+            ("session", [action]) if Power::parse(action).is_some() => {
+                let (me, action) = (self.me.clone(), (*action).to_owned());
+                // logind and the lock: never on the follower's thread.
+                std::thread::spawn(move || {
+                    if let Some(shell) = me.upgrade()
+                        && let Err(e) = shell.answer(&["session", &action])
+                    {
+                        eprintln!("victi-shell: the bar's session button: {e}");
+                    }
+                });
+            }
+            // A taskbar's context menu: kept in [dock] pinned, or not.
+            ("pin", [app]) | ("unpin", [app]) if !app.is_empty() && !app.starts_with('-') => {
+                let change = if *target == "pin" {
+                    crate::dock::Pin::Add((*app).to_owned(), None)
+                } else {
+                    crate::dock::Pin::Remove((*app).to_owned())
+                };
+                if let Err(e) = self.pin(change) {
+                    eprintln!("victi-shell: the bar's {target} {app}: {e}");
                 }
             }
             ("updates", [what @ ("run" | "later")]) => {
@@ -1231,6 +1381,11 @@ impl Shell {
 
     /// What the notifications scene says that the bars show.
     pub fn notifications_said(&self, line: &str) {
+        if let Some(list) = line.strip_prefix("text notif.list ") {
+            self.notif_list
+                .set(vec![format!("text notif.list {}", say::one_line(list))]);
+            return;
+        }
         let mut v = self.relay_values.lock().unwrap();
         if let Some(n) = say::fact_value(line, "notif.count") {
             v.0 = n.to_owned();
@@ -1245,6 +1400,11 @@ impl Shell {
             format!("fact notif.count {}", v.0),
             format!("fact notif.dnd {}", v.1),
         ]);
+        drop(v);
+        if self.plugins.watched("notifications") {
+            self.plugins
+                .system_changed("notifications", &self.notifications_for_plugins());
+        }
     }
 
     // ── orders ──────────────────────────────────────────────────
@@ -1352,7 +1512,7 @@ impl Shell {
 
     /// The launcher starts a program (`launch.req`): the output it was
     /// opened on takes the focus first, so the window opens there, not on
-    /// the output the keyboard was on (2026-12-07: programs opened
+    /// the output the keyboard was on (seen in use, 2026-12-07: programs opened
     /// only on the second monitor).
     fn launch_here(&self, _req: &str) {
         let Some(o) = self.launcher_at.lock().unwrap().clone() else {
@@ -1401,7 +1561,11 @@ impl Shell {
     pub fn settings_listen(&self, mut stream: std::os::unix::net::UnixStream) {
         match self.settings() {
             Ok(s) => {
-                s.set_look(self.shell_look_name(), self.shell_look_owns());
+                s.set_look(
+                    self.shell_look_name(),
+                    self.shell_look_owns(),
+                    self.applied_look_options(),
+                );
                 s.listen(stream);
             }
             Err(e) => {
@@ -1409,6 +1573,20 @@ impl Shell {
                 let _ = writeln!(stream, "error {e}");
             }
         }
+    }
+
+    /// The id, the name and the own options of the look applied, if it has
+    /// any.
+    fn applied_look_options(&self) -> Option<(String, String, victi_config::options::Schema)> {
+        let l = self.look.lock().unwrap();
+        let a = l.applied.as_ref()?;
+        (!a.look.manifest.options.is_empty()).then(|| {
+            (
+                a.id().to_owned(),
+                a.look.manifest.look.name.clone(),
+                a.look.manifest.options.clone(),
+            )
+        })
     }
 
     /// The name of the shell look applied, if one is.
@@ -1475,7 +1653,11 @@ impl Shell {
             ["get", "look"] => Ok(serde_json::to_string(&self.look_row()).unwrap_or_default()),
             _ => {
                 let s = self.settings()?;
-                s.set_look(self.shell_look_name(), self.shell_look_owns());
+                s.set_look(
+                    self.shell_look_name(),
+                    self.shell_look_owns(),
+                    self.applied_look_options(),
+                );
                 let out = s.answer(words)?;
                 // Appearance starts with the look.
                 if let ["rows", page] = words
@@ -3053,28 +3235,52 @@ impl Shell {
 
     // ── the groups ──────────────────────────────────────────────
 
-    fn feeds_for(&self, kind: &Kind) -> Vec<Arc<Feed>> {
+    fn feeds_for(&self, kind: &Kind, scene: &Path) -> Vec<Arc<Feed>> {
         match kind {
-            Kind::Bar(Some(output)) => vec![
-                self.theme.clone(),
-                self.bar_settings.clone(),
-                self.relay.clone(),
-                self.wm_feed(output),
-                self.keyboard_feed.clone(),
-                self.night_feed.clone(),
-                self.updates_feed.clone(),
-                self.plugins.bar.clone(),
-            ],
-            Kind::Bar(None) => vec![
-                self.theme.clone(),
-                self.bar_settings.clone(),
-                self.relay.clone(),
-                self.no_wm.clone(),
-                self.keyboard_feed.clone(),
-                self.night_feed.clone(),
-                self.updates_feed.clone(),
-                self.plugins.bar.clone(),
-            ],
+            Kind::Bar(Some(output)) => {
+                let mut feeds = vec![
+                    self.theme.clone(),
+                    self.bar_settings.clone(),
+                    self.relay.clone(),
+                    self.wm_feed(output),
+                    self.keyboard_feed.clone(),
+                    self.night_feed.clone(),
+                    self.updates_feed.clone(),
+                    self.plugins.bar.clone(),
+                ];
+                // A look's panel with task buttons: its output's windows,
+                // and [dock]'s settings for what is kept in it.
+                if scenefile::declares(scene, "text", "wm.windows") {
+                    feeds.push(self.task_feed(output));
+                    feeds.push(self.dock_settings.clone());
+                }
+                if scenefile::declares(scene, "text", "notif.list") {
+                    feeds.push(self.notif_list.clone());
+                }
+                if self.takes_look_options(scene) {
+                    feeds.push(self.look_options.clone());
+                }
+                feeds
+            }
+            Kind::Bar(None) => {
+                let mut feeds = vec![
+                    self.theme.clone(),
+                    self.bar_settings.clone(),
+                    self.relay.clone(),
+                    self.no_wm.clone(),
+                    self.keyboard_feed.clone(),
+                    self.night_feed.clone(),
+                    self.updates_feed.clone(),
+                    self.plugins.bar.clone(),
+                ];
+                if scenefile::declares(scene, "text", "notif.list") {
+                    feeds.push(self.notif_list.clone());
+                }
+                if self.takes_look_options(scene) {
+                    feeds.push(self.look_options.clone());
+                }
+                feeds
+            }
             Kind::Notifications => vec![
                 self.theme.clone(),
                 self.notification_settings.clone(),
@@ -3090,7 +3296,20 @@ impl Shell {
             ],
             Kind::Dock(Some(output)) => vec![self.theme.clone(), self.dock_settings.clone(), self.dock_feed(output)],
             Kind::Dock(None) => vec![self.theme.clone(), self.dock_settings.clone(), self.no_wm_dock.clone()],
-            Kind::Wallpaper(output) => vec![self.theme.clone(), self.walls.feed(output.as_deref())],
+            Kind::Wallpaper(output) => {
+                let mut feeds = vec![self.theme.clone(), self.walls.feed(output.as_deref())];
+                // A look's wallpaper that hands things to its output's
+                // panel (Planum's desktop menu): which output it is on.
+                if let Some(o) = output
+                    && scenefile::declares(scene, "text", "wall.output")
+                {
+                    feeds.push(Arc::new(Feed::new(vec![format!(
+                        "text wall.output {}",
+                        crate::say::one_line(o)
+                    )])));
+                }
+                feeds
+            }
             Kind::Widgets(output) => self.widgets_feeds(output),
             Kind::Osd => vec![
                 self.theme.clone(),
@@ -3118,8 +3337,37 @@ impl Shell {
             ],
             Kind::NetAgent => vec![self.theme.clone(), self.current_output.clone(), self.lock_feed.clone()],
             Kind::Component(_) => vec![self.theme.clone()],
+            Kind::PluginPopup => vec![self.look_style_feed.clone(), self.plugins.popup_feed.clone()],
             Kind::Host(_) | Kind::Look(_) => Vec::new(),
         }
+    }
+
+    /// Whether a scene of the applied look is told its options: it declares
+    /// each as `look_option_lines` tells it (`fact opt.KEY` or `text opt.KEY`;
+    /// a value it does not declare would be complained about).
+    fn takes_look_options(&self, scene: &Path) -> bool {
+        use victi_config::options::OptionKind;
+        let names: Vec<(String, &'static str)> = {
+            let l = self.look.lock().unwrap();
+            let Some(a) = l.applied.as_ref() else { return false };
+            a.look
+                .manifest
+                .options
+                .iter()
+                .map(|(k, s)| {
+                    let kind = if matches!(s.kind, OptionKind::Text | OptionKind::List) {
+                        "text"
+                    } else {
+                        "fact"
+                    };
+                    (k.clone(), kind)
+                })
+                .collect()
+        };
+        !names.is_empty()
+            && names
+                .iter()
+                .all(|(n, kind)| scenefile::declares(scene, kind, &format!("opt.{n}")))
     }
 
     fn follow_for(&self, kind: &Kind) -> Option<Follow> {
@@ -3150,7 +3398,11 @@ impl Shell {
                 })
             }
             Kind::Notifications => {
-                let mut prefixes = vec!["notif.count".to_owned(), "notif.dnd".to_owned()];
+                let mut prefixes = vec![
+                    "notif.count".to_owned(),
+                    "notif.dnd".to_owned(),
+                    "notif.list".to_owned(),
+                ];
                 if crate::log::debug_on() {
                     prefixes.push("centre_open".into());
                 }
@@ -3248,6 +3500,7 @@ impl Shell {
                     }
                 }),
             }),
+            Kind::PluginPopup => Some(self.follow_text("pop.req", |s, v| s.plugins.popup_request(v))),
             Kind::Wallpaper(_) | Kind::Osd | Kind::Component(_) | Kind::Host(_) | Kind::Look(_) => None,
         }
     }
@@ -3290,7 +3543,7 @@ impl Shell {
                 _ => Vec::new(),
             },
             say_name: p.say_name.clone(),
-            feeds: self.feeds_for(&p.kind),
+            feeds: self.feeds_for(&p.kind, &p.scene),
             inbox: self.inbox_for(&p.key),
             follow: self.follow_for(&p.kind),
             hosted: p.host.clone(),
@@ -3589,6 +3842,49 @@ impl Shell {
 mod tests {
     use super::*;
 
+    /// A look's own options reach its scenes: victi.toml's value for this
+    /// look when it fits the schema, else the look's default; each kind as
+    /// its scene declares it.
+    #[test]
+    fn a_look_s_options_are_told_to_its_scenes() {
+        let m = victi_config::look::manifest::Manifest::parse(
+            "[look]\nid = \"victi-planum\"\nname = \"P\"\nversion = \"1.0.0\"\nkind = \"parts\"\n\
+             [parts.bar]\nscene = \"bar/bar.scn\"\n\
+             [options.pager]\nkind = \"toggle\"\nlabel = \"Pager\"\ndefault = true\n\
+             [options.position]\nkind = \"choice\"\nlabel = \"Position\"\ndefault = \"bottom\"\n\
+             choices = [{ value = \"bottom\", label = \"Bottom\" }, { value = \"top\", label = \"Top\" }]\n\
+             [options.height]\nkind = \"number\"\nlabel = \"Height\"\nmin = 28\nmax = 64\ndefault = 44\n\
+             [options.motto]\nkind = \"text\"\nlabel = \"Motto\"\ndefault = \"\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            look_option_lines(&m.options, "victi-planum", None),
+            [
+                "fact opt.height 44",
+                "text opt.motto ",
+                "fact opt.pager true",
+                "fact opt.position bottom"
+            ]
+        );
+        let shared: victi_config::SharedConfig = toml::from_str(
+            "[look]\nid = \"victi-planum\"\n[look.options.victi-planum]\npager = false\nposition = \"top\"\nheight = 99\nmotto = \"a b\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            look_option_lines(&m.options, "victi-planum", Some(&shared)),
+            [
+                "fact opt.height 44",
+                "text opt.motto a b",
+                "fact opt.pager false",
+                "fact opt.position top"
+            ]
+        );
+        assert_eq!(
+            look_option_lines(&m.options, "other", Some(&shared))[2],
+            "fact opt.pager true"
+        );
+    }
+
     #[test]
     fn only_the_private_host_lets_go_of_its_card() {
         assert!(host_env(plan::HOST).is_empty());
@@ -3639,7 +3935,7 @@ mod tests {
         assert!(t.elapsed() < Duration::from_secs(5));
     }
 
-    fn bare_shell(dir: &Path) -> Arc<Shell> {
+    pub(super) fn bare_shell(dir: &Path) -> Arc<Shell> {
         Shell::new(
             Paths {
                 scenes: dir.into(),

@@ -80,8 +80,35 @@ library Tokens {
     // of glass along the edge behind them (the bar before the islands).
     let bar_strip         = 0
     let bar_height        = 46   // island_h + 2 * island_gap: also written out in bar/bar.scn's surface reserve, which takes no names
+    // The window frames metator draws (wm/), as a look restyles them.
     let frame_border      = 1.5   // width of the line round a window frame
-    let frame_title_height = 24   // the thin strip with the title
+    let frame_title_height = 32   // the title bar's height, where metator.toml leaves [frames] title_height alone (it grows so the title fits)
+    let frame_radius_top  = 12    // the frame's top corners
+    let frame_radius_bottom = 12  // its bottom corners (the window's are concentric)
+    let frame_title_align = 0     // 0: the title centred, 1: at the start of its span
+    let frame_app_icon    = 0     // 1: the program's icon in the title bar (a look's)
+    let frame_app_icon_size = 20  // its side, at most a button's
+    let frame_app_icon_side = 0   // 0: at the start of the title's span, 1: at its end
+    let frame_title_weight = 500  // the title's weight on a window without the focus
+    let frame_title_weight_active = 600   // and with it
+    let frame_button_round = 0    // 1: the close button lights a round plate, 2: every title-bar button does (a look's)
+    let frame_button_glyph = 0    // 0: a bar, a square and a cross; 1: chevrons down and up and a thin cross
+    let frame_solid = 0           // 1: the title bar is its palette's colour, solid, not glass (a look's)
+    let frame_shadow = 100%       // the frame's own shadow (within its reach), of its usual strength
+    let frame_lit_line = 100%     // the light line along the top of a glass title bar
+    // The window switcher (Alt+Tab) and the window menu.
+    let sw_list = 0               // 1: a list of icons and titles, no miniatures, a flat highlight
+    let menu_flat = 0             // 1: the window menu's and the switcher's highlight is flat (no ring)
+    // A notification's popup, as a look restyles it.
+    let note_title_weight = 600   // its title's weight (a quiet one's is always medium)
+    let note_timeout_line = 0     // 1: a line along its foot shows the time it has left
+    // A window of VictiDE's own (Settings), as a look restyles it.
+    let nav_flat = 0              // 1: the sidebar's selected page is a flat highlight in the accent (no lit glass, no mark at its side)
+    let page_rule = 0             // 1: a hairline under the page's title, across the page
+    let float_solid = 0           // 1: the window menu, Alt+Tab and the drop hint solid in the frames' surface, not glass
+    let window_solid = 0          // 1: Settings' sidebar solid in the theme's `surface_1`, not glass
+    let slider_knob = 8           // a slider's handle: its radius
+    let slider_track = 4          // a slider's track: its thickness
     let focus_ring_width  = 2
     let focus_ring_gap    = 1     // space between a thing and its focus ring
     let field_height      = 40    // a text field, at the default font size

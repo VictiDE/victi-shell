@@ -24,6 +24,10 @@ wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 xkbcommon = { version = "0.8", default-features = false, features = ["wayland"] }
 libc = "0.2"
+# A face's worker serves its scene a compositor of its own (src/facework.rs):
+# wayland-server's own Rust side, no libwayland-server; the version scaena's
+# tests already bring.
+wayland-server = "0.31"
 # The system bus, for locking before the system sleeps (src/sleep.rs); the
 # same zbus as scaena's.
 zbus = "5"

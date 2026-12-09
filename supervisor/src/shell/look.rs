@@ -104,7 +104,7 @@ impl Shell {
     }
 
     /// What a shell look runs instead of the shell's parts, if one is applied.
-    fn shell_run(&self) -> Option<(String, looks::ShellRun)> {
+    pub(super) fn shell_run(&self) -> Option<(String, looks::ShellRun)> {
         let l = self.look.lock().unwrap();
         let a = l.applied.as_ref()?;
         a.shell.clone().map(|r| (a.look.manifest.look.name.clone(), r))
@@ -114,10 +114,27 @@ impl Shell {
         self.look.lock().unwrap().trial.is_some()
     }
 
+    /// The applied look's options as its scenes are told them.
+    pub(crate) fn push_look_options(&self) {
+        let lines = {
+            let l = self.look.lock().unwrap();
+            l.applied
+                .as_ref()
+                .map(|a| super::look_option_lines(&a.look.manifest.options, a.id(), l.shared.as_ref()))
+                .unwrap_or_default()
+        };
+        self.look_options.set(lines);
+    }
+
     /// victi.toml, now and whenever it changes.
     pub fn set_shared(&self, shared: SharedConfig) {
         // The plugins first: nothing runs for those that are off.
+        let had = self.plugins.any_enabled();
         self.plugins.configure(&shared.plugins);
+        // Under a shell look, the popup's scene runs while one is enabled.
+        if had != self.plugins.any_enabled() && self.shell_run().is_some() {
+            self.wake();
+        }
         let id = shared.look.id.clone();
         let (current, refused) = {
             let mut l = self.look.lock().unwrap();
@@ -163,6 +180,7 @@ impl Shell {
             }
             self.push_palette();
         }
+        self.push_look_options();
     }
 
     fn approvals() -> Approvals {
@@ -368,6 +386,7 @@ impl Shell {
         if from == From::Order {
             self.write_look_id(&new_id)?;
         }
+        self.push_look_options();
         eprintln!("victi-shell: look {new_id} ({name}) applied");
         self.wake();
         Ok(())
@@ -935,7 +954,9 @@ impl Shell {
                 Kind::Notifications => "notifications",
                 Kind::Osd => "osd",
                 Kind::SessionMenu => "session",
-                Kind::Widgets(_) => "widgets",
+                // Its plugins' widgets only, inside the look's room
+                // (`widgets_room`).
+                Kind::Widgets(_) => return true,
                 Kind::Player => "player",
                 Kind::Wallpaper(_) => "wallpaper",
                 Kind::Clipboard => "clipboard",
@@ -974,6 +995,18 @@ impl Shell {
             a.extend(["--no-hud".into(), "--stall".into(), "0".into()]);
             a
         };
+        // A plugin's popup, drawn by VictiDE in the look's style: while a
+        // plugin is enabled.
+        if self.plugins.any_enabled() {
+            planned.push(Planned {
+                key: "plugpop".into(),
+                kind: Kind::PluginPopup,
+                say_name: "victi-plugpop".into(),
+                scene: self.scenes().join("plugpop/plugpop.scn"),
+                host: None,
+                terminal: None,
+            });
+        }
         planned.push(proc(
             "look:hypr".into(),
             format!("{name}'s hyprctl"),

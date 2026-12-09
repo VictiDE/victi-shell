@@ -22,6 +22,14 @@
 //                   accent, accent2, urgent) palette_NAME_set and its
 //                   channels palette_NAME_r/g/b from 0 to 1. A colour not
 //                   set keeps the scheme's (pal_* below).
+//   ls_*            a shell look's style (supervisor/src/lookstyle.rs), told
+//                   only to the surfaces VictiDE draws for plugins under a
+//                   shell look (their popup and widgets): each colour role
+//                   as one number 0xRRGGBB, -1 when the look leaves it to
+//                   VictiDE; the corners in pixels (-1: VictiDE's); the glass
+//                   (ls_glass -1 VictiDE's, 0 flat plates, 1 glass; its
+//                   opacity, frost, rim and tint). The supervisor checked
+//                   every value before it is told.
 //
 // A scene that includes this part also imports lib/tokens.scn first.
 
@@ -64,6 +72,26 @@ part Theme {
     fact palette_urgent_g = 0
     fact palette_urgent_b = 0
 
+    fact ls_fg = -1
+    fact ls_fg_2 = -1
+    fact ls_fg_3 = -1
+    fact ls_bg = -1
+    fact ls_surface_0 = -1
+    fact ls_surface_1 = -1
+    fact ls_surface_2 = -1
+    fact ls_edge_line = -1
+    fact ls_tone_danger = -1
+    fact ls_tone_warning = -1
+    fact ls_tone_success = -1
+    fact ls_r_panel = -1
+    fact ls_r_card = -1
+    fact ls_r_control = -1
+    fact ls_glass = -1
+    fact ls_glass_opacity = 1
+    fact ls_frost = 1
+    fact ls_rim = 1
+    fact ls_tint = -1
+
     // ── the colour roles a look sets (victi-session's docs/looks.md) ─
     // Each role once per scheme, as a plain colour: a look's
     // `[style.colors] ROLE = { dark, light }` writes these two lines (and
@@ -94,11 +122,39 @@ part Theme {
     let tone_success_light = #1f7a3d
     let frame_surface_dark = #14171b
     let frame_surface_light = #f1f3f6
+    // A window of VictiDE's own (Settings): the page's ground, the cards on
+    // it, a raised control (a drop-down, a button) and a well (a field).
+    let window_ground_dark = #111317
+    let window_ground_light = #eef0f3
+    let window_card_dark = #1b1e23
+    let window_card_light = #ffffff
+    let window_raised_dark = #343a43
+    let window_raised_light = #ffffff
+    let window_well_dark = #0e1013
+    let window_well_light = #f5f6f8
 
     // Nothing may animate while this holds: either the shell's own setting, or
     // what the desktop says (`motion.reduced`, which scaena also honours on its own
     // by settling every spring at once).
     let still = reduced_motion or motion.reduced
+
+    // A shell look's colours, unpacked (meaningless while their fact is -1).
+    let ls_c_fg = rgb(floor(ls_fg / 65536) / 255, mod(floor(ls_fg / 256), 256) / 255, mod(ls_fg, 256) / 255)
+    let ls_c_fg_2 = rgb(floor(ls_fg_2 / 65536) / 255, mod(floor(ls_fg_2 / 256), 256) / 255, mod(ls_fg_2, 256) / 255)
+    let ls_c_fg_3 = rgb(floor(ls_fg_3 / 65536) / 255, mod(floor(ls_fg_3 / 256), 256) / 255, mod(ls_fg_3, 256) / 255)
+    let ls_c_bg = rgb(floor(ls_bg / 65536) / 255, mod(floor(ls_bg / 256), 256) / 255, mod(ls_bg, 256) / 255)
+    let ls_c_surface_0 = rgb(floor(ls_surface_0 / 65536) / 255, mod(floor(ls_surface_0 / 256), 256) / 255, mod(ls_surface_0, 256) / 255)
+    let ls_c_surface_1 = rgb(floor(ls_surface_1 / 65536) / 255, mod(floor(ls_surface_1 / 256), 256) / 255, mod(ls_surface_1, 256) / 255)
+    let ls_c_surface_2 = rgb(floor(ls_surface_2 / 65536) / 255, mod(floor(ls_surface_2 / 256), 256) / 255, mod(ls_surface_2, 256) / 255)
+    let ls_c_edge_line = rgb(floor(ls_edge_line / 65536) / 255, mod(floor(ls_edge_line / 256), 256) / 255, mod(ls_edge_line, 256) / 255)
+    let ls_c_danger = rgb(floor(ls_tone_danger / 65536) / 255, mod(floor(ls_tone_danger / 256), 256) / 255, mod(ls_tone_danger, 256) / 255)
+    let ls_c_warning = rgb(floor(ls_tone_warning / 65536) / 255, mod(floor(ls_tone_warning / 256), 256) / 255, mod(ls_tone_warning, 256) / 255)
+    let ls_c_success = rgb(floor(ls_tone_success / 65536) / 255, mod(floor(ls_tone_success / 256), 256) / 255, mod(ls_tone_success, 256) / 255)
+    let ls_c_tint = rgb(floor(ls_tint / 65536) / 255, mod(floor(ls_tint / 256), 256) / 255, mod(ls_tint, 256) / 255)
+    // The corners a plugin's popup and its cards and controls are drawn with.
+    let kit_r_panel = if(ls_r_panel >= 0, ls_r_panel, radius_panel)
+    let kit_r_card = if(ls_r_card >= 0, ls_r_card, radius_inner)
+    let kit_r_control = if(ls_r_control >= 0, ls_r_control, radius_button)
 
     let accent = rgb(accent_r, accent_g, accent_b)
     // The earlier design's second hue: the accent's hue turned
@@ -140,16 +196,16 @@ part Theme {
     // on the light launcher over a black window as #7c848e), and the
     // secondary a step stronger than it was, to stay above it. The tertiary
     // is not written on the bar's islands (their glass is the clearest).
-    let fg   = if(contrast_on, if(on_dark, #ffffff, #000000), if(scheme == light, fg_light, fg_dark))
-    let fg_2 = if(contrast_on, if(on_dark, #ffffff, #000000), if(scheme == light, fg_2_light, fg_2_dark))
-    let fg_3 = if(contrast_on, if(on_dark, #ffffff, #000000), if(scheme == light, fg_3_light, fg_3_dark))
+    let fg   = if(contrast_on, if(on_dark, #ffffff, #000000), if(ls_fg >= 0, ls_c_fg, if(scheme == light, fg_light, fg_dark)))
+    let fg_2 = if(contrast_on, if(on_dark, #ffffff, #000000), if(ls_fg_2 >= 0, ls_c_fg_2, if(scheme == light, fg_2_light, fg_2_dark)))
+    let fg_3 = if(contrast_on, if(on_dark, #ffffff, #000000), if(ls_fg_3 >= 0, ls_c_fg_3, if(scheme == light, fg_3_light, fg_3_dark)))
     // Hairlines and borders: faint over glass, solid in high contrast.
     let edge = if(contrast_on, fg, if(scheme == light, #000000, #ffffff))
     let edge_alpha = if(contrast_on, 100%, line_alpha)
     let border_w = if(contrast_on, 2, 1)
     // The same hairline as an opaque colour, for a body's `border:` (which
     // takes no opacity): close to the glass in each scheme, solid in high contrast.
-    let edge_line = if(contrast_on, fg, if(scheme == light, edge_line_light, edge_line_dark))
+    let edge_line = if(contrast_on, fg, if(ls_edge_line >= 0, ls_c_edge_line, if(scheme == light, edge_line_light, edge_line_dark)))
     // Text on the accent colour: dark on a light accent, white on a dark one.
     // Retired from the shell's own pieces, where what is on is lit glass and
     // its text keeps `fg`; kept for high contrast's solid selection and for
@@ -157,9 +213,9 @@ part Theme {
     let accent_luma = 0.2126 * accent_r + 0.7152 * accent_g + 0.0722 * accent_b
     let on_accent = if(accent_luma > 0.6, #101215, #ffffff)
     // State colours, tuned for each scheme.
-    let tone_danger  = if(contrast_on, if(on_dark, #ff7070, #b00000), if(scheme == light, tone_danger_light, tone_danger_dark))
-    let tone_warning = if(contrast_on, if(on_dark, #ffd060, #7a4a00), if(scheme == light, tone_warning_light, tone_warning_dark))
-    let tone_success = if(scheme == light, tone_success_light, tone_success_dark)
+    let tone_danger  = if(contrast_on, if(on_dark, #ff7070, #b00000), if(ls_tone_danger >= 0, ls_c_danger, if(scheme == light, tone_danger_light, tone_danger_dark)))
+    let tone_warning = if(contrast_on, if(on_dark, #ffd060, #7a4a00), if(ls_tone_warning >= 0, ls_c_warning, if(scheme == light, tone_warning_light, tone_warning_dark)))
+    let tone_success = if(ls_tone_success >= 0, ls_c_success, if(scheme == light, tone_success_light, tone_success_dark))
 
     // The scale of things that are not text (icons, rows, cells): 1 at 11 pt.
     let ui = font_size / 11
@@ -174,10 +230,10 @@ part Theme {
     // as it did. These are the roles it adds: the backdrop, and the three
     // levels of surface a fill is made of.
     let is_light = scheme == light
-    let bg        = if(is_light, bg_light, bg_dark)
-    let surface_0 = if(is_light, surface_0_light, surface_0_dark)
-    let surface_1 = if(is_light, surface_1_light, surface_1_dark)
-    let surface_2 = if(is_light, surface_2_light, surface_2_dark)
+    let bg        = if(ls_bg >= 0, ls_c_bg, if(is_light, bg_light, bg_dark))
+    let surface_0 = if(ls_surface_0 >= 0, ls_c_surface_0, if(is_light, surface_0_light, surface_0_dark))
+    let surface_1 = if(ls_surface_1 >= 0, ls_c_surface_1, if(is_light, surface_1_light, surface_1_dark))
+    let surface_2 = if(ls_surface_2 >= 0, ls_c_surface_2, if(is_light, surface_2_light, surface_2_dark))
     // The hairline round a piece of glass: the text colour at 8 %.
     let edge_alpha_glass = if(contrast_on, 100%, 8%)
 

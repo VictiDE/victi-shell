@@ -298,6 +298,25 @@ pub fn prepare_tuned(scenes: &Path, dir: &Path, tuning: Tuning) -> Result<PathBu
     Ok(dir.to_path_buf())
 }
 
+/// Whether a scene file declares a fact or a live text (`kind` is `fact`
+/// or `text`) by that name, in its own file (not in what it includes): a
+/// feed a look's part may ask for by declaring it, such as a panel's
+/// `text wm.windows`. A scene that cannot be read declares nothing.
+pub fn declares(scene: &Path, kind: &str, name: &str) -> bool {
+    fs::read_to_string(scene).is_ok_and(|t| declares_text(&t, kind, name))
+}
+
+fn declares_text(text: &str, kind: &str, name: &str) -> bool {
+    text.lines().any(|line| {
+        let line = line.split("//").next().unwrap_or("").trim_start();
+        line.strip_prefix(kind)
+            .and_then(|r| r.strip_prefix(' '))
+            .map(str::trim_start)
+            .and_then(|r| r.strip_prefix(name))
+            .is_some_and(|r| r.is_empty() || r.starts_with([' ', '=', ':', '\t']))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -505,5 +524,19 @@ mod tests {
             (Tuning::SCENES.player_bands, Tuning::SCENES.player_spectrum),
             (24, true)
         );
+    }
+
+    #[test]
+    fn a_declared_feed_is_found_in_the_scene_itself() {
+        let scene =
+            "scene P {\n    text wm.windows = \"[]\"\n    fact opt.pager = true\n    // text wm.hidden = \"\"\n}\n";
+        assert!(declares_text(scene, "text", "wm.windows"));
+        assert!(declares_text(scene, "fact", "opt.pager"));
+        assert!(!declares_text(scene, "fact", "wm.windows"), "a text, not a fact");
+        assert!(!declares_text(scene, "text", "wm.window"), "the whole name");
+        assert!(!declares_text(scene, "text", "wm.hidden"), "not in a comment");
+        assert!(!declares_text("text wm.windows_x = \"\"", "text", "wm.windows"));
+        assert!(declares_text("text wm.windows", "text", "wm.windows"));
+        assert!(!declares(Path::new("/nonexistent/scene.scn"), "text", "wm.windows"));
     }
 }

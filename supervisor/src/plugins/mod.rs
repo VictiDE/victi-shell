@@ -16,9 +16,15 @@
 //!   and the desktop widgets as texts ([`Plugins::publish`]), drawn by the
 //!   look's kit (`lib/kit.scn`).
 
+mod dev;
+mod filewatch;
 pub mod host;
 pub mod kit;
+pub mod picture;
+pub mod place;
+pub mod popup;
 pub mod sni;
+pub mod system;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -44,17 +50,43 @@ pub const MAX_CRASHES: usize = 6;
 pub const CRASH_WINDOW: Duration = Duration::from_secs(600);
 /// How long the launcher waits for the providers.
 pub const SEARCH_WAIT: Duration = Duration::from_millis(300);
+/// How long a slow provider's answer is still added to the words it answers.
+pub const SEARCH_LATE: Duration = Duration::from_secs(3);
+/// How long the words stay unchanged before the providers are asked.
+pub const SEARCH_PAUSE: Duration = Duration::from_millis(120);
 
 /// What the shell answers a host's question with (the system's state, the
 /// clipboard history, a notification): `what`, `name`, `args`, checked
 /// against the manifest again before it is asked.
 pub type Asker = Arc<dyn Fn(&str, &Manifest, &str, &str, &Value) -> Result<Value, String> + Send + Sync>;
 
+/// Hex's bytes (`None` if it is not hex).
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    if !s.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok())
+        .collect()
+}
+
+/// Where a provider's answer to one query goes: the query's channel, with
+/// the provider's place among those asked.
+struct Asked(usize, mpsc::Sender<(usize, Vec<Value>)>);
+
+impl Asked {
+    fn answer(self, hits: Vec<Value>) {
+        let _ = self.1.send((self.0, hits));
+    }
+}
+
+/// What a plugin's manager thread is told.
 enum Cmd {
     /// A message for the host (its `n` added here).
     Send(Value),
     /// A query for its search provider; the hits go to the channel.
-    Search(String, mpsc::Sender<Vec<Value>>),
+    Search(String, Asked),
     /// A line the host wrote, of the host's generation.
     Line(u64, String),
     /// The host's output ended.
@@ -78,6 +110,30 @@ struct Entry {
     search: bool,
     options: Value,
     watching: Vec<String>,
+    /// Run from a folder by `victi-plugin run DIR` for as long as that
+    /// runs ([`dev`]): not approved, started again when its files change.
+    dev: bool,
+    /// That command's connection, told what happens to it.
+    dev_say: Option<std::os::unix::net::UnixStream>,
+    /// Its canvas's pictures kept in the runtime folder, oldest first.
+    pictures: Pictures,
+    /// Which start of it runs: the thread of an older one says nothing more.
+    run: u64,
+}
+
+/// A plugin's pictures kept in the runtime folder (its id, their names,
+/// oldest first): removed with it.
+#[derive(Default)]
+struct Pictures(String, Vec<String>);
+
+impl Drop for Pictures {
+    fn drop(&mut self) {
+        for name in &self.1 {
+            if let Some(p) = picture::path(&self.0, name) {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
 }
 
 impl Entry {
@@ -97,6 +153,10 @@ impl Entry {
             search: false,
             options: json!({}),
             watching: Vec::new(),
+            dev: false,
+            dev_say: None,
+            run: 0,
+            pictures: Pictures::default(),
         }
     }
 
@@ -125,6 +185,8 @@ struct Inner {
     published: bool,
     hits_seq: u64,
     hits: Value,
+    /// The newest words the launcher asked about.
+    q_latest: u64,
 }
 
 pub struct Plugins {
@@ -147,6 +209,16 @@ pub struct Plugins {
     /// The indicators as status-notifier items, while a look whose bar is
     /// not VictiDE's is applied ([`sni`]).
     export: Mutex<Option<sni::Export>>,
+    /// The battery, the volume, the network and what plays, read once for
+    /// every plugin that watches them ([`system`]).
+    pub(crate) sources: Mutex<system::Sources>,
+    /// The popup's scene under a shell look (plugpop/plugpop.scn): what is
+    /// open, where, and the popups' rows ([`popup`]).
+    pub popup_feed: Arc<Feed>,
+    placer: Mutex<Option<popup::Placer>>,
+    popup_open: Mutex<Option<popup::Open>>,
+    /// The running plugins' folders, watched ([`filewatch`]).
+    files: Mutex<filewatch::Watch>,
 }
 
 /// The data folder of a plugin.
@@ -171,6 +243,11 @@ impl Plugins {
             exe: Mutex::new(exe),
             widgets_seen: Mutex::new(std::collections::BTreeSet::new()),
             export: Mutex::new(None),
+            sources: Mutex::new(system::Sources::default()),
+            popup_feed: Arc::new(Feed::default()),
+            placer: Mutex::new(None),
+            popup_open: Mutex::new(None),
+            files: Mutex::new(filewatch::Watch::default()),
         })
     }
 
@@ -196,6 +273,16 @@ impl Plugins {
         }
         if on {
             self.publish();
+        } else {
+            self.popup_close();
+        }
+    }
+
+    /// The session's tray (its status-notifier watcher) has started, or
+    /// started again: every item registers again.
+    pub(crate) fn tray_watcher_came(&self) {
+        if let Some(x) = self.export.lock().unwrap().as_mut() {
+            x.register_again();
         }
     }
 
@@ -211,15 +298,18 @@ impl Plugins {
             inner.options = cfg.options.clone();
             return;
         }
-        inner.enabled = cfg.enabled.clone();
+        // Those run from a folder in development stay while that runs.
+        let dev: Vec<String> = inner
+            .entries
+            .iter()
+            .filter(|(k, e)| e.dev && !cfg.enabled.contains(k))
+            .map(|(k, _)| k.clone())
+            .collect();
+        inner.enabled = cfg.enabled.iter().cloned().chain(dev).collect();
         inner.options = cfg.options.clone();
         // Stopped: those no longer enabled.
-        let gone: Vec<String> = inner
-            .entries
-            .keys()
-            .filter(|k| !cfg.enabled.contains(k))
-            .cloned()
-            .collect();
+        let enabled = inner.enabled.clone();
+        let gone: Vec<String> = inner.entries.keys().filter(|k| !enabled.contains(k)).cloned().collect();
         for id in gone {
             if let Some(e) = inner.entries.remove(&id)
                 && let Some(tx) = e.tx
@@ -230,6 +320,9 @@ impl Plugins {
         }
         let approvals = plugin::approvals();
         for id in cfg.enabled.clone() {
+            if inner.entries.get(&id).is_some_and(|e| e.dev) {
+                continue;
+            }
             let opts = self.option_values(&inner, &id);
             if let Some(e) = inner.entries.get_mut(&id) {
                 if e.tx.is_some() && e.options != opts {
@@ -242,6 +335,8 @@ impl Plugins {
             inner.entries.insert(id, entry);
         }
         drop(inner);
+        self.sources_check();
+        self.files_check();
         self.publish();
     }
 
@@ -284,21 +379,29 @@ impl Plugins {
                 return e;
             }
         }
+        self.start(id, e)
+    }
+
+    /// An entry whose files may run: its host started.
+    fn start(&self, id: &str, mut e: Entry) -> Entry {
         if e.plugin.manifest.shell.is_none() {
             // A metator part only: metator runs it.
             e.state = "running";
             e.why = "runs in metator".into();
             return e;
         }
+        static RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let (tx, rx) = mpsc::channel();
         e.tx = Some(tx.clone());
         e.state = "starting";
+        let run = RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        e.run = run;
         let me = self.me.clone();
         let id2 = id.to_owned();
         let dir = e.plugin.dir.clone();
         let spawned = std::thread::Builder::new()
             .name(format!("plugin {id}"))
-            .spawn(move || manage(me, id2, dir, tx, rx));
+            .spawn(move || manage(me, id2, dir, run, tx, rx));
         if let Err(err) = spawned {
             e.tx = None;
             e.state = "failed";
@@ -315,7 +418,12 @@ impl Plugins {
             if let Some(tx) = e.tx.take() {
                 let _ = tx.send(Cmd::Stop);
             }
+            e.state = "disabled";
+            e.pid = 0;
         }
+        drop(inner);
+        self.sources_check();
+        self.files_check();
     }
 
     /// How many hosts run.
@@ -338,6 +446,7 @@ impl Plugins {
     fn heard(&self, id: &str, v: &Value) {
         let mut changed = false;
         let mut answer: Option<(u64, String, String, Value)> = None;
+        let mut wants: Option<String> = None;
         self.with(id, |e| match v["t"].as_str().unwrap_or("") {
             "indicator" => {
                 e.indicator = v["v"].clone();
@@ -355,11 +464,39 @@ impl Plugins {
                 e.search = v["on"] == true;
                 changed = true;
             }
+            // A canvas's picture, decoded by the host: checked by its
+            // header, kept in the runtime folder (the oldest past the cap
+            // removed).
+            "picture" => {
+                let name = v["id"].as_str().unwrap_or("");
+                let png = v["png"].as_str().and_then(unhex).unwrap_or_default();
+                if !picture::is_name(&format!("pic:{name}")) || !picture::plausible(&png) {
+                    eprintln!("victi-shell: plugin {id}: a picture that is not one: dropped");
+                } else if let Some(path) = picture::path(id, name)
+                    && !e.pictures.1.iter().any(|p| p == name)
+                {
+                    if let Some(dir) = path.parent() {
+                        let _ = std::fs::create_dir_all(dir);
+                    }
+                    if std::fs::write(&path, &png).is_ok() {
+                        e.pictures.0 = id.to_owned();
+                        e.pictures.1.push(name.to_owned());
+                        while e.pictures.1.len() > picture::MAX_PICTURES {
+                            let old = e.pictures.1.remove(0);
+                            if let Some(p) = picture::path(id, &old) {
+                                let _ = std::fs::remove_file(p);
+                            }
+                        }
+                        changed = true;
+                    }
+                }
+            }
             "watch" => {
                 if let Some(w) = v["what"].as_str()
                     && !e.watching.iter().any(|x| x == w)
                 {
                     e.watching.push(w.to_owned());
+                    wants = Some(w.to_owned());
                 }
             }
             "done" => {
@@ -374,10 +511,19 @@ impl Plugins {
                     }
                 }
             }
-            "log" => eprintln!("victi-shell: plugin {id}: {}", v["text"].as_str().unwrap_or("")),
-            "error" => {
-                e.last_error = v["text"].as_str().unwrap_or("").to_owned();
-                eprintln!("victi-shell: plugin {id}: {}", e.last_error);
+            "log" | "error" => {
+                let text = v["text"].as_str().unwrap_or("");
+                eprintln!("victi-shell: plugin {id}: {text}");
+                let t = v["t"].as_str().unwrap_or("");
+                if t == "error" {
+                    e.last_error = text.to_owned();
+                }
+                // A development run prints them where it was started.
+                if let Some(s) = e.dev_say.as_mut()
+                    && writeln!(s, "{t} {}", text.replace('\n', " ")).is_err()
+                {
+                    e.dev_say = None;
+                }
             }
             "failed" => {
                 e.last_error = v["why"].as_str().unwrap_or("").to_owned();
@@ -392,6 +538,16 @@ impl Plugins {
             }
             _ => {}
         });
+        if let Some(w) = wants {
+            // Its source started, and what it last said told at once.
+            self.source_wanted(&w);
+            let last = self.sources.lock().unwrap().last(&w);
+            if let Some(v) = last {
+                self.with(id, |e| {
+                    e.send(json!({ "t": "event", "name": "system", "args": [w, v] }))
+                });
+            }
+        }
         if let Some((q, what, name, args)) = answer {
             let manifest = self.with(id, |e| e.plugin.manifest.clone());
             let asker = self.asker.lock().unwrap().clone();
@@ -412,15 +568,30 @@ impl Plugins {
         }
     }
 
-    fn set_state(&self, id: &str, state: &'static str, why: &str, pid: u32) {
-        self.with(id, |e| {
+    /// A host's state, said by the thread that runs it (`run`, its number):
+    /// only while the entry is still that thread's. One stopped and replaced
+    /// (started again, its files changed, a development run read again) is
+    /// told by whoever stopped it, and its old thread says nothing more.
+    fn set_state(&self, id: &str, run: u64, state: &'static str, why: &str, pid: u32) {
+        let mine = self.with(id, |e| {
+            let mine = e.run == run && e.tx.is_some();
+            if !mine {
+                return false;
+            }
             e.state = state;
             e.why = why.to_owned();
             e.pid = pid;
             if state != "running" && state != "starting" {
                 e.clear_shown();
             }
+            true
         });
+        if mine != Some(true) {
+            return;
+        }
+        self.sources_check();
+        self.files_check();
+        self.dev_said(id, state, why);
         self.publish();
     }
 
@@ -450,10 +621,10 @@ impl Plugins {
                 }));
             }
             if applet {
-                popups.insert(id.clone(), drawn(&e.popup));
+                popups.insert(id.clone(), drawn(id, &e.popup));
             }
             if shell.is_some_and(|s| s.provides(Provide::Widget)) {
-                let mut w = drawn(&e.widget);
+                let mut w = drawn(id, &e.widget);
                 w["name"] = json!(e.plugin.manifest.plugin.name);
                 w["state"] = json!(e.state);
                 widgets.insert(id.clone(), w);
@@ -462,7 +633,7 @@ impl Plugins {
         }
         self.bar.set(vec![
             format!("text plugins.bar {}", Value::Array(bar)),
-            format!("text plugins.popups {}", Value::Object(popups)),
+            format!("text plugins.popups {}", Value::Object(popups.clone())),
         ]);
         self.widgets
             .set(vec![format!("text plugins.widgets {}", Value::Object(widgets))]);
@@ -472,6 +643,9 @@ impl Plugins {
         ]);
         let list = self.list_of(&inner);
         drop(inner);
+        if self.export.lock().unwrap().is_some() || self.popup_open.lock().unwrap().is_some() {
+            self.popup_follow(&popups);
+        }
         let mut w = self.watchers.lock().unwrap();
         let line = json!({ "plugins": list }).to_string();
         w.retain_mut(|s| writeln!(s, "{line}").is_ok());
@@ -518,75 +692,147 @@ impl Plugins {
         }
     }
 
-    /// The providers' results for `q`: those whose prefix it starts with
-    /// first, then in the order they were enabled; at most 8 each, within
-    /// [`SEARCH_WAIT`].
-    pub fn search(&self, q: &str) -> Vec<Value> {
+    /// Asks every provider about `q`, those whose prefix it starts with
+    /// first, then in the order they were enabled: their ids, and the
+    /// channel their answers come to (with their place).
+    fn search_ask(&self, q: &str) -> (Vec<String>, mpsc::Receiver<(usize, Vec<Value>)>) {
+        let (tx, rx) = mpsc::channel();
         let mut asked = Vec::new();
-        {
-            let inner = self.inner.lock().unwrap();
-            let mut ids: Vec<&String> = inner
-                .enabled
-                .iter()
-                .filter(|i| inner.entries.get(*i).is_some_and(|e| e.search && e.tx.is_some()))
-                .collect();
-            ids.sort_by_key(|i| {
-                let p = inner.entries[*i]
-                    .plugin
-                    .manifest
-                    .shell
-                    .as_ref()
-                    .map(|s| s.search.prefix.clone())
-                    .unwrap_or_default();
-                !(!p.is_empty() && q.starts_with(&p))
-            });
-            for id in ids {
-                let (tx, rx) = mpsc::channel();
-                if let Some(t) = &inner.entries[id].tx
-                    && t.send(Cmd::Search(q.to_owned(), tx)).is_ok()
-                {
-                    asked.push((id.clone(), rx));
-                }
+        let inner = self.inner.lock().unwrap();
+        let mut ids: Vec<&String> = inner
+            .enabled
+            .iter()
+            .filter(|i| inner.entries.get(*i).is_some_and(|e| e.search && e.tx.is_some()))
+            .collect();
+        ids.sort_by_key(|i| {
+            let p = inner.entries[*i]
+                .plugin
+                .manifest
+                .shell
+                .as_ref()
+                .map(|s| s.search.prefix.clone())
+                .unwrap_or_default();
+            !(!p.is_empty() && q.starts_with(&p))
+        });
+        for id in ids {
+            if let Some(t) = &inner.entries[id].tx
+                && t.send(Cmd::Search(q.to_owned(), Asked(asked.len(), tx.clone())))
+                    .is_ok()
+            {
+                asked.push(id.clone());
             }
         }
-        let until = Instant::now() + SEARCH_WAIT;
+        (asked, rx)
+    }
+
+    /// The answers so far, in the providers' order: at most 8 each, each
+    /// with its plugin, its glyph and the order that chooses it.
+    fn search_hits(asked: &[String], got: &[Option<Vec<Value>>]) -> Vec<Value> {
         let mut out = Vec::new();
-        for (id, rx) in asked {
-            let left = until.saturating_duration_since(Instant::now());
-            if let Ok(hits) = rx.recv_timeout(left) {
-                for mut h in hits.into_iter().take(8) {
-                    h["key"] = json!(id);
-                    h["glyph"] = json!(kit::glyph(h["icon"].as_str().unwrap_or("")));
-                    out.push(h);
-                }
+        for (id, hits) in asked.iter().zip(got) {
+            for h in hits.iter().flatten().take(8) {
+                let mut h = h.clone();
+                h["key"] = json!(id);
+                h["plugin"] = json!(id);
+                h["glyph"] = json!(kit::glyph(h["icon"].as_str().unwrap_or("")));
+                // What chooses it: the words of `victi-shell msg`.
+                h["activate"] = json!(["plugin", "result", id, h["id"]]);
+                out.push(h);
             }
         }
         out
     }
 
+    /// The providers' results for `q`, those that answered within
+    /// [`SEARCH_WAIT`].
+    pub fn search(&self, q: &str) -> Vec<Value> {
+        let (asked, rx) = self.search_ask(q);
+        let mut got: Vec<Option<Vec<Value>>> = vec![None; asked.len()];
+        let until = Instant::now() + SEARCH_WAIT;
+        while got.iter().any(Option::is_none) {
+            match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                Ok((k, hits)) => got[k] = Some(hits),
+                Err(_) => break,
+            }
+        }
+        Self::search_hits(&asked, &got)
+    }
+
     /// The launcher's words (`text plugins.q` "SEQ WORDS…"): answered on a
-    /// thread, into `text plugins.hits`.
+    /// thread, into `text plugins.hits` as `{seq, q, hits}`, tagged with the
+    /// words they answer and their `seq`. Words followed within
+    /// [`SEARCH_PAUSE`] by others are not asked at all. What the providers
+    /// answered within [`SEARCH_WAIT`] is said together; a provider that
+    /// answers later (up to [`SEARCH_LATE`]) adds its results then, while
+    /// the words are still the newest. An answer to older words is dropped
+    /// here, and by the launcher (it compares `q` with its words).
     pub fn query(&self, line: &str) {
         let (seq, q) = line.split_once(' ').unwrap_or((line, ""));
         let seq: u64 = seq.parse().unwrap_or(0);
         let q = q.trim().to_owned();
-        let me = self.me.clone();
-        let any = self.inner.lock().unwrap().entries.values().any(|e| e.search);
-        if !any {
-            return;
+        {
+            let mut inner = self.inner.lock().unwrap();
+            if !inner.entries.values().any(|e| e.search) {
+                return;
+            }
+            inner.q_latest = inner.q_latest.max(seq);
         }
+        let me = self.me.clone();
         std::thread::spawn(move || {
+            let newest = |p: &Plugins| p.inner.lock().unwrap().q_latest == seq;
+            let say = |p: &Plugins, hits: Vec<Value>| {
+                {
+                    let mut inner = p.inner.lock().unwrap();
+                    if seq < inner.hits_seq || seq < inner.q_latest {
+                        return false;
+                    }
+                    inner.hits_seq = seq;
+                    inner.hits = json!({ "seq": seq, "q": q, "hits": hits });
+                }
+                p.publish();
+                true
+            };
+            std::thread::sleep(SEARCH_PAUSE);
             let Some(p) = me.upgrade() else { return };
-            let hits = if q.is_empty() { Vec::new() } else { p.search(&q) };
-            {
-                let mut inner = p.inner.lock().unwrap();
-                if seq < inner.hits_seq {
+            if !newest(&p) {
+                return;
+            }
+            if q.is_empty() {
+                say(&p, Vec::new());
+                return;
+            }
+            let (asked, rx) = p.search_ask(&q);
+            drop(p);
+            let mut got: Vec<Option<Vec<Value>>> = vec![None; asked.len()];
+            let t0 = Instant::now();
+            let mut said = false;
+            loop {
+                let deadline = if said { SEARCH_LATE } else { SEARCH_WAIT };
+                let left = deadline.saturating_sub(t0.elapsed());
+                let answer = if got.iter().any(Option::is_none) {
+                    rx.recv_timeout(left).ok()
+                } else {
+                    None
+                };
+                let Some(p) = me.upgrade() else { return };
+                if !newest(&p) {
                     return;
                 }
-                inner.hits_seq = seq;
-                inner.hits = json!({ "seq": seq, "q": q, "hits": hits });
+                let late = said && answer.is_some();
+                if let Some((k, hits)) = answer {
+                    got[k] = Some(hits);
+                }
+                let all = got.iter().all(Option::is_some);
+                if (!said && (all || t0.elapsed() >= SEARCH_WAIT)) || late {
+                    if !say(&p, Self::search_hits(&asked, &got)) {
+                        return;
+                    }
+                    said = true;
+                }
+                if all || t0.elapsed() >= SEARCH_LATE {
+                    return;
+                }
             }
-            p.publish();
         });
     }
 
@@ -644,6 +890,33 @@ impl Plugins {
         self.event(id, "action", vec![json!(element), value])
     }
 
+    /// The words written in a field of a popup (`n` its row × 8), sent
+    /// with Enter: the plugin hears `action(id, words)`. At most 256 bytes
+    /// of UTF-8, as the kit's field holds.
+    pub fn field(&self, id: &str, place: &str, n: u64, hex: &str) -> Result<(), String> {
+        let words = unhex(hex).ok_or_else(|| format!("{id}: a field's words are not hex"))?;
+        let words = String::from_utf8(words).map_err(|_| format!("{id}: a field's words are not UTF-8"))?;
+        if words.len() > 256 {
+            return Err(format!("{id}: a field holds at most 256 bytes"));
+        }
+        let blocks = self
+            .with(id, |e| {
+                if place == "widget" {
+                    e.widget.clone()
+                } else {
+                    e.popup.clone()
+                }
+            })
+            .ok_or_else(|| format!("{id} is not enabled"))?;
+        let rows = kit::flatten(blocks.as_array().map_or(&[][..], Vec::as_slice));
+        let r = rows
+            .get((n / 8) as usize)
+            .filter(|r| n.is_multiple_of(8) && r["kind"] == "field");
+        let element = r.and_then(|r| r["id"].as_str()).filter(|s| !s.is_empty());
+        let element = element.ok_or_else(|| format!("{id}: row {} is not a field", n / 8))?;
+        self.event(id, "action", vec![json!(element), json!(words)])
+    }
+
     /// Which plugins' widgets are seen on some desktop now: each that comes
     /// or goes hears `open` or `close` with "widget". A plugin started
     /// later hears it as it starts (`prepare`).
@@ -655,6 +928,12 @@ impl Plugins {
         for id in before.difference(&now) {
             let _ = self.event(id, "close", vec![json!("widget")]);
         }
+    }
+
+    /// Whether any plugin is enabled (the popup's scene runs under a shell
+    /// look only then).
+    pub fn any_enabled(&self) -> bool {
+        !self.inner.lock().unwrap().enabled.is_empty()
     }
 
     /// The enabled plugins that draw a desktop widget: id and name, for the
@@ -709,6 +988,9 @@ impl Plugins {
             }
             ["result", key, id] => self.event(key, "result", vec![json!(id)]),
             ["act", key, place, n] => self.act(key, place, n.parse().unwrap_or(u64::MAX)),
+            // Enter in a field: its words, as hex (every byte as written).
+            ["field", key, place, n] => self.field(key, place, n.parse().unwrap_or(u64::MAX), ""),
+            ["field", key, place, n, hex] => self.field(key, place, n.parse().unwrap_or(u64::MAX), hex),
             _ => Err(format!("cannot read plugin {}", words.join(" "))),
         };
         if let Err(e) = r {
@@ -747,6 +1029,10 @@ impl Plugins {
                 plugin::set_enabled(dir, id, false)?;
                 Ok(String::new())
             }
+            ["restart", id] if self.with(id, |e| e.dev).unwrap_or(false) => {
+                let dir = self.with(id, |e| e.plugin.dir.clone()).unwrap_or_default();
+                self.dev_restart(id, &dir)
+            }
             ["restart", id] => {
                 let mut inner = self.inner.lock().unwrap();
                 if let Some(e) = inner.entries.remove(*id)
@@ -761,16 +1047,36 @@ impl Plugins {
                 let e = self.prepare(id, &plugin::approvals(), opts);
                 inner.entries.insert((*id).to_owned(), e);
                 drop(inner);
+                self.sources_check();
+                self.files_check();
                 self.publish();
                 Ok(String::new())
             }
-            ["search", q @ ..] => Ok(Value::Array(self.search(&q.join(" "))).to_string()),
+            // `{q, hits: [{plugin, id, title, subtitle, icon, glyph, activate}]}`
+            // (docs/plugins.md, §9): the words it answers, and for each
+            // hit the order that chooses it.
+            ["search", q @ ..] => {
+                let q = q.join(" ");
+                let hits = self.search(&q);
+                Ok(json!({ "q": q, "hits": hits }).to_string())
+            }
             ["show", id] => {
                 let inner = self.inner.lock().unwrap();
                 let e = inner.entries.get(*id).ok_or_else(|| format!("{id} is not enabled"))?;
                 Ok(json!({ "indicator": e.indicator, "popup": e.popup, "widget": e.widget, "search": e.search }).to_string())
             }
-            ["press" | "scroll" | "choose" | "menu" | "open" | "close" | "action" | "result" | "act", ..] => {
+            // Under a shell look, a left press is its tray item's: the
+            // popup at the point given (global logical pixels; without one,
+            // where the shell puts it).
+            ["press", id, "left", rest @ ..] if self.export.lock().unwrap().is_some() => {
+                if !self.inner.lock().unwrap().entries.contains_key(*id) {
+                    return Err(format!("{id} is not enabled"));
+                }
+                let n = |i: usize| rest.get(i).and_then(|v| v.parse::<i32>().ok()).unwrap_or(-1);
+                self.activated(id, n(0), n(1));
+                Ok(String::new())
+            }
+            ["press" | "scroll" | "choose" | "menu" | "open" | "close" | "action" | "result" | "act" | "field", ..] => {
                 let mut w: Vec<&str> = words.to_vec();
                 if w[0] == "menu" {
                     w[0] = "choose";
@@ -803,11 +1109,28 @@ fn action_value(s: &str) -> Value {
 /// A tree of blocks as a scene draws it (lib/kit.scn): its rows, placed,
 /// and their height (`h`, in units of `ui`), and its canvas as segments
 /// and marks.
-pub fn drawn(blocks: &Value) -> Value {
+pub fn drawn(id: &str, blocks: &Value) -> Value {
     let b = blocks.as_array().cloned().unwrap_or_default();
     let (series, shapes) = kit::canvas_lines(&b);
     let (rows, h) = kit::scene_rows(&kit::flatten(&b));
-    let (segs, marks) = kit::scene_canvas(&series, &shapes);
+    let (segs, mut marks) = kit::scene_canvas(&series, &shapes);
+    // A picture by the path of its file (one not kept, not drawn).
+    marks.retain_mut(|m| {
+        if m["k"] != 4 {
+            return true;
+        }
+        let name = m["t"].as_str().unwrap_or("");
+        if !picture::is_name(&format!("pic:{name}")) {
+            return false;
+        }
+        match picture::path(id, name).filter(|p| p.is_file()) {
+            Some(p) => {
+                m["t"] = json!(p.to_string_lossy());
+                true
+            }
+            None => false,
+        }
+    });
     json!({ "rows": rows, "h": h, "segs": segs, "marks": marks })
 }
 
@@ -878,19 +1201,19 @@ fn write(
     writeln!(stdin, "{v}").and_then(|()| stdin.flush()).ok().map(|()| *n)
 }
 
-fn manage(me: Weak<Plugins>, id: String, dir: PathBuf, tx: mpsc::Sender<Cmd>, rx: mpsc::Receiver<Cmd>) {
+fn manage(me: Weak<Plugins>, id: String, dir: PathBuf, run: u64, tx: mpsc::Sender<Cmd>, rx: mpsc::Receiver<Cmd>) {
     let mut crashes: VecDeque<Instant> = VecDeque::new();
     let mut generation = 0u64;
     let Some(data) = data_dir(&id) else {
         if let Some(p) = me.upgrade() {
-            p.set_state(&id, "failed", "no data folder ($HOME)", 0);
+            p.set_state(&id, run, "failed", "no data folder ($HOME)", 0);
         }
         return;
     };
     loop {
         let Some(p) = me.upgrade() else { return };
         if let Err(e) = std::fs::create_dir_all(&data) {
-            p.set_state(&id, "failed", &format!("{}: {e}", data.display()), 0);
+            p.set_state(&id, run, "failed", &format!("{}: {e}", data.display()), 0);
             return;
         }
         let options = p.with(&id, |e| e.options.clone()).unwrap_or_else(|| json!({}));
@@ -899,12 +1222,12 @@ fn manage(me: Weak<Plugins>, id: String, dir: PathBuf, tx: mpsc::Sender<Cmd>, rx
         let mut child = match spawn(&exe, &id, &dir, &data) {
             Ok(c) => c,
             Err(e) => {
-                p.set_state(&id, "failed", &format!("cannot start its host: {e}"), 0);
+                p.set_state(&id, run, "failed", &format!("cannot start its host: {e}"), 0);
                 return;
             }
         };
         let pid = child.id();
-        p.set_state(&id, "starting", "", pid);
+        p.set_state(&id, run, "starting", "", pid);
         drop(p);
         let mut stdin = child.stdin.take().expect("a pipe");
         let stdout = child.stdout.take().expect("a pipe");
@@ -933,7 +1256,7 @@ fn manage(me: Weak<Plugins>, id: String, dir: PathBuf, tx: mpsc::Sender<Cmd>, rx
         }
         let mut n = 0u64;
         let mut owed: VecDeque<(u64, Instant)> = VecDeque::new();
-        let mut searches: HashMap<u64, mpsc::Sender<Vec<Value>>> = HashMap::new();
+        let mut searches: HashMap<u64, Asked> = HashMap::new();
         let mut failed_why: Option<String> = None;
         write(
             &mut stdin,
@@ -962,6 +1285,11 @@ fn manage(me: Weak<Plugins>, id: String, dir: PathBuf, tx: mpsc::Sender<Cmd>, rx
                     }
                 }
                 Some(Cmd::Search(q, reply)) => {
+                    // A query asked before and still unanswered is dropped:
+                    // its answer, if it comes, answers nobody.
+                    for (_, a) in searches.drain() {
+                        a.answer(Vec::new());
+                    }
                     if let Some(k) = write(&mut stdin, &mut n, &mut owed, json!({ "t": "search", "q": q })) {
                         searches.insert(k, reply);
                     } else {
@@ -974,13 +1302,14 @@ fn manage(me: Weak<Plugins>, id: String, dir: PathBuf, tx: mpsc::Sender<Cmd>, rx
                     };
                     match v["t"].as_str() {
                         Some("done") => {
+                            // A search's hits may come after its call is
+                            // done (a provider that answers through `reply`).
                             let k = v["n"].as_u64().unwrap_or(0);
                             owed.retain(|(x, _)| *x != k);
-                            searches.remove(&k);
                         }
                         Some("hits") => {
                             if let Some(r) = searches.remove(&v["n"].as_u64().unwrap_or(0)) {
-                                let _ = r.send(v["v"].as_array().cloned().unwrap_or_default());
+                                r.answer(v["v"].as_array().cloned().unwrap_or_default());
                             }
                         }
                         Some("failed") => failed_why = v["why"].as_str().map(str::to_owned),
@@ -1002,21 +1331,19 @@ fn manage(me: Weak<Plugins>, id: String, dir: PathBuf, tx: mpsc::Sender<Cmd>, rx
         let status = child.wait();
         let Some(p) = me.upgrade() else { return };
         if stopped.is_ok() {
-            p.set_state(&id, "disabled", "", 0);
+            // Whoever stopped it has said what it is now (or forgot it).
             return;
         }
         let code = status.ok().and_then(|s| s.code());
         if code == Some(3) || failed_why.is_some() && code != Some(0) {
             let why = failed_why.unwrap_or_else(|| "it failed".into());
             eprintln!("victi-shell: plugin {id}: failed: {why}");
-            p.set_state(&id, "failed", &why, 0);
+            p.set_state(&id, run, "failed", &why, 0);
             // Stays failed until enabled again or restarted: wait for that.
             loop {
                 match rx.recv() {
                     Ok(Cmd::Stop) | Err(_) => return,
-                    Ok(Cmd::Search(_, r)) => {
-                        let _ = r.send(Vec::new());
-                    }
+                    Ok(Cmd::Search(_, r)) => r.answer(Vec::new()),
                     Ok(_) => {}
                 }
             }
@@ -1028,34 +1355,33 @@ fn manage(me: Weak<Plugins>, id: String, dir: PathBuf, tx: mpsc::Sender<Cmd>, rx
             crashes.pop_front();
         }
         p.with(&id, |e| {
+            if e.run != run || e.tx.is_none() {
+                return;
+            }
             e.restarts += 1;
             e.last_error = why.clone();
         });
         if crashes.len() >= MAX_CRASHES {
             let why = format!("stopped {MAX_CRASHES} times in 10 minutes; the last time: {why}");
             eprintln!("victi-shell: plugin {id}: failed: {why}");
-            p.set_state(&id, "failed", &why, 0);
+            p.set_state(&id, run, "failed", &why, 0);
             loop {
                 match rx.recv() {
                     Ok(Cmd::Stop) | Err(_) => return,
-                    Ok(Cmd::Search(_, r)) => {
-                        let _ = r.send(Vec::new());
-                    }
+                    Ok(Cmd::Search(_, r)) => r.answer(Vec::new()),
                     Ok(_) => {}
                 }
             }
         }
         let wait = Duration::from_secs(BACKOFF[(crashes.len() - 1).min(BACKOFF.len() - 1)]);
         eprintln!("victi-shell: plugin {id}: {why}; started again in {} s", wait.as_secs());
-        p.set_state(&id, "restarting", &why, 0);
+        p.set_state(&id, run, "restarting", &why, 0);
         drop(p);
         let until = Instant::now() + wait;
         loop {
             match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
                 Ok(Cmd::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                Ok(Cmd::Search(_, r)) => {
-                    let _ = r.send(Vec::new());
-                }
+                Ok(Cmd::Search(_, r)) => r.answer(Vec::new()),
                 Ok(_) => {}
                 Err(mpsc::RecvTimeoutError::Timeout) => break,
             }

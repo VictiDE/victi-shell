@@ -64,7 +64,7 @@ Version 0.3.0 (all nine VictiDE repositories carry the same version and are rele
 - `victi-lock`: the screen lock (`ext-session-lock-v1`, PAM), on request, when idle and before sleep.
 - `victi-greeter`: a login screen for greetd (optional; set up by hand).
 - Plugins: small additions written in Luau (an indicator with its popup, a desktop widget, search results), each in a sandboxed process with only the permissions it was approved for, drawn in the look in use. Six ship, all off: weather, system monitor, calculator, clipboard history, and for the window manager centred-master and monitor rules.
-- Looks: whole setups of the desktop's appearance, applied live and turned back if a part does not come up. Two are built in: VictiDE (`victi`) and Victi Classic (`victi-classic`).
+- Looks: whole setups of the desktop's appearance, applied live and turned back if a part does not come up. Three come with VictiDE: VictiDE (`victi`), Victi Classic (`victi-classic`) and Planum (`victi-planum`), a desktop in the classic manner.
 
 Nothing here contacts the network unless you turn it on: synced lyrics (lrclib.net), the weather widget (Open-Meteo) and the count of pending updates are off by default.
 

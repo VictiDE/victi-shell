@@ -27,14 +27,15 @@ part Sheets {
     fact bt.err = false
     text bt.say = ""
 
-    // The keyboard in a sheet (the bar has it while one is open).
+    // The keyboard in a sheet (the bar has it while one is open); a
+    // plugin's has its own (plgsheet.scn).
     on change sheet { sk_on = kb }
     on change sheet while sheet_on { emit sheet_opened }
-    on key Down while sheet_on { sk_on = true; emit sheet_move(1) }
-    on key Up while sheet_on { sk_on = true; emit sheet_move(-1) }
-    on key Tab while sheet_on { sk_on = true; emit sheet_move(1) }
-    on key Right while sheet_on { sk_on = true; emit sheet_side(1) }
-    on key Left while sheet_on { sk_on = true; emit sheet_side(-1) }
-    on key Return while sheet_on and sk >= 0 { emit sheet_press(sk) }
-    on key space while sheet_on and sk >= 0 { emit sheet_press(sk) }
+    on key Down while sheet_on and sheet != plg { sk_on = true; emit sheet_move(1) }
+    on key Up while sheet_on and sheet != plg { sk_on = true; emit sheet_move(-1) }
+    on key Tab while sheet_on and sheet != plg { sk_on = true; emit sheet_move(1) }
+    on key Right while sheet_on and sheet != plg { sk_on = true; emit sheet_side(1) }
+    on key Left while sheet_on and sheet != plg { sk_on = true; emit sheet_side(-1) }
+    on key Return while sheet_on and sheet != plg and sk >= 0 { emit sheet_press(sk) }
+    on key space while sheet_on and sheet != plg and sk >= 0 { emit sheet_press(sk) }
 }

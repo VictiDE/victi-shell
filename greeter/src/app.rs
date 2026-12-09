@@ -53,8 +53,8 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 };
 
 use crate::{
-    clock,
-    face::{self, Running},
+    clock, face,
+    facerelay::{BufData, FrameData, Relay},
     link::Link,
     memory::Memory,
     power::{Logind, Told},
@@ -310,13 +310,19 @@ impl Client {
             appearance,
             keyboard_unsaid: true,
             walls: crate::wallpaper::Walls::new(settings.walls.clone()),
-            host: self.wl.host.clone(),
             face_expected,
             face_loading,
+            pending_face: None,
             face: None,
+            face_live: false,
             face_shown: false,
-            face_leftover: None,
-            orphans: Vec::new(),
+            revealing: Vec::new(),
+            wall_dirs: [settings.walls.copies.clone()]
+                .into_iter()
+                .flatten()
+                .chain(settings.walls.builtin_dirs.iter().cloned())
+                .collect(),
+            battery: crate::faceshow::battery(),
         };
         let result = self.lead(&mut screen, settings, greeter, first, link, logind);
         if !matches!(result, Ok(Ended::Started)) {
@@ -460,13 +466,24 @@ impl Client {
                         Err(e) => {
                             eprintln!("victi-greeter: the chosen face is not shown: {e}; the login screen's own");
                             println!("face refused");
+                            screen.drop_face_surfaces();
                         }
                     }
                 }
-                if let Some(why) = screen.face.as_mut().and_then(Running::trouble) {
+                if shown && screen.face.is_none() && screen.pending_face.is_some() {
+                    screen.start_face(&self.globals, &self.qh);
+                }
+                if let Some(f) = &mut screen.face {
+                    f.pause(screen.appearance.reduced_motion);
+                    f.poll();
+                }
+                if let Some(why) = screen.face.as_mut().and_then(Relay::trouble) {
                     screen.face_down(&why);
                 }
-                screen.reap_orphans();
+                if !screen.face_live && screen.face.as_ref().is_some_and(Relay::ready) {
+                    screen.go_live();
+                }
+                screen.reveal_when_drawn();
                 if let Some(scene) = &screen.scene {
                     let first_row = greeter.shown(now).first;
                     for (event, sheet) in scene.drain_events() {
@@ -512,6 +529,7 @@ impl Client {
             }
             if now >= screen.next_clock {
                 screen.next_clock = now + clock::until_next_minute();
+                screen.battery = crate::faceshow::battery();
             }
             screen.deferred_acks();
             screen.show(greeter, &self.wl, settings, now);
@@ -535,10 +553,10 @@ impl Client {
                 shown = true;
                 println!("shown");
             }
-            if !screen.face_shown && screen.face.as_ref().is_some_and(Running::presented) {
-                screen.face_shown = true;
-                println!("face shown");
+            if let Some(f) = &mut screen.face {
+                f.poll();
             }
+            let _ = self.connection.flush();
 
             if let Some(t) = started_at
                 && now.duration_since(t) >= settings.linger
@@ -564,10 +582,13 @@ impl Client {
             if let Some(t) = lost_at {
                 wake = wake.min(t + Duration::from_secs(5));
             }
+            if let Some(t) = screen.face.as_ref().and_then(Relay::next_wake) {
+                wake = wake.min(t);
+            }
             let mut timeout = wake
                 .saturating_duration_since(Instant::now())
                 .max(Duration::from_millis(1));
-            if screen.surfaces.iter().any(|s| s.resizing.is_some()) {
+            if screen.surfaces.iter().any(|s| s.resizing.is_some()) || !screen.revealing.is_empty() {
                 timeout = timeout.min(Duration::from_millis(10));
             }
             if !shown {
@@ -587,10 +608,7 @@ impl Client {
                 timeout = timeout.min(Duration::from_millis(50));
             }
             if let Some(f) = &screen.face {
-                wake_fds.extend(f.fds());
-            }
-            if let Some(l) = &screen.face_leftover {
-                wake_fds.push(l.events_fd());
+                wake_fds.push(f.fd());
             }
             match self.pump(timeout, &wake_fds) {
                 Ok(()) => {}
@@ -814,50 +832,45 @@ struct Screen {
     keyboard_unsaid: bool,
     /// The people's wallpapers, each read once.
     walls: crate::wallpaper::Walls,
-    host: Rc<Host>,
     /// A face is chosen: each monitor gets a subsurface for it.
     face_expected: bool,
     /// The chosen face while it is checked and loaded.
     face_loading: Option<face::Loading>,
-    /// The face, while it is shown.
-    face: Option<Running>,
+    /// The face, loaded, until the login screen's own is shown and it starts.
+    pending_face: Option<std::sync::Arc<face::Face>>,
+    /// The face, while it runs (its worker: lock/src/facerelay.rs).
+    face: Option<Relay<Wl>>,
+    /// It is shown: the card is where the look put it.
+    face_live: bool,
     face_shown: bool,
-    /// A face taken away, until its render has let go of its surfaces.
-    face_leftover: Option<face::Leftover>,
-    orphans: Vec<(pleamar::embed::SheetId, WlSurface)>,
+    /// The card's first frames where the look put it (one a monitor): the
+    /// face is shown once all are on screen, never under the card's glass.
+    revealing: Vec<pleamar::embed::Commit>,
+    /// Where the wallpapers the face may read are (the greeter's copies,
+    /// VictiDE's own).
+    wall_dirs: Vec<std::path::PathBuf>,
+    /// The battery, for the face, read each minute.
+    battery: [(&'static str, String); 3],
 }
 
 /// Where the card goes on a monitor of `size`, for the font size: centred
 /// across, a little below the middle (the clock is above it), clear of the
 /// bar at the bottom. `base` is its size at 11 pt, which the scene says
 /// (`card_w`, `card_h` in greeter.scn).
-/// Where the card goes with a face: its own size, its middle where the face
-/// asks (`field_x`, `field_y`, fractions of the monitor), kept on the
-/// monitor and clear of the bar.
+/// Where the card goes with a face: its own size, at the place the look
+/// chose (`[greeter] anchor`, victi-config's `look::face::place`), clear of
+/// the bar.
 pub fn face_card_rect(
     size: (u32, u32),
     font_size: f64,
     base: (f64, f64),
-    request: &victi_config::look::face::Request,
+    how: &victi_config::look::manifest::ScreenFace,
 ) -> (i32, i32, u32, u32) {
-    let (x, y, cw, ch) = card_rect(size, font_size, base);
+    let (_, _, cw, ch) = card_rect(size, font_size, base);
     let f = (font_size / 11.0).clamp(0.75, 3.0);
-    let (w, h) = (f64::from(size.0), f64::from(size.1));
-    let bar = (40.0 + 24.0 + 12.0) * f;
-    let (cwf, chf) = (f64::from(cw), f64::from(ch));
-    // Never a lower bound above the upper one, however small the monitor.
-    let hold = |v: f64, hi: f64| {
-        let hi = hi.max(0.0);
-        v.clamp(16.0_f64.min(hi), hi).round() as i32
-    };
-    let x = match request.x {
-        Some(fx) => hold(fx * w - cwf / 2.0, w - cwf - 16.0),
-        None => x,
-    };
-    let y = match request.y {
-        Some(fy) => hold(fy * h - chf / 2.0, h - bar - chf),
-        None => y,
-    };
+    let bar = ((40.0 + 24.0 + 12.0) * f) as u32;
+    let area = (size.0, size.1.saturating_sub(bar).max(1));
+    let (x, y, _, _) = victi_config::look::face::place(how.anchor, area, (f64::from(cw), f64::from(ch)));
     (x, y, cw, ch)
 }
 
@@ -967,13 +980,10 @@ impl Screen {
         let Some(i) = self.surfaces.iter().position(|s| s.output == output) else {
             return;
         };
-        let mut s = self.surfaces.remove(i);
+        let s = self.surfaces.remove(i);
         let slot = s.slot;
-        if let (Some(f), Some(k)) = (&mut self.face, slot)
-            && !f.remove(k)
-        {
-            // Its render has not let go of it yet: not destroyed.
-            s.face_surface = None;
+        if let (Some(f), Some(k)) = (&mut self.face, slot) {
+            f.remove(k);
         }
         s.destroy(self.scene.as_ref());
         if let (Some(scene), Some(k)) = (&mut self.scene, slot) {
@@ -997,7 +1007,7 @@ impl Screen {
         qh: &QueueHandle<Wl>,
     ) {
         let (font_size, card_base) = (self.font_size, self.card_base);
-        let request = self.face.as_ref().map(|f| f.face.request);
+        let how = self.live_how();
         let Some(s) = self.surfaces.iter_mut().find(|s| s.output == output) else {
             return;
         };
@@ -1011,8 +1021,8 @@ impl Screen {
             }
             return;
         }
-        s.card_rect = match &request {
-            Some(r) => face_card_rect(size, font_size, card_base, r),
+        s.card_rect = match &how {
+            Some(h) => face_card_rect(size, font_size, card_base, h),
             None => card_rect(size, font_size, card_base),
         };
         let (cx, cy, cw, ch) = s.card_rect;
@@ -1035,8 +1045,10 @@ impl Screen {
             });
             let _ = scene.resize(&sheets.card, (cw, ch), scale, || {});
             let _ = scene.resize(&sheets.chrome, size, scale, || {});
-            if let (Some(f), Some(k)) = (&self.face, s.slot) {
-                f.resize(k, size, scale);
+            if let (Some(f), Some(k)) = (&mut self.face, s.slot)
+                && f.has(k)
+            {
+                f.resize(k, size, scale as u32, s.card_rect);
             }
             s.resizing = Some(commit);
             s.deferred_ack = None;
@@ -1104,17 +1116,21 @@ impl Screen {
         if let Some(f) = &mut self.face {
             tell_theme(f, &appearance);
         }
+        // Wherever the card is now, the face is told.
         self.appearance = appearance;
         self.place_cards();
     }
 
     /// Each monitor's card where it goes now (the font, the face's request).
-    fn place_cards(&mut self) {
-        let request = self.face.as_ref().map(|f| f.face.request);
+    /// Puts every monitor's card where it goes; what comes back is each
+    /// card's first commit there.
+    fn place_cards(&mut self) -> Vec<pleamar::embed::Commit> {
+        let mut commits = Vec::new();
+        let how = self.live_how();
         for s in &mut self.surfaces {
             let Some(size) = s.size else { continue };
-            s.card_rect = match &request {
-                Some(r) => face_card_rect(size, self.font_size, self.card_base, r),
+            s.card_rect = match &how {
+                Some(h) => face_card_rect(size, self.font_size, self.card_base, h),
                 None => card_rect(size, self.font_size, self.card_base),
             };
             let (cx, cy, cw, ch) = s.card_rect;
@@ -1124,12 +1140,18 @@ impl Screen {
                 scene.fact("cw", &cw.to_string());
                 scene.fact("ch", &ch.to_string());
             }
+            if let (Some(f), Some(k)) = (&mut self.face, s.slot)
+                && f.has(k)
+            {
+                f.resize(k, size, s.scale as u32, s.card_rect);
+            }
             if let (Some(scene), Some(sheets)) = (&self.scene, &s.sheets) {
                 let card_sub = s.card_sub.clone();
-                let _ = scene.resize(&sheets.card, (cw, ch), s.scale, move || card_sub.set_position(cx, cy));
+                commits.push(scene.resize(&sheets.card, (cw, ch), s.scale, move || card_sub.set_position(cx, cy)));
                 s.card_sub.set_position(cx, cy);
             }
         }
+        commits
     }
 
     /// Which monitor's surface this is, which of its surfaces, and its slot.
@@ -1226,129 +1248,172 @@ impl Screen {
             for (text, name, value) in face::values(&values) {
                 f.set(text, &name, &value);
             }
+            for (name, value) in &self.battery {
+                f.set(false, name, value);
+            }
             for s in &self.surfaces {
-                let (Some(k), Some(size)) = (s.slot, s.size) else {
+                let (Some(k), Some(_)) = (s.slot, s.size) else {
                     continue;
                 };
-                let on = k == form;
-                let (cx, cy, cw, ch) = if on { s.card_rect } else { (0, 0, 0, 0) };
-                f.set_on(k, "ow", &size.0.to_string());
-                f.set_on(k, "oh", &size.1.to_string());
-                f.set_on(k, "form", if on { "true" } else { "false" });
-                f.set_on(k, "cx", &cx.to_string());
-                f.set_on(k, "cy", &cy.to_string());
-                f.set_on(k, "cw", &cw.to_string());
-                f.set_on(k, "ch", &ch.to_string());
+                f.set_on(k, false, "form", if k == form { "true" } else { "false" });
             }
         }
         scene.send(values);
     }
 
     fn teardown(&mut self) {
-        let kept = self.face.take().map(Running::close).unwrap_or_default();
-        for mut s in std::mem::take(&mut self.surfaces) {
-            if s.slot.is_some_and(|k| kept.contains(&k)) {
-                s.face_surface = None;
-            }
+        if let Some(f) = self.face.take() {
+            f.close();
+        }
+        for s in std::mem::take(&mut self.surfaces) {
             s.destroy(self.scene.as_ref());
         }
-        self.orphans.clear();
     }
 
-    /// The chosen face is loaded: the scene leaves the clock and the date
-    /// to it, the card goes where it asks, and it is shown on every monitor
-    /// that has the scene.
+    /// The chosen face is loaded: it starts once the login screen's own
+    /// face is shown (`shown`).
     fn face_ready(&mut self, f: face::Face) {
-        let Some(scene) = &mut self.scene else { return };
-        let mut running = match Running::new(std::sync::Arc::new(f), SLOTS) {
-            Ok(r) => r,
+        self.pending_face = Some(std::sync::Arc::new(f));
+    }
+
+    /// The face's anchor, once it is shown.
+    fn live_how(&self) -> Option<victi_config::look::manifest::ScreenFace> {
+        if self.face_live {
+            self.pending_face.as_ref().map(|f| f.how.clone())
+        } else {
+            None
+        }
+    }
+
+    /// Starts the face's worker, as the greeter's user, in the lock's box,
+    /// and shows it on every monitor that shows the scene.
+    fn start_face(&mut self, g: &Globals, qh: &QueueHandle<Wl>) {
+        let Some(f) = self.pending_face.clone() else { return };
+        let folder = f.copy.folder.parent().unwrap_or(&f.copy.folder).to_owned();
+        let start = crate::facerelay::Start {
+            folder: &folder,
+            scene: &f.copy.scene,
+            read: self.wall_dirs.clone(),
+            moving: f.how.motion == victi_config::look::manifest::FaceMotion::Continuous,
+            still: self.appearance.reduced_motion,
+            facts: victi_config::look::face::GREETER_FACTS,
+            texts: victi_config::look::face::GREETER_TEXTS,
+        };
+        match Relay::spawn(&start, qh, &g.shm) {
+            Ok(mut relay) => {
+                tell_theme(&mut relay, &self.appearance);
+                // The time now, so its first frame has it.
+                relay.set(true, "clock_text", &clock::time());
+                relay.set(true, "date_text", &clock::date());
+                eprintln!(
+                    "victi-greeter: the face of the look {} starts (worker {})",
+                    f.id,
+                    relay.pid()
+                );
+                self.face = Some(relay);
+                let outputs: Vec<u32> = self.surfaces.iter().map(|s| s.output).collect();
+                for o in outputs {
+                    self.attach_face(o);
+                }
+            }
             Err(e) => {
                 eprintln!("victi-greeter: the chosen face cannot start ({e}); the login screen's own");
-                return;
+                println!("face fallback");
+                self.pending_face = None;
+                self.drop_face_surfaces();
             }
-        };
-        tell_theme(&mut running, &self.appearance);
-        scene.fact("face_on", "true");
-        self.face = Some(running);
-        self.place_cards();
-        let outputs: Vec<u32> = self.surfaces.iter().map(|s| s.output).collect();
-        for o in outputs {
-            self.attach_face(o);
         }
     }
 
     /// Shows the face on a monitor that shows the scene.
     fn attach_face(&mut self, output: u32) {
+        let font_size = self.font_size;
+        let card_base = self.card_base;
+        let how = self.pending_face.as_ref().map(|f| f.how.clone());
         let Some(f) = &mut self.face else { return };
         let Some(s) = self.surfaces.iter().find(|s| s.output == output) else {
             return;
         };
-        let (Some(k), Some(size), Some(fs), Some(_)) = (s.slot, s.size, &s.face_surface, &s.sheets) else {
+        let (Some(k), Some(size), Some(fs), Some(_), Some(how)) = (s.slot, s.size, &s.face_surface, &s.sheets, how)
+        else {
             return;
         };
-        if f.has_sheet(k) {
+        if f.has(k) {
             return;
         }
-        // Its size before its first frame; the rest comes with `show`.
-        let shown = f.ensure(k).and_then(|()| {
-            f.set_on(k, "ow", &size.0.to_string());
-            f.set_on(k, "oh", &size.1.to_string());
-            f.attach(k, &self.host, fs, size, s.scale)
-        });
-        if let Err(e) = shown {
-            self.face_down(&format!("it cannot show on a monitor ({e})"));
+        // Where the card will be once the face shows.
+        let zone = face_card_rect(size, font_size, card_base, &how);
+        f.attach(k, fs, size, s.scale as u32, zone);
+    }
+
+    /// Every copy of the face has drawn: the scene leaves the clock and
+    /// the date to it, the card goes to the look's place on its plate, the
+    /// face shows.
+    fn go_live(&mut self) {
+        self.face_live = true;
+        if let Some(scene) = &mut self.scene {
+            scene.fact("face_on", "true");
+        }
+        self.revealing = self.place_cards();
+        self.reveal_when_drawn();
+    }
+
+    /// Once the card is solid and in its place on every monitor, the face
+    /// shows.
+    fn reveal_when_drawn(&mut self) {
+        if !self.face_live || (self.face_shown && self.revealing.is_empty()) {
+            return;
+        }
+        if !self.revealing.iter().all(|c| c.poll().is_some()) {
+            return;
+        }
+        self.revealing.clear();
+        if let Some(f) = &mut self.face {
+            f.reveal();
+        }
+        if !self.face_shown {
+            self.face_shown = true;
+            println!("face shown");
         }
     }
 
-    /// The face is taken away: hidden at once (its subsurfaces destroyed),
-    /// the login screen's own clock and date back, the card in its own
-    /// place, the face's copies stopped without waiting for them.
-    fn face_down(&mut self, why: &str) {
-        let Some(running) = self.face.take() else { return };
-        eprintln!(
-            "victi-greeter: the face of the look {} is taken away: {why}; the login screen's own",
-            running.face.id
-        );
-        println!("face fallback");
+    fn drop_face_surfaces(&mut self) {
+        self.face_expected = false;
         for s in &mut self.surfaces {
             if let Some(sub) = s.face_sub.take() {
                 sub.destroy();
             }
-        }
-        let leftover = running.take_down();
-        for s in &mut self.surfaces {
-            let Some(surface) = s.face_surface.take() else { continue };
-            match leftover.waiting.iter().find(|(k, _)| Some(*k) == s.slot) {
-                Some((_, id)) => self.orphans.push((*id, surface)),
-                None => surface.destroy(),
+            if let Some(f) = s.face_surface.take() {
+                f.destroy();
             }
         }
-        self.face_leftover = Some(leftover);
+    }
+
+    /// The face is taken away: hidden at once (its subsurfaces destroyed),
+    /// its worker killed without waiting, the login screen's own clock and
+    /// date back, the card in its own place.
+    fn face_down(&mut self, why: &str) {
+        let Some(relay) = self.face.take() else { return };
+        let id = self.pending_face.take().map(|f| f.id.clone()).unwrap_or_default();
+        eprintln!("victi-greeter: the face of the look {id} is taken away: {why}; the login screen's own");
+        println!("face fallback");
+        relay.close();
+        self.drop_face_surfaces();
+        self.revealing.clear();
+        self.face_live = false;
         if let Some(scene) = &mut self.scene {
             scene.fact("face_on", "false");
         }
         self.place_cards();
     }
-
-    fn reap_orphans(&mut self) {
-        let Some(l) = &mut self.face_leftover else { return };
-        for id in l.let_go() {
-            if let Some(i) = self.orphans.iter().position(|(s, _)| *s == id) {
-                self.orphans.remove(i).1.destroy();
-            }
-        }
-        if l.waiting.is_empty() {
-            self.face_leftover = None;
-        }
-    }
 }
 
 /// The theme's facts and texts, for the face.
-fn tell_theme(f: &mut Running, appearance: &victi_config::Appearance) {
+fn tell_theme(f: &mut Relay<Wl>, appearance: &victi_config::Appearance) {
     for line in theme::lines(appearance) {
         match line {
-            theme::Line::Fact(n, v) => f.set(false, &n, &v),
-            theme::Line::Text(n, v) => f.set(true, &n, &v),
+            theme::Line::Fact(n, v) => f.set_theme(false, &n, &v),
+            theme::Line::Text(n, v) => f.set_theme(true, &n, &v),
         }
     }
 }
@@ -1569,6 +1634,36 @@ impl Dispatch<WlCallback, ()> for Wl {
     }
 }
 
+impl Dispatch<WlBuffer, BufData> for Wl {
+    fn event(
+        _: &mut Self,
+        _: &WlBuffer,
+        event: wayland_client::protocol::wl_buffer::Event,
+        data: &BufData,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wayland_client::protocol::wl_buffer::Event::Release = event {
+            data.released();
+        }
+    }
+}
+
+impl Dispatch<WlCallback, FrameData> for Wl {
+    fn event(
+        _: &mut Self,
+        _: &WlCallback,
+        event: wayland_client::protocol::wl_callback::Event,
+        data: &FrameData,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wayland_client::protocol::wl_callback::Event::Done { callback_data } = event {
+            data.done(callback_data);
+        }
+    }
+}
+
 wayland_client::delegate_noop!(Wl: ignore WlCompositor);
 wayland_client::delegate_noop!(Wl: ignore WlSurface);
 wayland_client::delegate_noop!(Wl: ignore WlSubcompositor);
@@ -1601,25 +1696,26 @@ mod tests {
         assert!(x >= 0 && y >= 0 && w <= 300 && h <= 200);
     }
 
-    /// Where a face asks for the card: its middle there, on the monitor and
-    /// clear of the bar; on any monitor, however small, no panic.
+    /// Where a look puts the card: on the monitor, clear of the bar, at
+    /// each anchor; on any monitor, however small, no panic.
     #[test]
     fn a_face_moves_the_card_but_not_off_the_monitor_or_over_the_bar() {
         use super::face_card_rect;
-        use victi_config::look::face::Request;
-        let r = Request::from_lets([None, Some(0.3), None, None]);
-        let (x, y, w, h) = face_card_rect((1280, 720), 11.0, BASE, &r);
-        assert_eq!((x, w, h), ((1280 - 400) / 2, 400, 360));
-        assert_eq!(y, 36, "its middle at 216");
-        let low = Request::from_lets([Some(0.9), Some(0.9), None, None]);
-        let (x, y, w, h) = face_card_rect((1280, 720), 11.0, BASE, &low);
-        assert!(
-            x as u32 + w <= 1280 - 16 && y as f64 + h as f64 <= 720.0 - 76.0,
-            "{x} {y}"
-        );
-        for m in [(1, 1), (40, 30), (300, 200)] {
-            let (x, y, _, _) = face_card_rect(m, 22.0, BASE, &low);
-            assert!(x >= 0 && y >= 0, "{m:?}");
+        use victi_config::look::manifest::{Anchor, ScreenFace};
+        for anchor in Anchor::ALL {
+            let how = ScreenFace {
+                anchor,
+                ..ScreenFace::default()
+            };
+            let (x, y, w, h) = face_card_rect((1280, 720), 11.0, BASE, &how);
+            assert!(
+                x >= 0 && x as u32 + w <= 1280 && y >= 0 && y as f64 + h as f64 <= 720.0 - 76.0,
+                "{anchor:?}: {x} {y} {w} {h}"
+            );
+            for m in [(1, 1), (40, 30), (300, 200)] {
+                let (x, y, _, _) = face_card_rect(m, 22.0, BASE, &how);
+                assert!(x >= 0 && y >= 0, "{m:?}");
+            }
         }
     }
 }

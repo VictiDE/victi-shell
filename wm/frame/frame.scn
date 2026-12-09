@@ -14,7 +14,8 @@
 //   frame.width/height                      the surface's size
 //   frame.reach                             invisible margin with the edges
 //   frame.left/top/right/bottom             the frame's insets round the window
-//   frame.radius     outer corner radius (the window's clip is concentric)
+//   frame.radius     outer radius of the top corners (the window's clip is concentric)
+//   frame.radius_b   and of the bottom corners
 //   frame.corner     how far a corner zone reaches from the surface's corner
 //   frame.grip       the top pixels of the title bar that resize
 //   frame.button, frame.button_y            button size and top
@@ -37,7 +38,10 @@
 //
 // The sizes that make the window's box are this scene's too: metator reads
 // them before it draws anything (the lets `frame_border_width`... below,
-// with Scene::let_value) and sends them back as the facts above.
+// with Scene::let_value) and sends them back as the facts above. Most come
+// from the `frame_*` tokens (lib/tokens.scn), which a look restyles:
+// metator draws a copy of these scenes with the applied look's style
+// written in, and starts them again when the look changes.
 //
 // Plus the theme (lib/theme.scn). What the frame asks of metator goes out as
 // the `wm_*` events scaena's embedding turns into typed events.
@@ -63,7 +67,10 @@ scene Frame {
     let frame_border_width = 2          // the sides and bottom of a titled frame
     let frame_tiled_border_width = 2    // a tiled window's border (its focus ring)
     let frame_reach = space_2           // the invisible margin with the edges
-    let frame_radius = radius_lg
+    let frame_radius = frame_radius_top
+    let frame_radius_lower = frame_radius_bottom
+    // The title bar's height where metator.toml does not set one.
+    let frame_title_bar = frame_title_height
     let frame_button_inset = space_1    // a button from the title bar's top and bottom
     let frame_button_gap = space_1
 
@@ -84,6 +91,7 @@ scene Frame {
     fact frame.right = 2
     fact frame.bottom = 2
     fact frame.radius = 12
+    fact frame.radius_b = 12
     fact frame.corner = 20
     fact frame.grip = 3
     fact frame.button = 24
@@ -115,6 +123,7 @@ scene Frame {
     let shown = frame.look != none
     let titled = frame.look == full
     let rad = frame.radius
+    let rad_b = frame.radius_b
 
     // Focus, through a spring, or at once when motion is reduced.
     prop lit = 1 ~motion_base
@@ -142,7 +151,7 @@ scene Frame {
         group {
             show: titled
             move: r, r
-            FrameGlass(ow, oh, rad, mix(45%, 100%, lit_now) * (1 - high_contrast))
+            FrameGlass(ow, oh, rad, mix(45%, 100%, lit_now) * (1 - high_contrast) * frame_shadow, rad_b)
         }
 
         // A light line along the top of the title bar: lifts the frame off a
@@ -151,7 +160,7 @@ scene Frame {
             from: r + rad, r + 1
             size: max(ow - 2 * rad, 0), 1
             color: #ffffff
-            opacity: if(titled, mix(6%, 12%, lit_now), 0) * (1 - high_contrast)
+            opacity: if(titled, mix(6%, 12%, lit_now), 0) * (1 - high_contrast) * (1 - frame_solid) * frame_lit_line
         }
 
         // The outline: the accent on the focused window, a faint ink line on
@@ -165,7 +174,7 @@ scene Frame {
         box {
             from: r + ring / 2, r + ring / 2
             size: max(ow - ring, 0), max(oh - ring, 0)
-            corner: max(rad - ring / 2, 0)
+            corner: max(rad - ring / 2, 0), max(rad - ring / 2, 0), max(rad_b - ring / 2, 0), max(rad_b - ring / 2, 0)
             stroke: ring
             // The palette's borders (lib/theme.scn: ink and the accent
             // without one); a palette's inactive border is drawn whole.
@@ -175,19 +184,49 @@ scene Frame {
     }
 
     // ── the title ───────────────────────────────────────────────
-    let tw = max(frame.title_x1 - frame.title_x0, 0)
+    let tw0 = max(frame.title_x1 - frame.title_x0, 0)
     let tabbed = titled and frame.tabs > 0
+    // The program's icon, where a look asks for it (`frame_app_icon`): at
+    // the start of the title's span or at its end (`frame_app_icon_side`),
+    // `frame_app_icon_size` at most a button's, from the icon theme by the
+    // window's app id (nothing where the theme has no icon of that name).
+    // The title is centred in what is left, or starts after the icon
+    // (`frame_title_align`).
+    image app_icon = from frame.app_id, 32, 32
+    let icon_on = frame_app_icon > 0.5 and titled and not tabbed and tw0 > 3 * frame.button
+    let icon_s = min(frame.button, frame_app_icon_size)
+    let icon_room = if(icon_on, icon_s + space_2, 0)
+    let icon_end = frame_app_icon_side > 0.5
+    image app_icon {
+        at: if(icon_end, frame.title_x1 - icon_s, frame.title_x0), r + (frame.top - icon_s) / 2
+        size: icon_s, icon_s
+        opacity: if(icon_on, mix(mix(70%, 100%, lit_now), 100%, high_contrast), 0)
+    }
+    let tw = max(tw0 - 2 * icon_room, 0)
+    let title_start = frame_title_align > 0.5
+    let title_seen = if(titled and not tabbed, mix(mix(opacity_muted, 100%, lit_now), 100%, high_contrast), 0)
     text frame.title {
-        at: frame.title_x0 + tw / 2, r + frame.top / 2
+        at: frame.title_x0 + tw0 / 2, r + frame.top / 2
         anchor: center
         width: tw
         lines: 1
         align: center
         size: size_small
-        weight: mix(weight_medium, weight_strong, lit_now)
+        weight: mix(frame_title_weight, frame_title_weight_active, lit_now)
         color: pal_text
         family: font
-        opacity: if(titled and not tabbed, mix(mix(opacity_muted, 100%, lit_now), 100%, high_contrast), 0)
+        opacity: if(title_start, 0, title_seen)
+    }
+    text frame.title {
+        at: frame.title_x0 + if(icon_end, space_1, icon_room + space_1), r + frame.top / 2
+        anchor: left center
+        width: max(tw0 - icon_room - space_2, 0)
+        lines: 1
+        size: size_small
+        weight: mix(frame_title_weight, frame_title_weight_active, lit_now)
+        color: pal_text
+        family: font
+        opacity: if(title_start, title_seen, 0)
     }
 
     // ── the tabs of a tabbed column ─────────────────────────────
@@ -311,25 +350,49 @@ scene Frame {
     let hn_now = if(still, if(h_min, 1, 0) + if(p_min, 1, 0), hn)
 
     let danger = if(palette_urgent_set, pal_urgent, #e5534b)
+    // The buttons' plates: square with the shell's corner, or round (a
+    // look's: `frame_button_round` 1 the close button's, 2 all of them).
+    let btn_r = if(frame_button_round > 1.5, bs / 2, radius_md)
+    let close_r = if(frame_button_round > 0.5, bs / 2, radius_md)
     let glyph_ink = mix(pal_text, #ffffff, clamp(hc_now, 0, 1))
     let rest = mix(mix(55%, 85%, lit_now), 100%, high_contrast)
+    // The glyphs (`frame_button_glyph`): 0 VictiDE's bar, square and cross;
+    // 1 chevrons, down to minimize and up to maximize, and a thinner cross.
+    let chevrons = frame_button_glyph > 0.5
+    let g0 = if(chevrons, 0, 1)
+    let gw = if(chevrons, 1.2, 1.5)
+    let ch = glyph / 4
 
     // Minimize: a bar.
     group {
         show: titled and frame.min_x >= 0
-        box { from: frame.min_x, by; size: bs, bs; corner: radius_md; color: pal_text; opacity: 10% * hn_now + 6% * high_contrast }
+        box { from: frame.min_x, by; size: bs, bs; corner: btn_r; color: pal_text; opacity: 10% * hn_now + 6% * high_contrast }
         line {
             from: frame.min_x + bs / 2 - glyph / 2, by + bs / 2
             to: frame.min_x + bs / 2 + glyph / 2, by + bs / 2
             width: 1.5
             color: pal_text
-            opacity: mix(rest, 100%, clamp(hn_now, 0, 1))
+            opacity: mix(rest, 100%, clamp(hn_now, 0, 1)) * g0
+        }
+        line {
+            from: frame.min_x + bs / 2 - glyph / 2, by + bs / 2 - ch
+            to: frame.min_x + bs / 2, by + bs / 2 + ch
+            width: gw
+            color: pal_text
+            opacity: mix(rest, 100%, clamp(hn_now, 0, 1)) * (1 - g0)
+        }
+        line {
+            from: frame.min_x + bs / 2, by + bs / 2 + ch
+            to: frame.min_x + bs / 2 + glyph / 2, by + bs / 2 - ch
+            width: gw
+            color: pal_text
+            opacity: mix(rest, 100%, clamp(hn_now, 0, 1)) * (1 - g0)
         }
     }
     zone box btn_min {
         from: frame.min_x, by
         size: bs, bs
-        corner: radius_md
+        corner: btn_r
         active: titled and frame.min_x >= 0
         role: button
         label: "Minimize"
@@ -338,20 +401,34 @@ scene Frame {
     // Maximize: a square.
     group {
         show: titled and frame.max_x >= 0
-        box { from: frame.max_x, by; size: bs, bs; corner: radius_md; color: pal_text; opacity: 10% * hx_now + 6% * high_contrast }
+        box { from: frame.max_x, by; size: bs, bs; corner: btn_r; color: pal_text; opacity: 10% * hx_now + 6% * high_contrast }
         box {
             at: frame.max_x + bs / 2, by + bs / 2
             size: glyph, glyph
             corner: 2
             stroke: 1.5
             color: pal_text
-            opacity: mix(rest, 100%, clamp(hx_now, 0, 1))
+            opacity: mix(rest, 100%, clamp(hx_now, 0, 1)) * g0
+        }
+        line {
+            from: frame.max_x + bs / 2 - glyph / 2, by + bs / 2 + ch
+            to: frame.max_x + bs / 2, by + bs / 2 - ch
+            width: gw
+            color: pal_text
+            opacity: mix(rest, 100%, clamp(hx_now, 0, 1)) * (1 - g0)
+        }
+        line {
+            from: frame.max_x + bs / 2, by + bs / 2 - ch
+            to: frame.max_x + bs / 2 + glyph / 2, by + bs / 2 + ch
+            width: gw
+            color: pal_text
+            opacity: mix(rest, 100%, clamp(hx_now, 0, 1)) * (1 - g0)
         }
     }
     zone box btn_max {
         from: frame.max_x, by
         size: bs, bs
-        corner: radius_md
+        corner: btn_r
         active: titled and frame.max_x >= 0
         role: button
         label: "Maximize"
@@ -360,19 +437,19 @@ scene Frame {
     // Close: a cross, on red when the pointer is over it.
     group {
         show: titled and frame.close_x >= 0
-        box { from: frame.close_x, by; size: bs, bs; corner: radius_md; color: danger; opacity: clamp(hc_now, 0, 1) * (90% + 10% * clamp(hc_now - 1, 0, 1)) }
-        box { from: frame.close_x, by; size: bs, bs; corner: radius_md; color: pal_text; opacity: 6% * high_contrast }
+        box { from: frame.close_x, by; size: bs, bs; corner: close_r; color: danger; opacity: clamp(hc_now, 0, 1) * (90% + 10% * clamp(hc_now - 1, 0, 1)) }
+        box { from: frame.close_x, by; size: bs, bs; corner: close_r; color: pal_text; opacity: 6% * high_contrast }
         line {
             from: frame.close_x + bs / 2 - glyph / 2, by + bs / 2 - glyph / 2
             to: frame.close_x + bs / 2 + glyph / 2, by + bs / 2 + glyph / 2
-            width: 1.5
+            width: gw
             color: glyph_ink
             opacity: mix(rest, 100%, clamp(hc_now, 0, 1))
         }
         line {
             from: frame.close_x + bs / 2 + glyph / 2, by + bs / 2 - glyph / 2
             to: frame.close_x + bs / 2 - glyph / 2, by + bs / 2 + glyph / 2
-            width: 1.5
+            width: gw
             color: glyph_ink
             opacity: mix(rest, 100%, clamp(hc_now, 0, 1))
         }
@@ -380,7 +457,7 @@ scene Frame {
     zone box btn_close {
         from: frame.close_x, by
         size: bs, bs
-        corner: radius_md
+        corner: close_r
         active: titled and frame.close_x >= 0
         role: button
         label: "Close"
