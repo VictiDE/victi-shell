@@ -19,6 +19,7 @@
 --   launch           this output takes the focus (a shortcut starts next)
 --   player           the full-screen player, where there is one
 --   settings         Settings, on its Widgets page
+--   plugin act KEY widget N   a press in a plugin's widget (lib/kit.scn's N)
 --
 -- Only the types this output has are in the scene (the supervisor's copy
 -- leaves the others out), so a model or a service of a type that is not
@@ -70,7 +71,7 @@ local MODELS = {
     network = "networks", devices = "devicess", notifications = "notifs", workspaces = "wss",
     keyboard = "keyboards", nightlight = "nights", note = "notes", shortcuts = "shortcutss",
     system = "systems", monitor = "monitors", netspeed = "netspeeds", disks = "diskws",
-    processes = "procws", weather = "weathers", missing = "missings",
+    processes = "procws", weather = "weathers", missing = "missings", plugin = "plugws",
 }
 -- The options each type's part reads, as o1 and o2.
 local OPTIONS = {
@@ -626,6 +627,86 @@ on("launch", function(v)
             log("widgets: cannot start", exec, err)
         end
     end)
+end)
+
+-- ── plugins' widgets ─────────────────────────────────────────────
+-- What each plugin draws (`text plugins.widgets`: {key: {rows, h, segs,
+-- marks, name, state}}), every widget's rows in one model with the
+-- widget's place among them (`wi`); a press is handed on with the row's
+-- place in its own plugin's rows.
+local plugin_widgets = {}
+local pw_owner = {} -- a row's place in pw_rows → { key, n }
+local SAY = {
+    ["needs-approval"] = "Approve it in Settings, Plugins",
+    failed = "It stopped: see Settings, Plugins",
+    restarting = "Starting again…",
+    starting = "Starting…",
+}
+
+local function take_plugins()
+    if not present.plugin then
+        return
+    end
+    local list = rows.plugin or {}
+    local out, prows, psegs, pmarks = {}, {}, {}, {}
+    pw_owner = {}
+    for i, c in ipairs(list) do
+        local it = by_slot[c.slot] or {}
+        local key = it.plugin or ""
+        local w = plugin_widgets[key]
+        local row = table.clone(c)
+        row.plugin = key
+        row.name = (w and w.name) or key
+        row.ready = w ~= nil and (w.state == "running" or w.state == "starting") and #(w.rows or {}) > 0
+        row.say = if w == nil then "Turn the plugin on in Settings, Plugins" else (SAY[w.state] or "")
+        out[i] = row
+        if w ~= nil then
+            local cy, ch = -1, 0
+            for j, r in ipairs(w.rows or {}) do
+                if #prows >= 96 then
+                    break
+                end
+                local x = table.clone(r)
+                x.wi = i - 1
+                prows[#prows + 1] = x
+                pw_owner[#prows - 1] = { key = key, n = j - 1 }
+                if r.k == 14 then
+                    cy, ch = r.y, r.h
+                end
+            end
+            for _, sg in ipairs(w.segs or {}) do
+                if #psegs < 512 then
+                    local x = table.clone(sg)
+                    x.wi, x.cy, x.ch = i - 1, cy, ch
+                    psegs[#psegs + 1] = x
+                end
+            end
+            for _, m in ipairs(w.marks or {}) do
+                if #pmarks < 64 then
+                    local x = table.clone(m)
+                    x.wi, x.cy, x.ch = i - 1, cy, ch
+                    pmarks[#pmarks + 1] = x
+                end
+            end
+        end
+    end
+    model.plugws = out
+    model.pw_rows = prows
+    model.pw_segs = psegs
+    model.pw_marks = pmarks
+end
+table.insert(after_layout, take_plugins)
+on("text:plugins.widgets", function(raw)
+    plugin_widgets = parse(raw, {})
+    take_plugins()
+end)
+
+on("pw_act", function(v)
+    local n = math.floor(v / 8)
+    local o = pw_owner[n]
+    if o ~= nil then
+        request("plugin", "act", o.key, "widget", o.n * 8 + v % 8)
+    end
 end)
 
 on("text:wid.layout", take_layout)

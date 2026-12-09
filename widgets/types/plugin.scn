@@ -1,0 +1,54 @@
+// A plugin's widget (`plugin:ID`): what the plugin draws, in the kit's rows
+// (lib/kit.scn), under its name, as the supervisor laid them out (`text
+// plugins.widgets`, supervisor/src/plugins). While the plugin does not run
+// (not enabled, waiting for approval, failed) the plate says so. What is
+// pressed goes to the plugin through the supervisor ("SEQ plugin act KEY
+// widget N", widgets.luau). Sizes S, M, L.
+part PluginWidget {
+    model plugws max 4 { id: text; title: text; slot: number; x: number; y: number; w: number; h: number; sz: number; size: text; sizes: number; o1: number; o2: number
+                         plugin: text; name: text; say: text; ready: bool }
+    // Every plugin widget's rows in one model, each with its widget (`wi`).
+    model pw_rows max 96 { wi: number; k: number; c: number; st: number; y: number; g: number; h: number
+                           t: text; sub: text; value: text; glyph: text; tone: number
+                           num: number; lo: number; hi: number; on: bool
+                           bs: number; bp: number; b0: text; b1: text; b2: text; b3: text
+                            ht: bool; hs: bool; hg: bool }
+    model pw_segs max 512 { wi: number; cy: number; ch: number; x: number; y: number; x2: number; y2: number; tone: number; wd: number; area: bool }
+    model pw_marks max 64 { wi: number; cy: number; ch: number; k: number; x: number; y: number; w: number; h: number; r: number; t: text; tone: number }
+    event pw_act ->                 // (n): lib/kit.scn's, the row's place in pw_rows
+
+    for c in plugws {
+        Frame(c) {
+            let pw_in = c.w - 24
+            text c.name { at: 20, 22; anchor: left center; size: size_caption; weight: weight_medium; color: fg_3; family: font
+                          width: c.w - 40; lines: 1 }
+            text c.say { show: not c.ready; at: c.w / 2, c.h / 2; anchor: center; size: size_small; color: fg_2; family: font
+                         width: c.w - 32; lines: 3; align: center }
+            group {
+                show: c.ready
+                clip box { from: 0, 36; size: c.w, c.h - 36 }
+                for r in pw_rows {
+                    group {
+                        show: r.wi == c.index
+                        move: 12, 36 + r.y * ui
+                        KitRow(r, pw_in, pw_act, 0)
+                    }
+                }
+                for s in pw_segs {
+                    group {
+                        show: s.wi == c.index
+                        move: 12 + space_3, 36 + s.cy * ui
+                        KitSeg(s, pw_in - 2 * space_3, s.ch * ui)
+                    }
+                }
+                for m in pw_marks {
+                    group {
+                        show: m.wi == c.index
+                        move: 12 + space_3, 36 + m.cy * ui
+                        KitMark(m, pw_in - 2 * space_3, m.ch * ui)
+                    }
+                }
+            }
+        }
+    }
+}

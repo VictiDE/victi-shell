@@ -1,0 +1,242 @@
+// kit: how a plugin's blocks are drawn (victi-session's docs/plugins.md,
+// "The kit"). A plugin hands data; the supervisor checks it, flattens it
+// into rows and places them (supervisor/src/plugins/kit.rs, `scene_rows`),
+// and these components draw each row with the look's own pieces: the type
+// scale and colours of lib/theme.scn, the sizes of lib/tokens.scn, the
+// controls of lib/controls.scn. A plugin never names a colour, a font or a
+// size: its tones are roles, so a look that restyles the shell restyles
+// every plugin with it.
+//
+// A row is a record of a model with these fields, every one there for
+// every kind, so one model holds them:
+//
+//   k      its kind: 1 heading, 2 text, 3 stat, 4 row, 5 toggle, 6 slider,
+//          7 button, 8 buttons, 9 a list's item, 10 field, 11 progress,
+//          12 icon, 13 separator, 14 canvas (its drawing: KitSeg, KitMark)
+//   y, h   where it starts and how tall it is, in units of `ui`
+//   c      its place on a card: 0 none, 1 first, 2 middle, 3 last, 4 alone
+//   t, sub, value, glyph   its words, its icon's glyph (Phosphor Light)
+//   tone   0 normal, 1 secondary, 2 muted, 3 accent, 4 accent 2,
+//          5 success, 6 warning, 7 danger
+//   st     a text's style (0 body, 1 secondary, 2 caption, 3 large,
+//          4 display) or a button's (0 normal, 1 primary, 2 danger)
+//   num, lo, hi, on        a slider's or a progress's value; a switch's
+//   bs, bp, b0…b3          a row of buttons: how many, which is primary,
+//                          their labels
+//   ht, hs, hg             whether t, sub and glyph are there
+//
+//     model kit_rows max 64 { k: number; c: number; st: number; y: number; g: number; h: number
+//                             t: text; sub: text; value: text; glyph: text; tone: number
+//                             num: number; lo: number; hi: number; on: bool
+//                             bs: number; bp: number; b0: text; b1: text; b2: text; b3: text
+//                             ht: bool; hs: bool; hg: bool }
+//
+// What is pressed is `act(index × 8 + what)`: 0 the row itself (a button,
+// a switch, a list's item), 1 to 4 a row of buttons' first to fourth, 5 and
+// 6 a slider's step down and up. The scene hands that number on
+// ("SEQ plugin act ID popup|widget N"); the supervisor works out which
+// element it was and its new value.
+//
+// A scene that uses these imports lib/tokens.scn, lib/controls.scn and
+// lib/icons.scn and includes lib/theme.scn.
+
+language 0.9
+
+library Kit {
+    component KitRow(r: record, w: number, act: event, focus: number = 0) {
+        let rh = r.h * ui
+        size: w, rh
+        let tc = pick(r.tone, fg, fg_2, fg_3, accent, accent_2, tone_success, tone_warning, tone_danger)
+        let in_card = r.c > 0
+        let pad = if(in_card, space_3, space_1)
+        let iw = w - 2 * pad
+        let gs = round(icon_sm * ui)
+        let gl = round(icon_lg * ui)
+        let has_glyph = r.hg
+
+        // The card behind it: rounded at its first and last rows only.
+        group {
+            show: in_card
+            clip box { from: 0, 0; size: w, rh }
+            box { from: 0, if(r.c == 1 or r.c == 4, 0, -radius_inner)
+                  size: w, rh + if(r.c == 1 or r.c == 4, 0, radius_inner) + if(r.c == 3 or r.c == 4, 0, radius_inner)
+                  corner: radius_inner; color: fg; opacity: if(contrast_on, 0%, 6%) }
+            box { from: space_3, 0; size: w - 2 * space_3, border_w; color: edge; opacity: if(r.c == 2 or r.c == 3, edge_alpha, 0%) }
+        }
+
+        // 1 heading
+        text r.t { show: r.k == 1; at: pad, rh / 2; anchor: left center; size: size_body; weight: weight_strong
+                   color: fg; family: font; width: iw; lines: 1 }
+
+        // 2 text, in one of five styles
+        text r.t { show: r.k == 2 and r.st == 0; at: pad, 4 * ui; size: size_body; color: tc; family: font; width: iw; lines: 6 }
+        text r.t { show: r.k == 2 and r.st == 1; at: pad, 4 * ui; size: size_small; color: if(r.tone == 0, fg_2, tc); family: font; width: iw; lines: 6 }
+        text r.t { show: r.k == 2 and r.st == 2; at: pad, 4 * ui; size: size_caption; color: if(r.tone == 0, fg_3, tc); family: font; width: iw; lines: 6 }
+        text r.t { show: r.k == 2 and r.st == 3; at: pad, 4 * ui; size: size_title; weight: weight_light; color: tc; family: font; width: iw; lines: 4 }
+        text r.t { show: r.k == 2 and r.st == 4; at: pad, 4 * ui; size: size_headline; weight: weight_light; color: tc; family: font; width: iw; lines: 2 }
+
+        // 3 stat: a large figure, what it is, its icon
+        group {
+            show: r.k == 3
+            group {
+                move: pad, (rh - gl) / 2
+                show: has_glyph
+                PhGlyph(r.glyph, gl, tc)
+            }
+            text r.t { tabular: true; at: pad + if(has_glyph, gl + space_3, 0), rh / 2 + 2 * ui; anchor: left bottom
+                       size: size_headline; weight: weight_light; color: fg; family: font; width: iw - gl - space_3; lines: 1 }
+            text r.sub { at: pad + if(has_glyph, gl + space_3, 0), rh / 2 + 4 * ui; anchor: left top
+                         size: size_small; color: fg_2; family: font; width: iw - gl - space_3; lines: 1 }
+        }
+
+        // 4 row and 9 a list's item: icon, label and its line, value at the right
+        group {
+            show: r.k == 4 or r.k == 9
+            Plate(w, rh, item_hit.hover * if(r.k == 9, 1, 0), item_hit.pressed * if(r.k == 9, 1, 0), 0, radius_button)
+            group {
+                move: pad, (rh - gs) / 2
+                show: has_glyph
+                PhGlyph(r.glyph, gs, if(r.k == 4, tc, fg_2))
+            }
+            column {
+                at: pad + if(has_glyph, gs + space_2, 0), rh / 2
+                anchor: left middle
+                gap: 1
+                text r.t { size: size_small; weight: if(r.k == 9, weight_medium, weight_regular); color: if(r.k == 4, tc, fg); family: font
+                           width: iw * 0.62 - if(has_glyph, gs + space_2, 0); lines: 1 }
+                text r.sub { show: r.hs; size: size_caption; color: fg_3; family: font
+                             width: iw * 0.62 - if(has_glyph, gs + space_2, 0); lines: 1 }
+            }
+            text r.value { tabular: true; at: w - pad, rh / 2; anchor: right center; size: size_small; color: fg_2; family: font
+                           width: iw * 0.36; lines: 1 }
+            FocusRing(w, rh, radius_button, focus * if(r.k == 9, 1, 0))
+            zone box item_hit { from: 0, 0; size: w, rh; corner: radius_button; cursor: pointer; role: item
+                                label: "{r.t}{?, {r.value}}"; active: r.k == 9 }
+            on press item_hit { emit act(r.index * 8) }
+        }
+
+        // 5 toggle: its words, a switch
+        group {
+            show: r.k == 5
+            column {
+                at: pad, rh / 2
+                anchor: left middle
+                gap: 1
+                text r.t { size: size_small; color: fg; family: font; width: iw - round(switch_w * ui) - space_3; lines: 1 }
+                text r.sub { show: r.hs; size: size_caption; color: fg_3; family: font; width: iw - round(switch_w * ui) - space_3; lines: 1 }
+            }
+            group {
+                move: w - pad - round(switch_w * ui), (rh - round(switch_h * ui)) / 2
+                Switch(r.on, act, r.index * 8, r.t, focus)
+            }
+        }
+
+        // 6 slider: its words and value, a level, a step down and up
+        group {
+            show: r.k == 6
+            text r.t { at: pad, 8 * ui; anchor: left top; size: size_small; color: fg; family: font; width: iw * 0.7; lines: 1 }
+            text r.value { tabular: true; at: w - pad, 8 * ui; anchor: right top; size: size_small; color: fg_2; family: font }
+            group {
+                move: pad + gs + space_2, rh - 16 * ui - meter_h / 2
+                GlassMeter(iw - 2 * (gs + space_2), meter_h, (r.num - r.lo) / max(r.hi - r.lo, 0.000001))
+            }
+            group {
+                move: pad - 4, rh - 16 * ui - gs / 2 - 4
+                IconButton(gs, act, r.index * 8 + 5, "Less", 0, 4) {
+                    box { from: 3 * ui, gs / 2 - 0.75; size: gs - 6 * ui, 1.5; corner: 0.75; color: fg }
+                }
+            }
+            group {
+                move: w - pad - gs - 4, rh - 16 * ui - gs / 2 - 4
+                IconButton(gs, act, r.index * 8 + 6, "More", focus, 4) {
+                    box { from: 3 * ui, gs / 2 - 0.75; size: gs - 6 * ui, 1.5; corner: 0.75; color: fg }
+                    box { from: gs / 2 - 0.75, 3 * ui; size: 1.5, gs - 6 * ui; corner: 0.75; color: fg }
+                }
+            }
+        }
+
+        // 7 button, on a line of its own
+        group {
+            show: r.k == 7
+            move: pad, (rh - round(30 * ui)) / 2
+            Button(r.t, act, r.index * 8, r.st == 1, focus)
+        }
+
+        // 8 buttons, side by side from the right
+        row {
+            show: r.k == 8
+            at: w - pad, rh / 2
+            anchor: right middle
+            gap: space_2
+            align: center
+            Button(r.b0, act, r.index * 8 + 1, r.bp == 0, 0) { show: r.bs > 0 }
+            Button(r.b1, act, r.index * 8 + 2, r.bp == 1, 0) { show: r.bs > 1 }
+            Button(r.b2, act, r.index * 8 + 3, r.bp == 2, 0) { show: r.bs > 2 }
+            Button(r.b3, act, r.index * 8 + 4, r.bp == 3, 0) { show: r.bs > 3 }
+        }
+
+        // 10 field: what it holds, or its placeholder
+        group {
+            show: r.k == 10
+            box { from: pad, 4 * ui; size: iw, rh - 8 * ui; corner: radius_tile; color: fg; opacity: if(contrast_on, 0%, 6%) }
+            box { from: pad + 0.5, 4 * ui + 0.5; size: iw - 1, rh - 8 * ui - 1; corner: radius_tile; stroke: border_w; color: edge
+                  opacity: edge_alpha_glass }
+            text r.t { show: r.ht; at: pad + space_3, rh / 2; anchor: left center; size: size_small; color: fg; family: font
+                       width: iw - 2 * space_3; lines: 1 }
+            text r.sub { show: not r.ht; at: pad + space_3, rh / 2; anchor: left center; size: size_small; color: fg_3; family: font
+                         width: iw - 2 * space_3; lines: 1 }
+        }
+
+        // 11 progress: its words, a level
+        group {
+            show: r.k == 11
+            text r.t { show: r.ht; at: pad, 6 * ui; anchor: left top; size: size_small; color: fg_2; family: font; width: iw; lines: 1 }
+            group {
+                move: pad, rh - 6 * ui - meter_h
+                GlassMeter(iw, meter_h, r.num)
+            }
+        }
+
+        // 12 icon, large, its words under it
+        group {
+            show: r.k == 12
+            group {
+                move: (w - round(icon_lg * 1.5 * ui)) / 2, 4 * ui
+                PhGlyph(r.glyph, round(icon_lg * 1.5 * ui), tc)
+            }
+            text r.t { show: r.ht; at: w / 2, rh - 4 * ui; anchor: center bottom; size: size_small; color: fg_2; family: font
+                       width: iw; lines: 1 }
+        }
+
+        // 13 separator
+        group {
+            show: r.k == 13
+            move: pad, rh / 2
+            Separator(iw)
+        }
+    }
+
+    // A canvas `w` × `h`: its lines and areas as segments, its marks
+    // (`k` 1 rectangle, 2 circle, 3 words), every place from 0 to 1 of it.
+    // A component takes a record, not a model, so the scene writes the two
+    // loops over its models, declared
+    //
+    //     model kit_segs max 512 { x: number; y: number; x2: number; y2: number; tone: number; wd: number; area: bool }
+    //     model kit_marks max 32 { k: number; x: number; y: number; w: number; h: number; r: number; t: text; tone: number }
+    component KitSeg(s: record, w: number, h: number) {
+        size: 0, 0
+        let sc = pick(s.tone, fg, fg_2, fg_3, accent, accent_2, tone_success, tone_warning, tone_danger)
+        // An area: under the segment, faint (a strip as wide as it is).
+        box { show: s.area; from: s.x * w, min(s.y, s.y2) * h; size: max((s.x2 - s.x) * w, 0.5), max((1 - min(s.y, s.y2)) * h, 0)
+              color: if(contrast_on, fg, sc); opacity: if(contrast_on, 22%, 18%) }
+        line { from: s.x * w, s.y * h; to: s.x2 * w, s.y2 * h; width: s.wd * ui; color: if(contrast_on, fg, sc) }
+    }
+
+    component KitMark(m: record, w: number, h: number) {
+        size: 0, 0
+        let mc = pick(m.tone, fg, fg_2, fg_3, accent, accent_2, tone_success, tone_warning, tone_danger)
+        box { show: m.k == 1; from: m.x * w, m.y * h; size: m.w * w, m.h * h; corner: radius_sm; color: if(contrast_on, fg, mc) }
+        ellipse { show: m.k == 2; at: m.x * w, m.y * h; radius: m.r * min(w, h); color: if(contrast_on, fg, mc) }
+        text m.t { show: m.k == 3; at: m.x * w, m.y * h; anchor: center; size: size_caption; color: if(contrast_on, fg, mc); family: font }
+    }
+}

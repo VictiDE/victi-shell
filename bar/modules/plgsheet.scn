@@ -1,0 +1,66 @@
+// A plugin's applet, on the sheet that drops out of the plugins' island:
+// its name, then what it draws, in the kit's rows (lib/kit.scn), as the
+// supervisor laid them out. A sheet taller than the room under the bar
+// scrolls. What is pressed goes to the plugin through the supervisor
+// ("SEQ plugin act KEY popup N", logic/plugins.luau), which works out which
+// of its elements it was.
+
+part PlgSheet {
+    model plg_rows max 64 { k: number; c: number; st: number; y: number; g: number; h: number
+                            t: text; sub: text; value: text; glyph: text; tone: number
+                            num: number; lo: number; hi: number; on: bool
+                            bs: number; bp: number; b0: text; b1: text; b2: text; b3: text
+                            ht: bool; hs: bool; hg: bool }
+    model plg_segs max 512 { x: number; y: number; x2: number; y2: number; tone: number; wd: number; area: bool }
+    model plg_marks max 32 { k: number; x: number; y: number; w: number; h: number; r: number; t: text; tone: number }
+    fact plg_body = 0               // the rows' height, in units of `ui`
+    fact plg_cy = -1                // where its canvas starts (-1: none) and how tall it is
+    fact plg_ch = 0
+    text plg_name = ""
+    text plg_glyph = ""
+    event plg_act ->                // (n): lib/kit.scn's
+
+    on change sheet while sheet == plg { plg_list.scroll: 0 }
+    group {
+        show: dk == plg and d_on
+        clip box { from: if(drop_mode, d_sx, tx), if(drop_mode, d_sy, sep_y); size: if(drop_mode, d_w, tw), if(drop_mode, d_h, th) }
+        group {
+            move: c_x, c_y
+            opacity: c_op
+            zone box plg_sheet_box { from: 0, 0; size: ss_w, th; role: region; label: plg_name; active: sheet == plg }
+            group {
+                move: ss_pad + space_1, ss_pad + (ss_head - ss_g) / 2
+                PhGlyph(plg_glyph, ss_g, fg_2)
+            }
+            text plg_name { at: ss_pad + space_1 + ss_g + space_2, ss_pad + ss_head / 2; anchor: left center; size: size_body
+                            weight: weight_strong; color: fg; family: font; width: ss_in - ss_g - space_3; lines: 1 }
+            column plg_list {
+                at: ss_pad, ss_pad + ss_head
+                view: ss_in, th - 2 * ss_pad - ss_head
+                for r in plg_rows {
+                    group {
+                        size: ss_in, (r.g + r.h) * ui
+                        group {
+                            move: 0, r.g * ui
+                            KitRow(r, ss_in, plg_act, 0)
+                        }
+                    }
+                }
+            }
+            // The canvas, where its row is in the list.
+            group {
+                show: plg_cy >= 0
+                clip box { from: ss_pad, ss_pad + ss_head; size: ss_in, th - 2 * ss_pad - ss_head }
+                group {
+                    move: ss_pad + space_3, ss_pad + ss_head + plg_cy * ui - plg_list.scroll
+                    for s in plg_segs { KitSeg(s, ss_in - 2 * space_3, plg_ch * ui) }
+                    for m in plg_marks { KitMark(m, ss_in - 2 * space_3, plg_ch * ui) }
+                }
+            }
+            // Where it is, while there is more than fits.
+            box { from: ss_w - space_1 - 2, ss_pad + ss_head + (th - 2 * ss_pad - ss_head) * plg_list.scroll / max(plg_list.content, 1)
+                  size: 2, (th - 2 * ss_pad - ss_head) * (th - 2 * ss_pad - ss_head) / max(plg_list.content, 1); corner: 1
+                  color: fg; opacity: if(plg_list.content > th - 2 * ss_pad - ss_head + 1, 28%, 0) }
+        }
+    }
+}

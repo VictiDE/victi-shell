@@ -5,7 +5,11 @@
 // the supervisor's supervisor/src/files): a glyph of their kind, the name
 // with what matched lit, the folder dimmed, when it was modified. A query
 // that starts with `/` or `~/` completes a path instead (Tab takes the
-// chosen one into the field).
+// chosen one into the field). Between the two, what the plugins that
+// search answer for the same words (supervisor/src/plugins: `text
+// plugins.q` out, `text plugins.hits` back, a choice in `text
+// plugins.req`): a glyph, a title and its line; Enter gives the choice to
+// the plugin, which does what it does with it (copies a sum, opens a page).
 //
 // It opens from outside: `victi-shell msg launcher toggle` (bind it to a key
 // in metator.toml: spawn = ["victi-shell", "msg", "launcher", "toggle"]),
@@ -72,6 +76,13 @@ scene Launcher {
     // parts round what matched).
     model found max 8 { pre: text; mid: text; post: text; place: text; when: text; glyph: text; say: text }
     fact files.on = false           // the supervisor's: finding files is on
+    // What plugins found for the same words (their glyph, title, line).
+    model phits max 8 { title: text; subtitle: text; glyph: text }
+    fact plugins.search = false     // the supervisor's: a plugin searches
+    text plugins.q = ""             // to the supervisor: "SEQ WORDS…"
+    text plugins.req = ""           // to the supervisor: "SEQ result KEY ID"
+    text plugins.hits = ""          // from the supervisor: JSON {seq, q, hits}
+    event choose_result ->          // (i): the i-th plugin's result
     text files.q = ""               // to the supervisor: "SEQ WORDS…", what is typed
     text files.req = ""             // to the supervisor: "SEQ open ROUND N", "SEQ reveal…", "SEQ copy…", "SEQ shown"
     text launch.req = ""            // to the supervisor: "SEQ", an entry is started: the output this was opened on takes the focus first
@@ -113,20 +124,26 @@ scene Launcher {
     let foot_h = round(38 * ui)
     let cap_h = round(26 * ui)
     let pad = space_2
-    // A caption over each section while both are there ("Files" alone too).
+    // A caption over each section while there is more than one ("Files"
+    // and the plugins' "Results" alone too).
     let has_files = found.count > 0
-    let both = hits.count > 0 and has_files
-    let caps = if(has_files, 1, 0) + if(both, 1, 0)
-    // As many rows as fit the surface at this font size; with files, the
-    // applications keep all but four of them (or what the files leave).
+    let has_p = phits.count > 0
+    let cap_apps = hits.count > 0 and (has_files or has_p)
+    let caps = if(has_files, 1, 0) + if(has_p, 1, 0) + if(cap_apps, 1, 0)
+    // As many rows as fit the surface at this font size; with files or
+    // results, the applications keep all but four of them and three of the
+    // results (or what those leave).
     let rows_fit = floor((surf_h - 2 * m - field_h - foot_h - 2 * pad - caps * (cap_h + space_half)) / (row_h + space_half))
-    let ashow = min(hits.count, if(has_files, max(rows_fit - min(found.count, 4), 1), rows_fit))
-    let fshow = min(found.count, max(rows_fit - ashow, 0))
-    let rows = ashow + fshow
+    let ashow = min(hits.count, if(has_files or has_p, max(rows_fit - min(found.count, 4) - min(phits.count, 3), 1), rows_fit))
+    let pshow = min(phits.count, max(rows_fit - ashow, 0))
+    let fshow = min(found.count, max(rows_fit - ashow - pshow, 0))
+    let rows = ashow + pshow + fshow
     let empty = rows == 0
     let list_h = if(empty, round(64 * ui), rows * (row_h + space_half) - space_half + caps * (cap_h + space_half))
-    // Where the files' rows begin, for the choice.
-    let on_file = sel >= ashow and fshow > 0
+    // Where the results' and the files' rows begin, for the choice.
+    let fstart = ashow + pshow
+    let on_result = sel >= ashow and sel < fstart
+    let on_file = sel >= fstart and fshow > 0
     let ph = field_h + pad + list_h + pad + foot_h
 
     // ── opening ──────────────────────────────────────────────────
@@ -185,7 +202,7 @@ scene Launcher {
         column list {
             at: px + pad, m + field_h + pad
             gap: space_half
-            Caption("Applications") { show: both }
+            Caption("Applications") { show: cap_apps }
             for h in hits {
                 group {
                     size: pw - 2 * pad, row_h
@@ -231,12 +248,44 @@ scene Launcher {
                     on press row_hit { emit launch(h.index) }
                 }
             }
+            Caption("Results") { show: has_p }
+            for r in phits {
+                group {
+                    size: pw - 2 * pad, row_h
+                    show: r.index < pshow
+                    let on = sel == ashow + r.index
+                    prop lit = 0 ~motion_fast
+                    follow lit = if(on, 1, 0)
+                    let l = if(still, if(on, 1, 0), lit)
+                    let tw = pw - 2 * pad - icon_lg * ui - 2 * space_4 - space_3 - 80 * ui
+                    Plate(pw - 2 * pad, row_h, res_hit.hover * (1 - l), res_hit.pressed, l, radius_inner)
+                    group {
+                        move: space_4, (row_h - icon_lg * ui) / 2
+                        box { from: 0, 0; size: icon_lg * ui, icon_lg * ui; corner: radius_button; color: fg; opacity: if(contrast_on, 0%, 7%) }
+                        group {
+                            move: (icon_lg - icon_md) * ui / 2, (icon_lg - icon_md) * ui / 2
+                            PhGlyph(r.glyph, icon_md * ui, if(on, fg, fg_2))
+                        }
+                    }
+                    column {
+                        at: space_4 + icon_lg * ui + space_3, row_h / 2
+                        anchor: left middle
+                        gap: 1
+                        text r.title { size: size_body; weight: weight_medium; color: fg; family: font; width: tw; lines: 1 }
+                        text r.subtitle { size: size_small; color: if(on, fg, fg_3); family: font; width: tw; lines: 1 }
+                    }
+                    text "↵" { at: pw - 2 * pad - space_4, row_h / 2; anchor: right center; size: size_caption; weight: weight_medium; color: fg; family: font; opacity: l }
+                    zone box res_hit { from: 0, 0; size: pw - 2 * pad, row_h; corner: radius_inner; cursor: pointer; role: item; label: "{r.title}{?, {r.subtitle}}"; selected: on }
+                    on enter res_hit { sel = ashow + r.index }
+                    on press res_hit { emit choose_result(r.index) }
+                }
+            }
             Caption("Files") { show: has_files }
             for f in found {
                 group {
                     size: pw - 2 * pad, row_h
                     show: f.index < fshow
-                    let on = sel == ashow + f.index
+                    let on = sel == fstart + f.index
                     prop lit = 0 ~motion_fast
                     follow lit = if(on, 1, 0)
                     let l = if(still, if(on, 1, 0), lit)
@@ -277,7 +326,7 @@ scene Launcher {
                         text "↵" { size: size_caption; weight: weight_medium; color: fg; family: font; opacity: l }
                     }
                     zone box file_hit { from: 0, 0; size: pw - 2 * pad, row_h; corner: radius_inner; cursor: pointer; role: item; label: f.say; selected: on }
-                    on enter file_hit { sel = ashow + f.index }
+                    on enter file_hit { sel = fstart + f.index }
                     on press file_hit { emit open_file(f.index) }
                 }
             }
@@ -334,19 +383,20 @@ scene Launcher {
     on key Down while shown { sel = min(sel + 1, max(rows - 1, 0)) }
     on key Up while shown { sel = max(sel - 1, 0) }
     on key Tab while shown and not pathmode { sel = if(sel + 1 >= rows, 0, sel + 1) }
-    on key Tab while shown and pathmode and on_file { emit complete_file(sel - ashow) }
+    on key Tab while shown and pathmode and on_file { emit complete_file(sel - fstart) }
     on completed { focus query }
     on key Shift+Tab while shown { sel = if(sel <= 0, max(rows - 1, 0), sel - 1) }
     on key Ctrl+n while shown { sel = min(sel + 1, max(rows - 1, 0)) }
     on key Ctrl+p while shown { sel = max(sel - 1, 0) }
-    on submit query while sel < ashow or fshow == 0 { emit launch(sel) }
-    on submit query while sel >= ashow and fshow > 0 { emit open_file(sel - ashow) }
+    on submit query while sel < ashow or (pshow == 0 and fshow == 0) { emit launch(sel) }
+    on submit query while on_result { emit choose_result(sel - ashow) }
+    on submit query while on_file { emit open_file(sel - fstart) }
     // The field hands these over when a rule holds for them (Ctrl+C only
     // with nothing selected in it); Ctrl+O and Alt+C do the same.
-    on key Ctrl+Return while shown and on_file { emit reveal_file(sel - ashow) }
-    on key Ctrl+o while shown and on_file { emit reveal_file(sel - ashow) }
-    on key Ctrl+c while shown and on_file { emit copy_file(sel - ashow) }
-    on key Alt+c while shown and on_file { emit copy_file(sel - ashow) }
+    on key Ctrl+Return while shown and on_file { emit reveal_file(sel - fstart) }
+    on key Ctrl+o while shown and on_file { emit reveal_file(sel - fstart) }
+    on key Ctrl+c while shown and on_file { emit copy_file(sel - fstart) }
+    on key Alt+c while shown and on_file { emit copy_file(sel - fstart) }
     on key Escape while shown { shown = false }
 
     // ── the wheel and the touchpad ───────────────────────────────

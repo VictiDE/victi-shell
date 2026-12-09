@@ -1,9 +1,12 @@
 -- The tray: its icons, and the menu of the one asked for. A menu is a tree;
--- a submenu is entered in place, with a row at the top to go back.
+-- a submenu is entered in place, with a row at the top to go back. The
+-- menu's sheet is also a plugin's (logic/plugins.luau): `shell.show_menu`
+-- shows a flat menu whose choice goes to the function given.
 
 return function(shell)
     local items = {}
     local owner = nil -- the item whose menu is open
+    local chosen = nil -- or what to do with a choice, for a menu not the tray's
     local root, path = {}, {}
 
     if not sys.watch("tray", function(list)
@@ -50,6 +53,12 @@ return function(shell)
         end
     end
 
+    function shell.show_menu(rows, on_choice)
+        owner, root, path, chosen = nil, rows, {}, on_choice
+        show(rows)
+        fact.menu_open = true
+    end
+
     function shell.tray_activate(k)
         local it = items[k + 1]
         if it then
@@ -90,7 +99,8 @@ return function(shell)
             pcall(sys.call, "tray.context", it.key)
             return
         end
-        owner, root, path = it, menu, {}
+        owner, root, path, chosen = it, menu, {}, nil
+        fact.menu_plg = false
         show(menu)
         fact.menu_open = true
     end)
@@ -100,7 +110,11 @@ return function(shell)
         if not r or r.separator or r.enabled == false then
             return
         end
-        if r.back then
+        if chosen then
+            local f = chosen
+            fact.menu_open = false
+            f(r)
+        elseif r.back then
             table.remove(path)
             show(#path > 0 and path[#path].children or root)
         elseif type(r.children) == "table" and #r.children > 0 then
@@ -117,6 +131,7 @@ return function(shell)
     on("fact:menu_open", function(open)
         if not open then
             owner = nil
+            chosen = nil
         end
     end)
 end

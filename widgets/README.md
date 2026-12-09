@@ -42,6 +42,7 @@ by design and not by code; none of its branding.
 | `disks` | each real file system, how full | M L | scaena's `system.disks` |
 | `processes` | the busiest names (`count` of them) | M L | scaena's `system.processes` (its own permission) |
 | `weather` | the weather, once allowed with a typed place; "Weather is off" until then | S M | the supervisor (Open-Meteo through curl) |
+| `plugin:ID` | what an enabled plugin draws, in the kit's blocks (`lib/kit.scn`); its state while it does not run. The gallery lists the enabled plugins that have a widget | S M L | the supervisor (`text plugins.widgets`, `supervisor/src/plugins`) |
 
 A type this version does not know (`types/missing.scn`) is a plate that
 says so and can be removed; shell.toml keeps it.

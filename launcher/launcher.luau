@@ -150,6 +150,49 @@ local function ago(t)
     return os.date("%d %b %Y", t)
 end
 
+-- The plugins that search: the same words ("SEQ WORDS…" in
+-- `plugins.q`), only while one does; their results back in
+-- `plugins.hits`, a choice out in `plugins.req` ("SEQ result KEY ID").
+local pseq = 0
+local presults = {} -- the results shown, with their plugin and id
+local function words_for_plugins(q)
+    if not fact["plugins.search"] then
+        return
+    end
+    pseq += 1
+    text["plugins.q"] = tostring(pseq) .. " " .. q
+end
+
+on("text:plugins.hits", function(raw)
+    local ok, v = pcall(json.decode, raw)
+    if not ok or type(v) ~= "table" then
+        return
+    end
+    local rows = {}
+    presults = {}
+    if trim(v.q) == trim(text.query) and trim(text.query) ~= "" then
+        for i, h in ipairs(v.hits or {}) do
+            if i > 8 then
+                break
+            end
+            rows[i] = { title = h.title or "", subtitle = h.subtitle or "", glyph = h.glyph or "" }
+            presults[i] = { key = h.key or "", id = h.id or "" }
+        end
+    end
+    model.phits = rows
+end)
+
+on("choose_result", function(i)
+    local r = presults[i + 1]
+    if not r or r.key == "" then
+        return
+    end
+    pseq += 1
+    text["plugins.req"] = tostring(pseq) .. " result " .. r.key .. " " .. r.id
+    fact.shown = false
+    shown_changed(false)
+end)
+
 local function show_files(list)
     local rows = {}
     fcomplete = {}
@@ -230,6 +273,11 @@ local function filter()
     -- replacing those of the words before, which stay until then rather
     -- than the section closing and opening again at every key.
     words_for_files(text.query or "")
+    words_for_plugins(text.query or "")
+    if trim(text.query) == "" then
+        model.phits = {}
+        presults = {}
+    end
 end
 
 if not sys.watch("apps", function(list)
@@ -321,6 +369,8 @@ function shown_changed(open)
         -- What was found goes with the words: opened again, nothing of the
         -- last time can be pressed before the new rows come.
         model.found = {}
+        model.phits = {}
+        presults = {}
         fround = 0
         fcomplete = {}
     else

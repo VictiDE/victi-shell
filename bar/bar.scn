@@ -11,7 +11,8 @@
 // what plays, before the clock in its island (modules/nowplaying.scn). The modules of one side share
 // an island; the title has one of its own. At the far end of the right
 // island, the keyboard layout (while there is more than one, or Caps Lock
-// is on) and the notification bell. Before the right island, each in an
+// is on) and the notification bell, and before them the indicators of
+// the plugins that show one (modules/plugins.scn). Before the right island, each in an
 // island of its own as the earlier design's activities: the capture indicator (while
 // something records) and the power button (the session menu). An island
 // springs to the width of what it holds, and what is on in it (the shown
@@ -20,7 +21,8 @@
 // The sheets that hang from the bar are on this same surface, not popups:
 // the calendar, a tray item's menu, the tooltip, the network's, Bluetooth's,
 // the power's and the updates' sheets (modules/netsheet.scn, btsheet.scn,
-// powersheet.scn, updsheet.scn), and the on-screen display
+// powersheet.scn, updsheet.scn), a plugin's applet (plgsheet.scn, drawn
+// with lib/kit.scn), and the on-screen display
 // when it drops out of the centre island (osd/osd.luau decides; it tells
 // this bar `text osd.line`). The earlier design's drop: out of its island grows a neck,
 // then the sheet widens from the island's width to its own and swells,
@@ -64,6 +66,8 @@
 //     player.ok
 //   pending updates (supervisor/src/updates.rs; see modules/updates.scn)
 //     upd.count, upd.shown, upd.more, text upd.list, text upd.note
+//   the plugins' indicators and applets (supervisor/src/plugins; see
+//   modules/plugins.scn): text plugins.bar, text plugins.popups
 //   and, for whoever records the screen, `capture.active` (a hook: nothing
 //   sets it yet).
 //
@@ -108,6 +112,7 @@ import "../lib/glass.scn"
 import "../lib/controls.scn"
 import "../lib/icons.scn"
 import "../lib/glyphs.scn"
+import "../lib/kit.scn"
 
 scene Bar {
     // The surface slots take plain numbers, not names. The supervisor writes
@@ -195,8 +200,9 @@ scene Bar {
     // button before it; 12 what plays, just before the clock in its island
     // (on the right without one); and in the network's island (the status
     // island; on the right without one), 13 Bluetooth just after the
-    // network and 14 the pending updates just before it.
-    let side[15]
+    // network and 14 the pending updates just before it; 15 the plugins'
+    // indicators, on the right before the keyboard layout and the bell.
+    let side[16]
     side[0] = pick(place.workspaces, 0, 1, 2, 3)
     side[1] = pick(place.title, 0, 1, 2, 3)
     side[2] = pick(place.clock, 0, 1, 2, 3)
@@ -212,7 +218,8 @@ scene Bar {
     side[12] = if(side[2] > 0, side[2], 3)
     side[13] = if(side[5] > 0, side[5], 3)
     side[14] = if(side[5] > 0, side[5], 3)
-    let rank[15]
+    side[15] = 3
+    let rank[16]
     rank[0] = order.workspaces
     rank[1] = order.title
     rank[2] = order.clock
@@ -228,8 +235,9 @@ scene Bar {
     rank[12] = if(side[2] > 0, rank[2] - 0.5, -0.5)
     rank[13] = if(side[5] > 0, rank[5] + 0.4, 50)
     rank[14] = if(side[5] > 0, rank[5] - 0.4, 49)
+    rank[15] = 98
     // Whether each has something to show (its data source is there).
-    let has[15]
+    let has[16]
     has[0] = wm.present
     has[1] = wm.present and wm.has_focus
     has[2] = 1
@@ -245,13 +253,14 @@ scene Bar {
     has[12] = np.on
     has[13] = bt_ok
     has[14] = upd.shown
-    let vis[15]
-    repeat m in 0..15 {
+    has[15] = plg.count > 0
+    let vis[16]
+    repeat m in 0..16 {
         vis[m] = side[m] > 0 and has[m]
     }
     // Their widths, as measured by their own layouts (declared in modules/,
     // read here before they are written, which layouts allow).
-    let wid[15]
+    let wid[16]
     wid[0] = m_workspaces.width
     wid[1] = m_title.width
     wid[2] = m_clock.width
@@ -267,22 +276,23 @@ scene Bar {
     wid[12] = m_media.width
     wid[13] = m_bt.width
     wid[14] = m_upd.width
+    wid[15] = m_plg.width
 
     // ── islands ──────────────────────────────────────────────────
     // Which island each module is in (`slot`, 0 to 14): five on each side,
     // in the order they come: the side's modules before the title, the
     // title, the side's modules after it, and on the right the capture
     // indicator and the power button, each alone.
-    let slot[15]
-    repeat m in 0..15 {
+    let slot[16]
+    repeat m in 0..16 {
         let after_title = side[m] == side[1] and vis[1] and (rank[m] > rank[1] or (rank[m] == rank[1] and m > 1))
         slot[m] = (side[m] - 1) * 5 + if(m == 1, 1, if(m == 8, 3, if(m == 9, 4, if(after_title, 2, 0))))
     }
     // How many shown modules share each module's island.
-    let mates[15]
-    repeat i in 0..15 {
+    let mates[16]
+    repeat i in 0..16 {
         let c = 0
-        repeat j in 0..15 {
+        repeat j in 0..16 {
             c += vis[j] * (slot[j] == slot[i])
         }
         mates[i] = max(c, 1)
@@ -297,10 +307,10 @@ scene Bar {
     let take_r = 0
     let take_c_bare = 0
     let beside_title = 0
-    let lead[15]
-    repeat i in 0..15 {
+    let lead[16]
+    repeat i in 0..16 {
         let o = 0
-        repeat j in 0..15 {
+        repeat j in 0..16 {
             let before = (side[j] == side[i]) * vis[j] * ((rank[j] < rank[i]) or (rank[j] == rank[i] and j < i))
             o += before * (wid[j] + bar_gap + (slot[j] != slot[i]) * apart / mates[j])
         }
@@ -319,15 +329,15 @@ scene Bar {
     // Where each module goes, and where it is: it springs there on
     // motion_smooth (whole pixels), as the earlier design's islands do, so an island and
     // what it holds move together. One that appears starts where it goes.
-    let mx_to[15]
-    repeat m in 0..15 {
+    let mx_to[16]
+    repeat m in 0..16 {
         mx_to[m] = round(pick(side[m], -10000, island_gap + isl_pad, start_c, start_r) + lead[m])
     }
     // Before the bar has laid itself out once, everything is where it goes.
     fact laid = false
     every 700ms while not laid { laid = true }
-    let mx[15]
-    repeat m in 0..15 {
+    let mx[16]
+    repeat m in 0..16 {
         prop mxs.$m = 0 ~motion_smooth
         follow mxs.$m = mx_to[m]
         on change vis[m] while vis[m] { mxs.$m: mx_to[m] ~0ms }
@@ -352,7 +362,7 @@ scene Bar {
         let lo = 100000
         let hi = -100000
         let n = 0
-        repeat m in 0..15 {
+        repeat m in 0..16 {
             lo = min(lo, if(vis[m] and slot[m] == q, mx[m], 100000))
             hi = max(hi, if(vis[m] and slot[m] == q, mx[m] + wid[m], -100000))
             n += vis[m] * (slot[m] == q)
@@ -377,12 +387,13 @@ scene Bar {
     // 10, the clock 11, tray icons 12 to 19, network 20, volume 21, the bell
     // 22, the power button 23, the keyboard layout 24, the night light 25,
     // what plays 26, Bluetooth 27, the updates 28, the battery (its power
-    // sheet) 29.
+    // sheet) 29, the plugins' indicators 30 to 37 (in their order: their
+    // module's place).
     // They are ordered by
     // where they are, so Left and Right go along the bar; one that is not
     // shown goes last and is never reached.
-    let stop_x[30]
-    let stop_on[30]
+    let stop_x[38]
+    let stop_on[38]
     repeat k in 0..10 {
         stop_x[k] = mx[0] + ws_pad + k * ws_cw
         stop_on[k] = vis[0] and k < ws.count
@@ -415,13 +426,17 @@ scene Bar {
     stop_on[28] = vis[14]
     stop_x[29] = mx[4]
     stop_on[29] = vis[4]
-    let stop_order[30] = sort(s in 0..30 by not stop_on[s], stop_x[s])
+    repeat k in 0..8 {
+        stop_x[30 + k] = mx[15] + k
+        stop_on[30 + k] = vis[15] and k < plg.count
+    }
+    let stop_order[38] = sort(s in 0..38 by not stop_on[s], stop_x[s])
     let stops_shown = 0
-    repeat s in 0..30 {
+    repeat s in 0..38 {
         stops_shown += stop_on[s]
     }
     // The stop that has the ring (-1: none); each module draws its own ring.
-    let ring_at = if(kb, stop_order[clamp(kb_pos, 0, 29)], -1)
+    let ring_at = if(kb, stop_order[clamp(kb_pos, 0, 37)], -1)
 
     // ── the sheets: which, where, how far out ────────────────────
     // On limen the sheets drop out of their islands as one glass with them
@@ -432,8 +447,8 @@ scene Bar {
     // status sheet (`sheet`: the network's, Bluetooth's, the power's, the
     // updates'), one at a time. `dk` is whose sheet it holds, kept while it
     // closes.
-    fact dk: none | cal | menu | tip | net | bt | pwr | upd = none
-    fact sheet: none | net | bt | pwr | upd = none
+    fact dk: none | cal | menu | tip | net | bt | pwr | upd | plg = none
+    fact sheet: none | net | bt | pwr | upd | plg = none
     let sheet_on = sheet != none
     let panel_on = cal_open or menu_open or tip_open or sheet_on
     on change cal_open while cal_open { dk = cal; menu_open = false; tip_open = false; sheet = none }
@@ -443,6 +458,7 @@ scene Bar {
     on change sheet while sheet == bt { dk = bt }
     on change sheet while sheet == pwr { dk = pwr }
     on change sheet while sheet == upd { dk = upd }
+    on change sheet while sheet == plg { dk = plg }
     on change tip_open while tip_open and not cal_open and not menu_open and not sheet_on { dk = tip }
     on change tip_open while tip_open and (cal_open or menu_open or sheet_on) { tip_open = false }
     // The earlier design's times: out over its emphasized time × 1.25 (475 ms), back
@@ -506,14 +522,15 @@ scene Bar {
     let pw_note_h = round(36 * ui)
     let pwr_h = 2 * ss_pad + if(battery.present, ss_row, 0) + if(pp.present, ss_head + pw_seg_h + space_2 + pw.notes * pw_note_h, 0) + ss_sep + ss_link
     let upd_h = 2 * ss_pad + ss_head + upd_rows.count * ss_small + if(upd.more > 0, ss_small, 0) + space_3 + ss_btn
+    let plg_h = 2 * ss_pad + ss_head + plg_body * ui
 
-    let host = pick(dk, -1, slot[2], slot[3], tip_q, slot[5], slot[13], slot[4], slot[14])
+    let host = pick(dk, -1, slot[2], if(menu_plg, slot[15], slot[3]), tip_q, slot[5], slot[13], slot[4], slot[14], slot[15])
     let hx0 = isl_x0[host]
     let hx1 = isl_x1[host]
-    let tw = pick(dk, 0, cal_w, menu_w, tip_w, ss_w, ss_w, ss_w, ss_w)
-    let th = min(pick(dk, 0, cal_h, menu_h, tip_h, net_h, bt_h, pwr_h, upd_h), sheet_room)
-    let t_cx = pick(dk, 0, mx[2] + m_clock.width / 2, mx[3] + menu_slot * tray_slot + tray_slot / 2, tip_x,
-                    mx[5] + wid[5] / 2, mx[13] + wid[13] / 2, mx[4] + wid[4] / 2, mx[14] + wid[14] / 2)
+    let tw = pick(dk, 0, cal_w, menu_w, tip_w, ss_w, ss_w, ss_w, ss_w, ss_w)
+    let th = min(pick(dk, 0, cal_h, menu_h, tip_h, net_h, bt_h, pwr_h, upd_h, plg_h), sheet_room)
+    let t_cx = pick(dk, 0, mx[2] + m_clock.width / 2, if(menu_plg, plg_cx, mx[3] + menu_slot * tray_slot + tray_slot / 2), tip_x,
+                    mx[5] + wid[5] / 2, mx[13] + wid[13] / 2, mx[4] + wid[4] / 2, mx[14] + wid[14] / 2, plg_cx)
     let tx = clamp(t_cx - tw / 2, island_gap, W - tw - island_gap)
 
     // The earlier design's drop (its lib/drop.js), in this bar's frame: the neck grows
@@ -654,6 +671,7 @@ scene Bar {
     include "modules/nowplaying.scn"
     include "modules/bluetooth.scn"
     include "modules/updates.scn"
+    include "modules/plugins.scn"
 
     // ── what is over the rest of the bar while a sheet is open ───
     // While the calendar or a menu is open, a press anywhere else on the
@@ -671,6 +689,7 @@ scene Bar {
     include "modules/btsheet.scn"
     include "modules/powersheet.scn"
     include "modules/updsheet.scn"
+    include "modules/plgsheet.scn"
 
     // ── the tooltip ──────────────────────────────────────────────
     // One for the whole bar: a module that has something to say on hover sets

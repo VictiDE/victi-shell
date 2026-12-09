@@ -50,6 +50,7 @@ import "../lib/glass.scn"
 import "../lib/controls.scn"
 import "../lib/icons.scn"
 import "../lib/glyphs.scn"
+import "../lib/kit.scn"
 import "lib/frame.scn"
 
 scene Widgets {
@@ -98,6 +99,8 @@ scene Widgets {
     text wx.sky = ""
     text wx.place = ""
     text wx.more = ""
+    // The plugins' widgets, as the supervisor lays them out (types/plugin.scn).
+    text plugins.widgets = "{}"
 
     // ── the edit mode ────────────────────────────────────────────
     fact sel = -1              // the chosen widget's slot
@@ -175,6 +178,7 @@ scene Widgets {
     include "types/disks.scn"          // @widget disks
     include "types/processes.scn"      // @widget processes
     include "types/weather.scn"        // @widget weather
+    include "types/plugin.scn"         // @widget plugin
     include "types/missing.scn"
 
     // ── the edit mode's sheet: the gallery, and Done ─────────────
