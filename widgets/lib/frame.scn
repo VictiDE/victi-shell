@@ -14,7 +14,8 @@
 // shell: a scene asks for the name. WidgetGlass is the design's "widget
 // glass": radius_widget, tinted enough that the
 // figures read over a bright wallpaper; in the dark scheme on limen, less
-// tint over its adaptive dim, as the bar's sheets (lib/glass.scn). High contrast makes it an opaque
+// tint over its adaptive dim, as the bar's sheets (lib/glass.scn), and in
+// the light scheme its lift under the same tint. High contrast makes it an opaque
 // plate with a full-strength border, as everywhere.
 
 language 0.9
@@ -39,6 +40,13 @@ library WidgetFrame {
             // was 3.9:1).
             tint: if(glass_dimmed, 40%, if(scheme == light, 72%, 58%))
             dim: dim_launcher
+            // And in the light scheme limen's lift, as the launcher's: a
+            // dark wallpaper under it is brought up to a light grey, so the
+            // small text has the plate its colour was chosen for (the
+            // calendar's weekdays, read off the screen, were 3.8:1 over a
+            // dark wallpaper with the tint alone: tests/e2e/run.py
+            // --legibility).
+            lift: lift_launcher
             refraction: 40%
             dispersion: 0%
             highlight: 50%

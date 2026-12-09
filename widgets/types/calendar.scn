@@ -25,8 +25,8 @@ part CalendarWidget {
             group {
                 show: c.sz > 0
                 text "{cal.month}" { at: 16, 30; anchor: left center; size: size_body; weight: weight_medium; color: fg; family: font }
-                for d in hd1 { text "{d.t}" { at: 16 + d.index * cw + cw / 2, 62; anchor: center; size: size_caption; color: fg_3; family: font; show: c.o1 > 0.5 } }
-                for d in hd0 { text "{d.t}" { at: 16 + d.index * cw + cw / 2, 62; anchor: center; size: size_caption; color: fg_3; family: font; show: c.o1 <= 0.5 } }
+                for d in hd1 { text "{d.t}" { at: 16 + d.index * cw + cw / 2, 62; anchor: center; size: size_caption; color: fg_2; family: font; show: c.o1 > 0.5 } }
+                for d in hd0 { text "{d.t}" { at: 16 + d.index * cw + cw / 2, 62; anchor: center; size: size_caption; color: fg_2; family: font; show: c.o1 <= 0.5 } }
                 for d in cal1 {
                     let dx = 16 + mod(d.index, 7) * cw
                     let dy = 80 + floor(d.index / 7) * ch
