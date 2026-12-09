@@ -151,5 +151,37 @@ else
     status=1
 fi
 
+# A look's part hears in its logic only the events its scenes declare with
+# `->` (scaena: the others stay in the scene): every `on("NAME", …)` of a
+# part's logic needs `event NAME ->` in that part's scenes.
+for part in looks/*/*/; do
+    ls "$part"*.luau >/dev/null 2>&1 || continue
+    names=$(grep -rhoE 'on\("[a-z_0-9]+"' --include='*.luau' "$part" | sed 's/on("//; s/"//' | sort -u)
+    missing=""
+    for n in $names; do
+        [ "$n" = frame ] && continue
+        grep -rqE "^[[:space:]]*event $n([[:space:]]*\(.*\))?[[:space:]]*->" --include='*.scn' "$part" || missing="$missing $n"
+    done
+    if [ -z "$missing" ]; then
+        echo "ok    ${part%/}: every event its logic hears is declared with ->"
+    else
+        echo "FAIL  ${part%/}: its logic listens to events its scenes keep to themselves (declare them with ->):$missing"
+        status=1
+    fi
+done
+
+# A zone's name says which zone a press or an agent means: within one part
+# of a look (its scene and the files it includes) no two zones share one.
+for part in looks/*/*/; do
+    dups=$(cat "$part"*.scn "$part"parts/*.scn 2>/dev/null | grep -oE 'zone[[:space:]]+(box|circle|path)[[:space:]]+[a-z_0-9]+' |
+        awk '{print $3}' | sort | uniq -d | tr '\n' ' ')
+    if [ -z "$dups" ]; then
+        echo "ok    ${part%/}: its zones' names are its own"
+    else
+        echo "FAIL  ${part%/}: zone names used twice: $dups"
+        status=1
+    fi
+done
+
 echo "$checked scene(s) checked"
 exit $status
