@@ -292,6 +292,31 @@ def binary(var, *rel):
     return path
 
 
+def exit_words(code):
+    """How a program ended, as `Popen.returncode` says: its exit status, or
+    the signal that ended it by name."""
+    if code is None:
+        return "running"
+    if code < 0:
+        try:
+            return f"killed by {signal.Signals(-code).name}"
+        except ValueError:
+            return f"killed by signal {-code}"
+    return f"exited with {code}"
+
+
+def oom_kills():
+    """`oom_kill` of this process's cgroup (v2), or why it is not known."""
+    try:
+        with open("/proc/self/cgroup") as f:
+            path = f.read().strip().split("::", 1)[1]
+        with open(f"/sys/fs/cgroup{path}/memory.events") as f:
+            events = dict(l.split() for l in f if l.strip())
+        return events.get("oom_kill", "not counted")
+    except (OSError, IndexError, ValueError) as e:
+        return f"not known ({e})"
+
+
 class Failure(Exception):
     pass
 
@@ -633,9 +658,26 @@ class Session:
                 last = e
             for name, p in self.procs:
                 if name in ("limen", "shell", "metator") and p.poll() is not None:
-                    raise Failure(f"{name} exited ({p.returncode}) while waiting for {what}")
+                    raise Failure(f"{name} {exit_words(p.returncode)} while waiting for {what}")
             time.sleep(0.1)
         raise Failure(f"timed out waiting for {what}" + (f" (last: {last})" if last else ""))
+
+    def health(self):
+        """How the session's own programs are, for a failure's report: each
+        running or how it ended, what limen's log says of a lost device or a
+        panic, and the kernel's out-of-memory kills in this cgroup."""
+        lines = []
+        for name, p in self.procs:
+            if name in ("limen", "shell", "metator"):
+                lines.append(f"{name}: " + ("running" if p.poll() is None else exit_words(p.returncode)))
+        try:
+            with open(os.path.join(self.out, "limen.log"), errors="replace") as f:
+                bad = [l.rstrip() for l in f if re.search(r"panicked|device (was )?lost|DeviceLost|out of memory", l)]
+            lines.append(f"limen.log: {len(bad)} lines of a panic or a lost device" + (f", last {bad[-1][:200]!r}" if bad else ""))
+        except OSError as e:
+            lines.append(f"limen.log: {e}")
+        lines.append(f"out-of-memory kills in this cgroup: {oom_kills()}")
+        return lines
 
     def wait_path(self, path, what):
         self.until(lambda: os.path.exists(path), what)
@@ -6177,13 +6219,21 @@ def key_let_go_late(s):
     repeating Escape: every popup the bar opened afterwards closed some 40 ms
     after it opened, until the bar started again. Fixed in scaena (a3f33ff:
     keys held on a surface that goes are let go): the calendar opens again
-    and stays open."""
+    and stays open. Escape is pressed once the bar has the keyboard (the
+    calendar drawn), not as soon as its scene says the calendar is open."""
     BAR = "victi-bar-HEADLESS-1"
     z = s.zone(BAR, name="clock_hit")
     bar = s.bar_layer()["rect"]
     x, y = centre(z["box"], (bar[0], bar[1]))
+    # The bar takes the keyboard with the commit that draws the calendar
+    # (`keyboard: exclusive while … cal_open`), a frame after its scene says
+    # the calendar is open; under load up to a few hundred ms after. A key
+    # pressed in between goes to the window that had the keyboard, as it
+    # would for a person pressing before the calendar shows, so the press
+    # waits for the bar's keyboard.
     s.click(x, y)
     s.until(lambda: s.get(BAR, "cal_open") == "true", "the calendar")
+    s.until(lambda: (s.bar_layer() or {}).get("focused"), "the bar's keyboard with the calendar drawn")
     s.debug(f"key {KEYS['Escape']} press")
     s.until(lambda: s.get(BAR, "cal_open") == "false", "the calendar closed by Escape's press")
     time.sleep(0.3)
@@ -9651,6 +9701,21 @@ def vget(s, name):
     return s.say(VITREUS, f"get {name}").strip()
 
 
+def said_number(said, what):
+    """The number an answer of Vitreus's scene ends with; a failure that
+    says what came instead (an empty answer, a word, an error)."""
+    words = said.split()
+    try:
+        return float(words[-1])
+    except (IndexError, ValueError):
+        raise Failure(f"{what} of Vitreus's scene: not a number, it said {said!r}") from None
+
+
+def vnum(s, name):
+    """A number of Vitreus's scene (`said_number`)."""
+    return said_number(vget(s, name), name)
+
+
 # Vitreus's session buttons: the Power window of its control centre
 # (Super+Escape through [shell.msg] "session"), each tile held as a person
 # holds it (Vitreus acts on a tile held for 0.7 s, its one confirmation).
@@ -10019,14 +10084,14 @@ def vitreus_settings(s, report, run_dir):
     s.say(VITREUS, "emit settings_toggle")
     s.until(lambda: panel(s) == "settings", "Vitreus's Settings", timeout=20)
     s.until(lambda: vget(s, "vd_ok").endswith("true"), "VictiDE's pages in Vitreus's sidebar", timeout=30)
-    n = int(float(vget(s, "vd_n").split()[-1]))
+    n = int(vnum(s, "vd_n"))
     check(n == min(len(pages), 18), f"every page of VictiDE's in the sidebar ({n} of {len(pages)})")
-    ats = {int(float(vget(s, f"vd_at_{g}").split()[-1])) for g in range(18)}
+    ats = {int(vnum(s, f"vd_at_{g}")) for g in range(18)}
     # Every page the settings interface lists has a glyph in the sidebar
     # (its own, or the generic one for an icon Vitreus has none for), and
     # every icon VictiDE gives its pages is one Vitreus draws.
-    glyphs = int(float(vget(s, "vd_glyphs").split()[-1]))
-    generic = int(float(vget(s, "vd_generic").split()[-1]))
+    glyphs = int(vnum(s, "vd_glyphs"))
+    generic = int(vnum(s, "vd_generic"))
     check(glyphs == n, f"every page in the sidebar has a glyph ({glyphs} of {n})")
     icons = sorted({p.get("icon", "") for p in pages[:n]})
     check(generic == 0, f"each page its own glyph, none the generic one ({generic}; VictiDE's icons {icons})")
@@ -10057,7 +10122,7 @@ def vitreus_settings(s, report, run_dir):
         return slot(i, "idx").split()[-1:] == [str(i)]
 
     def scroll_to(i):
-        y, h = 0, float(vget(s, "vd_h").split()[-1])
+        y, h = 0, vnum(s, "vd_h")
         while y <= h:
             s.say(VITREUS, f"fact vd_scroll_to {y}", f"emit vd_scrolled {y}")
             time.sleep(0.3)
@@ -10091,7 +10156,7 @@ def vitreus_settings(s, report, run_dir):
     def walk(pid):
         """Every row of the page drawn, scrolling down it: what each slot shows is its row's."""
         rows, seen, bad = shown(rows_of[pid]), set(), []
-        h = float(vget(s, "vd_h").split()[-1])
+        h = vnum(s, "vd_h")
         y = 0
         while True:
             s.say(VITREUS, f"fact vd_scroll_to {y}", f"emit vd_scrolled {y}")
@@ -10100,7 +10165,7 @@ def vitreus_settings(s, report, run_dir):
                 name = f"vd_rows.{k + base[0]}"
                 if not vget(s, f"{name}.use").endswith("true"):
                     continue
-                r = int(float(vget(s, f"{name}.idx").split()[-1]))
+                r = int(vnum(s, f"{name}.idx"))
                 label = vget(s, f"{name}.label")
                 if r < len(rows) and label.endswith(rows[r]["label"]):
                     seen.add(r)
@@ -10117,7 +10182,7 @@ def vitreus_settings(s, report, run_dir):
         open_page(p["id"])
         time.sleep(1)
         s.shot(f"uset-after-{p['id']}")
-        h = float(vget(s, "vd_h").split()[-1])
+        h = vnum(s, "vd_h")
         if h > 640:
             # and its next screen, for a long page
             y = min(440, h - 480)
@@ -10257,7 +10322,7 @@ def vitreus_settings(s, report, run_dir):
     check(owned.get("accent") == "Theme" and owned.get("font") == "Theme" and owned.get("wp_path") == "Wallpaper"
           and "wp_login_screen" not in owned, f"the accent, the font and the wallpaper are Vitreus's own pages' ({owned})")
     i = index("appearance", "accent")
-    s.until(lambda: float(row(i, "kind").split()[-1]) == 6 and "Theme" in row(i, "shown"), "the accent row a way to Theme", timeout=10)
+    s.until(lambda: said_number(row(i, "kind"), f"row {i}'s kind") == 6 and "Theme" in row(i, "shown"), "the accent row a way to Theme", timeout=10)
     s.say(VITREUS, f"emit vd_open {i}")
     s.until(lambda: vget(s, "set_page").endswith("pg_theme"), "the accent row opens Vitreus's Theme page", timeout=10)
     time.sleep(2)
@@ -10330,7 +10395,7 @@ def vitreus_settings(s, report, run_dir):
     j = next(j for j, r in enumerate(rows) if r["kind"] == "binding" and r.get("value") == "Ctrl+Alt+J")
     scroll_to(j)
     # in view, not only among the rows drawn round it
-    y = max(0, float(slot(j, "y").split()[-1]) - 300)
+    y = max(0, said_number(slot(j, "y"), f"row {j}'s y") - 300)
     s.say(VITREUS, f"fact vd_scroll_to {y}", f"emit vd_scrolled {y}")
     time.sleep(1)
     s.shot("uset-after-shortcuts-added")
@@ -10363,7 +10428,7 @@ def vitreus_settings(s, report, run_dir):
     examples = {k: fields[k].get("placeholder") for k in ("blur", "corner", "opacity") if k in fields}
     check(examples == {"blur": "16", "corner": "12", "opacity": "0.9"},
           f"a new rule's fields give examples in their units ({examples})")
-    h = float(vget(s, "vd_h").split()[-1])
+    h = vnum(s, "vd_h")
     y = max(0, h - 480)
     s.say(VITREUS, f"fact vd_scroll_to {y}", f"emit vd_scrolled {y}")
     time.sleep(1)
@@ -11866,6 +11931,11 @@ def main():
             s.shot("failure")
         except Exception:
             pass
+        try:
+            for line in s.health():
+                print(f"  health: {line}", flush=True)
+        except Exception as e:
+            print(f"  health: not known ({e})", flush=True)
     finally:
         try:
             s.stop()
