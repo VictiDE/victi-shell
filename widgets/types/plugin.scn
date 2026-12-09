@@ -7,14 +7,21 @@
 part PluginWidget {
     model plugws max 4 { id: text; title: text; slot: number; x: number; y: number; w: number; h: number; sz: number; size: text; sizes: number; o1: number; o2: number
                          plugin: text; name: text; say: text; ready: bool }
-    // Every plugin widget's rows in one model, each with its widget (`wi`).
-    model pw_rows max 96 { wi: number; k: number; c: number; st: number; y: number; g: number; h: number
+    // Every plugin widget's rows in one model, each with its widget (`wi`)
+    // and that widget's place (`ox`, `oy`, `ow`, `oh`): they are drawn once
+    // for all the widgets, not once inside each, since a model unfolds its
+    // `max` copies wherever a `for` names it (four widgets × 96 rows made
+    // the widgets' scene 60 000 properties).
+    model pw_rows max 96 { wi: number; ox: number; oy: number; ow: number; oh: number
+                           k: number; c: number; st: number; y: number; g: number; h: number
                            t: text; sub: text; value: text; glyph: text; tone: number
                            num: number; lo: number; hi: number; on: bool
                            bs: number; bp: number; b0: text; b1: text; b2: text; b3: text
                             ht: bool; hs: bool; hg: bool }
-    model pw_segs max 512 { wi: number; cy: number; ch: number; x: number; y: number; x2: number; y2: number; tone: number; wd: number; area: bool }
-    model pw_marks max 64 { wi: number; cy: number; ch: number; k: number; x: number; y: number; w: number; h: number; r: number; t: text; tone: number }
+    model pw_segs max 512 { wi: number; ox: number; oy: number; ow: number; oh: number; cy: number; ch: number
+                            x: number; y: number; x2: number; y2: number; tone: number; wd: number; area: bool }
+    model pw_marks max 64 { wi: number; ox: number; oy: number; ow: number; oh: number; cy: number; ch: number
+                            k: number; x: number; y: number; w: number; h: number; r: number; t: text; tone: number }
     event pw_act ->                 // (n): lib/kit.scn's, the row's place in pw_rows
     // The plugins' canvases' pictures (marks of kind 4), four on an output
     // at most: each slot's file, widget, canvas and place.
@@ -24,6 +31,10 @@ part PluginWidget {
     text pw_pic3 = ""
     fact pw_p0 = false
     fact pw_p0wi = -1
+    fact pw_p0ox = 0
+    fact pw_p0oy = 0
+    fact pw_p0ow = 0
+    fact pw_p0oh = 0
     fact pw_p0cy = 0
     fact pw_p0ch = 0
     fact pw_p0x = 0
@@ -32,6 +43,10 @@ part PluginWidget {
     fact pw_p0h = 0
     fact pw_p1 = false
     fact pw_p1wi = -1
+    fact pw_p1ox = 0
+    fact pw_p1oy = 0
+    fact pw_p1ow = 0
+    fact pw_p1oh = 0
     fact pw_p1cy = 0
     fact pw_p1ch = 0
     fact pw_p1x = 0
@@ -40,6 +55,10 @@ part PluginWidget {
     fact pw_p1h = 0
     fact pw_p2 = false
     fact pw_p2wi = -1
+    fact pw_p2ox = 0
+    fact pw_p2oy = 0
+    fact pw_p2ow = 0
+    fact pw_p2oh = 0
     fact pw_p2cy = 0
     fact pw_p2ch = 0
     fact pw_p2x = 0
@@ -48,6 +67,10 @@ part PluginWidget {
     fact pw_p2h = 0
     fact pw_p3 = false
     fact pw_p3wi = -1
+    fact pw_p3ox = 0
+    fact pw_p3oy = 0
+    fact pw_p3ow = 0
+    fact pw_p3oh = 0
     fact pw_p3cy = 0
     fact pw_p3ch = 0
     fact pw_p3x = 0
@@ -61,56 +84,58 @@ part PluginWidget {
 
     for c in plugws {
         Frame(c) {
-            let pw_in = c.w - 24
             text c.name { at: 20, 22; anchor: left center; size: size_caption; weight: weight_medium; color: fg_3; family: font
                           width: c.w - 40; lines: 1 }
             text c.say { show: not c.ready; at: c.w / 2, c.h / 2; anchor: center; size: size_small; color: fg_2; family: font
                          width: c.w - 32; lines: 3; align: center }
+        }
+    }
+    // What the plugins draw, over their plates, each piece at its widget's
+    // place and cut to its plate under the name. Not while the widgets are
+    // edited: a widget carried then moves without it, and it comes back
+    // where the widget lands.
+    group {
+        show: not wid.editing
+        for r in pw_rows {
             group {
-                show: c.ready
-                clip box { from: 0, 36; size: c.w, c.h - 36 }
-                for r in pw_rows {
-                    group {
-                        show: r.wi == c.index
-                        move: 12, 36 + r.y * ui
-                        KitRow(r, pw_in, pw_act, -1)
-                    }
-                }
-                for s in pw_segs {
-                    group {
-                        show: s.wi == c.index
-                        move: 12 + space_3, 36 + s.cy * ui
-                        KitSeg(s, pw_in - 2 * space_3, s.ch * ui)
-                    }
-                }
-                for m in pw_marks {
-                    group {
-                        show: m.wi == c.index
-                        move: 12 + space_3, 36 + m.cy * ui
-                        KitMark(m, pw_in - 2 * space_3, m.ch * ui)
-                    }
-                }
-                group {
-                    show: pw_p0 and pw_p0wi == c.index
-                    move: 12 + space_3, 36 + pw_p0cy * ui
-                    image pw_im0 { at: pw_p0x * (pw_in - 2 * space_3), pw_p0y * pw_p0ch * ui; size: pw_p0w * (pw_in - 2 * space_3), pw_p0h * pw_p0ch * ui; fit: contain }
-                }
-                group {
-                    show: pw_p1 and pw_p1wi == c.index
-                    move: 12 + space_3, 36 + pw_p1cy * ui
-                    image pw_im1 { at: pw_p1x * (pw_in - 2 * space_3), pw_p1y * pw_p1ch * ui; size: pw_p1w * (pw_in - 2 * space_3), pw_p1h * pw_p1ch * ui; fit: contain }
-                }
-                group {
-                    show: pw_p2 and pw_p2wi == c.index
-                    move: 12 + space_3, 36 + pw_p2cy * ui
-                    image pw_im2 { at: pw_p2x * (pw_in - 2 * space_3), pw_p2y * pw_p2ch * ui; size: pw_p2w * (pw_in - 2 * space_3), pw_p2h * pw_p2ch * ui; fit: contain }
-                }
-                group {
-                    show: pw_p3 and pw_p3wi == c.index
-                    move: 12 + space_3, 36 + pw_p3cy * ui
-                    image pw_im3 { at: pw_p3x * (pw_in - 2 * space_3), pw_p3y * pw_p3ch * ui; size: pw_p3w * (pw_in - 2 * space_3), pw_p3h * pw_p3ch * ui; fit: contain }
-                }
+                move: r.ox + 12, r.oy + 36 + r.y * ui
+                clip box { from: -12, -r.y * ui; size: r.ow, r.oh - 36 }
+                KitRow(r, r.ow - 24, pw_act, -1)
             }
+        }
+        for s in pw_segs {
+            group {
+                move: s.ox + 12 + space_3, s.oy + 36 + s.cy * ui
+                clip box { from: -12 - space_3, -s.cy * ui; size: s.ow, s.oh - 36 }
+                KitSeg(s, s.ow - 24 - 2 * space_3, s.ch * ui)
+            }
+        }
+        for m in pw_marks {
+            group {
+                move: m.ox + 12 + space_3, m.oy + 36 + m.cy * ui
+                clip box { from: -12 - space_3, -m.cy * ui; size: m.ow, m.oh - 36 }
+                KitMark(m, m.ow - 24 - 2 * space_3, m.ch * ui)
+            }
+        }
+        group {
+            show: pw_p0
+            move: pw_p0ox + 12 + space_3, pw_p0oy + 36 + pw_p0cy * ui
+            image pw_im0 { at: pw_p0x * (pw_p0ow - 24 - 2 * space_3), pw_p0y * pw_p0ch * ui; size: pw_p0w * (pw_p0ow - 24 - 2 * space_3), pw_p0h * pw_p0ch * ui; fit: contain }
+        }
+        group {
+            show: pw_p1
+            move: pw_p1ox + 12 + space_3, pw_p1oy + 36 + pw_p1cy * ui
+            image pw_im1 { at: pw_p1x * (pw_p1ow - 24 - 2 * space_3), pw_p1y * pw_p1ch * ui; size: pw_p1w * (pw_p1ow - 24 - 2 * space_3), pw_p1h * pw_p1ch * ui; fit: contain }
+        }
+        group {
+            show: pw_p2
+            move: pw_p2ox + 12 + space_3, pw_p2oy + 36 + pw_p2cy * ui
+            image pw_im2 { at: pw_p2x * (pw_p2ow - 24 - 2 * space_3), pw_p2y * pw_p2ch * ui; size: pw_p2w * (pw_p2ow - 24 - 2 * space_3), pw_p2h * pw_p2ch * ui; fit: contain }
+        }
+        group {
+            show: pw_p3
+            move: pw_p3ox + 12 + space_3, pw_p3oy + 36 + pw_p3cy * ui
+            image pw_im3 { at: pw_p3x * (pw_p3ow - 24 - 2 * space_3), pw_p3y * pw_p3ch * ui; size: pw_p3w * (pw_p3ow - 24 - 2 * space_3), pw_p3h * pw_p3ch * ui; fit: contain }
         }
     }
 }

@@ -32,8 +32,9 @@ pub const STATES: [&str; 6] = ["normal", "active", "attention", "warning", "busy
 /// How deep an indicator's menu goes: its items, and one level of submenus.
 pub const MENU_DEPTH: usize = 2;
 
-/// The most blocks a popup holds (a card's counted), and a widget.
-pub const MAX_POPUP: usize = 64;
+/// The most blocks a popup holds (a card's counted, a list's items each
+/// one), and a widget: the rows its scene unfolds (lib/kit.scn).
+pub const MAX_POPUP: usize = 32;
 pub const MAX_WIDGET: usize = 24;
 /// The longest text of a block.
 pub const MAX_TEXT: usize = 512;
@@ -880,12 +881,18 @@ mod tests {
             let e = blocks(&v, MAX_POPUP).unwrap_err();
             assert!(e.contains(why), "{v}: {e}");
         }
-        let many: Vec<Value> = (0..65).map(|_| json!({ "type": "separator" })).collect();
+        let many: Vec<Value> = (0..33).map(|_| json!({ "type": "separator" })).collect();
         assert!(
             blocks(&Value::Array(many), MAX_POPUP)
                 .unwrap_err()
-                .contains("more than 64")
+                .contains("more than 32")
         );
+        // A list's items are rows of the popup: counted.
+        let items: Vec<Value> = (0..32)
+            .map(|i| json!({ "id": format!("i{i}"), "title": "x" }))
+            .collect();
+        let long = json!([{ "type": "heading", "text": "h" }, { "type": "list", "id": "l", "items": items }]);
+        assert!(blocks(&long, MAX_POPUP).unwrap_err().contains("more than 32"));
     }
 
     #[test]

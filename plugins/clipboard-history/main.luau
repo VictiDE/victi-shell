@@ -47,7 +47,7 @@ local function draw()
     end
     local items = {}
     for i, e in ipairs(entries) do
-        if i > opt("shown", 12) then
+        if i > math.min(opt("shown", 12), 30) then
             break
         end
         items[#items + 1] = { id = tostring(e.id), title = line(e.text), value = ago(e.when) }

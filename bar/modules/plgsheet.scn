@@ -17,7 +17,7 @@
 // in (`pf`).
 
 part PlgSheet {
-    model plg_rows max 64 { k: number; c: number; st: number; y: number; g: number; h: number
+    model plg_rows max 32 { k: number; c: number; st: number; y: number; g: number; h: number
                             t: text; sub: text; value: text; glyph: text; tone: number
                             num: number; lo: number; hi: number; on: bool
                             bs: number; bp: number; b0: text; b1: text; b2: text; b3: text
