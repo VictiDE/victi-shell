@@ -81,6 +81,24 @@ driven through limen's debug socket like a person would, and photographed.
                                        failed; Vitreus's too in a session of
                                        its own when VICTI_LOOK_VITREUS names
                                        its package
+    tests/e2e/run.py OUTDIR --surfaces [vitreus|victide]
+                                       every surface with words over the
+                                       same six wallpapers, measured word by
+                                       word off the screen, nothing failed:
+                                       Vitreus's in each of its themes (its
+                                       bar, widgets, panels, Settings pages,
+                                       OSDs, toasts, the tray's menu, the
+                                       bar's other layouts), VictiDE's looks
+                                       in both schemes (bar, widgets,
+                                       panels, launcher, notifications,
+                                       Settings); the table in
+                                       OUTDIR/*-legibility.txt.
+                                       VICTI_LEG_WALLPAPERS, _THEMES,
+                                       _SURFACES, _LAYOUTS, _LOOKS: lists to
+                                       take (_FEW: the wallpapers for
+                                       Vitreus's themes other than Glass);
+                                       VICTI_LEG_MATERIALS budget
+                                       (default), default or off
     tests/e2e/run.py OUTDIR --glass-dim
                                        only the check that light words on
                                        a lightly tinted glass with `dim`
@@ -4903,10 +4921,11 @@ def vitreus_word_boxes(s):
     sysmon = s.zone("desktopsysmon", label="Move system")
     if sysmon:
         # (the card is drawn from (18, -2) in its own units; its gauges at
-        # 85, 200 and 315 with the graphics one, which the test host has)
+        # 85, 200 and 315 with the graphics one, which the test host has;
+        # the figure's box as wide as "100%", which a busy host shows)
         ox, oy = sysmon["box"][0] - 18, sysmon["box"][1] + 2
         for what, words, b, need in (("title", "(host)", [30, 21, 120, 19], LEGIBLE_BODY),
-                                     ("figure", "(cpu %)", [66, 80, 38, 16], LEGIBLE_BODY),
+                                     ("figure", "(cpu %)", [58, 80, 54, 16], LEGIBLE_BODY),
                                      ("label", "CPU", [72, 101, 26, 9], LEGIBLE_BODY),
                                      ("label", "MEMORY", [179, 101, 42, 9], LEGIBLE_BODY),
                                      ("label", "NETWORK", [30, 165, 54, 14], LEGIBLE_BODY)):
@@ -5067,10 +5086,12 @@ def vitreus_legibility(s, wallpapers, themes=("glass",), strict=True, tag="vitre
     digits, measured off the screen (WCAG 2). Pictures OUT/TAG-THEME-WP.png;
     the table OUT/TAG-legibility.txt. With `panels`, the plates of its
     Control Center and its launcher too (`vitreus_panels_legibility`).
-    `strict`: the calendar's days, the clock's digits and the palette's ink
-    on those two surfaces must reach their thresholds (the bar's is
-    reported: its clock's pill takes the glass's highlight, a light band
-    Vitreus draws at the top of its glass)."""
+    The bar's words and those of each panel are also read one by one off
+    the same pictures (`surface_words`: "words" rows). `strict`: the
+    calendar's days, the clock's digits, the palette's ink on the panels
+    and every word of the bar and the panels must reach their thresholds,
+    with the bar's glass a material or not (when limen switches it off,
+    scaena gives limen's own glass with the same dim)."""
     from PIL import Image
     folder = os.path.join(s.rt, "legibility-wallpapers")
     pictures = legibility_wallpapers(folder, SIZE, wallpapers)
@@ -5106,29 +5127,13 @@ def vitreus_legibility(s, wallpapers, themes=("glass",), strict=True, tag="vitre
             for scene in ("desktopcards", "desktopsysmon", "desktopsun"):
                 s.dump(f"{tag}-{theme}-{wp}-{scene}", scene)
             im = Image.open(path).convert("RGB")
-            # (today's number on its disc: measured against the disc, not
-            # the card round it)
-            found = [(widget, what, words, words_contrast(im, box, pad=2 if what == "today" else 4)[0], need)
-                     for widget, what, words, box, need in vitreus_word_boxes(s)]
-            # The glass digits: tinted mint for a second picture, the
-            # difference is their strokes.
-            box = vitreus_digits(s)
-            if box:
-                s.say("desktopclock", "fact ghc 1", "fact gmc 1", "fact gsc 1")
-                time.sleep(1.5)
-                calm(s)
-                ref = Image.open(s.shot(f"{tag}-{theme}-{wp}-digits-marked")).convert("RGB")
-                s.say("desktopclock", "fact ghc 0", "fact gmc 0", "fact gsc 0")
-                time.sleep(1.5)
-                calm(s)
-                r, m_in, m_out, n = strokes_contrast(im, ref, box)
-                # Glass digits are paths: limen draws them with scaena's
-                # body glass, which it switches off when a frame of it is
-                # too slow (lavapipe at its usual budget); then they are
-                # blur strips, without the dim and lift they read by.
-                failed = s.get("desktopclock", "materials.failed") not in ("", "0")
-                found.append(("clock", "digits", f"{m_in:.2f}/{m_out:.2f}" + (" (strips)" if failed else ""), r,
-                              LEGIBLE_LARGE))
+            found = vitreus_widget_rows(s, im, f"{tag}-{theme}-{wp}")
+            # The bar's words, against the wallpaper alone.
+            off = " (no material)" if s.get(VITREUS, "materials.failed") not in ("", "0") else ""
+            for words, ratio, need, what in surface_words(im, wallpaper_picture(pictures[wp], SIZE),
+                                                          worded_boxes(s.describe(VITREUS), SIZE),
+                                                          vitreus_palette_roles(s)):
+                found.append(("bar", "words", f"{words[:24]} ({what}){off}", ratio, need))
             scheme = "light" if theme in ("milk",) else "dark"
             rows += [(tag, scheme if theme == "glass" else theme, wp) + r for r in found]
             if panels:
@@ -5143,15 +5148,47 @@ def vitreus_legibility(s, wallpapers, themes=("glass",), strict=True, tag="vitre
         for look, scheme, wp, widget, what, label, ratio, need in bad:
             if widget == "clock" and label.endswith("(strips)"):
                 print(f"  clock digits over {wp} not checked: limen switched their glass off ({ratio:.2f}:1)", flush=True)
-            elif label.endswith("(no material)"):
+            elif label.endswith("(no material)") and what != "words":
                 print(f"  {widget} {what} over {wp} not checked: limen switched the bar's glass off ({ratio:.2f}:1)",
                       flush=True)
             elif widget == "calendar" and what in ("day", "weekend day", "today", "other month") or widget == "clock" \
-                    or what == "ink words" and widget != "bar":
+                    or what == "ink words" and widget != "bar" or what == "words":
                 check(False, f"{widget} {what} «{label}» over {wp} ({scheme}): {ratio:.2f}:1, {need}:1 needed")
         check(any(r[3] == "calendar" for r in rows) and any(r[3] == "clock" for r in rows),
               "the calendar's days and the clock's digits were measured")
     return rows
+
+
+def vitreus_widget_rows(s, im, name):
+    """Vitreus's desktop widgets' words measured off `im` (the screen with
+    them, nothing open): every word of the calendar, the reminders, the
+    system monitor and the sun clock (`vitreus_word_boxes`), and the
+    clock's glass digits (tinted mint for a second picture, OUT/NAME-digits-
+    marked.png: the difference is their strokes, `strokes_contrast`).
+    (widget, what, words, ratio, need) each."""
+    from PIL import Image
+    # (today's number on its disc: measured against the disc, not the
+    # card round it)
+    found = [(widget, what, words, words_contrast(im, box, pad=2 if what == "today" else 4)[0], need)
+             for widget, what, words, box, need in vitreus_word_boxes(s)]
+    box = vitreus_digits(s)
+    if box:
+        s.say("desktopclock", "fact ghc 1", "fact gmc 1", "fact gsc 1")
+        time.sleep(1.5)
+        calm(s)
+        ref = Image.open(s.shot(f"{name}-digits-marked")).convert("RGB")
+        s.say("desktopclock", "fact ghc 0", "fact gmc 0", "fact gsc 0")
+        time.sleep(1.5)
+        calm(s)
+        r, m_in, m_out, n = strokes_contrast(im, ref, box)
+        # Glass digits are paths: limen draws them with scaena's body
+        # glass; where it switches that off for time (lavapipe at its
+        # usual budget), scaena gives limen's own glass in strips, with
+        # the same dim and lift.
+        failed = s.get("desktopclock", "materials.failed") not in ("", "0")
+        found.append(("clock", "digits", f"{m_in:.2f}/{m_out:.2f}" + (" (strips)" if failed else ""), r,
+                      LEGIBLE_LARGE))
+    return found
 
 
 def vitreus_role(s, scene, name):
@@ -5165,7 +5202,8 @@ def vitreus_role(s, scene, name):
 
 # Vitreus's surfaces with words on glass checked by `vitreus_panels_legibility`:
 # (name, how it opens, its `panel` fact once open).
-VITREUS_PANELS = [("control center", "emit controls_toggle", "controls"), ("launcher", "fact panel launch", "launch")]
+VITREUS_PANELS = [("control center", "emit controls_toggle", "controls"), ("launcher", "fact panel launch", "launch"),
+                  ("calendar", "fact panel calendar", "calendar")]
 
 
 def vitreus_panels_legibility(s, im_path, wp, theme, tag):
@@ -5176,9 +5214,17 @@ def vitreus_panels_legibility(s, im_path, wp, theme, tag):
     box is (the words cover little of it), the bar's below 70 px the bar.
     Against the worst plate of each surface (the lightest under light words,
     the darkest under dark ones), the contrast of the palette's words (ink, and faint for secondary and switched-off text) as
-    the scene has them. Rows as `vitreus_legibility`'s."""
+    the scene has them. And each of its words the scene names (`worded_boxes`)
+    read off the same picture against the screen without it (`surface_words`),
+    as "words" rows. Rows as `vitreus_legibility`'s."""
     from PIL import Image
     ink, faint = vitreus_role(s, "desktopcards", "ink"), vitreus_role(s, "desktopcards", "faint")
+    roles = vitreus_palette_roles(s)
+    base = Image.open(im_path).convert("RGB")
+    # (the bar's words, which `vitreus_legibility` measures itself)
+    s.say(VITREUS, "fact panel none")
+    time.sleep(1)
+    bar_words = {(w, tuple(round(v) for v in b)) for w, b, _ in worded_boxes(s.describe(VITREUS), SIZE)}
     rows = []
     for name, how, want in VITREUS_PANELS:
         s.say(VITREUS, "fact panel none")
@@ -5195,6 +5241,12 @@ def vitreus_panels_legibility(s, im_path, wp, theme, tag):
         s.dump(f"{tag}-{theme}-{wp}-{name.replace(' ', '-')}", VITREUS)
         im = Image.open(path).convert("RGB")
         px = im.load()
+        off = " (no material)" if s.get(VITREUS, "materials.failed") not in ("", "0") else ""
+        scheme = "dark" if theme == "glass" else theme
+        boxes = [x for x in worded_boxes(s.describe(VITREUS), SIZE)
+                 if (x[0], tuple(round(v) for v in x[1])) not in bar_words]
+        for words, ratio, need, what in surface_words(im, base, boxes, roles):
+            rows.append((tag, scheme, wp, name, "words", f"{words[:24]} ({what}){off}", ratio, need))
         plates = []
         # The plate: what most of a control's box is, the words being the
         # lighter few (the darker few on a light theme's plates).
@@ -5217,9 +5269,8 @@ def vitreus_panels_legibility(s, im_path, wp, theme, tag):
             walk(part.get("nodes", []))
         # The bar's glass is a material of the look's (waveglass.wgsl), with
         # the dim its words read by; limen switches it off when a frame of
-        # it is too slow (lavapipe at its usual budget) and draws its own
-        # glass, without that dim.
-        off = " (no material)" if s.get(VITREUS, "materials.failed") not in ("", "0") else ""
+        # it is too slow (lavapipe at its usual budget) and scaena gives
+        # limen's own glass, with the same dim said by the body.
         for where in sorted({w for _, w, _ in plates}):
             # The worst plate: the lightest under light words, the darkest under dark ones.
             pick = max if at < 0.5 else min
@@ -5309,6 +5360,710 @@ def victide_legibility(s, wallpapers, schemes=("dark", "light"), strict=True, ta
     for wid in (cal, clock):
         s.msg("widgets", "remove", wid)
     s.msg("wallpaper", "reset")
+    return rows
+
+
+# ── every surface's words over any wallpaper ────────────────────
+
+_LUMINANCE = {}
+
+
+def luminance_of(rgb):
+    """`relative_luminance`, remembered by colour (a picture has few)."""
+    key = tuple(rgb[:3])
+    v = _LUMINANCE.get(key)
+    if v is None:
+        v = _LUMINANCE[key] = relative_luminance(key)
+    return v
+
+
+def glyph_contrast(px, size, box, roles=(), grow=3):
+    """WCAG's contrast of the words inside `box` (x, y, w, h, screen pixels)
+    read off a picture (`px`, PIL's pixel access; `size` its size), the box
+    grown by `grow` px. The words are what stands out from the box's median
+    (lighter or darker, whichever stands out more): their colour is the
+    extreme (the 99.5th percentile of relative luminance for light words,
+    the 0.5th for dark ones: the glyphs' cores); the plate is what lies
+    right round them, from 2 to 6 px off the words (the eye reads a word
+    against that, not against a control's edge or its shadow further off),
+    at its worst (its 85th percentile under light words, its 15th under dark
+    ones: a highlight band or a busy backdrop behind them counts). `roles`: (name,
+    rgb) of colours words are drawn in (a palette's ink and faint): where
+    six or more of the words' pixels are that colour, that colour against
+    the plate counts too, the worst of all (secondary words in a box with
+    stronger ones). Returns (ratio, words, plate, what) or None where no
+    words stand out (an empty box, a plain plate)."""
+    W, H = size
+    x, y, w, h = box
+    x0, y0 = max(0, int(x - grow)), max(0, int(y - grow))
+    x1, y1 = min(W, int(x + w + grow + 0.999)), min(H, int(y + h + grow + 0.999))
+    if x1 - x0 < 4 or y1 - y0 < 4:
+        return None
+    step = 2 if (x1 - x0) * (y1 - y0) > 60000 else 1
+    lum, cols = {}, {}
+    for j in range(y0, y1, step):
+        for i in range(x0, x1, step):
+            c = px[i, j][:3]
+            cols[(i, j)] = c
+            lum[(i, j)] = luminance_of(c)
+    values = sorted(lum.values())
+    if len(values) < 30:
+        return None
+    n = len(values) - 1
+    m = values[n // 2]
+    hi, lo = values[min(n, round(0.995 * n))], values[round(0.005 * n)]
+    light = contrast_ratio(hi, m) >= contrast_ratio(lo, m)
+    ext = hi if light else lo
+    if contrast_ratio(ext, m) < 1.15:
+        return None
+    # Halfway between the plate and the words, in contrast.
+    t = ((ext + 0.05) * (m + 0.05)) ** 0.5 - 0.05
+    words = [k for k, v in lum.items() if (v > t if light else v < t)]
+    def grown(points, r):
+        out = set()
+        reach = range(-r * step, r * step + 1, step)
+        for (i, j) in points:
+            for di in reach:
+                for dj in reach:
+                    out.add((i + di, j + dj))
+        return out
+    near = grown(words, 1)
+    ring = grown(words, 6 // step if step > 1 else 6)
+    plate = [v for k, v in lum.items() if k in ring and k not in near]
+    if len(plate) < 10:
+        return None
+    back = percentile(plate, 85 if light else 15)
+    ratio = max(1.0, (ext + 0.05) / (back + 0.05) if light else (back + 0.05) / (ext + 0.05))
+    what = "words"
+    for name, rgb in roles:
+        if not rgb:
+            continue
+        hits = sum(1 for k in words if max(abs(a - b) for a, b in zip(cols[k], rgb)) <= 10)
+        if hits >= 6:
+            L = luminance_of(rgb)
+            r = max(1.0, (L + 0.05) / (back + 0.05) if light else (back + 0.05) / (L + 0.05))
+            if r < ratio:
+                ratio, what = r, name
+    return (ratio, ext, back, what)
+
+
+def changed_share(px, ref, size, box, step=3):
+    """How much of `box` (x, y, w, h) differs between two pictures (more
+    than 12 in a channel): 0 to 1."""
+    W, H = size
+    x, y, w, h = (int(v) for v in box)
+    n = d = 0
+    for j in range(max(0, y), min(H, y + h), step):
+        for i in range(max(0, x), min(W, x + w), step):
+            n += 1
+            a, b = px[i, j], ref[i, j]
+            if max(abs(a[0] - b[0]), abs(a[1] - b[1]), abs(a[2] - b[2])) > 12:
+                d += 1
+    return d / n if n else 0.0
+
+
+def worded_boxes(parts, size, screen=0, origin=(0, 0)):
+    """What a scene's description (`describe json`) says is written where:
+    (words, box on the screen, kind) for each loose text and each zone with
+    a label (a zone's words are its label), on its surfaces as big as the
+    screen that are on screen `screen` (a scene with a copy per monitor
+    names them "(screen N)"); `origin` added to their boxes. A zone kept
+    from a screen reader or scrolled out of view, one under another, an
+    inactive one (WCAG asks no contrast of a control that is off) and a
+    slider (its words are beside it) are left out; so are boxes too small
+    for a word or as big as a panel (a pane's catch-all zone; a zone over a
+    whole card, 300 by 150 or more, with no text of its own: its edge is not
+    a glyph). Kinds:
+    "large" (a loose text 24 px tall or more, about 18 pt: large text, 3:1),
+    "words" (4.5:1), "icon" (a zone with no text in it: what it shows is a
+    glyph, 3:1 as a graphic; "words" if its label is a number, as a
+    calendar's day). A zone with texts in it is left to them."""
+    out = []
+
+    def texts(nodes, into):
+        for n in nodes:
+            if n.get("role") == "text" and n.get("box") and not n.get("off_view"):
+                into.append(n["box"])
+            texts(n.get("children", []), into)
+        return into
+
+    def walk(nodes, inside):
+        for n in nodes:
+            b, label = n.get("box"), (n.get("label") or "").strip()
+            if b and label and not n.get("off_view") and not n.get("covered_by") and not n.get("secret") \
+                    and n.get("active") is not False and n.get("role") not in ("slider",) and 6 <= b[2] <= size[0] * 0.7 and 6 <= b[3] <= size[1] * 0.45:
+                if n.get("role") == "text":
+                    out.append((label, [b[0] + origin[0], b[1] + origin[1], b[2], b[3]],
+                                "large" if b[3] >= 24 else "words"))
+                elif not any(b[0] <= t[0] + t[2] / 2 <= b[0] + b[2] and b[1] <= t[1] + t[3] / 2 <= b[1] + b[3]
+                             for t in inside) and not (b[2] > 300 and b[3] > 150):
+                    # (one labelled with a number shows it: a calendar's day)
+                    out.append((label, [b[0] + origin[0], b[1] + origin[1], b[2], b[3]],
+                                "words" if label.isdigit() else "icon"))
+            walk(n.get("children", []), inside)
+    for p in parts:
+        if p.get("kind") == "popup" or p.get("size") != [size[0], size[1]]:
+            continue
+        m = re.search(r"screen (\d+)", p.get("name", ""))
+        if (int(m.group(1)) if m else 0) != screen:
+            continue
+        walk(p.get("nodes", []), texts(p.get("nodes", []), []))
+    return out
+
+
+def surface_words(im, ref, boxes, roles, least=0.25):
+    """Each box of `boxes` (words, box, kind) whose pixels differ from
+    `ref` (the same screen without the surface: what was there before it
+    opened, or the wallpaper alone) in `least` of it or more, measured with
+    `glyph_contrast`: (words, ratio, need, what) for each with words seen."""
+    size = im.size
+    px, rp = im.load(), ref.load()
+    out = []
+    seen = set()
+    for label, box, kind in boxes:
+        key = (label, tuple(round(v) for v in box))
+        if key in seen:
+            continue
+        seen.add(key)
+        if changed_share(px, rp, size, box) < least:
+            continue
+        got = glyph_contrast(px, size, box, roles)
+        if got is None:
+            continue
+        need = LEGIBLE_LARGE if kind in ("large", "icon") else LEGIBLE_BODY
+        out.append((label, got[0], need, got[3] if kind == "words" else f"{got[3]}, {kind}"))
+        MARKS.append((box, got[0], need))
+    return out
+
+
+# What `surface_words` measured since `take_marks` last took them: (box,
+# ratio, need), for the picture's marked copy (`small_copy`).
+MARKS = []
+
+
+def take_marks():
+    out = list(MARKS)
+    MARKS.clear()
+    return out
+
+
+def wallpaper_picture(path, size):
+    """The test picture as it fills the screen (scaled to cover, cut to
+    the middle), for comparing the screen with it."""
+    from PIL import Image
+    with Image.open(path) as w:
+        w = w.convert("RGB")
+        k = max(size[0] / w.width, size[1] / w.height)
+        w = w.resize((max(size[0], round(w.width * k)), max(size[1], round(w.height * k))))
+        x, y = (w.width - size[0]) // 2, (w.height - size[1]) // 2
+        return w.crop((x, y, x + size[0], y + size[1]))
+
+
+def surfaces_table(rows, path):
+    """rows: (look, theme, wallpaper, surface, words, ratio, need, what).
+    Every row, the failures marked; then the worst of each surface in each
+    theme over each wallpaper; then, per surface and theme, the worst over
+    all wallpapers. Returns the failures."""
+    lines = [f"{'look':<14} {'theme':<10} {'wallpaper':<12} {'surface':<22} {'words':<26} ratio  need  what"]
+    bad = []
+    for r in rows:
+        look, theme, wp, surface, words, ratio, need, what = r
+        under = ratio < need
+        if under:
+            bad.append(r)
+        lines.append(f"{look:<14} {theme:<10} {wp:<12} {surface:<22} {words[:26]:<26} {ratio:5.2f}  {need:.1f}  {what}"
+                     + ("  << under" if under else ""))
+
+    def worst_of(key):
+        w = {}
+        for r in rows:
+            k = key(r)
+            # by how far under its own threshold it is
+            if k not in w or r[5] / r[6] < w[k][5] / w[k][6]:
+                w[k] = r
+        return w
+    lines += ["", "worst of each surface, theme and wallpaper (ratio / need):"]
+    for k, r in sorted(worst_of(lambda r: (r[0], r[1], r[3], r[2])).items()):
+        lines.append(f"{r[0]:<14} {r[1]:<10} {r[3]:<22} {r[2]:<12} {r[5]:5.2f} / {r[6]:.1f}  {r[4][:30]}"
+                     + ("  << under" if r[5] < r[6] else ""))
+    lines += ["", "worst of each surface and theme over every wallpaper:"]
+    for k, r in sorted(worst_of(lambda r: (r[0], r[1], r[3])).items()):
+        lines.append(f"{r[0]:<14} {r[1]:<10} {r[3]:<22} {r[5]:5.2f} / {r[6]:.1f}  over {r[2]:<12} {r[4][:30]}"
+                     + ("  << under" if r[5] < r[6] else ""))
+    with open(path, "w") as f:
+        f.write("\n".join(lines) + "\n")
+    return bad
+
+
+def small_copy(path, marks=None):
+    """The picture kept as a JPEG beside it (a run of every surface takes
+    a thousand): the PNG goes. With `marks` (`take_marks`), each box
+    measured is outlined on it, green where it reads, red where not, its
+    ratio beside it. The JPEG's path."""
+    from PIL import Image, ImageDraw
+    jpg = path[:-4] + ".jpg"
+    with Image.open(path) as im:
+        im = im.convert("RGB")
+        if marks:
+            d = ImageDraw.Draw(im)
+            for (x, y, w, h), ratio, need in marks:
+                c = (40, 200, 60) if ratio >= need else (230, 30, 30)
+                d.rectangle([x, y, x + w, y + h], outline=c)
+                d.text((x + 1, y + h + 1), f"{ratio:.1f}", fill=c)
+        im.save(jpg, quality=88)
+    os.remove(path)
+    return jpg
+
+
+# Vitreus's themes (themes/*.toml; `glass` takes Iris's colours from the
+# wallpaper), its bar's layouts (Settings > Bar, `bar_pick_pos`).
+VITREUS_THEMES = ["glass", "retro", "uwu", "cyber", "milk", "doodle", "paper", "proxy"]
+VITREUS_LAYOUTS = {1: "frame-left", 2: "frame-right", 3: "frame-top", 4: "frame-bottom", 5: "notches"}
+
+# Vitreus's surfaces with words, for `vitreus_surfaces_legibility`: (name,
+# lines said to its scene to open it, its `panel` once open or None, lines
+# to close it). Others are opened in place: a notification's toast, the
+# volume's pill, the tray item's menu and what it says on hover.
+VITREUS_WORDED = [
+    ("launcher", ["emit launch_toggle"], "launch", ["fact panel none"]),
+    ("control center", ["emit controls_toggle"], "controls", ["fact panel none"]),
+    ("controls network", ["fact panel controls", "fact panel_sub netview"], "controls", ["fact panel_sub none", "fact panel none"]),
+    ("controls bluetooth", ["fact panel controls", "fact panel_sub btview"], "controls", ["fact panel_sub none", "fact panel none"]),
+    ("power window", ["fact panel controls", "fact panel_sub powview"], "controls", ["fact panel_sub none", "fact panel none"]),
+    ("calendar", ["fact dash_tab dtab_cal", "fact panel calendar"], "calendar", ["fact panel none"]),
+    ("notification centre", ["fact dash_tab dtab_ntf", "fact panel calendar"], "calendar", ["fact panel none", "fact dash_tab dtab_cal"]),
+    ("media", ["fact panel player"], "player", ["fact panel none"]),
+    ("tray", ["fact panel tray"], "tray", ["fact panel none"]),
+    ("battery", ["fact panel battery"], "battery", ["fact panel none"]),
+    ("wallpaper picker", ["emit wp_picker_toggle"], None, ["emit wp_picker_toggle"]),
+    ("overview", ["emit ov_toggle"], None, ["emit ov_toggle"]),
+    ("dashboard", ["emit dash_toggle"], None, ["emit dash_toggle"]),
+    ("osd brightness", ["emit bright_key 0.6"], None, []),
+    ("osd lock keys", ["emit lockkeys"], None, []),
+    ("settings", ["emit settings_toggle"], "settings", ["fact panel none"]),
+    ("settings theme", ["emit settings_toggle", "fact set_page pg_theme"], "settings", ["fact panel none"]),
+    ("settings glass", ["emit settings_toggle", "fact set_page pg_glass"], "settings", ["fact panel none"]),
+    ("settings bar", ["emit settings_toggle", "fact set_page pg_bar"], "settings", ["fact panel none"]),
+    ("settings about", ["emit settings_toggle", "fact set_page pg_about"], "settings", ["fact panel none"]),
+    # (VictiDE's pages, by their place in the settings interface's list:
+    # filled in by `vitreus_surfaces_legibility`)
+    ("settings victide", None, "settings", ["fact panel none"]),
+]
+
+
+def vitreus_palette_roles(s):
+    """Vitreus's ink and faint as its scene has them now: (name, rgb)."""
+    out = []
+    for name in ("ink", "faint"):
+        rgb = vitreus_role(s, VITREUS, name) or vitreus_role(s, "desktopcards", name)
+        if rgb:
+            out.append((name, rgb))
+    return out
+
+
+def vitreus_open(s, opens, want, wait=2.5):
+    """Opens one of Vitreus's surfaces: `opens` said, its `panel` waited
+    for when one is given. Whether it opened."""
+    s.say(VITREUS, "fact panel none")
+    time.sleep(0.8)
+    for line in opens:
+        s.say(VITREUS, line)
+    if want:
+        try:
+            s.until(lambda: panel(s) == want, f"Vitreus's {want}", timeout=20)
+        except Failure as e:
+            print(f"  {want}: {e}", flush=True)
+            return False
+    time.sleep(wait)
+    calm(s)
+    return True
+
+
+def vitreus_surfaces_legibility(s, wallpapers, themes, tag="vsurf", surfaces=None, layouts=(), widgets=True,
+                                small=True, few=None):
+    """Every surface of Vitreus with words, over each test picture, in each
+    of its themes: the base screen (its bar, measured against the
+    wallpaper alone), its desktop widgets (`vitreus_widget_rows`), then each
+    surface of VITREUS_WORDED (or those named in `surfaces`) and a
+    notification's toast, the volume's pill, the tray item's menu and what
+    it says on hover, opened one at a time and measured against the screen
+    without it; in the themes of `layouts`, the bar in each of its other
+    layouts. Words found from the scene's description (`worded_boxes`),
+    their contrast read off the screen (`glyph_contrast`, with the
+    palette's ink and faint). Pictures OUT/TAG-THEME-WP-SURFACE (JPEG with
+    `small`); the table OUT/TAG-legibility.txt (`surfaces_table`). Returns
+    the rows. `few`: the wallpapers for the themes other than Glass (whose
+    colours are not the wallpaper's), else the same."""
+    from PIL import Image
+    folder = os.path.join(s.rt, "legibility-wallpapers")
+    pictures = legibility_wallpapers(folder, SIZE, sorted(set(wallpapers) | set(few or [])))
+    wanted = [w for w in VITREUS_WORDED if surfaces is None or w[0] in surfaces]
+    extra = [n for n in ("toast", "osd volume", "tray menu", "tooltip") if surfaces is None or n in surfaces]
+    if widgets:
+        if not s.get("desktopcards", "cal_shown") in ("1", "true"):
+            time.sleep(8)
+            if not s.get("desktopcards", "cal_shown") in ("1", "true"):
+                vitreus_start_cards(s, *vitreus_look_env(s), write=False)
+        s.until(lambda: s.get("desktopcards", "cal_shown") in ("1", "true"), "Vitreus's calendar on the desktop", timeout=90)
+    tray_at = None
+    if "tray menu" in extra or "tooltip" in extra or any(w[0] == "tray" for w in wanted):
+        s.spawn("leg-tray", [sys.executable, os.path.join(HERE, "sni_item.py"), "applications-games", "Rich item"],
+                env=dict(s.env, SNI_MENU="rich"))
+    for i, (summary, body) in enumerate((("Design review in 5 minutes", "Room 2, with the shell team"),
+                                         ("Download complete", "report-2026.pdf finished downloading: 4.2 MB"),
+                                         ("Backup finished", "312 files, 1.4 GB, no errors"))):
+        subprocess.run(["notify-send", "-a", ("Calendar", "Files", "Backup")[i], summary, body], env=s.env, timeout=10)
+    # VictiDE's Appearance page in its settings sidebar.
+    try:
+        pages = json.loads(s.msg("settings", "pages"))
+        k = next(k for k, p in enumerate(pages) if p["id"] == "appearance")
+        wanted = [(n, o if o is not None else ["emit settings_toggle", "fact set_page pg_victi", f"fact vd_sel {k}",
+                                                  f"emit vd_page {k}"], w, c) for n, o, w, c in wanted]
+    except (Failure, ValueError, StopIteration):
+        wanted = [w for w in wanted if w[1] is not None]
+    rows = []
+    out_path = os.path.join(s.out, f"{tag}-legibility.txt")
+
+    def keep(path, marks=None):
+        return small_copy(path, take_marks() if marks is None else marks) if small else path
+
+    for theme in themes:
+        k = vitreus_theme_index(s, theme)
+        if k is None:
+            print(f"  legibility: no theme {theme} in Vitreus's list", flush=True)
+            continue
+        s.say(VITREUS, "fact panel none")
+        s.say(VITREUS, f"emit theme_pick {k}")
+        time.sleep(2)
+        for wp in (few if few and theme != "glass" else wallpapers):
+            t0 = time.time()
+            s.say(VITREUS, "fact panel none")
+            s.msg("wallpaper", "set", pictures[wp])
+            time.sleep(3)
+            stable(lambda: (s.get(VITREUS, "pal_tint_r"), s.get(VITREUS, "pal_ink_r"),
+                            s.get(VITREUS, "pal_faint_r")), seconds=4)
+            s.pointer(SIZE[0] - 5, SIZE[1] // 2)
+            calm(s)
+            base_path = wallpaper_shown(s, f"{tag}-{theme}-{wp}-base")
+            base = Image.open(base_path).convert("RGB")
+            plain = wallpaper_picture(pictures[wp], SIZE)
+            roles = vitreus_palette_roles(s)
+            off = " (no material)" if s.get(VITREUS, "materials.failed") not in ("", "0") else ""
+            here = []
+
+            def add(surface, found):
+                for words, ratio, need, what in found:
+                    here.append((tag, theme, wp, surface, words + off if surface.startswith("bar") else words,
+                                 ratio, need, what))
+            at_rest = worded_boxes(s.describe(VITREUS), SIZE)
+            take_marks()
+            add("bar", surface_words(base, plain, at_rest, roles))
+            base_marks = take_marks()
+            # (a surface's own words: not the bar's, measured above, which
+            # a panel growing out of it leaves where they are, give or take
+            # a few pixels and the minute on the clock: whatever lies in the
+            # band the bar's words take at rest is the bar's)
+            bar_words = {(w, tuple(round(v) for v in b)) for w, b, _ in at_rest}
+            band = None
+            if at_rest:
+                band = (min(b[0] for _, b, _ in at_rest) - 4, min(b[1] for _, b, _ in at_rest) - 4,
+                        max(b[0] + b[2] for _, b, _ in at_rest) + 4, max(b[1] + b[3] for _, b, _ in at_rest) + 4)
+                if band[3] - band[1] > 160 and band[2] - band[0] > 160:
+                    band = None
+
+            def own(boxes):
+                def in_band(b):
+                    cx, cy = b[0] + b[2] / 2, b[1] + b[3] / 2
+                    return band is not None and band[0] <= cx <= band[2] and band[1] <= cy <= band[3]
+                return [x for x in boxes
+                        if (x[0], tuple(round(v) for v in x[1])) not in bar_words and not in_band(x[1])]
+            if widgets:
+                for widget, what, words, ratio, need in vitreus_widget_rows(s, base, f"{tag}-{theme}-{wp}"):
+                    here.append((tag, theme, wp, f"widget {widget}", f"{what} {words}", ratio, need, "words"))
+            for name, opens, want, closes in wanted:
+                if not vitreus_open(s, opens, want):
+                    here.append((tag, theme, wp, name, "(did not open)", 0.0, LEGIBLE_BODY, "-"))
+                    continue
+                path = s.shot(f"{tag}-{theme}-{wp}-{name.replace(' ', '-')}")
+                im = Image.open(path).convert("RGB")
+                add(name, surface_words(im, base, own(worded_boxes(s.describe(VITREUS), SIZE)), roles))
+                keep(path)
+                for line in closes:
+                    s.say(VITREUS, line)
+                time.sleep(1)
+            for name in extra:
+                s.say(VITREUS, "fact panel none")
+                time.sleep(0.8)
+                if name == "toast":
+                    subprocess.run(["notify-send", "-a", "Mail", "A new message", "From the team: the review moved to 3 pm"],
+                                   env=s.env, timeout=10)
+                    time.sleep(1.6)
+                elif name == "osd volume":
+                    s.debug("key 115 press")
+                    s.debug("key 115 release")
+                    time.sleep(0.8)
+                elif name in ("tray menu", "tooltip"):
+                    at = vitreus_where(s, "Rich item")
+                    if at is None:
+                        here.append((tag, theme, wp, name, "(no tray item)", 0.0, LEGIBLE_BODY, "-"))
+                        continue
+                    if name == "tray menu":
+                        s.click(*at, button=BTN_RIGHT)
+                        try:
+                            s.until(lambda: vitreus_where(s, "Open window") is not None, "the item's menu", timeout=20)
+                        except Failure as e:
+                            print(f"  tray menu: {e}", flush=True)
+                        time.sleep(1.2)
+                    else:
+                        s.pointer(*at)
+                        time.sleep(1.4)
+                calm(s)
+                path = s.shot(f"{tag}-{theme}-{wp}-{name.replace(' ', '-')}")
+                im = Image.open(path).convert("RGB")
+                add(name, surface_words(im, base, own(worded_boxes(s.describe(VITREUS), SIZE)), roles))
+                keep(path)
+                if name == "osd volume":
+                    s.debug("key 114 press")
+                    s.debug("key 114 release")
+                s.pointer(SIZE[0] - 5, SIZE[1] // 2)
+                s.say(VITREUS, "fact panel none")
+                time.sleep(1)
+            if theme in layouts:
+                for pos, name in VITREUS_LAYOUTS.items():
+                    s.say(VITREUS, f"emit bar_pick_pos {pos}")
+                    time.sleep(4)
+                    calm(s)
+                    path = s.shot(f"{tag}-{theme}-{wp}-bar-{name}")
+                    im = Image.open(path).convert("RGB")
+                    add(f"bar {name}", surface_words(im, plain, worded_boxes(s.describe(VITREUS), SIZE), roles))
+                    keep(path)
+                s.say(VITREUS, "emit bar_pick_pos 0")
+                time.sleep(4)
+            keep(base_path, base_marks)
+            rows += here
+            worst = {}
+            for r in here:
+                if r[3] not in worst or r[5] / r[6] < worst[r[3]][5] / worst[r[3]][6]:
+                    worst[r[3]] = r
+            print(f"  {theme} over {wp} ({time.time() - t0:.0f} s): " + ", ".join(
+                f"{k_} {r[5]:.2f}{'!' if r[5] < r[6] else ''}" for k_, r in sorted(worst.items())), flush=True)
+            surfaces_table(rows, out_path)
+    surfaces_table(rows, out_path)
+    s.say(VITREUS, "fact panel none")
+    return rows
+
+
+def vitreus_where(s, label):
+    """The centre of the first zone with that label on the first monitor."""
+    for p in s.describe(VITREUS):
+        m = re.search(r"screen (\d+)", p.get("name", ""))
+        if m and m.group(1) != "0":
+            continue
+
+        def walk(nodes):
+            for n in nodes:
+                if n.get("label") == label and n.get("role") != "text" and not n.get("off_view") and n.get("active", True):
+                    yield n
+                yield from walk(n.get("children", []))
+        for n in walk(p.get("nodes", [])):
+            return centre(n["box"])
+    return None
+
+
+def victide_layer_boxes(s, size):
+    """VictiDE's own scenes on the first output: (words, box on the screen,
+    kind) from each mapped layer's scene (its namespace is the name it
+    answers to), its boxes moved by the layer's place."""
+    out = []
+    for l in s.state().get("layers", []):
+        if not l.get("mapped"):
+            continue
+        r = l.get("rect") or [0, 0, 0, 0]
+        if r[0] >= size[0] or r[1] >= size[1]:
+            continue
+        parts = [dict(p, size=[size[0], size[1]]) for p in s.describe(l["namespace"])
+                 if p.get("kind") != "popup" and abs(p["size"][0] - r[2]) <= 1 and abs(p["size"][1] - r[3]) <= 1]
+        out += worded_boxes(parts, size, origin=(round(r[0]), round(r[1])))
+    return out
+
+
+def window_cells(rect, size, cell=(160, 30), inset=14):
+    """A window's inside cut into cells, for words found by the pixels
+    alone (a window whose scene is not described: victi-settings)."""
+    x, y, w, h = (round(v) for v in rect)
+    out = []
+    for j in range(y + inset, min(size[1], y + h - inset) - cell[1] + 1, cell[1]):
+        for i in range(x + inset, min(size[0], x + w - inset) - cell[0] + 1, cell[0]):
+            out.append(("(cell)", [i, j, cell[0], cell[1]], "words"))
+    return out
+
+
+def victide_surfaces_legibility(s, looks, wallpapers, schemes=("dark", "light"), tag="dsurf", small=True, settings=True):
+    """VictiDE's own looks (`looks`: victi, victi-classic) over each test
+    picture in both schemes: the bar (against the wallpaper alone), the
+    desktop widgets (a large calendar and a clock, `victide_word_boxes`),
+    the calendar under the clock, the launcher, the notification centre and
+    a toast, the volume's display, the session menu, the status sheets
+    (network, Bluetooth, power: the session's fakes), and the Settings
+    window on two pages (its words found by the pixels: `window_cells`),
+    measured as Vitreus's are. Table OUT/TAG-legibility.txt."""
+    from PIL import Image
+    BAR = "victi-bar-HEADLESS-1"
+    folder = os.path.join(s.rt, "legibility-wallpapers")
+    pictures = legibility_wallpapers(folder, SIZE, wallpapers)
+    rows = []
+    out_path = os.path.join(s.out, f"{tag}-legibility.txt")
+    settings_bin = os.environ.get("VICTI_SETTINGS") or os.path.join(ROOT, "victi-settings", "target", "release", "victi-settings")
+    s.wm_action("focus-workspace", "7")
+    for wid in [i["id"] for i in widget_items(s)]:
+        s.msg("widgets", "remove", wid)
+    cal = s.msg("widgets", "add", "calendar", "HEADLESS-1")
+    clock = s.msg("widgets", "add", "clock", "HEADLESS-1")
+    s.msg("widgets", "size", cal, "l")
+    s.until(lambda: s.zone(WIDGETS1, label="Calendar") is not None and s.zone(WIDGETS1, label="Clock") is not None,
+            "the calendar and the clock on the desktop", timeout=60)
+    for wid, label, y in ((cal, "Calendar", 56), (clock, "Clock", 440)):
+        b = widget_box(s, WIDGETS1, label)
+        s.msg("widgets", "move", wid, str(round(SIZE[0] / 2 - b[2] / 2)), str(y))
+    for i, (summary, body) in enumerate((("Design review in 5 minutes", "Room 2, with the shell team"),
+                                         ("Download complete", "report-2026.pdf finished downloading: 4.2 MB"))):
+        subprocess.run(["notify-send", "-a", ("Calendar", "Files")[i], summary, body], env=s.env, timeout=10)
+    time.sleep(1)
+
+    def keep(path, marks=None):
+        return small_copy(path, take_marks() if marks is None else marks) if small else path
+
+    for look in looks:
+        if look_status(s)["id"] != look:
+            check(look_order(s, "apply", look) == "ok", f"{look} applied")
+            s.until(lambda: look_status(s)["state"] == "applied", f"{look} applied", timeout=240)
+            s.until(lambda: "starting" not in s.msg("status"), "every scene running again", timeout=90)
+            time.sleep(3)
+        for scheme in schemes:
+            s.write_config("victi.toml", f"version = 1\n[look]\nid = \"{look}\"\n[appearance]\nscheme = \"{scheme}\"\n")
+            time.sleep(2.5)
+            for wp in wallpapers:
+                t0 = time.time()
+                s.msg("wallpaper", "set", pictures[wp])
+                time.sleep(1)
+                s.pointer(SIZE[0] // 2, SIZE[1] - 200)
+                calm(s)
+                theme = f"{look}/{scheme}"
+                base_path = wallpaper_shown(s, f"{tag}-{look}-{scheme}-{wp}-base")
+                base = Image.open(base_path).convert("RGB")
+                plain = wallpaper_picture(pictures[wp], SIZE)
+                here = []
+
+                def add(surface, found):
+                    for words, ratio, need, what in found:
+                        here.append((tag, theme, wp, surface, words, ratio, need, what))
+                bar_boxes = [b for b in victide_layer_boxes(s, SIZE)]
+                take_marks()
+                add("bar", surface_words(base, plain, [b for b in bar_boxes if b[1][1] < 60], []))
+                base_marks = take_marks()
+                for label in ("Calendar", "Clock"):
+                    b = widget_box(s, WIDGETS1, label)
+                    if b is not None:
+                        for widget, what, word, box, need in victide_word_boxes(label, b):
+                            r = words_contrast(base, box)[0]
+                            here.append((tag, theme, wp, f"widget {widget}", f"{what} {word}", r, need, "words"))
+
+                def opened(name, how, close, wait=1.0):
+                    try:
+                        how()
+                    except Failure as e:
+                        print(f"  {name}: {e}", flush=True)
+                        here.append((tag, theme, wp, name, "(did not open)", 0.0, LEGIBLE_BODY, "-"))
+                        try:
+                            close()
+                        except Failure:
+                            pass
+                        return
+                    time.sleep(wait)
+                    calm(s)
+                    path = s.shot(f"{tag}-{look}-{scheme}-{wp}-{name.replace(' ', '-')}")
+                    im = Image.open(path).convert("RGB")
+                    add(name, surface_words(im, base, victide_layer_boxes(s, SIZE), []))
+                    keep(path)
+                    try:
+                        close()
+                    except Failure as e:
+                        print(f"  {name} closing: {e}", flush=True)
+                    time.sleep(0.8)
+
+                def calendar_open():
+                    s.click(*centre(s.zone(BAR, name="clock_hit")["box"]))
+                    s.until(lambda: s.get(BAR, "cal_open") == "true", "the calendar")
+
+                def calendar_close():
+                    if s.get(BAR, "cal_open") == "true":
+                        s.click(*centre(s.zone(BAR, name="clock_hit")["box"]))
+                    s.pointer(SIZE[0] // 2, SIZE[1] - 200)
+                opened("calendar", calendar_open, calendar_close)
+
+                def launcher_open():
+                    s.msg("launcher", "open")
+                    time.sleep(0.6)
+                    s.type("te")
+                opened("launcher", launcher_open, lambda: s.key("Escape"))
+                opened("notification centre", lambda: s.msg("notifications", "centre"),
+                       lambda: s.msg("notifications", "centre"), wait=1.2)
+                opened("toast", lambda: subprocess.run(["notify-send", "-a", "Mail", "A new message",
+                                                        "From the team: the review moved to 3 pm"], env=s.env, timeout=10),
+                       lambda: s.msg("notifications", "clear"), wait=1.0)
+                s.say(OSD, "fact hold_ms 60000")
+                opened("osd", lambda: s.msg("osd", "volume", "up"),
+                       lambda: (s.say(OSD, "fact hold_ms 1600", "emit hide_now"), s.msg("osd", "volume", "down")), wait=0.8)
+
+                def menu_close():
+                    s.key("Escape")
+                    s.until(lambda: s.layer(MENU) is None, "the menu closed")
+
+                def menu_open():
+                    s.msg("session")
+                    s.keyboard_on(MENU, "the session menu")
+                opened("session menu", menu_open, menu_close)
+                for zone, which in (("net_hit", "net"), ("bt_hit", "bt"), ("pow_hit", "pow")):
+                    if s.zone(BAR, name=zone) is None:
+                        continue
+
+                    def sheet_close(which=which):
+                        if s.get(BAR, "sheet") == which:
+                            s.key("Escape")
+                        s.pointer(SIZE[0] // 2, SIZE[1] - 200)
+                    opened(f"sheet {which}", lambda zone=zone, which=which: open_sheet(s, BAR, zone, which), sheet_close)
+                if settings and os.path.exists(settings_bin):
+                    for page in ("appearance", "windows"):
+                        p = s.spawn(f"leg-settings-{page}", [settings_bin, "--page", page, "--new-window", "--scene",
+                                                             os.path.join(ROOT, "victi-settings", "scenes", "settings", "settings.scn")])
+                        try:
+                            s.until(lambda: windows_of(s, "victi-settings"), "the Settings window", timeout=40)
+                            time.sleep(2.5)
+                            calm(s)
+                            w = windows_of(s, "victi-settings")[0]["rect"]
+                            path = s.shot(f"{tag}-{look}-{scheme}-{wp}-settings-{page}")
+                            im = Image.open(path).convert("RGB")
+                            add(f"settings {page}", surface_words(im, base, window_cells(w, SIZE), [], least=0.0))
+                            keep(path)
+                        except Failure as e:
+                            print(f"  settings {page}: {e}", flush=True)
+                        p.terminate()
+                        p.wait(10)
+                        s.until(lambda: not windows_of(s, "victi-settings"), "the Settings window closed", timeout=20)
+                keep(base_path, base_marks)
+                rows += here
+                worst = {}
+                for r in here:
+                    if r[3] not in worst or r[5] / r[6] < worst[r[3]][5] / worst[r[3]][6]:
+                        worst[r[3]] = r
+                print(f"  {look} {scheme} over {wp} ({time.time() - t0:.0f} s): " + ", ".join(
+                    f"{k_} {r[5]:.2f}{'!' if r[5] < r[6] else ''}" for k_, r in sorted(worst.items())), flush=True)
+                surfaces_table(rows, out_path)
+    s.write_config("victi.toml", "version = 1\n")
+    for wid in (cal, clock):
+        s.msg("widgets", "remove", wid)
+    s.msg("wallpaper", "reset")
+    surfaces_table(rows, out_path)
     return rows
 
 
@@ -9699,8 +10454,10 @@ def look_vitreus(s, package, victi_look):
     # The session's buttons; Log out last, which ends the stand-in launcher.
     vitreus_session_buttons(s, report)
 
-    # Its desktop widgets read over a bright, a dark and a split picture:
-    # the calendar's days and the clock's digits at WCAG's thresholds.
+    # Its desktop widgets, its bar and its panels read over a light, a dark
+    # and a busy picture: the calendar's days, the clock's digits and every
+    # word of the bar, the Control Center, the launcher and the calendar at
+    # WCAG's thresholds.
     print("look vitreus: the widgets' legibility", flush=True)
     # (on an empty workspace: the checks above leave windows, one of them
     # over the calendar)
@@ -9708,7 +10465,8 @@ def look_vitreus(s, package, victi_look):
     s.wm_action("focus-workspace", "5")
     time.sleep(1)
     vitreus_start_cards(s, hypr, look_env, run_dir)
-    vitreus_legibility(s, ["bright-flat", "dark", "split"], strict=True)
+    # A light, a dark and a busy wallpaper.
+    vitreus_legibility(s, ["bright-flat", "dark", "bright-busy"], strict=True)
     s.msg("wallpaper", "reset")
     s.wm_action("focus-workspace", "1")
 
@@ -10260,6 +11018,68 @@ def main():
             s.start()
             print("text on glass:", flush=True)
             glass_contrast(s)
+        elif "--surfaces" in sys.argv:
+            # Every surface's words over the test pictures, every theme: a
+            # table (OUT/*-legibility.txt), nothing failed. Vitreus's (if
+            # VICTI_LOOK_VITREUS names its package), then VictiDE's own looks
+            # in a session of their own; `--surfaces vitreus` or `victide`
+            # for one. VICTI_LEG_WALLPAPERS, VICTI_LEG_THEMES,
+            # VICTI_LEG_SURFACES, VICTI_LEG_LAYOUTS (themes whose bar is
+            # measured in every layout), VICTI_LEG_LOOKS: lists, separated by
+            # commas, of what to take. VICTI_LEG_MATERIALS: "budget" (the
+            # default: material shaders kept on, as on a graphics card),
+            # "default" (limen's own budget: on lavapipe the shaders are
+            # switched off for time) or "off" (`[render] material_shaders =
+            # false`: none from the start).
+            at = sys.argv.index("--surfaces")
+            only = sys.argv[at + 1] if len(sys.argv) > at + 1 and not sys.argv[at + 1].startswith("-") else None
+
+            def listed(var, default):
+                v = os.environ.get(var, "")
+                return [x for x in v.split(",") if x] if v else default
+            every = listed("VICTI_LEG_WALLPAPERS", ["bright-busy", "bright-flat", "dark", "split", "saturated", "stock-light"])
+            materials = os.environ.get("VICTI_LEG_MATERIALS", "budget")
+
+            def prepare(s):
+                if materials == "budget":
+                    s.limen_extra = ["--material-budget", "1000"]
+
+            def no_shaders(s):
+                if materials == "off":
+                    s.write_config("limen.toml", LIMEN_TOML + "[render]\nmaterial_shaders = false\n")
+                    time.sleep(2)
+            package = os.environ.get("VICTI_LOOK_VITREUS", "")
+            first = True
+            if only in (None, "vitreus") and os.path.exists(package):
+                prepare(s)
+                victi_look = vitreus_prepare(s, s.out)
+                vitreus_widgets_placed(s)
+                s.start()
+                s.debug("output-add 1920x1080+1920+0")
+                s.until(lambda: len(s.state()["outputs"]) == 2, "a second output")
+                no_shaders(s)
+                vitreus_apply(s, package, victi_look)
+                print("every surface of Vitreus:", flush=True)
+                vitreus_surfaces_legibility(s, every, listed("VICTI_LEG_THEMES", VITREUS_THEMES),
+                                            surfaces=listed("VICTI_LEG_SURFACES", None),
+                                            layouts=listed("VICTI_LEG_LAYOUTS", ["glass"]),
+                                            few=listed("VICTI_LEG_FEW", None))
+                first = False
+            elif only in (None, "vitreus"):
+                print("every surface of Vitreus: skipped (VICTI_LOOK_VITREUS names no package)", flush=True)
+            if only in (None, "victide"):
+                if not first:
+                    s.stop()
+                    globals()["SIZE"] = (1280, 720)
+                    s = Session(os.path.join(out, "victide"))
+                prepare(s)
+                s.env["VICTI_LOOK_TRIAL"] = "10"
+                s.env["VICTI_LOOKS_SYSTEM"] = os.path.join(REPO, "looks")
+                s.start(fakes=("nm", "bluez", "ppd"))
+                no_shaders(s)
+                s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=90)
+                print("every surface of VictiDE's looks:", flush=True)
+                victide_surfaces_legibility(s, listed("VICTI_LEG_LOOKS", ["victi", "victi-classic"]), every)
         elif "--legibility" in sys.argv:
             # The desktop widgets' words over every test picture, in every
             # scheme: a table (OUT/*-legibility.txt) and a picture of each
