@@ -1,85 +1,139 @@
-# victi-shell
+<p align="center">
+  <img src="docs/pictures/victide-logo.svg" alt="VictiDE logo" height="112">
+</p>
 
-The VictiDE shell: the scenes for the bar, the dock, the launcher, notifications and lock screen, the wallpaper, the on-screen display, the session menu, the screenshot tool, the clipboard history, the full-screen player, the polkit dialog and the network and Bluetooth dialog, the scenes the window manager shows (frames, overview, switcher), and the supervisor that runs the shell. Everything here runs on `scaena`.
+<h1 align="center">victi-shell</h1>
 
-- License: GPL-3.0-only (as every Cargo.toml says)
-- Design: [docs/architecture.md](docs/architecture.md)
-- Adding a bar module: [docs/bar-modules.md](docs/bar-modules.md)
+<p align="center">The VictiDE shell: bar, dock, launcher, notifications, screen lock, login screen, and their supervisor.</p>
 
-## What is here
-
-- **The bar** (`bar/`), one per output, driven by `shell.toml`: the earlier design's floating islands of glass (`[bar] height` is theirs, 30 px; the bar keeps 46), one per side, the title, the capture mark and the power button each in their own, springing to what they hold; workspaces from metator as marks (active wide and lit, occupied, urgent; a click switches, the wheel cycles; no overshoot), the window manager's mode (tiling or stacking, a click switches it), the focused window's title and app id, the clock (`[bar.clock]` format and date) with a month calendar, while something plays what plays before it in its island (the title scrolling in a fixed width; a click plays or pauses, a right click opens the full-screen player where it is installed), the tray (StatusNotifierItem, with menus that scroll when taller than the room), battery (or, without one, the power mode's glyph), network and volume (the wheel changes it, a click mutes), in the network's island Bluetooth (while there is an adapter) and the count of pending updates (`[updates]`), the night light's switch (a moon, filled while it is on; a click turns it on or off until the next scheduled change), the keyboard layout (EN, RU… from metator, while there is more than one; a click switches to the next; no key is bound to it by default: add a `[[bindings]]` entry with `action = "switch-layout"` to metator.toml, for example on `Super+comma`, or use an xkb option such as `grp:alt_shift_toggle` in limen.toml; a `[[bindings]]` list of your own replaces victi-config's default list, so start from `defaults/metator.toml`), the notification bell, a capture indicator and the power button. Top or bottom, any height. Each module takes no room when its data source is missing. The network's, Bluetooth's, the power's and the updates' sheets drop out of the status island: Wi-Fi's switch, the networks in range (scanned for only while the sheet is open), joining one in a click (a new secured one through the network dialog), airplane mode, Network settings…; Bluetooth's switch, the paired devices with their batteries, connecting and disconnecting, Bluetooth settings…; the battery, the power mode as three tiles (power-profiles-daemon; absent without it), why performance is held back, Power settings…; the pending updates, Update… (a terminal) and Later. The calendar, a tray item's menu and the tooltip hang from their island on the bar's own surface (as tall as the output, transparent and outside its input region but for what is drawn): the earlier design's drop, where island, neck and sheet are one glass (limen's region groups), melting open; one at a time; a press elsewhere or Escape closes it; separate pieces where limen does not draw the glass. Keyboard: `victi-shell msg bar focus`, then arrows, Enter, Escape, with a visible ring.
-- **The dock** (`dock/`), one per output (`[dock] outputs`): a floating glass strip at the bottom middle with the launcher's button (a grid glyph), the programs kept in it (`[dock] pinned`, desktop ids, in order), a hairline, and the programs running on that output that are not kept, in the order they appeared; one item per program (its windows grouped by app id, matched to a desktop entry by id, StartupWMClass or the id's last part, any case, the app ids of one entry being one item, so a program whose launcher and main windows say different app ids is one item; without one, a generic icon and the app id), a mark under a running one, the focused program's wider and from the accent to its second hue (the number of windows is in what it tells assistive technology). A click starts a program (as the launcher does, on that output), or focuses its window used last there (showing its workspace, and bringing it out from under a window fullscreen there), or, focused already, the next in the order they were used (repeated presses go round them all); a middle press opens a new window; a right press opens its menu: its windows, Options ▸ (Keep in Dock or Remove from Dock, Open at Login: `~/.config/autostart`), Show All Windows (with two windows or more there: metator's overview of only that program's windows on that output, from every workspace), Minimize All Windows (stacking mode only), Quit (each of its windows asked to close, politely; if one stays open, asking to save, it stops there; once they have gone, SIGTERM to the program's own processes, its tray item's included: X11 programs found through the X server's X-Resource extension, Flatpak ones through their instance files; never SIGKILL). It reserves no room: shown while no window covers it (`[dock] hide`), otherwise slid below the edge until the pointer is held at the bottom edge, and away again 400 ms after it leaves; it also goes while metator's switcher, overview or a window's menu is open on its output. Programs installed with Flatpak or Snap are found even when `$XDG_DATA_DIRS` does not name their folders (the supervisor adds them, as Settings reads them). The icons near the pointer grow (`[dock] magnification`, a raised cosine over 2.5 icons either side), the strip widening and staying in the middle; reduced motion and 1.0 turn it off. A kept program carried along the strip (pressed and moved) goes to the place it is let go at, the others making room as it passes, and `[dock] pinned` is saved; a running one carried across the hairline is kept there; Escape or letting go well above the dock sends it back. Keyboard: `victi-shell msg dock focus`, then arrows, Enter, Up for the menu, Ctrl+Left and Ctrl+Right to move a kept program, Escape.
-- **Notifications** (`notifications/`): the `org.freedesktop.Notifications` server, glass cards at the configured corner of the primary output with actions, urgency, timeouts that pause under the pointer, dismissal by click, cross or swipe, `max_visible`, do not disturb, and a notification centre (on the output the pointer is on, or a bar's from its bell).
-- **The launcher** (`launcher/`): fuzzy search over the desktop entries with icons, the ones used most and lately first, keyboard first (the wheel moves the choice a row a notch, a touchpad's fingers a row for every row they travel, as in the clipboard history); toggled with `victi-shell msg launcher toggle` (Super+D) on the output the pointer is on (`… toggle OUTPUT` on a named one). Below the applications, **files found by name** (`[launcher.files]`, on by default): the person's own folders (Desktop, Documents, Downloads, Music, Pictures, Videos) all the way down, the home folder two levels down, and any folder added; each row a glyph of its kind, the name with what matched lit, its folder (cut in the middle), when it was modified. Enter opens it in its type's default application (never runs it: a desktop entry or a script opens as text, a program is shown in its folder), Ctrl+Enter (or Ctrl+O) shows it in the file manager, Ctrl+C (or Alt+C) copies its path, and what opens gets an activation token so its window takes the focus; `/…` or `~/…` completes a path (Tab). The supervisor keeps the index of names (`supervisor/src/files`: a walk at the lowest priority, inotify, `$XDG_CACHE_HOME/victi-shell/files.idx`, readable by the user alone; nothing leaves the machine); `victi-shell msg files [status|rebuild]`; see docs/architecture.md, "Finding files".
-- **The wallpaper** (`wallpaper/`), one per output on the background layer: by default VictiDE's own picture, Tide (`wallpapers/victi-tide.png`; with it `victi-blinds.png` and `victi-light.png`, installed in `PREFIX/share/victi/wallpapers/`), or the shell's own (a still, soft gradient in the accent's family, dark or light, flat in high contrast), a plain colour, or a picture (cover, contain, center, tile; per output, or one picture spanning every output). The supervisor fits a picture to each output's own pixels (fractional scales and turned outputs included) before the scene sees it; a change cross-fades (a cut with reduced motion). Until the picture is ready the scene is a plain dark colour and the picture fades in; each output's copy is kept in the cache for the next login. `[wallpaper]` of shell.toml (`mode = "default"`, `"generated"`, `"picture"`, `"color"`), or `victi-shell msg wallpaper set PATH` (over it, until `msg wallpaper reset` or an edit of `[wallpaper]`). The first output's wallpaper is also published for the login screen (victi-greeter, which cannot read the home directory) and the lock, unless `[wallpaper] login_screen = false`: a copy made to fit 2560 × 1600 (or the name of VictiDE's own, or the colour) in `/var/lib/victi-greeter-public/UID/` where a login screen is installed, and in `$XDG_STATE_HOME/victi-shell/login-screen/UID/` for the lock (`greeter/README.md`, "Wallpapers").
-- **The on-screen display** (`osd/`): the earlier design's: it drops out of the bar's centre island as one piece of glass with it on the primary output where limen draws materials and the bar is seen there (`osd/osd.luau` tells that bar), else a pill of glass hanging under the bar (over a full-screen window, with no bar there, on another compositor), for the volume, the microphone, the backlight (where there is one), the keyboard layout (whenever metator says another one is active), Caps Lock and Num Lock (whenever metator says one went on or off; never for the state metator says when it starts); shown on any change the services report and on `victi-shell msg osd …`, which the volume and brightness keys run.
-- **The session menu** (`session/`): Settings, then lock, log out, suspend, hibernate (where logind can), restart, power off; asks with a countdown before the destructive ones, says who holds an inhibitor and asks before going past it; keyboard driven, over everything; on the output the pointer is on from `victi-shell msg session`, on a bar's own output from its power button.
-- **The polkit dialog** (`polkit/`, see [polkit/README.md](polkit/README.md)): the session's polkit authentication agent, so `pkexec`, mounting, system settings and logind's power actions with other sessions open ask for a password in the shell's own dialog: what is wanted, the action's name, whose password, a hidden field with the Caps Lock warning and the layout, a wrong answer said and asked again, Cancel and Authenticate, requests one at a time; nothing while the session is locked (a request waits for the unlock). It stays passive while another agent holds the session. `[polkit] agent` of shell.toml (on by default).
-- **The network and Bluetooth dialog** (`netagent/`, see [netagent/README.md](netagent/README.md)): NetworkManager's secret agent (a Wi-Fi or VPN password, an enterprise network's user name) and BlueZ's default pairing agent (the code a device shows, its PIN, a service), in the polkit dialog's style, on the output the pointer is on, nothing while the session is locked. Kept by the supervisor as the polkit dialog is; each role passive while nm-applet or blueman-applet holds it. `[network] agent` and `[bluetooth] agent` of shell.toml (on by default).
-- **Pending updates** (the supervisor, `supervisor/src/updates.rs`): `[updates] check` (off by default: counting asks the mirrors) counts them with `checkupdates` every `interval` hours, never on a metered connection or a battery under 20 %, never as root; the bar shows the count and a sheet, Update… opens a terminal with `sudo pacman -Syu`, Later hides it until the list changes; one notification when updates come after none. No updater.
-- **Default applications**: `victi-shell terminal [--] [COMMAND...]` opens the default terminal (`xdg-terminals.list`, chosen in Settings' Default apps; foot without a choice), which metator's Super+Return runs and the launcher's and dock's terminal entries open in unless `[launcher] terminal` names one; a screenshot's Open uses the default image viewer of `mimeapps.list` (docs/architecture.md, "Default applications").
-- **Settings**: `victi-shell msg settings [PAGE]` and the session menu start `victi-settings` (on that page); when it is not installed the order says so and a notification does too. The launcher has it through its desktop entry.
-- **The screenshot tool** (`screenshot/`): `victi-shell msg screenshot [region|window|output]`; a region dragged (or made from the keyboard) or a window picked over a frozen picture of the output the pointer is on (the others a key away), or the whole output the pointer is on at once (where the launcher opens); saved to `~/Pictures/Screenshots/`, copied, and announced with "Open" and "Copy path".
-- **The desktop widgets** (`widgets/`, see [widgets/README.md](widgets/README.md)): none until one is added; a clock, an analog clock, the month, the moon, what plays, a visualizer, the volume, the battery, the network, the batteries of Bluetooth devices, the notifications and do not disturb, the workspaces, the keyboard layout, the night light, a note, shortcuts, the machine's figures (rings), their history, the network's throughput, the disks, the busiest processes and the weather (off until `[widgets.weather]` allows it with a typed place), each a plate of glass on the earlier design's grid on the desktop of its own monitor. An edit mode (`victi-shell msg widgets edit`, Settings, a right-click) adds them from a gallery, moves them (snapping to the grid and to each other), sizes and removes them; they are saved in shell.toml's `[[widgets.item]]` by the monitor's make and model, so they follow it to another connector. An output without widgets runs nothing; a full-screen window closes them and stops every service they listen to.
-- **The night light** (the supervisor, `supervisor/src/wl/gamma.rs` and `nightlight.rs`): a warmer screen at night through the compositor's gamma ramps (`wlr-gamma-control`) on every output, monitors plugged in later too; `[night_light]` of shell.toml (off by default; 4000 K from 21:00 to 07:00 on the local clock with 20-minute fades, or always), the bar's `night_light` switch and `victi-shell msg night-light on|off|toggle|status` for the moment (until the next scheduled change). The display applies the ramps after the picture is made, so screenshots and screen sharing are not tinted; they go when the shell does. No sunset or location schedule (docs/architecture.md, "The night light").
-- **The clipboard history** (`clipboard/`): text and pictures copied lately, in memory only, never what a password manager marks secret, cleared on lock; a picker that filters as it is typed into (`victi-shell msg clipboard`, on the output the pointer is on). The supervisor keeps what was copied on the clipboard when the program that copied it quits.
-- **The player** (`player/`): what plays now, full screen over its own cover blurred, with the progress as a wave in the cover's colour, round controls, shuffle, loop, the player's volume, a chip for each player, the spectrum along the bottom, and synced lyrics from lrclib.net only when `[player] lyrics` turns them on (off by default; the supervisor fetches them, sending the artist, title, album and length only); `victi-shell msg player toggle` (Super+Alt+M, the media key) on the output the pointer is on. See [player/README.md](player/README.md).
-- **The supervisor** (`supervisor/`, binary `victi-shell`): runs every scene `shell.toml` asks for in two `scaena host` processes (or a process each) and starts them again when they fail, reloads `victi.toml` and `shell.toml` live, sends the theme to every scene, bridges metator's socket to the bars and the bars' clicks back to metator, answers `victi-shell msg`, tells the one-monitor scenes which output is primary and which one the pointer is on, and does what a scene cannot: fits wallpapers to the outputs, captures screenshots (`ext-image-copy-capture-v1`), runs the clipboard history (`ext-data-control-v1`), asks logind.
-- **The design system** (`lib/`): the earlier design's look taken over by design: tokens, the palette (dark, light, high contrast from the settings or from limen; `accent_2` and `glow` worked out from the accent), glass materials, controls with lit glass for what is on, and the glyphs, Phosphor Light (MIT, `lib/fonts/`, THIRD-PARTY.md), that all of the above share (`overlay.scn` and `glyphs.scn`: the overlays' materials and pieces, and their glyphs).
-- **The window manager's scenes** (`wm/`: frame, window menu, switcher, overview, drop hint), which `metator` draws with scaena embedded.
-- **The screen lock** (`lock/`, binary `victi-lock`, see [lock/README.md](lock/README.md)): `ext-session-lock-v1`, PAM, `lock/lock.scn` drawn with scaena's embedding; `[lock]` of `shell.toml` (idle time, PAM service, lock before sleep), and a running `--daemon` that a plain `victi-lock` asks to lock.
-- **The login screen** (`greeter/`, binaries `victi-greeter` and `victi-greeter-session`, see [greeter/README.md](greeter/README.md)): a greetd greeter. The wrapper runs limen on DRM with the greeter as its only client; the greeter lists the users (pictures or initials) and the sessions (`wayland-sessions`, `xsessions`; VictiDE first), carries any PAM conversation through greetd, has suspend, restart and power off, the accessibility settings of the system's `victi.toml` and a menu for them, every monitor, and starts the chosen session with the environment a display manager gives.
-
-## Running
+victi-shell is the shell of VictiDE, a Wayland desktop environment written in Rust: what you see and press that is not an application window. It holds the scenes for the bar, the dock, the launcher, notifications and the rest, the scenes the window manager draws (frames, switcher, overview), and three programs: the supervisor `victi-shell` that runs the scenes, the screen lock `victi-lock` and the login screen `victi-greeter`. The scenes are drawn by [scaena](https://github.com/VictiDE/scaena).
 
 ```
-sh tests/check.sh                     # scaena --check on every scene (SCAENA=path to the binary)
-cd supervisor && cargo test           # plan, feeds, sockets, metator's state, msg, Exec parsing, restarts, examples/shell.toml
-cd lock && cargo test                 # the lock's state machine, password buffer, PAM saying no, the daemon's socket, sleep
-cd greeter && cargo test              # greetd's protocol, the greeter's state machine, sessions, users, the wrapper
-VICTI_LIMEN=… cargo test --test e2e   # (in greeter/) the login screen under headless limen and a fake greetd
-tests/e2e/run.py OUT [--gallery]      # the whole shell under headless limen (below)
-victi-shell [--scenes DIR] [--scaena PATH] [--config-dir DIR]
-victi-shell msg launcher toggle       # see victi-shell --help for every order
-tests/e2e/run.py OUT --dock           # only the dock's checks
-tests/e2e/run.py OUT --night-light    # only the night light's checks
-tests/e2e/run.py OUT --polkit         # only the polkit dialog's checks, against a fake polkit
-tests/e2e/run.py OUT --widgets        # only the desktop widgets' checks (and pictures of them)
-tests/e2e/run.py OUT --glass-dim      # only light words on a lightly tinted glass with `dim` over a white window
-tests/e2e/run.py OUT --materials      # only glass drawn by a scene's own shaders (materials) on limen
-tests/e2e/run.py OUT --contrast       # only the text colours on every glass over black and white, both schemes
-tests/e2e/run.py OUT --status         # only the network, Bluetooth and power sheets, against fakes of scaena's
-tests/e2e/run.py OUT --netagent       # only the network and Bluetooth dialog, against the same fakes
-tests/e2e/run.py OUT --updates        # only the pending updates, with a fake check command
-tests/e2e/run.py OUT --files          # only the launcher's files, in a fixture home
-cd supervisor && VICTI_FILES_BENCH=DIR cargo test --release -- --ignored bench_one_million --nocapture
-                                      # the index measured with a million files made in DIR (remove it after)
-VICTI_SHELL_LOG=debug victi-shell     # also the routine, the hosts' own output, a bar click's traces
+                      victi-session   launcher: starts the parts, keeps them running
+                            |
+                            v
+ applications --Wayland--> +------------------------+     limen-protocols
+ (X11 programs through     | limen    compositor    | <-- the limen_* protocol XML that
+  xwayland-satellite)      +------------------------+     limen and its clients share
+                             ^           ^         ^
+          window management  |  layer    |  screen |
+          (one client only)  |  shell,   | capture |
+                             |  glass    |         |
+                       +---------+ +-------------+ +--------------+
+                       | metator | | victi-shell | | victi-portal | <--D-Bus--> xdg-desktop-portal
+                       | window  | | bar, dock,  | | screenshots, |
+                       | manager | | lock, ...   | | screen casts |
+                       +---------+ +-------------+ +--------------+
+                             \           |           /
+                        +----------------------------------+
+                        | scaena   scene runtime: draws    |
+                        | their frames, panels and dialogs |
+                        +----------------------------------+
+
+ victi-config    settings schema and defaults: every part reads ~/.config/victi/*.toml through it
+ victi-settings  the Settings window: writes those files (drawn with scaena)
+
+ >>> you are here: victi-shell <<<
 ```
 
-The supervisor finds the scenes at `--scenes`, `$VICTI_SCENES`, `PREFIX/share/victi/scenes` next to its binary, `/usr/share/victi/scenes`, or the current directory. A key for the launcher, in metator.toml:
+![The VictiDE desktop: the bar, two desktop widgets and the dock over the default wallpaper](docs/pictures/desktop.jpg)
+
+*The bar, a clock and a calendar widget, and the dock. Rendered by the end-to-end tests on software Vulkan, with placeholder dock entries. The bar with its calendar open: [looks/victi/previews/dark.png](looks/victi/previews/dark.png).*
+
+## Status
+
+Version 0.3.0 (all nine VictiDE repositories carry the same version and are released together). Linux on Wayland, x86_64. Tested by the project's own suites on software Vulkan (lavapipe) and on one desktop computer: an NVIDIA GeForce RTX 4060 with NVIDIA's proprietary driver, one monitor, an Arch-based system. **Not tested:** AMD and Intel graphics (Mesa's drivers), laptops, more than one real monitor, sleep and resume, and a real screen reader. For the shell in particular: the battery, the backlight keys, NetworkManager, BlueZ and power-profiles-daemon were tested only against fakes, and the login screen only against a fake greetd.
+
+## What it does
+
+- A bar on each monitor: workspaces, the window manager's mode, the title, clock and calendar, tray, network, Bluetooth, volume, battery, night light, notifications.
+- A dock, a launcher that finds applications and files, notifications with a notification centre, an on-screen display for volume and brightness.
+- A session menu (lock, log out, suspend, restart, power off), a screenshot tool, a clipboard history, a full-screen player, desktop widgets, a night light.
+- The wallpaper: three pictures of VictiDE's own, a generated one, a colour or your picture.
+- The password dialogs of the session: polkit, and NetworkManager's and BlueZ's.
+- `victi-lock`: the screen lock (`ext-session-lock-v1`, PAM), on request, when idle and before sleep.
+- `victi-greeter`: a login screen for greetd (optional; set up by hand).
+- Looks: whole setups of the desktop's appearance, applied live and turned back if a part does not come up. Two are built in: VictiDE (`victi`) and Victi Classic (`victi-classic`).
+
+Nothing here contacts the network unless you turn it on: synced lyrics (lrclib.net), the weather widget (Open-Meteo) and the count of pending updates are off by default.
+
+## Install
+
+victi-shell is installed as one of VictiDE's packages, together with the others and at the same version. On Arch Linux, from the AUR:
+
+```
+yay -S victi          # the meta package: builds and installs every part
+```
+
+This repository becomes the packages `victi-shell` and, for the login screen, `victi-greeter` (optional: it enables and configures nothing; its install message prints the steps). Without an AUR helper, building from source and the build dependencies: [victi-session, "Install"](https://github.com/VictiDE/victi-session#install).
+
+From source, the repositories build against each other by relative path, so they sit side by side:
+
+```
+git clone https://github.com/VictiDE/victi-session.git
+sh victi-session/dev/setup.sh       # clones the other eight repositories next to it
+cd victi-shell/supervisor && cargo build --release     # likewise in ../lock and ../greeter
+```
+
+## Use
+
+The session launcher starts `victi-shell` and `victi-lock --daemon`. From a key binding or a terminal:
+
+```
+victi-shell msg launcher toggle     # the launcher (Super+D by default)
+victi-shell msg session             # the session menu
+victi-shell msg look list           # the looks installed; `look apply ID`, `look revert`
+victi-shell msg status              # what runs
+victi-lock                          # lock now (Super+L by default)
+```
+
+`victi-shell --help` lists every order. Settings are in `~/.config/victi/shell.toml`; [examples/shell.toml](examples/shell.toml) explains every key. The bar at the bottom, for example:
 
 ```toml
-[[bindings]]
-chord = "Super+D"
-action = "spawn"
-command = ["victi-shell", "msg", "launcher", "toggle"]
+[bar]
+position = "bottom"
 ```
 
-The bindings for the volume, brightness and screenshot keys, the session menu, the clipboard history and the player are victi-config's defaults (listed in [docs/architecture.md](docs/architecture.md#key-bindings)); the settings of the features are in `examples/shell.toml`.
+## Documentation
 
-## The end-to-end test
+| | |
+|---|---|
+| [docs/architecture.md](docs/architecture.md) | the design: the supervisor, the hosts, each component, the key bindings |
+| [docs/reference.md](docs/reference.md) | details kept out of this page: every component at length, the end-to-end test |
+| [docs/bar-modules.md](docs/bar-modules.md) | adding a module to the bar |
+| [examples/shell.toml](examples/shell.toml) | `shell.toml` with every key explained |
+| [lock/README.md](lock/README.md) | the screen lock: options, PAM, the daemon, sleep |
+| [greeter/README.md](greeter/README.md) | the login screen and its setup with greetd |
+| [polkit/README.md](polkit/README.md), [netagent/README.md](netagent/README.md) | the password dialogs |
+| [widgets/README.md](widgets/README.md), [player/README.md](player/README.md) | the desktop widgets, the player |
+| [wallpapers/LICENSE.md](wallpapers/LICENSE.md) | the licence of the wallpapers |
 
-`tests/e2e/run.py` runs limen (headless), metator and victi-shell on a private runtime directory with a private session bus, a private system bus with a fake logind (`tests/e2e/fake_login1.py`: nothing can be turned off) and a private sound server (pipewire, wireplumber with every hardware monitor off, pipewire-pulse, a null sink, a virtual microphone), drives them through limen's debug socket and checks what happens: workspaces switched by clicking the bar, the mode, the calendar, the volume, a tray item and its menu, a notification's action, do not disturb, the launcher typed into and launching, the bar from the keyboard; the wallpaper (its fits, the cross-fade and its cut, a second output turned every way at 1.25); the on-screen display; the keyboard's layouts in the bar and on the display; two outputs (the primary one, what a bar opens on its own; what a key or `msg` summons on the output the pointer is on, though the focus is on the other; the bar's height and the overlays' tuning changed five times a moment apart, no scene reading a copy that is gone); the session menu (suspend, restart and power off past an inhibitor, the countdown, lock, log out); screenshots (the output, a region dragged and one from the keyboard, a window, the notification's actions); the clipboard history; Settings (missing, started on a page, from the session menu); the dock (its items, starting and focusing, its marks, its menu and submenu, Open at Login, Quit of a program that stays in the tray and of one that asks to save, hiding under windows and coming back at the edge, a hidden dock taking no clicks, the magnification's sizes, the keyboard, a turned output at 1.5, carrying items to another place, a running one into the kept ones, Escape and a drop far above sending them back, back within 600 ms of metator's overview closing, also after its output changed size and scale); a scene failing inside its host and a host killed, each coming back; then two programs racing for the clipboard, `[notifications] do_not_disturb` from shell.toml, an Escape let go after the calendar closed (the calendar opens again and stays open; scaena a3f33ff or newer) and the supervisor killed five times at random moments. `--player` checks the full-screen player alone, against media players of its own (`fake_mpris.py`) and a stand-in for lrclib.net. `--polkit` runs the polkit dialog's checks alone against `fake_polkit.py` (polkitd and polkit's helper on the test's private system bus; polkit/README.md, "Tests"). `--status` and `--netagent` run the status island's sheets and the network dialog against scaena's fake NetworkManager, BlueZ and power-profiles-daemon (`scaena/tests/fakes/netbt.py`) on that bus; `--updates` the pending updates with a fake check command; `--contrast` measures the text colours on every glass. `--gallery` adds pictures of every surface in dark, light, high contrast and a large font. Binaries come from `VICTI_LIMEN`, `VICTI_STUB_CLIENT`, `VICTI_METATOR`, `VICTI_SCAENA`, `VICTI_SHELL` or the side-by-side checkouts' release builds; it needs python3 with PIL, dbus-python and PyGObject (with GTK 3, for the dock's tray program), `dbus-daemon`, `notify-send`, pipewire, wireplumber and `pactl`. Software Vulkan by default, `VICTI_E2E_GPU=hardware` for the card. It has passed on both (lavapipe and an RTX 4060).
+## Tests
 
-## Status and limits
+```
+sh tests/check.sh                 # scaena --check on every scene (SCAENA=path to the binary)
+cd supervisor && cargo test       # likewise in lock/ and greeter/
+tests/e2e/run.py OUT              # the whole shell under headless limen; pictures and logs in OUT
+```
 
-- limen takes input regions into account when it decides what is under the pointer, and arranges layer surfaces by layer and exclusive zone, not by age, so a bar that starts again still pushes the notification popups down. scaena nevertheless unmaps every closed layer surface, so nothing transparent covers the windows (docs/architecture.md, "Surfaces that are not there").
-- The default `shell.toml` (victi-config) is the whole bar and every feature with the shell's own values; `examples/shell.toml` is the same with every key explained (`[wallpaper]`, `[osd]`, `[session]`, `[screenshot]`, `[clipboard]`, `[player]`, `[shell]`).
-- The supervisor's scenes and programs end with it (each is started with the supervisor's death as its own signal, so none is left behind): when the supervisor itself is killed or crashes, the wallpaper, the bar and the dock are gone and limen's bare background shows until victi-session starts the supervisor again, a second or two later. Keeping the wallpaper up across that would take a wallpaper the next supervisor adopts instead of starting, which it does not do.
-- The scenes run in two `scaena host` processes (the session menu, the screenshot tool, the clipboard history and the polkit dialog in a second one); a native crash in a host takes its scenes down until the supervisor starts it again, a second or so later. `[shell] host = false` (or `VICTI_SHELL_HOST=off`) runs a process per scene (docs/architecture.md, "Hosts").
-- Battery could not be tested with real data (the build machine has no battery); NetworkManager, BlueZ and power-profiles-daemon only as scaena's fakes on the test's private system bus (the network and Bluetooth dialog, the status sheets). The backlight keys could not be tried with a backlight (the build machine has none): without one they show nothing, as they should.
-- What the shell still needs from its neighbours (limen's window identifiers): docs/architecture.md, "What the overlays need from elsewhere".
-- What a person summons (the launcher, the session menu, the clipboard history, the player, the notification centre from a key, the screenshot tool) opens on the output the pointer is on, as metator last heard it from limen (a key's own press tells it), else the focused one, else the primary one; what shows by itself (notification popups, the on-screen display) goes to metator's primary output (docs/architecture.md, "One monitor: where the person is, or the primary output"); tested with two headless outputs.
-- On a multi-monitor setup a click on another output's workspace walks metator's focus there with `focus-output-left/right` first (metator's `focus-workspace` acts on the focused output); tested on one output only.
+The end-to-end test runs limen, metator and the shell on private buses, with a fake logind and a private sound server, and drives them through limen's debug socket.
+
+## Known limits
+
+- The login screen has never run against a real greetd on a real machine.
+- The battery, the backlight, Wi-Fi and Bluetooth have been tested with fakes only.
+- The night light has no sunset schedule and has not been tried on a real monitor.
+- If the supervisor itself stops, the bar, the dock and the wallpaper are gone until the session launcher starts it again, a second or two later.
+- The lock, the login screen, the password dialogs and the portal's pickers are never replaced by a look.
+
+## Contributing and security
+
+Report a problem in the issue tracker of the repository it belongs to; when it is not clear which part is at fault, use [victi-session's](https://github.com/VictiDE/victi-session/issues) and attach the output of `victi-session --version --all`. Changes come as pull requests against `main`. `sh tests/check.sh` and, in `supervisor/`, `lock/` and `greeter/`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` should pass.
+
+Do not open a public issue for a vulnerability. Use GitHub's private vulnerability reporting on this repository: the Security tab, "Report a vulnerability".
+
+## Licence
+
+GPL-3.0-only: [LICENSE](LICENSE) is the text of the GNU General Public License, version 3. The wallpapers are VictiDE's own, under the same licence ([wallpapers/LICENSE.md](wallpapers/LICENSE.md)). The icon font (Phosphor Light, MIT) and other third-party parts are named in [THIRD-PARTY.md](THIRD-PARTY.md).
+
+Logo: the VictiDE logo (`docs/pictures/victide-logo.svg`) is VictiDE's own artwork, Copyright (C) 2026 The VictiDE authors, under the GNU General Public License, version 3, as victi-settings (where it ships) records it.
