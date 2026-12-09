@@ -708,3 +708,35 @@ fn a_look_that_is_gone_is_told_once() {
     s.applied("glass");
     assert_eq!(s.told, vec!["glassy gone".to_owned()]);
 }
+
+#[test]
+fn a_looks_effects_go_to_limen_as_a_plan_of_their_own() {
+    let m = Manifest::parse(
+        "[look]\nid = \"a\"\nname = \"A\"\nversion = \"1.0.0\"\nkind = \"style\"\n[effects.close]\nshader = \"builtin:dissolve-close\"\n[effects.workspace]\nshader = \"builtin:glide\"\n",
+    )
+    .unwrap();
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("effects");
+    let plan = victi_config::fx::look_plan(&m, Path::new("/looks/a"), None).unwrap();
+    let file = write_plan_in(&root, &plan).unwrap();
+    assert_eq!(victi_config::fx::Plan::parse(&std::fs::read_to_string(&file).unwrap()).unwrap(), plan);
+    let want = effect_keys(&m, &file);
+    assert_eq!(want["motion.workspace"].as_str(), Some("look"), "its switch drawn by its effect");
+    let (text, wrote) = limen_text(None, &want, &BTreeMap::new()).unwrap();
+    let text = text.unwrap();
+    assert!(text.contains(&format!("look_effects = \"{}\"", file.display())), "{text}");
+    assert_eq!(wrote.len(), 2);
+    // Another plan (an option changed): a new file, the old one gone.
+    let mut other = plan.clone();
+    other.hooks.remove("close");
+    let file2 = write_plan_in(&root, &other).unwrap();
+    assert_ne!(file, file2);
+    assert!(!file.exists() && file2.exists());
+    // A look that says how it switches keeps its word.
+    let said = Manifest::parse(
+        "[look]\nid = \"a\"\nname = \"A\"\nversion = \"1.0.0\"\nkind = \"style\"\n[style.motion]\nworkspace = \"fade\"\n[effects.workspace]\nshader = \"builtin:glide\"\n",
+    )
+    .unwrap();
+    assert!(!effect_keys(&said, &file2).contains_key("motion.workspace"));
+    assert!(needs_shader_check(&m));
+}
