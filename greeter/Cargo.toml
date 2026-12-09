@@ -44,3 +44,9 @@ png = "0.18"
 # greetd's own protocol crate: the fake greetd of the tests reads and writes
 # with it, and the unit tests check our messages against it.
 greetd_ipc = { version = "0.10.3", features = ["sync-codec"] }
+
+[lints.rust]
+# lock/src/facerelay.rs, which the greeter shares, has a test-build branch
+# behind victi-lock's feature `test-auth`; the greeter has no such feature,
+# so that branch is never in it.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("test-auth"))'] }
