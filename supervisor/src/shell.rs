@@ -1633,10 +1633,20 @@ impl Shell {
                     &Target::SessionMenu,
                     &self.summon(vec![format!("emit ask {}", action.index())]),
                 ) {
-                    0 => Err("the session menu is not running".into()),
+                    // A shell look that replaced the menu: its own power
+                    // menu, where the person confirms it as that look asks
+                    // (its `[shell.msg]` "session"), never nothing.
+                    0 => self
+                        .look_answers(&["session"])
+                        .unwrap_or_else(|| Err("the session menu is not running".into())),
                     _ => Ok(String::new()),
                 }
             }
+            crate::control::Order::SessionNow(action) if !self.session_offers(action) => Err(format!(
+                "{} is not among the actions of [session] in shell.toml",
+                action.word()
+            )),
+            crate::control::Order::SessionNow(action) => self.session_now(action),
             crate::control::Order::SessionLocked => {
                 self.session_locked();
                 self.set_locked(true);
@@ -2069,6 +2079,53 @@ impl Shell {
                     }
                 });
             }
+        }
+    }
+
+    /// `session ACTION now`: what a surface that asked already (a shell
+    /// look's power menu, held to confirm) has the session do, as the
+    /// menu's "do" does it, without a second question: log out through the
+    /// launcher, the rest through logind (interactive: its polkit questions
+    /// are VictiDE's dialog's). An inhibitor in the way is said in the log
+    /// and left to logind's rules, as the menu's "anyway" leaves it. The
+    /// answer waits for logind a few seconds: past them (a password being
+    /// asked) it says the action was asked, and the outcome goes to the log.
+    fn session_now(&self, action: Power) -> Result<String, String> {
+        if action == Power::Lock {
+            return self.lock_now().map(|()| String::new());
+        }
+        if matches!(
+            action,
+            Power::Suspend | Power::Hibernate | Power::Reboot | Power::Poweroff
+        ) {
+            let (_, inhibitors) = power::query();
+            for i in inhibitors.iter().filter(|i| i.blocks(action)) {
+                eprintln!(
+                    "victi-shell: session: {} asked past an inhibitor: {} ({}); logind decides",
+                    action.word(),
+                    if i.who.is_empty() { "a program" } else { &i.who },
+                    i.why
+                );
+            }
+        }
+        if matches!(action, Power::Suspend | Power::Hibernate) {
+            self.session_locked();
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let done = match action {
+                Power::Logout => power::logout(),
+                other => power::logind(other),
+            };
+            match &done {
+                Ok(()) => eprintln!("victi-shell: session: {} asked for (now)", action.word()),
+                Err(e) => eprintln!("victi-shell: session: {} (now): {e}", action.word()),
+            }
+            let _ = tx.send(done);
+        });
+        match rx.recv_timeout(Duration::from_secs(3)) {
+            Ok(done) => done.map(|()| String::new()),
+            Err(_) => Ok(format!("{} asked; the system is still answering", action.word())),
         }
     }
 
