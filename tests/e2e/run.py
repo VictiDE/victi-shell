@@ -5107,6 +5107,30 @@ def wallpaper_shown(s, name, spots=((330, 330), (1250, 690), (40, 600))):
     return path
 
 
+def window_drawn(s, name, rect, quiet=2.0):
+    """A picture of the screen taken once the window at `rect` (x, y, w, h)
+    has stopped changing for `quiet` seconds: a window that has just mapped
+    may show its plates before its words, the longer the busier the machine.
+    Gives up after a time scaled by the machine's load. The path of the last
+    picture."""
+    from PIL import Image
+    x, y, w, h = (int(v) for v in rect)
+    box = (max(0, x), max(0, y), min(SIZE[0], x + w), min(SIZE[1], y + h))
+    load = max(1.0, os.getloadavg()[0] / (os.cpu_count() or 1))
+    end = time.time() + 30 * load
+    last, since, path = None, time.time(), None
+    while True:
+        path = s.shot(name)
+        now = Image.open(path).convert("L").crop(box).tobytes()
+        if now != last:
+            last, since = now, time.time()
+        elif time.time() - since >= quiet:
+            return path
+        if time.time() > end:
+            return path
+        time.sleep(0.5)
+
+
 def vitreus_widgets_placed(s):
     """Vitreus's desktop widgets on before it starts (their scenes' own
     files, as its Settings > Widgets leaves them): the calendar across the
@@ -6162,7 +6186,7 @@ def victide_surfaces_legibility(s, looks, wallpapers, schemes=("dark", "light"),
                             time.sleep(2.5)
                             calm(s)
                             w = windows_of(s, "victi-settings")[0]["rect"]
-                            path = s.shot(f"{tag}-{look}-{scheme}-{wp}-settings-{page}")
+                            path = window_drawn(s, f"{tag}-{look}-{scheme}-{wp}-settings-{page}", w)
                             im = Image.open(path).convert("RGB")
                             add(f"settings {page}", surface_words(im, base, window_cells(w, SIZE), [], least=0.0))
                             keep(path)
