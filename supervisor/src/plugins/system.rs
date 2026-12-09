@@ -408,15 +408,21 @@ mod pulse {
             .find(|p| p.is_absolute() && std::fs::metadata(p).is_ok())
     }
 
+    /// The length of the native protocol's cookie.
+    const COOKIE: usize = 256;
+
     impl Pulse {
         pub fn connect(name: &str) -> R<Pulse> {
             let path = socket_path().ok_or("no sound server")?;
             let stream = UnixStream::connect(path).map_err(|e| format!("the sound server: {e}"))?;
             stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
             let mut sock = BufReader::new(stream);
+            // A server that checks it takes 256 bytes; one that does not
+            // (PipeWire's) still wants that many: zeros where there is none.
             let cookie = pulseaudio::cookie_path_from_env()
                 .and_then(|p| std::fs::read(p).ok())
-                .unwrap_or_default();
+                .filter(|c| c.len() == COOKIE)
+                .unwrap_or_else(|| vec![0; COOKIE]);
             let auth = protocol::AuthParams {
                 version: protocol::MAX_VERSION,
                 supports_shm: false,
