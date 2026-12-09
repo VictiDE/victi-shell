@@ -120,21 +120,25 @@ part PluginWidget {
         group {
             show: pw_p0
             move: pw_p0ox + 12 + space_3, pw_p0oy + 36 + pw_p0cy * ui
+            clip box { from: -12 - space_3, -pw_p0cy * ui; size: pw_p0ow, pw_p0oh - 36 }
             image pw_im0 { at: pw_p0x * (pw_p0ow - 24 - 2 * space_3), pw_p0y * pw_p0ch * ui; size: pw_p0w * (pw_p0ow - 24 - 2 * space_3), pw_p0h * pw_p0ch * ui; fit: contain }
         }
         group {
             show: pw_p1
             move: pw_p1ox + 12 + space_3, pw_p1oy + 36 + pw_p1cy * ui
+            clip box { from: -12 - space_3, -pw_p1cy * ui; size: pw_p1ow, pw_p1oh - 36 }
             image pw_im1 { at: pw_p1x * (pw_p1ow - 24 - 2 * space_3), pw_p1y * pw_p1ch * ui; size: pw_p1w * (pw_p1ow - 24 - 2 * space_3), pw_p1h * pw_p1ch * ui; fit: contain }
         }
         group {
             show: pw_p2
             move: pw_p2ox + 12 + space_3, pw_p2oy + 36 + pw_p2cy * ui
+            clip box { from: -12 - space_3, -pw_p2cy * ui; size: pw_p2ow, pw_p2oh - 36 }
             image pw_im2 { at: pw_p2x * (pw_p2ow - 24 - 2 * space_3), pw_p2y * pw_p2ch * ui; size: pw_p2w * (pw_p2ow - 24 - 2 * space_3), pw_p2h * pw_p2ch * ui; fit: contain }
         }
         group {
             show: pw_p3
             move: pw_p3ox + 12 + space_3, pw_p3oy + 36 + pw_p3cy * ui
+            clip box { from: -12 - space_3, -pw_p3cy * ui; size: pw_p3ow, pw_p3oh - 36 }
             image pw_im3 { at: pw_p3x * (pw_p3ow - 24 - 2 * space_3), pw_p3y * pw_p3ch * ui; size: pw_p3w * (pw_p3ow - 24 - 2 * space_3), pw_p3h * pw_p3ch * ui; fit: contain }
         }
     }
