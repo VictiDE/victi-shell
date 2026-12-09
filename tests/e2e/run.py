@@ -7756,12 +7756,24 @@ def plugins_grants(s, BAR):
     s.msg("plugin", "disable", "e2e-grants")
 
 
+POP = "victi-plugpop"
+
+
+def pop_open(s, key=None):
+    """The plugins' popup scene (plugpop/) shows a popup (`key`'s)."""
+    try:
+        return s.get(POP, "shown") == "true" and (key is None or s.get(POP, "pop.key") == key)
+    except Exception:
+        return False
+
+
 def plugins_kit(s, BAR):
-    """The kit's test plugin: a popup opened from the bar's keyboard path,
-    Tab and the arrows along its controls with the ring drawn, Enter and
-    Space pressing, a field written in and sent, Escape closing it with the
-    keyboard back on its indicator; a canvas picture; a choice of five as a
-    drop-down row; its files changed under it, stopped until approved."""
+    """The kit's test plugin: a popup opened from the bar's keyboard path
+    (drawn by the plugins' popup scene, never the bar), Tab and the arrows
+    along its controls with the ring drawn, Enter and Space pressing, a
+    field written in and sent, Escape closing it with the keyboard back on
+    its indicator; a canvas picture; a choice of five as a drop-down row;
+    its files changed under it, stopped until approved."""
     check(s.msg("plugin", "enable", "e2e-kit") == "", "e2e-kit turned on")
     s.until(lambda: plugin_list(s)["e2e-kit"]["state"] == "running", "e2e-kit running", timeout=30)
     s.until(lambda: "e2e-kit" in (s.get(BAR, "plugins.bar") or ""), "its indicator in the bar", timeout=30)
@@ -7775,13 +7787,15 @@ def plugins_kit(s, BAR):
     s.until(lambda: s.get(BAR, "kb") == "true", "the bar to take the keyboard")
     check(bar_ring_to_plugin(s, BAR, "e2e-kit"), "the ring on the kit's indicator")
     s.key("Return")
-    s.until(lambda: s.get(BAR, "sheet") == "plg", "its popup opened from the keyboard", timeout=20)
-    s.until(lambda: float(s.get(BAR, "pk") or -1) >= 0, "the ring on its first control")
-    first = int(float(s.get(BAR, "pk")))
+    s.until(lambda: pop_open(s, "e2e-kit"), "its popup opened from the keyboard", timeout=20)
+    check(s.zone(BAR, name="plg_sheet_box") is None and s.zone(BAR, name="pop_box") is None,
+          "the bar holds no popup of its own")
+    s.until(lambda: float(s.get(POP, "pk") or -1) >= 0, "the ring on its first control")
+    first = int(float(s.get(POP, "pk")))
     s.key("Tab")
-    s.until(lambda: int(float(s.get(BAR, "pk"))) != first, "Tab to the next control")
+    s.until(lambda: int(float(s.get(POP, "pk"))) != first, "Tab to the next control")
     s.chord("LeftShift", "Tab")
-    s.until(lambda: int(float(s.get(BAR, "pk"))) == first, "Shift+Tab back")
+    s.until(lambda: int(float(s.get(POP, "pk"))) == first, "Shift+Tab back")
     time.sleep(1)
     s.settle()
     s.shot("plugins-kit-keyboard")
@@ -7795,7 +7809,7 @@ def plugins_kit(s, BAR):
     # Down to the field, Enter to write in it, words, Enter to send.
     s.key("Down")
     s.key("Return")
-    s.until(lambda: float(s.get(BAR, "pf") or -1) >= 0, "the field written in")
+    s.until(lambda: float(s.get(POP, "pf") or -1) >= 0, "the field written in")
     s.type("hello")
     s.key("Left")
     s.key("Left")
@@ -7808,16 +7822,16 @@ def plugins_kit(s, BAR):
     time.sleep(1)
     s.settle()
     s.shot("plugins-kit-picture")
-    check(any("plugin-pictures" in (s.get(BAR, f"plg_pic{i}") or "") for i in range(4)),
+    check(any("plugin-pictures" in (s.get(POP, f"plg_pic{i}") or "") for i in range(4)),
           "the canvas's picture is a file the shell keeps")
     # Escape leaves the field, the popup still open; Escape again closes
     # it, the keyboard back on its indicator.
-    if float(s.get(BAR, "pf") or -1) >= 0:
+    if float(s.get(POP, "pf") or -1) >= 0:
         s.key("Escape")
-        s.until(lambda: float(s.get(BAR, "pf") or -1) < 0, "Escape left the field")
-        check(s.get(BAR, "sheet") == "plg", "the popup still open after leaving its field")
+        s.until(lambda: float(s.get(POP, "pf") or -1) < 0, "Escape left the field")
+        check(pop_open(s, "e2e-kit"), "the popup still open after leaving its field")
     s.key("Escape")
-    s.until(lambda: s.get(BAR, "sheet") != "plg", "Escape closed the popup")
+    s.until(lambda: not pop_open(s), "Escape closed the popup")
     check(s.get(BAR, "kb") == "true" and bar_ring_to_plugin(s, BAR, "e2e-kit"),
           "the keyboard back on its indicator")
     s.key("Escape")
@@ -7874,15 +7888,21 @@ def plugins(s):
     z = s.zone(BAR, name="p_hit")
     x, y = centre(z["box"], (s.bar_layer()["rect"][0], s.bar_layer()["rect"][1]))
     s.click(x, y)
-    s.until(lambda: s.zone(BAR, name="plg_sheet_box") is not None and s.get(BAR, "sheet") == "plg", "its popup", timeout=20)
-    s.until(lambda: int(float(s.get(BAR, "plg_body") or 0)) > 0, "the popup's rows")
+    s.until(lambda: pop_open(s, "system-monitor") and s.zone(POP, name="pop_box") is not None, "its popup", timeout=20)
+    s.until(lambda: int(float(s.get(POP, "pop.h") or 0)) > 60, "the popup's rows")
+    # Under the indicator: its middle inside the indicator's width, its
+    # top under the bar.
+    px, py, pw = (float(s.get(POP, n)) for n in ("pop.x", "pop.y", "pop.w"))
+    check(z["box"][0] - 2 <= px + pw / 2 <= z["box"][0] + z["box"][2] + 2 or px <= 8 or px + pw >= SIZE[0] - 8,
+          f"the popup hangs under its indicator ({px:.0f}+{pw:.0f} against {z['box']})")
+    check(py >= s.bar_layer()["exclusive_zone"] - 1, f"the popup under the bar ({py:.0f})")
     time.sleep(4.5)
     s.settle()
     s.shot("plugins-popup")
     st = plugin_state(s, "system-monitor")
     check(st.get("state") == "running", f"the popup open, the plugin runs ({st.get('state')}, {st.get('last_error')})")
     s.key("Escape")
-    s.until(lambda: s.get(BAR, "sheet") != "plg", "the popup closed")
+    s.until(lambda: not pop_open(s), "the popup closed")
     s.pointer(SIZE[0] // 2, SIZE[1] // 2)  # off the indicator: its tooltip goes
 
     wid = s.msg("widgets", "add", "plugin:system-monitor", "HEADLESS-1")
@@ -7937,11 +7957,12 @@ def plugins(s):
     z = s.zone(BAR, name="p_hit")
     x, y = centre(z["box"], (s.bar_layer()["rect"][0], s.bar_layer()["rect"][1]))
     s.click(x, y)
-    s.until(lambda: s.get(BAR, "sheet") == "plg", "its popup under Classic", timeout=20)
+    s.until(lambda: pop_open(s, "system-monitor"), "its popup under Classic", timeout=20)
     time.sleep(3)
     s.settle()
     s.shot("plugins-popup-classic")
     s.key("Escape")
+    s.until(lambda: not pop_open(s), "the popup closed under Classic")
     s.pointer(SIZE[0] // 2, SIZE[1] // 2)
     s.until(lambda: look_status(s)["state"] == "applied", "Classic's trial to end", timeout=90)
     check(look_order(s, "revert") == "ok", "back to VictiDE's look")

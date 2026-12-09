@@ -1,14 +1,17 @@
-// A plugin's popup under a shell look (a look that runs a shell of its own,
-// such as Vitreus): the look's tray shows the plugin's indicator as a
-// status-notifier item (supervisor/src/plugins/sni.rs), and a press on it
-// opens this, drawn by VictiDE with the kit (lib/kit.scn) in the look's
-// colours, corners and glass (`ls_*` of lib/theme.scn, from the style the
-// look told: supervisor/src/lookstyle.rs).
+// A plugin's popup, drawn by VictiDE with the kit (lib/kit.scn) in the
+// look's colours, corners and glass (`ls_*` of lib/theme.scn, from the
+// style the look told: supervisor/src/lookstyle.rs; VictiDE's own where
+// it told none). It opens from VictiDE's bar (a press of the plugin's
+// indicator, bar/modules/plugins.scn) or, under a look whose bar is not
+// VictiDE's (a shell look such as Vitreus), from the look's tray, which
+// shows the indicator as a status-notifier item (supervisor/src/plugins/
+// sni.rs).
 //
-// It runs only while a shell look is applied and a plugin is enabled. The
-// supervisor says where (supervisor/src/plugins/place.rs: against the
-// point the item was pressed at, on the side away from the look's bar,
-// inside the usable area less the look's room, clear of the corners):
+// It runs only while a plugin that has a popup is enabled, so with none the
+// shell holds nothing of the kit. The supervisor says where
+// (supervisor/src/plugins/place.rs: against the point the indicator was
+// pressed at, on the side away from the bar, inside the usable area less
+// the look's room, clear of the corners):
 //
 //   text pop.screen   the output it opens on ("" closed)
 //   text pop.key      whose popup it is
@@ -17,9 +20,9 @@
 //   text plugins.popups   every plugin's popup, laid out (as the bar's)
 //
 // One at a time. It closes on a press outside it, on Escape, and when the
-// item is pressed again (the supervisor). The keyboard in it is the bar's
-// plugin sheet's (bar/modules/plgsheet.scn): Tab and the arrows go along
-// its controls, Enter and Space press, a field is written in. What it asks
+// item is pressed again (the supervisor). The keyboard is in it from the
+// start: Tab and the arrows go along its controls (a list's items one by
+// one), Enter and Space press, a field is written in. What it asks
 // goes into `pop.req` as "SEQ plugin act KEY popup N", "SEQ plugin field
 // KEY popup N HEX" or "SEQ close".
 

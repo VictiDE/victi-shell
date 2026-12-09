@@ -1,9 +1,10 @@
-//! A plugin's popup under a shell look (plugpop/plugpop.scn): opened by its
-//! tray item's press at the point the press was (the item's `Activate` x
-//! and y), placed by [`super::place`], one at a time; closed by a press
-//! outside it, Escape, a second press of its item, or its plugin going.
-//! The plugin hears `open` and `close` with "popup", as with the bar's
-//! sheet.
+//! A plugin's popup (plugpop/plugpop.scn): opened by a press of its
+//! indicator at the point the press was, placed by [`super::place`], one at
+//! a time; closed by a press outside it, Escape, a second press of its
+//! indicator, or its plugin going. The indicator is VictiDE's bar's (`SEQ
+//! plugin popup KEY X Y`, the point on the bar's output) or, under a look
+//! whose bar is not VictiDE's, its status-notifier item (the item's
+//! `Activate` x and y). The plugin hears `open` and `close` with "popup".
 
 use std::sync::Arc;
 
@@ -201,5 +202,9 @@ impl Plugins {
             None => lines.extend(["text pop.screen ".to_owned(), "text pop.key ".to_owned()]),
         }
         self.popup_feed.set(lines);
+        self.bar_open.set(vec![format!(
+            "text plugins.open {}",
+            open.as_ref().map_or("", |o| o.key.as_str())
+        )]);
     }
 }

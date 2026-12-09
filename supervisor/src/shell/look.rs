@@ -117,10 +117,10 @@ impl Shell {
     /// victi.toml, now and whenever it changes.
     pub fn set_shared(&self, shared: SharedConfig) {
         // The plugins first: nothing runs for those that are off.
-        let had = self.plugins.any_enabled();
+        let had = self.plugins.any_applet();
         self.plugins.configure(&shared.plugins);
-        // Under a shell look, the popup's scene runs while one is enabled.
-        if had != self.plugins.any_enabled() && self.shell_run().is_some() {
+        // The popup's scene runs while a plugin that has one is enabled.
+        if had != self.plugins.any_applet() {
             self.wake();
         }
         let id = shared.look.id.clone();
@@ -981,18 +981,6 @@ impl Shell {
             a.extend(["--no-hud".into(), "--stall".into(), "0".into()]);
             a
         };
-        // A plugin's popup, drawn by VictiDE in the look's style: while a
-        // plugin is enabled.
-        if self.plugins.any_enabled() {
-            planned.push(Planned {
-                key: "plugpop".into(),
-                kind: Kind::PluginPopup,
-                say_name: "victi-plugpop".into(),
-                scene: self.scenes().join("plugpop/plugpop.scn"),
-                host: None,
-                terminal: None,
-            });
-        }
         planned.push(proc(
             "look:hypr".into(),
             format!("{name}'s hyprctl"),

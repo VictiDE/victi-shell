@@ -5,23 +5,31 @@
 // is lit glass, attention a dot of the accent, warning the warning tone,
 // busy and idle the secondary text colour.
 //
-// A press on one with an applet drops its sheet (plgsheet.scn); on one
-// without, the plugin hears the press. The right button opens its menu, if
-// it has one (on the tray's menu sheet, traymenu.scn); the middle button
-// and the wheel go to the plugin. With none, the module takes no room.
+// A press on one with an applet opens its popup under the indicator: not
+// in this scene but in the plugins' popup scene (plugpop/plugpop.scn),
+// which runs only while a plugin with one is enabled, so the bar holds
+// none of the kit; on one without, the plugin hears the press. The right
+// button opens its menu, if it has one (on the tray's menu sheet,
+// traymenu.scn); the middle button and the wheel go to the plugin. With
+// none, the module takes no room.
 //
 // Data, as logic/plugins.luau reads it:
 //   plugins.bar     JSON: [{key, name, glyph, text, tip, state, menu, applet}, …]
-//   plugins.popups  JSON: {key: {rows, h, segs, marks}, …}
+//   plugins.open    the key whose popup is open ("" none)
 
 part Plugins {
     text plugins.bar = "[]"
+    // Still said to every bar (a `parts` look's bar draws popups itself);
+    // this one has nothing to do with it.
     text plugins.popups = "{}"
+    text plugins.open = ""
     model plg max 8 { key: text; name: text; glyph: text; label: text; tip: text; state: number; applet: bool; has_menu: bool
-                      has_label: bool; has_tip: bool }
-    fact plg_slot = 0               // whose sheet (or menu) it is
+                      has_label: bool; has_tip: bool; open: bool }
+    fact plg_slot = 0               // whose menu it is
     fact menu_plg = false           // the menu open is a plugin's, not a tray item's
-    fact plg_cx = 0                 // where its sheet or menu hangs: the middle of what was pressed
+    fact plg_cx = 0                 // where its popup or menu hangs: the middle of what was pressed
+    fact plg_py = 0                 // and the island's edge its popup hangs from
+    event plg_pop ->                // (k): its popup opened or closed, at plg_cx, plg_py
     event plg_press ->              // (k × 4 + button: 0 left, 1 middle, 2 right)
     event plg_menu ->               // (k)
     event plg_scroll ->             // (10 k ± 1)
@@ -32,7 +40,7 @@ part Plugins {
         measure tw
         let has_label = p.has_label
         let pw = if(has_label, round(bar_item_pad - 2 + icon_s + space_1 + tw.width + bar_item_pad), tray_slot)
-        let open_here = sheet == plg and plg_slot == p.index
+        let open_here = p.open
         let tone = if(p.state == 3, tone_warning, if(p.state == 4, fg_2, fg))
         size: pw, item_h
         Plate(pw, item_h, p_hit.hover, p_hit.pressed, if(open_here or p.state == 1 or (menu_open and menu_plg and plg_slot == p.index), 1, 0))
@@ -48,8 +56,7 @@ part Plugins {
         FocusRing(pw, item_h, radius_button, if(ring_at == 30 + p.index, 1, 0))
         zone box p_hit { from: 0, 0; size: pw, item_h; corner: radius_button; cursor: pointer; role: button
                          label: "{p.name}{?: {p.label}}"; checked: open_here }
-        on press p_hit while p.applet and open_here { sheet = none }
-        on press p_hit while p.applet and not open_here { plg_slot = p.index; plg_cx = pointer.x; sheet = plg }
+        on press p_hit while p.applet { plg_cx = pointer.x; plg_py = if(top_edge, isl_y + bar_h, isl_y); emit plg_pop(p.index) }
         on press p_hit while not p.applet { emit plg_press(p.index * 4) }
         on press middle p_hit { emit plg_press(p.index * 4 + 1) }
         on press right p_hit while p.has_menu { plg_slot = p.index; plg_cx = pointer.x; emit plg_menu(p.index) }
@@ -69,9 +76,8 @@ part Plugins {
             PlgItem(p)
         }
     }
-    // Enter on one: its sheet, or its press; Down: its menu.
-    on activate(v) while v >= 30 and v < 38 and plg[clamp(v - 30, 0, 7)].applet and sheet == plg and plg_slot == v - 30 { sheet = none }
-    on activate(v) while v >= 30 and v < 38 and plg[clamp(v - 30, 0, 7)].applet and not (sheet == plg and plg_slot == v - 30) { plg_slot = v - 30; plg_cx = mx[15] + wid[15] / 2; sheet = plg }
+    // Enter on one: its popup, or its press; Down: its menu.
+    on activate(v) while v >= 30 and v < 38 and plg[clamp(v - 30, 0, 7)].applet { plg_cx = mx[15] + wid[15] / 2; plg_py = if(top_edge, isl_y + bar_h, isl_y); emit plg_pop(v - 30) }
     on activate(v) while v >= 30 and v < 38 and not plg[clamp(v - 30, 0, 7)].applet { emit plg_press((v - 30) * 4) }
     on key Down while kb and not menu_open and not sheet_on and ring_at >= 30 and ring_at < 38 { plg_slot = ring_at - 30; plg_cx = mx[15] + wid[15] / 2; emit plg_menu(ring_at - 30) }
 }

@@ -1228,6 +1228,24 @@ impl Shell {
                 let n = self.deliver(&Target::Player, &crate::control::here_lines(output, "toggle"));
                 crate::debug!("the player's toggle queued for {n} scene(s)");
             }
+            // An indicator's popup, at a point of this bar's output: the
+            // point made global (plugins/popup.rs).
+            ("plugin", ["popup", key, x, y]) => {
+                let (Ok(x), Ok(y)) = (x.parse::<f64>(), y.parse::<f64>()) else {
+                    return;
+                };
+                let origin = output.and_then(|name| {
+                    let wm = self.wm.lock().unwrap();
+                    let st = wm.state.as_ref()?;
+                    st.outputs
+                        .iter()
+                        .find(|o| o.name == name)
+                        .map(|o| (o.rect[0], o.rect[1]))
+                });
+                let (ox, oy) = origin.unwrap_or((0.0, 0.0));
+                self.plugins
+                    .activated(key, (ox + x).round() as i32, (oy + y).round() as i32);
+            }
             // A plugin's indicator, popup or menu (plugins/mod.rs).
             ("plugin", rest) => self.plugins.scene_request(rest),
             ("night", ["toggle"]) => {
@@ -3104,6 +3122,7 @@ impl Shell {
                 self.night_feed.clone(),
                 self.updates_feed.clone(),
                 self.plugins.bar.clone(),
+                self.plugins.bar_open.clone(),
             ],
             Kind::Bar(None) => vec![
                 self.theme.clone(),
@@ -3114,6 +3133,7 @@ impl Shell {
                 self.night_feed.clone(),
                 self.updates_feed.clone(),
                 self.plugins.bar.clone(),
+                self.plugins.bar_open.clone(),
             ],
             Kind::Notifications => vec![
                 self.theme.clone(),
@@ -3450,6 +3470,18 @@ impl Shell {
         self.use_tuned_scenes(&config, &mut planned);
         self.use_netagent_scene(&config, &mut planned);
         self.use_look_shell(&mut planned, outputs.as_deref());
+        // A plugin's popup (plugpop/), under every look: only while a
+        // plugin that has one is enabled, so the bar holds none of it.
+        if self.plugins.any_applet() {
+            planned.push(Planned {
+                key: "plugpop".into(),
+                kind: Kind::PluginPopup,
+                say_name: "victi-plugpop".into(),
+                scene: self.scenes().join("plugpop/plugpop.scn"),
+                host: None,
+                terminal: None,
+            });
+        }
         self.copies.planned(planned.iter().map(|p| p.scene.as_path()));
         let hosting = plan::hosting(&config, std::env::var("VICTI_SHELL_HOST").ok().as_deref());
         let planned = plan::with_hosts(planned, hosting);

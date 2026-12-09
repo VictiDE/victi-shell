@@ -194,6 +194,9 @@ pub struct Plugins {
     inner: Mutex<Inner>,
     /// The bars': `text plugins.bar`, `text plugins.popups`.
     pub bar: Arc<Feed>,
+    /// The bars' too: `text plugins.open`, whose popup is open (its
+    /// indicator is drawn lit).
+    pub bar_open: Arc<Feed>,
     /// The desktop widgets': `text plugins.widgets`.
     pub widgets: Arc<Feed>,
     /// The launcher's: `fact plugins.search`, `text plugins.hits`.
@@ -236,6 +239,7 @@ impl Plugins {
             me: me.clone(),
             inner: Mutex::new(Inner::default()),
             bar: Arc::new(Feed::default()),
+            bar_open: Arc::new(Feed::default()),
             widgets: Arc::new(Feed::default()),
             launcher: Arc::new(Feed::default()),
             asker: Mutex::new(None),
@@ -930,10 +934,17 @@ impl Plugins {
         }
     }
 
-    /// Whether any plugin is enabled (the popup's scene runs under a shell
-    /// look only then).
-    pub fn any_enabled(&self) -> bool {
-        !self.inner.lock().unwrap().enabled.is_empty()
+    /// Whether an enabled plugin provides an applet: the plugins' popup
+    /// scene (plugpop/) runs only then, under any look.
+    pub fn any_applet(&self) -> bool {
+        let inner = self.inner.lock().unwrap();
+        inner.enabled.iter().filter_map(|id| inner.entries.get(id)).any(|e| {
+            e.plugin
+                .manifest
+                .shell
+                .as_ref()
+                .is_some_and(|s| s.provides(Provide::Applet))
+        })
     }
 
     /// The enabled plugins that draw a desktop widget: id and name, for the
