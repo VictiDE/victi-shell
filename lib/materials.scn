@@ -120,11 +120,13 @@ library Materials {
             color: mix(if(palette_surface_set, pal_surface, glass_tint), glass_solid, high_contrast)
             glass: 100% - 100% * high_contrast
             frost: 100%
-            tint: 55%
-            refraction: 30%
+            // A look's `frame_solid`: the colour alone, no bend, no rim,
+            // and a little more shadow.
+            tint: mix(55%, 100%, frame_solid)
+            refraction: 30% * (1 - frame_solid)
             dispersion: 0%
-            highlight: 50%
-            shadow: 0, 1, 7, 32% * lift
+            highlight: 50% * (1 - frame_solid)
+            shadow: 0, 1, 7, mix(32%, 50%, frame_solid) * lift
             box { from: 0, 0; size: w, h; corner: radius }
         }
     }

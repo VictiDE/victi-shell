@@ -151,7 +151,7 @@ scene Frame {
             from: r + rad, r + 1
             size: max(ow - 2 * rad, 0), 1
             color: #ffffff
-            opacity: if(titled, mix(6%, 12%, lit_now), 0) * (1 - high_contrast)
+            opacity: if(titled, mix(6%, 12%, lit_now), 0) * (1 - high_contrast) * (1 - frame_solid)
         }
 
         // The outline: the accent on the focused window, a faint ink line on
@@ -198,7 +198,7 @@ scene Frame {
         lines: 1
         align: center
         size: size_small
-        weight: mix(weight_medium, weight_strong, lit_now)
+        weight: mix(frame_title_weight, frame_title_weight_active, lit_now)
         color: pal_text
         family: font
         opacity: if(titled and not tabbed, mix(mix(opacity_muted, 100%, lit_now), 100%, high_contrast), 0)
@@ -325,13 +325,17 @@ scene Frame {
     let hn_now = if(still, if(h_min, 1, 0) + if(p_min, 1, 0), hn)
 
     let danger = if(palette_urgent_set, pal_urgent, #e5534b)
+    // The buttons' plates: square with the shell's corner, or round (a
+    // look's: `frame_button_round` 1 the close button's, 2 all of them).
+    let btn_r = if(frame_button_round > 1.5, bs / 2, radius_md)
+    let close_r = if(frame_button_round > 0.5, bs / 2, radius_md)
     let glyph_ink = mix(pal_text, #ffffff, clamp(hc_now, 0, 1))
     let rest = mix(mix(55%, 85%, lit_now), 100%, high_contrast)
 
     // Minimize: a bar.
     group {
         show: titled and frame.min_x >= 0
-        box { from: frame.min_x, by; size: bs, bs; corner: radius_md; color: pal_text; opacity: 10% * hn_now + 6% * high_contrast }
+        box { from: frame.min_x, by; size: bs, bs; corner: btn_r; color: pal_text; opacity: 10% * hn_now + 6% * high_contrast }
         line {
             from: frame.min_x + bs / 2 - glyph / 2, by + bs / 2
             to: frame.min_x + bs / 2 + glyph / 2, by + bs / 2
@@ -343,7 +347,7 @@ scene Frame {
     zone box btn_min {
         from: frame.min_x, by
         size: bs, bs
-        corner: radius_md
+        corner: btn_r
         active: titled and frame.min_x >= 0
         role: button
         label: "Minimize"
@@ -352,7 +356,7 @@ scene Frame {
     // Maximize: a square.
     group {
         show: titled and frame.max_x >= 0
-        box { from: frame.max_x, by; size: bs, bs; corner: radius_md; color: pal_text; opacity: 10% * hx_now + 6% * high_contrast }
+        box { from: frame.max_x, by; size: bs, bs; corner: btn_r; color: pal_text; opacity: 10% * hx_now + 6% * high_contrast }
         box {
             at: frame.max_x + bs / 2, by + bs / 2
             size: glyph, glyph
@@ -365,7 +369,7 @@ scene Frame {
     zone box btn_max {
         from: frame.max_x, by
         size: bs, bs
-        corner: radius_md
+        corner: btn_r
         active: titled and frame.max_x >= 0
         role: button
         label: "Maximize"
@@ -374,8 +378,8 @@ scene Frame {
     // Close: a cross, on red when the pointer is over it.
     group {
         show: titled and frame.close_x >= 0
-        box { from: frame.close_x, by; size: bs, bs; corner: radius_md; color: danger; opacity: clamp(hc_now, 0, 1) * (90% + 10% * clamp(hc_now - 1, 0, 1)) }
-        box { from: frame.close_x, by; size: bs, bs; corner: radius_md; color: pal_text; opacity: 6% * high_contrast }
+        box { from: frame.close_x, by; size: bs, bs; corner: close_r; color: danger; opacity: clamp(hc_now, 0, 1) * (90% + 10% * clamp(hc_now - 1, 0, 1)) }
+        box { from: frame.close_x, by; size: bs, bs; corner: close_r; color: pal_text; opacity: 6% * high_contrast }
         line {
             from: frame.close_x + bs / 2 - glyph / 2, by + bs / 2 - glyph / 2
             to: frame.close_x + bs / 2 + glyph / 2, by + bs / 2 + glyph / 2
@@ -394,7 +398,7 @@ scene Frame {
     zone box btn_close {
         from: frame.close_x, by
         size: bs, bs
-        corner: radius_md
+        corner: close_r
         active: titled and frame.close_x >= 0
         role: button
         label: "Close"

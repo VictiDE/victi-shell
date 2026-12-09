@@ -74,6 +74,9 @@ library Glass {
     // tint, dim and lift where the compositor draws materials, as plain
     // percentages. The expressions below pick them, or the old tints where
     // there are no materials.
+    // 1: every glass here is solid, in the theme's `surface_1`, with no
+    // frost, bend or rim (a look's; 0 for VictiDE's own).
+    let glass_opaque = 0
     let tint_island_on = 22%
     let tint_sheet_on = 62%
     let tint_note_on = 62%
@@ -122,8 +125,8 @@ library Glass {
     component IslandGlass(w: number, h: number, radius: number = radius_island, tint: number = tint_island, dim: number = dim_island, lift: number = lift_island) {
         size: w, h
         body {
-            color: mix(glass_tint, solid_plate, contrast_on)
-            glass: 100% - 100% * contrast_on
+            color: mix(if(glass_opaque > 0.5, surface_1, glass_tint), solid_plate, contrast_on)
+            glass: (100% - 100% * contrast_on) * (1 - glass_opaque)
             frost: frost_island
             tint: tint
             dim: dim
@@ -160,8 +163,8 @@ library Glass {
         let sfr = min(sr_far, min(sw / 2, sh / 2))
         let pr = min(radius_island, min(pw / 2, ph / 2))
         body {
-            color: mix(glass_tint, solid_plate, contrast_on)
-            glass: 100% - 100% * contrast_on
+            color: mix(if(glass_opaque > 0.5, surface_1, glass_tint), solid_plate, contrast_on)
+            glass: (100% - 100% * contrast_on) * (1 - glass_opaque)
             frost: mix(frost_island, frost_glass, open)
             tint: mix(tint_island, tint_sheet, open)
             dim: mix(dim_island, dim_sheet, open)
@@ -189,8 +192,8 @@ library Glass {
     component StripGlass(w: number, h: number, dim: number = 0, lift: number = 0) {
         size: w, h
         body {
-            color: mix(glass_tint, solid_plate, contrast_on)
-            glass: 100% - 100% * contrast_on
+            color: mix(if(glass_opaque > 0.5, surface_1, glass_tint), solid_plate, contrast_on)
+            glass: (100% - 100% * contrast_on) * (1 - glass_opaque)
             frost: frost_island
             tint: tint_island
             dim: dim
@@ -210,8 +213,8 @@ library Glass {
     component DockGlass(w: number, h: number, radius: number = radius_panel, dim: number = dim_island, lift: number = lift_island) {
         size: w, h
         body {
-            color: mix(glass_tint, solid_plate, contrast_on)
-            glass: 100% - 100% * contrast_on
+            color: mix(if(glass_opaque > 0.5, surface_1, glass_tint), solid_plate, contrast_on)
+            glass: (100% - 100% * contrast_on) * (1 - glass_opaque)
             frost: frost_glass
             tint: tint_dock
             dim: dim
@@ -235,8 +238,8 @@ library Glass {
     component PopupGlass(w: number, h: number, radius: number = radius_panel, tint: number = tint_sheet, dim: number = dim_sheet, lift: number = lift_sheet) {
         size: w, h
         body {
-            color: mix(glass_tint, solid_plate, contrast_on)
-            glass: 100% - 100% * contrast_on
+            color: mix(if(glass_opaque > 0.5, surface_1, glass_tint), solid_plate, contrast_on)
+            glass: (100% - 100% * contrast_on) * (1 - glass_opaque)
             frost: frost_glass
             tint: tint
             dim: dim
@@ -256,8 +259,8 @@ library Glass {
     component NoteGlass(w: number, h: number, radius: number = radius_panel, raised: number = 0, tint: number = tint_note, dim: number = dim_sheet, lift: number = lift_sheet) {
         size: w, h
         body {
-            color: mix(glass_tint, solid_plate, contrast_on)
-            glass: 100% - 100% * contrast_on
+            color: mix(if(glass_opaque > 0.5, surface_1, glass_tint), solid_plate, contrast_on)
+            glass: (100% - 100% * contrast_on) * (1 - glass_opaque)
             frost: frost_glass
             tint: tint
             dim: dim
@@ -276,8 +279,8 @@ library Glass {
     component PanelGlass(w: number, h: number, radius: number = radius_panel, tint: number = tint_panel, dim: number = dim_sheet, lift: number = lift_sheet) {
         size: w, h
         body {
-            color: mix(glass_tint, solid_plate, contrast_on)
-            glass: 100% - 100% * contrast_on
+            color: mix(if(glass_opaque > 0.5, surface_1, glass_tint), solid_plate, contrast_on)
+            glass: (100% - 100% * contrast_on) * (1 - glass_opaque)
             frost: frost_glass
             tint: tint
             dim: dim
@@ -298,8 +301,8 @@ library Glass {
     component LauncherGlass(w: number, h: number, radius: number = radius_panel) {
         size: w, h
         body {
-            color: mix(glass_tint, solid_plate, contrast_on)
-            glass: 100% - 100% * contrast_on
+            color: mix(if(glass_opaque > 0.5, surface_1, glass_tint), solid_plate, contrast_on)
+            glass: (100% - 100% * contrast_on) * (1 - glass_opaque)
             frost: if(materials_on, frost_clear, frost_glass)
             tint: tint_launcher
             dim: dim_launcher
