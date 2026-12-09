@@ -6483,19 +6483,18 @@ def shell_memory(s):
     return len(pids), rss // 1024, vram
 
 
+def pss_of(pid):
+    """A process's proportional set size, KiB (shared pages counted once)."""
+    try:
+        with open(f"/proc/{pid}/smaps_rollup") as f:
+            return next(int(l.split()[1]) for l in f if l.startswith("Pss:"))
+    except (OSError, StopIteration):
+        return 0
+
+
 def shell_pss(s):
-    """The scene processes' proportional set size, MiB (shared pages
-    counted once), from /proc/PID/smaps_rollup."""
-    kib = 0
-    for pid, comm in s.leftovers():
-        if comm != "scaena":
-            continue
-        try:
-            with open(f"/proc/{pid}/smaps_rollup") as f:
-                kib += next(int(l.split()[1]) for l in f if l.startswith("Pss:"))
-        except (OSError, StopIteration):
-            pass
-    return kib / 1024
+    """The scene processes' PSS, MiB."""
+    return sum(pss_of(pid) for pid, comm in s.leftovers() if comm == "scaena") / 1024
 
 
 def malloc_in_use(s):
@@ -6519,8 +6518,13 @@ def measure_sample(s, what):
             time.sleep(4)
         n, rss, _ = shell_memory(s)
         pss = shell_pss(s)
+        hosts = plugin_hosts(s)
+        hosts_pss = sum(pss_of(pid) for pid, _ in hosts) / 1024
+        sup = sum(pss_of(pid) for pid, comm in s.leftovers()
+                  if comm == "victi-shell" and pid not in {p for p, _ in hosts}) / 1024
         heap, said = malloc_in_use(s)
-        print(f"MEASURE {what} #{k + 1}: {n} scaena processes, PSS {pss:.1f} MiB, {rss} MB resident, malloc in use {heap:.1f} MB", flush=True)
+        print(f"MEASURE {what} #{k + 1}: {n} scaena processes, PSS {pss:.1f} MiB, {rss} MB resident, malloc in use {heap:.1f} MB;"
+              f" supervisor PSS {sup:.1f} MiB; {len(hosts)} plugin hosts, PSS {hosts_pss:.1f} MiB", flush=True)
         if os.environ.get("VICTI_E2E_MEASURE_RAW"):
             print(said, flush=True)
 

@@ -169,12 +169,9 @@ fn serve(conn: UnixStream, state: Shared) {
     let mut r = BufReader::new(conn);
     let mut version = v;
     let mut next_channel = 0u32;
-    loop {
-        // A memblock (a playback stream's sound) is read and dropped; a
-        // command is answered.
-        let Ok(desc) = protocol::read_descriptor(&mut r) else {
-            break;
-        };
+    // A memblock (a playback stream's sound) is read and dropped; a
+    // command is answered.
+    while let Ok(desc) = protocol::read_descriptor(&mut r) {
         let mut body = vec![0; desc.length as usize];
         if r.read_exact(&mut body).is_err() {
             break;
