@@ -6847,7 +6847,7 @@ choices = [
 KIT_LUAU = """local kit = victi.kit
 local said, on = "-", false
 local function draw()
-    victi.indicator({ icon = "note", text = said, tooltip = "The kit's test", state = on and "active" or "idle",
+    victi.indicator({ icon = "note", text = said, tooltip = "The kit's test", state = on and "active" or "normal",
         menu = { { id = "one", label = "One" }, "-", { label = "More", items = { { id = "two", label = "Two", checked = on } } } } })
     local body = {
         kit.heading({ text = "Kit" }),
