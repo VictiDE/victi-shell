@@ -3165,9 +3165,9 @@ def edge_presses(s, prefix):
 
 def windows_clear_of_the_bar(s):
     """Windows on every side of the output, in every mode: each edge of
-    them takes its own presses, none under VictiDE's bar or dock (found in daily use,
-    2026-12-07: windows flush against the bars, parts that could not be
-    clicked)."""
+    them takes its own presses, none under VictiDE's bar or dock (found in
+    daily use, 2026-12-07: windows flush against the bars, parts that
+    could not be clicked)."""
     for i in range(3):
         s.window(f"edges{i}", "2f4f8f")
     for mode in ("scrolling", "tiling", "stacking"):
@@ -7521,7 +7521,7 @@ def vitreus_daily_use(s, hypr, look_env, report):
         want = 0.0 if name == "HEADLESS-1" else 1.0
         s.shot(f"5-vitreus-launcher-{name}")
         check(scr == want, f"Super+D with the pointer on {name} opens the launcher there (copy {scr}, want {want})")
-        app = f"owner5-{name.lower()}"
+        app = f"daily5-{name.lower()}"
         subprocess.run([hypr, "dispatch", f'hl.dsp.exec_cmd("{s.stub} --window {app}=3f7f5f")'], env=look_env,
                        capture_output=True, timeout=10)
         s.until(lambda: windows_of(s, app), f"the program it started ({app})", timeout=30)
@@ -7531,7 +7531,7 @@ def vitreus_daily_use(s, hypr, look_env, report):
         s.say(VITREUS, "fact panel none")
         time.sleep(1)
     for w in s.metator_state()["windows"]:
-        if w["app_id"].startswith("owner5-"):
+        if w["app_id"].startswith("daily5-"):
             s.wm_action("close-window", w["id"])
 
     # 6: two windows on each output, in every mode, the Island and the
@@ -7539,7 +7539,7 @@ def vitreus_daily_use(s, hypr, look_env, report):
     # own presses.
     for i, out in enumerate(("HEADLESS-1", "HEADLESS-1", second, second)):
         s.wm_action("focus-output", out)
-        s.window(f"owner6-{i}", "2f4f8f")
+        s.window(f"daily6-{i}", "2f4f8f")
     for pos, label in ((0, "island"), (1, "frame")):
         s.say(VITREUS, f"emit bar_pick_pos {pos}")
         time.sleep(4)
@@ -7555,7 +7555,7 @@ def vitreus_daily_use(s, hypr, look_env, report):
             else:
                 check(all(u[1] - o["rect"][1] >= 62 for o in ms["outputs"] for u in [usable[o["name"]]]),
                       f"[{label} {mode}] the bar's room is kept on every output ({usable})")
-            bad, n = edge_presses(s, "owner6-")
+            bad, n = edge_presses(s, "daily6-")
             s.shot(f"6-vitreus-{label}-{mode}")
             check(not bad, f"[{label} {mode}] every edge of every window takes its own presses ({len(bad)}/{n}: {bad[:4]})")
         if label == "frame":
@@ -7572,7 +7572,7 @@ def vitreus_daily_use(s, hypr, look_env, report):
     s.say(VITREUS, "emit bar_pick_pos 0")
     s.wm_action("set-mode", "scrolling")
     for w in s.metator_state()["windows"]:
-        if w["app_id"].startswith("owner6-"):
+        if w["app_id"].startswith("daily6-"):
             s.wm_action("close-window", w["id"])
     time.sleep(2)
 
@@ -7620,7 +7620,7 @@ def vitreus_daily_use(s, hypr, look_env, report):
         return subprocess.run(["awww", "query"], env=look_env, capture_output=True, text=True).stdout
     first = re.search(r"image: (\S+)", shown())
     seen, prev = [], mint()
-    for name, rgb, acc in (("owner3-red", (60, 12, 16), (230, 120, 30)), ("owner3-blue", (10, 22, 60), (40, 200, 160))):
+    for name, rgb, acc in (("daily3-red", (60, 12, 16), (230, 120, 30)), ("daily3-blue", (10, 22, 60), (40, 200, 160))):
         pic = solid_png(os.path.join(s.out, name + ".png"), rgb, acc)
         s.msg("wallpaper", "set", pic)
         s.until(lambda: pic in subprocess.run(["awww", "query"], env=look_env, capture_output=True, text=True).stdout,
@@ -7630,12 +7630,15 @@ def vitreus_daily_use(s, hypr, look_env, report):
         seen.append(prev)
         s.shot(f"3-vitreus-{name}")
     check(len(set(seen)) == 2, f"two wallpapers, two accents ({seen})")
-    report["owner_accents"] = seen
+    report["wallpaper_accents"] = seen
     # The wallpaper it showed before, back: the pictures of its Settings
     # that follow are not taken over a test picture's coloured band.
     if first:
         s.msg("wallpaper", "set", first.group(1))
         s.until(lambda: first.group(1) in shown(), "Vitreus's own wallpaper back", timeout=30)
+
+
+vitreus_daily_use = vitreus_daily_use  # the earlier name, for callers not renamed yet
 
 
 # Vitreus's own pages of its Settings (rc2's had the Hyprland, Idle, Night
