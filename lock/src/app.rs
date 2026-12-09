@@ -645,6 +645,13 @@ impl Client {
             // colour of the start), say so: the log and the tests follow it.
             if !screen.shown && screen.presented() {
                 screen.shown = true;
+                // Its first frames are on every monitor, black still (the
+                // entrance at its start): from now on it comes in
+                // (`lock.scn`). Told before, a property starts where it is
+                // to go, and nothing would move.
+                if let Some(scene) = &mut screen.scene {
+                    scene.fact("entered", "true");
+                }
                 println!("shown");
                 screen.attach_faces();
             }
@@ -1410,7 +1417,7 @@ impl Screen {
 }
 
 impl LockSurface {
-    /// A plain dark buffer of `size` on the lock surface, at once. The one it
+    /// A plain black buffer of `size` on the lock surface, at once. The one it
     /// replaces is destroyed: the compositor keeps a buffer's memory (a
     /// monitor's worth of pixels) for as long as the buffer lives.
     fn show_plain(&mut self, g: &Globals, qh: &QueueHandle<Wl>, size: (u32, u32)) {
@@ -1460,8 +1467,10 @@ fn output_key() -> u32 {
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
-/// The colour of a plain lock surface (no scene): a dark grey.
-const PLAIN_ENTRY: u32 = 0xff0b0d11;
+/// The colour of a plain lock surface (no scene): black, as the compositor
+/// shows the screen from the lock request on, so that the scene comes in
+/// from the same black (`lock.scn`, the entrance).
+const PLAIN_ENTRY: u32 = 0xff000000;
 
 /// A solid shm buffer.
 fn plain_buffer(g: &Globals, qh: &QueueHandle<Wl>, size: (u32, u32), argb: u32) -> WlBuffer {
