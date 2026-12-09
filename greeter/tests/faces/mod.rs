@@ -1,10 +1,13 @@
 //! A look's face on the login screen (src/face.rs, src/choice.rs; the lock's
-//! src/faceshow.rs): shown under the card only when the administrator chose
-//! a system look's face (`victi-greeter-session set-face`), never a user's;
-//! not shown when its files are not the ones chosen; taken away when it is
-//! slow; never told what is typed; never in the way of the login.
+//! faceshow.rs, facework.rs, facerelay.rs): shown around the card, which the
+//! login screen draws above it, opaque, where the look put it, only when the
+//! administrator chose a system look's face (`victi-greeter-session
+//! set-face`), never a user's; not shown when its files are not the ones
+//! chosen or are writable by others; dropped when its worker fails; never
+//! told what is typed nor what happened; never in the way of the login.
 
 use super::*;
+use victi_config::look::{face as lf, manifest::Anchor};
 
 /// The look's id in these tests.
 const LOOK: &str = "test-face";
@@ -20,10 +23,10 @@ fn is_blue(p: [u8; 3]) -> bool {
     p[0] < 60 && p[1] < 60 && p[2] > 200
 }
 
-/// A face that covers the monitor in magenta, asks for the card's middle at
-/// 30 % of the height, shows a green square if it were ever told what is
-/// typed (`dots`, `typed`: not in the contract, and never told), and a blue
-/// one while a login was refused.
+/// A face that covers the monitor in magenta, the card's place too, shows
+/// a green square if it were ever told what is typed (`dots`, `typed`: not
+/// in the contract, never told), and a blue one if it were told a login
+/// was refused (`failed`: not told either).
 const MAGENTA: &str = r#"language 0.9
 import "../lib/tokens.scn"
 scene Face {
@@ -31,19 +34,35 @@ scene Face {
     include "../lib/theme.scn"
     fact ow = 0
     fact oh = 0
+    fact zone.x = 0
+    fact zone.y = 0
+    fact zone.w = 0
+    fact zone.h = 0
     fact failed = false
     fact dots = 0
     text typed = ""
-    let field_y = 0.3
     box { from: 0, 0; size: ow, oh; color: #ff00ff }
+    box { from: zone.x, zone.y; size: zone.w, zone.h; color: #ff00ff }
     box { from: 0, oh - 120; size: 120, 120; color: #00ff00; show: dots > 0 }
     box { from: 20, 20; size: 80, 80; color: #0000ff; show: failed }
 }
 "#;
 
-/// Where the card is when the face asks for it at 30 %: its middle at
-/// 216, 400 × 360 (the card of `CARD`, moved up).
-const RAISED: (u32, u32, u32, u32) = (440, 36, 840, 396);
+/// Where the card is with a face at `anchor` on the test's monitor
+/// (src/app.rs's `face_card_rect`: the card's own size, placed clear of
+/// the bar), as (left, top, right, bottom).
+fn card_at(anchor: Anchor) -> (u32, u32, u32, u32) {
+    let (w, h) = (CARD.2 - CARD.0, CARD.3 - CARD.1);
+    let (x, y, w, h) = lf::place(anchor, (1280, 720 - 76), (f64::from(w), f64::from(h)));
+    (x as u32, y as u32, x as u32 + w, y as u32 + h)
+}
+
+/// Who must own the test's looks: the test's user (the login screen asks
+/// for root's, but a debug build takes `VICTI_TEST_LOOKS_OWNER`).
+fn me() -> String {
+    // SAFETY: getuid cannot fail.
+    unsafe { libc_getuid() }.to_string()
+}
 
 /// The test's system folder of looks.
 fn system_looks(world: &World) -> PathBuf {
@@ -58,7 +77,7 @@ fn write_look(looks: &Path, files: &[(&str, &str)]) -> PathBuf {
     std::fs::write(
         dir.join("look.toml"),
         format!(
-            "[look]\nid = \"{LOOK}\"\nname = \"Test face\"\nversion = \"1.0.0\"\nkind = \"style\"\n\n[face]\ngreeter = \"face/greeter.scn\"\n"
+            "[look]\nid = \"{LOOK}\"\nname = \"Test face\"\nversion = \"1.0.0\"\nkind = \"style\"\n\n[greeter]\nface = \"face/greeter.scn\"\n"
         ),
     )
     .unwrap();
@@ -74,6 +93,7 @@ fn set_face(world: &World, id: &str) -> Result<String, String> {
         .args(["set-face", id, "--config-dir"])
         .arg(world.dir.join("config"))
         .env("VICTI_LOOKS_SYSTEM", system_looks(world))
+        .env("VICTI_TEST_LOOKS_OWNER", me())
         .env("XDG_DATA_HOME", world.dir.join("data"))
         .output()
         .unwrap();
@@ -88,11 +108,13 @@ fn face_greeter(limen: &Limen, world: &World, extra: &[&str]) -> Proc {
     let data = world.dir.join("data");
     std::fs::create_dir_all(&looks).unwrap();
     std::fs::create_dir_all(&data).unwrap();
+    let me = me();
     limen.greeter_env(
         world,
         extra,
         &[
             ("VICTI_LOOKS_SYSTEM", looks.to_str().unwrap()),
+            ("VICTI_TEST_LOOKS_OWNER", &me),
             ("XDG_DATA_HOME", data.to_str().unwrap()),
         ],
     )
@@ -116,11 +138,12 @@ fn stderr_says(p: &Proc, part: &str) -> bool {
     true
 }
 
-/// The face chosen by the administrator is shown under the card: the
-/// monitor is the face's, the card where the face asked (30 %, not the
-/// middle), drawn by the login screen above it; nothing typed reaches the
-/// face (its green square never shows), a refused login does (its blue
-/// one), and the right password starts the session.
+/// The face chosen by the administrator is shown around the card: the
+/// monitor is the face's, the card where the look put it (`[greeter]
+/// anchor`, the left third here), drawn by the login screen above it,
+/// opaque, though the face painted its place too; nothing typed reaches the
+/// face (its green square never shows), nor a refused login (its blue one),
+/// and the right password starts the session.
 #[test]
 fn a_chosen_face_is_shown_under_the_card_and_hears_nothing_typed() {
     let world = World::new("face");
@@ -128,7 +151,9 @@ fn a_chosen_face_is_shown_under_the_card_and_hears_nothing_typed() {
         return;
     };
     let d = Debug::of(&limen);
-    write_look(&system_looks(&world), &[("greeter.scn", MAGENTA)]);
+    let dir = write_look(&system_looks(&world), &[("greeter.scn", MAGENTA)]);
+    let toml = std::fs::read_to_string(dir.join("look.toml")).unwrap();
+    std::fs::write(dir.join("look.toml"), toml + "anchor = \"left-third\"\n").unwrap();
     let said = set_face(&world, LOOK).unwrap();
     assert!(said.contains("Test face"), "{said}");
     let mut greeter = face_greeter(&limen, &world, &["--linger", "4000"]);
@@ -141,14 +166,28 @@ fn a_chosen_face_is_shown_under_the_card_and_hears_nothing_typed() {
         "the face is not on screen: {:?}",
         greeter.errors()
     );
-    // The card where the face asked for it, the face where it was.
-    assert!(
-        shown.edges(RAISED.0, RAISED.1, RAISED.2, RAISED.3) > 1500,
-        "no card at 30 %"
-    );
-    assert!(is_magenta(shown.pixel(640, 540)), "{:?}", shown.pixel(640, 540));
-    // The login screen's own clock is not drawn over the face.
-    assert!(is_magenta(shown.pixel(640, 450)), "{:?}", shown.pixel(640, 450));
+    // The card where the look put it, opaque over the face; the face
+    // where the card would be without it.
+    let at = card_at(Anchor::LeftThird);
+    assert!(shown.edges(at.0, at.1, at.2, at.3) > 1500, "no card in the left third");
+    // Its corners are round (outside them, the face): the card less a
+    // corner's radius from each corner.
+    let corner = 24;
+    let mut inside = 0;
+    for y in (at.1 + 4)..(at.3 - 4) {
+        for x in (at.0 + 4)..(at.2 - 4) {
+            let near_x = x < at.0 + corner || x >= at.2 - corner;
+            let near_y = y < at.1 + corner || y >= at.3 - corner;
+            if near_x && near_y {
+                continue;
+            }
+            if is_magenta(shown.pixel(x, y)) {
+                inside += 1;
+            }
+        }
+    }
+    assert_eq!(inside, 0, "the face shows through the card");
+    assert!(is_magenta(shown.pixel(640, 400)), "{:?}", shown.pixel(640, 400));
 
     d.key(KEY_ENTER);
     world.wait_greetd("create alice");
@@ -158,8 +197,9 @@ fn a_chosen_face_is_shown_under_the_card_and_hears_nothing_typed() {
     assert_eq!(typed.count(is_green), 0, "what is typed reached the face");
     d.key(KEY_ENTER);
     wait_line(&greeter, "phase failed");
-    let wrong = d.picture_until("3-wrong", |p| is_blue(p.pixel(60, 60)));
-    assert!(is_blue(wrong.pixel(60, 60)), "the face did not hear the refusal");
+    std::thread::sleep(Duration::from_millis(300));
+    let wrong = d.picture("3-wrong");
+    assert!(!is_blue(wrong.pixel(60, 60)), "the face heard the refusal");
     assert_eq!(wrong.count(is_green), 0);
 
     d.type_text(PASSWORD);
@@ -182,8 +222,8 @@ fn a_chosen_face_is_shown_under_the_card_and_hears_nothing_typed() {
 
 /// No face unless the administrator chose one; never a user's look (a user
 /// cannot choose, `set-face` finds only the system's); a chosen face whose
-/// files changed since is not shown (`face refused`), and the login screen
-/// is its own.
+/// files changed since, or that others can write, is not shown (`face
+/// refused`), and the login screen is its own.
 #[test]
 fn a_face_not_chosen_of_a_user_or_changed_is_not_shown() {
     let world = World::new("face-not");
@@ -230,63 +270,46 @@ fn a_face_not_chosen_of_a_user_or_changed_is_not_shown() {
     );
     drop(greeter);
 
+    // Chosen again, then made writable by others: refused.
+    let dir = write_look(&system_looks(&world), &[("greeter.scn", MAGENTA)]);
+    set_face(&world, LOOK).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(dir.join("face"), std::fs::Permissions::from_mode(0o777)).unwrap();
+    let greeter = face_greeter(&limen, &world, &[]);
+    wait_line(&greeter, "shown");
+    wait_line(&greeter, "face refused");
+    assert!(stderr_says(&greeter, "writable by others"), "{:?}", greeter.errors());
+    d.up();
+    let open = d.picture("3-writable");
+    assert_eq!(open.count(is_magenta), 0);
+    drop(greeter);
+    std::fs::set_permissions(dir.join("face"), std::fs::Permissions::from_mode(0o755)).unwrap();
+
     // `set-face none`: the choice is gone.
     set_face(&world, "none").unwrap();
     assert!(!world.dir.join("config/greeter-face.toml").exists());
 }
 
-/// A shader as slow as a face's can be (one `fn shade`, no loop, under
-/// 64 KiB, reading the time).
-fn slow_shader() -> String {
-    let mut s = String::from("fn shade(s: Shader) -> vec4<f32> {\n    var v = s.uv.x + s.time;\n");
-    while s.len() < 40_000 {
-        s.push_str("    v = sin(v * 1.7 + s.uv.y) * cos(v * 1.3 + s.uv.x);\n");
-    }
-    s.push_str("    return vec4<f32>(1.0, 0.0, 1.0, 0.5 + 0.5 * v);\n}\n");
-    s
-}
-
-/// A face too slow to draw is taken away: at once the login screen's own
-/// face, the card in its own place, and the login works.
+/// A face whose worker panics (a stand-in, in the debug build only) is
+/// dropped at once: the login screen's own face, the card in its own place,
+/// and the login works.
 #[test]
-fn a_slow_face_is_taken_away_from_the_login_screen() {
-    let world = World::new("face-slow");
-    let Some(limen) = Limen::start(&world, "face-slow", "1280x720") else {
+fn a_failing_face_is_dropped_from_the_login_screen() {
+    let world = World::new("face-fail");
+    let Some(limen) = Limen::start(&world, "face-fail", "1280x720") else {
         return;
     };
     let d = Debug::of(&limen);
-    let slow = MAGENTA.replace(
-        "    box { from: 0, 0; size: ow, oh; color: #ff00ff }\n",
-        "    shader slow = file \"slow.wgsl\"\n    box { from: 0, 0; size: ow, oh; color: #ff00ff }\n    repeat i in 0..6 {\n        shader slow { at: 0, 0; size: ow, oh }\n    }\n",
-    );
-    write_look(
-        &system_looks(&world),
-        &[("greeter.scn", &slow), ("slow.wgsl", &slow_shader())],
-    );
+    let failing = MAGENTA.replace("scene Face {", "// victi-test: worker-panic\nscene Face {");
+    write_look(&system_looks(&world), &[("greeter.scn", &failing)]);
     set_face(&world, LOOK).unwrap();
     let mut greeter = face_greeter(&limen, &world, &["--linger", "4000"]);
     wait_line(&greeter, "shown");
-    // Taken away once shown (`face fallback`); or, on a machine so loaded
-    // (load 50) that its shader does not even compile within the check's
-    // 3 s, refused at the start (`face refused`): either way never on
-    // screen for long, and the login screen's own face.
-    let deadline = Instant::now() + Duration::from_secs(90);
-    while !greeter.has("face fallback") && !greeter.has("face refused") {
-        assert!(Instant::now() < deadline, "the slow face stays: {:?}", greeter.lines());
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    if greeter.has("face fallback") {
-        assert!(stderr_says(&greeter, "is taken away"), "{:?}", greeter.errors());
-    } else {
-        assert!(
-            stderr_says(&greeter, "did not compile within 3 s"),
-            "{:?}",
-            greeter.errors()
-        );
-    }
+    wait_line(&greeter, "face fallback");
+    assert!(stderr_says(&greeter, "is taken away"), "{:?}", greeter.errors());
     d.up();
     let own = d.picture_until("1-own", |p| p.count(is_magenta) < 1000);
-    assert!(own.count(is_magenta) < 1000, "the slow face is still on screen");
+    assert!(own.count(is_magenta) < 1000, "the failing face is still on screen");
     assert!(own.edges(CARD.0, CARD.1, CARD.2, CARD.3) > 1500, "no card in its place");
     d.key(KEY_ENTER);
     world.wait_greetd("create alice");
@@ -296,5 +319,4 @@ fn a_slow_face_is_taken_away_from_the_login_screen() {
     world.start_line();
     wait_line(&greeter, "started");
     assert!(greeter.wait_exit().success());
-    assert!(!stderr_has(&greeter, "panicked"), "{:?}", greeter.errors());
 }

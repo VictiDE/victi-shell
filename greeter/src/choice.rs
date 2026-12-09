@@ -23,7 +23,7 @@
 
 use std::path::{Path, PathBuf};
 
-use victi_config::look::{self, face as lf};
+use victi_config::look::{self, face as lf, manifest::FaceOf};
 
 /// The choice's file, in the system's settings folder (`/etc/victi`).
 pub const FILE: &str = "greeter-face.toml";
@@ -80,18 +80,34 @@ pub fn find_system(id: &str) -> Result<look::Look, String> {
     ))
 }
 
+/// Who must own a face the login screen shows: root (uid 0). A debug
+/// build (the tests') may name another with `VICTI_TEST_LOOKS_OWNER`.
+pub fn owner() -> u32 {
+    #[cfg(debug_assertions)]
+    if let Some(uid) = std::env::var("VICTI_TEST_LOOKS_OWNER")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        return uid;
+    }
+    0
+}
+
 /// The login screen's face of a system look, checked: its folder, its
-/// scene's path in the look, and the check.
+/// scene's path in the look, the check, and the look. The look's folder
+/// and the face's files must be root's and writable by nobody else, with
+/// no link (victi-config's `look::face::check_owned`): a face anyone else
+/// could change is never shown before anyone has logged in.
 pub fn checked(id: &str) -> Result<(PathBuf, String, lf::Checked, look::Look), String> {
     let l = find_system(id)?;
-    let rel = l
+    let (rel, how) = l
         .manifest
-        .face
-        .greeter
-        .clone()
-        .ok_or_else(|| format!("the look \"{id}\" has no face for the login screen ([face] greeter)"))?;
+        .face_of(FaceOf::Greeter)
+        .ok_or_else(|| format!("the look \"{id}\" has no face for the login screen ([greeter] face)"))?;
+    let rel = rel.to_owned();
     let dir = l.dir.clone().ok_or("VictiDE's own look has no face of its own")?;
-    let c = lf::check(&dir, &rel)?;
+    lf::check_owned(&dir, &rel, owner())?;
+    let c = lf::check_declared(&dir, &rel, how)?;
     Ok((dir, rel, c, l))
 }
 
@@ -149,9 +165,13 @@ mod tests {
         let sys = t.path().join("sys");
         let etc = t.path().join("etc");
         std::fs::create_dir_all(&etc).unwrap();
-        // SAFETY: this test alone reads the variable in this process.
+        // SAFETY: this test alone reads these variables in this process.
         unsafe { std::env::set_var("VICTI_LOOKS_SYSTEM", &sys) };
-        let manifest = "[look]\nid = \"night\"\nname = \"Night\"\nversion = \"1.0.0\"\nkind = \"style\"\n[face]\ngreeter = \"face/greeter.scn\"\n";
+        // The files are this test's user's, not root's: who must own them.
+        // SAFETY: getuid cannot fail.
+        let me = unsafe { libc::getuid() };
+        unsafe { std::env::set_var("VICTI_TEST_LOOKS_OWNER", me.to_string()) };
+        let manifest = "[look]\nid = \"night\"\nname = \"Night\"\nversion = \"1.0.0\"\nkind = \"style\"\n[greeter]\nface = \"face/greeter.scn\"\n";
         assert!(set(&etc, "night").unwrap_err().contains("no look"));
         write(&sys.join("night"), "look.toml", manifest);
         write(&sys.join("night"), "face/greeter.scn", FACE);
@@ -160,6 +180,18 @@ mod tests {
         let c = read(&etc).unwrap().unwrap();
         assert_eq!(c.look, "night");
         assert_eq!(c.hash, checked("night").unwrap().2.hash);
+        // A face others can write, or of another owner, is never the system's.
+        use std::os::unix::fs::PermissionsExt;
+        let face = sys.join("night/face/greeter.scn");
+        std::fs::set_permissions(&face, std::fs::Permissions::from_mode(0o666)).unwrap();
+        assert!(checked("night").unwrap_err().contains("writable by others"));
+        std::fs::set_permissions(&face, std::fs::Permissions::from_mode(0o644)).unwrap();
+        if me != 0 {
+            // SAFETY: as above.
+            unsafe { std::env::set_var("VICTI_TEST_LOOKS_OWNER", "0") };
+            assert!(checked("night").unwrap_err().contains("owned by uid"));
+            unsafe { std::env::set_var("VICTI_TEST_LOOKS_OWNER", me.to_string()) };
+        }
         // One that does not pass is not chosen, and the choice stays.
         write(
             &sys.join("night"),

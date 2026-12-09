@@ -1,11 +1,17 @@
-//! A look's face on the lock (src/face.rs, src/faceshow.rs): shown under
-//! the lock's own field, given no key, taken away when it fails or is slow,
-//! refused when it does not pass or was changed, and never in the way of
-//! the unlock. The looks are written into the test's own system folder of
+//! A look's face on the lock (src/face.rs, src/faceshow.rs, and the
+//! worker that draws it: src/facework.rs, src/facerelay.rs): shown around
+//! the lock's own zone, which the lock draws last on its own opaque plate;
+//! given no key; taken away at once when it fails, runs over a budget or is
+//! slow; refused when it does not pass or was changed; and never in the way
+//! of the unlock. The looks are written into the test's own system folder of
 //! looks (`VICTI_LOOKS_SYSTEM`); the face is the daemon's, prepared when the
 //! look is applied.
 
 use super::*;
+use victi_config::look::{
+    face as lf,
+    manifest::{Anchor, ZoneSize},
+};
 
 /// The look's id in these tests.
 const LOOK: &str = "test-face";
@@ -21,10 +27,11 @@ fn is_blue(p: [u8; 3]) -> bool {
     p[0] < 60 && p[1] < 60 && p[2] > 200
 }
 
-/// A face that covers the monitor in magenta, asks for the field at 30 %
-/// of the height, shows a green square if it were ever told what is typed
-/// (`dots`: it is not in the contract, and the lock never tells it), and a
-/// blue one while the password was wrong.
+/// A face that covers the whole monitor in magenta, the lock's zone too (it
+/// is told where the zone is and paints it all the same), and shows a green
+/// square if it were ever told what is typed (`dots`, `typed`: not in the
+/// contract, never told) and a blue one if it were told a password was
+/// wrong (`phase`, `message`: not told either).
 const MAGENTA: &str = r#"language 0.9
 import "../lib/tokens.scn"
 scene Face {
@@ -32,31 +39,41 @@ scene Face {
     include "../lib/theme.scn"
     fact ow = 0
     fact oh = 0
-    fact fx = 0
-    fact fy = 0
-    fact fw = 0
-    fact fh = 0
+    fact zone.x = 0
+    fact zone.y = 0
+    fact zone.w = 0
+    fact zone.h = 0
     fact phase: entry | checking | failed | waiting | unlocked = entry
     fact dots = 0
     text message = ""
     text typed = ""
-    let field_y = 0.3
     box { from: 0, 0; size: ow, oh; color: #ff00ff }
+    box { from: zone.x - 8, zone.y - 8; size: zone.w + 16, zone.h + 16; color: #ff00ff }
     box { from: 0, oh - 120; size: 120, 120; color: #00ff00; show: dots > 0 }
     box { from: 20, 20; size: 80, 80; color: #0000ff; show: phase == failed or phase == waiting }
 }
 "#;
 
-/// The face's look: `look.toml` and the face's files, in the test's
-/// system folder of looks. Returns the look's folder.
-fn write_look(session: &Session, files: &[(&str, &str)]) -> PathBuf {
+/// The same face, moving all the time (a square that sweeps across the top,
+/// as it reads `time`): declared `motion = "continuous"`.
+fn moving() -> String {
+    MAGENTA.replace(
+        "    box { from: 0, oh - 120;",
+        "    box { from: 200 + 300 * (0.5 + 0.5 * sin(time * 4)), 40; size: 60, 60; color: #ffffff }\n    box { from: 0, oh - 120;",
+    )
+}
+
+/// The face's look: `look.toml` (`[lock] face`, and `extra` beside it) and
+/// the face's files, in the test's system folder of looks. Returns the
+/// look's folder.
+fn write_look_with(session: &Session, extra: &str, files: &[(&str, &str)]) -> PathBuf {
     let dir = session.dir.join("looks").join(LOOK);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("face")).unwrap();
     std::fs::write(
         dir.join("look.toml"),
         format!(
-            "[look]\nid = \"{LOOK}\"\nname = \"Test face\"\nversion = \"1.0.0\"\nkind = \"style\"\n\n[face]\nlock = \"face/lock.scn\"\n"
+            "[look]\nid = \"{LOOK}\"\nname = \"Test face\"\nversion = \"1.0.0\"\nkind = \"style\"\n\n[lock]\nface = \"face/lock.scn\"\n{extra}"
         ),
     )
     .unwrap();
@@ -71,21 +88,119 @@ fn write_look(session: &Session, files: &[(&str, &str)]) -> PathBuf {
     dir
 }
 
+fn write_look(session: &Session, files: &[(&str, &str)]) -> PathBuf {
+    write_look_with(session, "", files)
+}
+
+/// The face's scene changed in place (the daemon prepares it again).
+fn rewrite_face(session: &Session, scene: &str) {
+    std::fs::write(session.dir.join("looks").join(LOOK).join("face/lock.scn"), scene).unwrap();
+}
+
 /// The daemon, with the test's looks (and no other: no user's folder).
 fn face_daemon(session: &Session, keep_warm: &str) -> Proc {
     let looks = session.dir.join("looks");
     let data = session.dir.join("data");
+    let state = session.dir.join("state");
     std::fs::create_dir_all(&looks).unwrap();
     std::fs::create_dir_all(&data).unwrap();
+    std::fs::create_dir_all(&state).unwrap();
     session.lock(
         &[
             ("VICTI_LOCK_TEST_PASSWORD", PASSWORD),
             ("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent/bus"),
             ("VICTI_LOOKS_SYSTEM", looks.to_str().unwrap()),
             ("XDG_DATA_HOME", data.to_str().unwrap()),
+            ("XDG_STATE_HOME", state.to_str().unwrap()),
         ],
         &["--daemon", "--idle-after", "3600", "--keep-warm", keep_warm],
     )
+}
+
+/// The session's wallpaper published for its lock as the shell does it
+/// (`XDG_STATE_HOME/victi-shell/login-screen/UID/wallpaper`): one of
+/// VictiDE's own pictures.
+fn publish_wallpaper(session: &Session, name: &str) {
+    // The owner of the test's own folder: its user.
+    use std::os::unix::fs::MetadataExt;
+    let uid = std::fs::metadata(&session.dir).unwrap().uid();
+    let dir = session.dir.join(format!("state/victi-shell/login-screen/{uid}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o750)).unwrap();
+    std::fs::write(
+        dir.join("wallpaper"),
+        format!("version=1\nkind=builtin\nname={name}\nfit=cover\nbackground=#000000\n"),
+    )
+    .unwrap();
+}
+
+/// Pictures of a look's face, dark and light, over VictiDE's wallpaper:
+/// the face of `VICTI_LOCK_E2E_FACE` (a folder with `face/lock.scn`, its
+/// `[lock]` lines in `VICTI_LOCK_E2E_FACE_LOCK`, default none), else Victi
+/// Classic's. `target/e2e/face-shots-{dark,light}.png`.
+#[test]
+fn pictures_of_a_face_dark_and_light() {
+    let Some(session) = Session::start("face-shots") else {
+        return;
+    };
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
+    let (src, lines) = match std::env::var_os("VICTI_LOCK_E2E_FACE") {
+        Some(d) => (
+            PathBuf::from(d),
+            std::env::var("VICTI_LOCK_E2E_FACE_LOCK")
+                .unwrap_or_default()
+                .replace("\\n", "\n"),
+        ),
+        None => (
+            repo.join("looks/victi-classic"),
+            "anchor = \"bottom-left\"\n".to_owned(),
+        ),
+    };
+    let mut files = Vec::new();
+    for e in std::fs::read_dir(src.join("face")).unwrap().flatten() {
+        files.push((
+            e.file_name().to_string_lossy().into_owned(),
+            std::fs::read_to_string(e.path()).unwrap(),
+        ));
+    }
+    let files: Vec<(&str, &str)> = files.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    write_look_with(&session, &lines, &files);
+    publish_wallpaper(&session, "victi-tide");
+    let daemon = face_daemon(&session, "60");
+    let socket = socket_of(&session);
+    wait_line(&daemon, "face ready");
+    for (i, scheme) in ["dark", "light"].into_iter().enumerate() {
+        let n = i + 1;
+        if i > 0 {
+            std::fs::write(
+                session.dir.join("config/victi.toml"),
+                format!("version = 1\n[look]\nid = \"{LOOK}\"\n[appearance]\nscheme = \"{scheme}\"\n"),
+            )
+            .unwrap();
+            wait_for("the look prepared again", || count(&daemon, "face ready") == n);
+        }
+        lock_once(&session, &daemon, &socket, n);
+        wait_for("the face shown", || count(&daemon, "face shown") == n);
+        // The wallpaper, a large picture, is decoded by the face's worker
+        // after its first frames (slowly in a debug build): shown when it is
+        // (a still face's late frame, within 2 s).
+        std::thread::sleep(Duration::from_secs(12));
+        session.quiet();
+        let p = session.picture(scheme);
+        assert_eq!(p.count(is_session_red), 0);
+        unlock(&session, &daemon, n);
+    }
+    // What the lock said (the face's worker's lines among them): for a
+    // look's author trying their face.
+    for line in daemon.errors.lock().unwrap().iter() {
+        println!("victi-lock: {line}");
+    }
+    assert!(
+        !daemon.lines().iter().any(|l| l == "face fallback"),
+        "{:?}",
+        daemon.errors.lock().unwrap()
+    );
 }
 
 fn socket_of(session: &Session) -> PathBuf {
@@ -130,57 +245,126 @@ fn stderr_says(p: &Proc, part: &str) -> bool {
     true
 }
 
-/// The face is shown under the field: the monitor is the face's (magenta),
-/// the field where the face asked (at 30 % of the height, not the lock's
-/// 56 %), drawn by the lock above the face (a typed character's dot shows
-/// there over the magenta); what is typed never reaches the face (its
-/// green square for `dots` never shows); a wrong password reaches it as the
-/// phase (its blue square), and the right one unlocks.
+/// The screen once `ready` holds for it (or the time is up), without
+/// waiting for it to rest: a moving face never lets it.
+fn picture_until(session: &Session, label: &str, ready: impl Fn(&Picture) -> bool) -> Picture {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let picture = session.picture(label);
+        if ready(&picture) || Instant::now() > deadline {
+            return picture;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// Where the lock's zone is on the test's monitor (11 pt, `medium`).
+fn zone(anchor: Anchor) -> (i32, i32, u32, u32) {
+    lf::place(anchor, SIZE, lf::zone_size(ZoneSize::Medium, 11.0))
+}
+
+/// The zone is the lock's: none of the face's magenta inside it (the face
+/// painted it all), the face's magenta round it.
+fn assert_zone_is_the_locks(p: &Picture, anchor: Anchor) {
+    let (x, y, w, h) = zone(anchor);
+    let (x, y) = (x as u32, y as u32);
+    // The plate's corners are round (outside them, the face): the zone less
+    // a corner's radius from each corner.
+    let corner = 14;
+    let mut inside = 0;
+    for yy in (y + 2)..(y + h - 2) {
+        for xx in (x + 2)..(x + w - 2) {
+            let near_x = xx < x + corner || xx >= x + w - corner;
+            let near_y = yy < y + corner || yy >= y + h - corner;
+            if near_x && near_y {
+                continue;
+            }
+            if is_magenta(p.pixel(xx, yy)) {
+                inside += 1;
+            }
+        }
+    }
+    assert_eq!(inside, 0, "{anchor:?}: the face shows inside the lock's zone");
+    for (px, py) in [
+        (x.saturating_sub(12), y + h / 2),
+        (x + w + 12, y + h / 2),
+        (x + w / 2, y + h + 12),
+    ] {
+        if px < SIZE.0 && py < SIZE.1 {
+            assert!(
+                is_magenta(p.pixel(px, py)),
+                "{anchor:?}: not the face at {px},{py}: {:?}",
+                p.pixel(px, py)
+            );
+        }
+    }
+}
+
+/// The middle of the lock's field in the zone (lock.scn: 34 to 74 of 132).
+fn field_middle(anchor: Anchor) -> (u32, u32) {
+    let (x, y, w, h) = zone(anchor);
+    let k = f64::from(h) / 132.0;
+    (x as u32 + w / 2, y as u32 + (54.0 * k).round() as u32)
+}
+
+/// The face is shown around the lock's zone: the session is locked with
+/// the lock's own face first (`shown` before `face shown`); the monitor is
+/// then the face's (magenta) but for the zone, which the face painted too
+/// and which is the lock's all the same; what is typed shows in the lock's
+/// field there and never reaches the face (its green square never shows);
+/// a wrong password is not told to it either (its blue square never shows);
+/// the right one, typed while the face moves, unlocks.
 #[test]
-fn a_face_is_shown_under_the_field_and_hears_no_key() {
+fn a_face_is_shown_around_the_zone_and_hears_no_key() {
     let Some(session) = Session::start("face") else {
         return;
     };
-    write_look(&session, &[("lock.scn", MAGENTA)]);
+    let scene = moving();
+    write_look_with(&session, "motion = \"continuous\"\n", &[("lock.scn", &scene)]);
     let daemon = face_daemon(&session, "60");
     let socket = socket_of(&session);
     wait_line(&daemon, "face ready");
     lock_once(&session, &daemon, &socket, 1);
     wait_line(&daemon, "face shown");
-    let shown = session.picture_when("face-1-shown", |p| p.count(is_magenta) > 600_000);
-    assert!(shown.count(is_magenta) > 600_000, "the face is not on screen");
+    let lines = daemon.lines();
+    let at = |l: &str| lines.iter().position(|x| x == l).unwrap();
+    assert!(at("shown") < at("face shown"), "{lines:?}");
+    let shown = picture_until(&session, "face-1-shown", |p| p.count(is_magenta) > 500_000);
+    assert!(shown.count(is_magenta) > 500_000, "the face is not on screen");
     assert_eq!(shown.count(is_session_red), 0, "the session shows through");
-    // The lock's own clock is not drawn over the face, nor its avatar.
-    assert!(is_magenta(shown.pixel(640, 120)), "{:?}", shown.pixel(640, 120));
-    // Where the lock's own field would be: the face.
-    assert!(is_magenta(shown.pixel(640, 410)), "{:?}", shown.pixel(640, 410));
+    assert_zone_is_the_locks(&shown, Anchor::Center);
 
-    // One character: its dot at the field's middle, where the face asked
-    // for the field (0.3 × 720 = 216), drawn by the lock over the face.
+    // One character: its dot at the field's middle, in the lock's zone.
+    let (fx, fy) = field_middle(Anchor::Center);
+    let before = shown.pixel(fx, fy);
     session.type_text("a");
-    let typed = session.picture_when("face-2-typed", |p| !is_magenta(p.pixel(640, 216)));
-    let dot = typed.pixel(640, 216);
-    assert!(
-        dot[1] > 150,
-        "no dot of the lock's at the field the face asked for: {dot:?}"
-    );
+    let typed = picture_until(&session, "face-2-typed", |p| p.pixel(fx, fy) != before);
+    assert_ne!(typed.pixel(fx, fy), before, "no dot of the lock's in its field");
     assert_eq!(typed.count(is_green), 0, "what is typed reached the face");
     session.type_text("bcdefgh");
     let more = session.picture("face-3-more");
     assert_eq!(more.count(is_green), 0, "what is typed reached the face");
     session.key(KEY_ESC);
 
-    // A wrong password: the face is told the phase (and the message).
+    // A wrong password: the lock says so in its zone; the face hears nothing.
     session.type_text("wrong");
     session.key(KEY_ENTER);
     wait_line(&daemon, "failed 1");
-    let wrong = session.picture_when("face-4-wrong", |p| is_blue(p.pixel(60, 60)));
-    assert!(is_blue(wrong.pixel(60, 60)), "the face did not hear the refusal");
+    std::thread::sleep(Duration::from_millis(300));
+    let wrong = session.picture("face-4-wrong");
+    assert!(!is_blue(wrong.pixel(60, 60)), "the face heard the refusal");
     assert_eq!(wrong.count(is_green), 0);
+    assert_zone_is_the_locks(&wrong, Anchor::Center);
     assert!(session.state()["lock"]["locked"] == true);
 
+    // It moves: two pictures a moment apart differ (the white square).
+    let a = session.picture("face-5-moving-a");
+    std::thread::sleep(Duration::from_millis(300));
+    let b = session.picture("face-6-moving-b");
+    assert!(a.rgba != b.rgba, "the declared motion does not move");
+
     unlock(&session, &daemon, 1);
-    let after = session.picture("face-5-unlocked");
+    let after = session.picture("face-7-unlocked");
     assert!(after.count(is_session_red) > 100_000, "the window did not come back");
     assert!(
         !daemon.lines().iter().any(|l| l == "face fallback"),
@@ -196,6 +380,153 @@ fn a_face_is_shown_under_the_field_and_hears_no_key() {
     assert!(!daemon.errors_have("panicked"), "{:?}", daemon.errors.lock().unwrap());
 }
 
+/// The zone goes where the look put it (`[lock] anchor`): at each anchor
+/// the face is round it and the zone is the lock's.
+#[test]
+fn a_face_at_each_anchor_leaves_the_zone_to_the_lock() {
+    let Some(session) = Session::start("face-anchors") else {
+        return;
+    };
+    write_look(&session, &[("lock.scn", MAGENTA)]);
+    let daemon = face_daemon(&session, "60");
+    let socket = socket_of(&session);
+    wait_line(&daemon, "face ready");
+    for (i, anchor) in Anchor::ALL.into_iter().enumerate() {
+        let n = i + 1;
+        if i > 0 {
+            write_look_with(
+                &session,
+                &format!("anchor = \"{}\"\n", anchor.name()),
+                &[("lock.scn", MAGENTA)],
+            );
+            wait_for("the look prepared again", || count(&daemon, "face ready") == n);
+        }
+        lock_once(&session, &daemon, &socket, n);
+        wait_for("the face shown", || count(&daemon, "face shown") == n);
+        let label = format!("anchor-{}", anchor.name());
+        let p = session.picture_when(&label, |p| p.count(is_magenta) > 500_000);
+        assert_zone_is_the_locks(&p, anchor);
+        unlock(&session, &daemon, n);
+    }
+    assert!(!daemon.lines().iter().any(|l| l == "face fallback"));
+}
+
+/// The processes whose parent is `pid` (its threads' children).
+fn children_of(pid: u32) -> Vec<u32> {
+    let mut out = Vec::new();
+    if let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) {
+        for t in tasks.flatten() {
+            if let Ok(c) = std::fs::read_to_string(t.path().join("children")) {
+                out.extend(c.split_whitespace().filter_map(|x| x.parse::<u32>().ok()));
+            }
+        }
+    }
+    out
+}
+
+/// A process's context switches so far, voluntary and not, over all its
+/// threads: each is a wake-up or a preemption.
+fn switches(pid: u32) -> u64 {
+    let mut n = 0;
+    if let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) {
+        for t in tasks.flatten() {
+            if let Ok(st) = std::fs::read_to_string(t.path().join("status")) {
+                for l in st.lines() {
+                    if l.starts_with("voluntary_ctxt_switches:") || l.starts_with("nonvoluntary_ctxt_switches:") {
+                        n += l
+                            .split_whitespace()
+                            .nth(1)
+                            .and_then(|v| v.parse::<u64>().ok())
+                            .unwrap_or(0);
+                    }
+                }
+            }
+        }
+    }
+    n
+}
+
+/// Over `secs` seconds while locked: limen's frames a second, and the
+/// lock's and its face worker's wake-ups a second.
+fn at_rest(session: &Session, daemon: &Proc, secs: u64) -> (f64, f64, f64) {
+    let lock = daemon.child.id();
+    let worker = children_of(lock).into_iter().find(|c| {
+        std::fs::read(format!("/proc/{c}/cmdline"))
+            .map(|b| String::from_utf8_lossy(&b).contains("--face-worker"))
+            .unwrap_or(false)
+    });
+    let f0 = session.state()["frames"].as_i64().unwrap_or(0);
+    let (l0, w0) = (switches(lock), worker.map(switches).unwrap_or(0));
+    std::thread::sleep(Duration::from_secs(secs));
+    let f1 = session.state()["frames"].as_i64().unwrap_or(0);
+    let (l1, w1) = (switches(lock), worker.map(switches).unwrap_or(0));
+    let s = secs as f64;
+    (
+        (f1 - f0) as f64 / s,
+        (l1 - l0) as f64 / s,
+        (w1.saturating_sub(w0)) as f64 / s,
+    )
+}
+
+/// What a face costs at rest, locked, measured over 20 s each: the lock's
+/// own face; a still face (it draws when told something: the minute); a
+/// face that moves (held to 30 frames a second). Printed, and bounded: a
+/// still face draws no more than the lock's own, a moving one no more than
+/// 30 frames a second.
+#[test]
+fn what_a_face_costs_at_rest() {
+    let Some(session) = Session::start("face-rest") else {
+        return;
+    };
+    let secs = 20;
+    std::fs::create_dir_all(session.dir.join("config")).unwrap();
+    std::fs::write(session.dir.join("config/victi.toml"), "version = 1\n").unwrap();
+    let daemon = face_daemon(&session, "60");
+    let socket = socket_of(&session);
+    wait_line(&daemon, "face none");
+    lock_once(&session, &daemon, &socket, 1);
+    std::thread::sleep(Duration::from_secs(3));
+    let own = at_rest(&session, &daemon, secs);
+    unlock(&session, &daemon, 1);
+
+    write_look(&session, &[("lock.scn", MAGENTA)]);
+    wait_for("the face ready", || count(&daemon, "face ready") == 1);
+    lock_once(&session, &daemon, &socket, 2);
+    wait_for("the face shown", || count(&daemon, "face shown") == 1);
+    std::thread::sleep(Duration::from_secs(3));
+    let still = at_rest(&session, &daemon, secs);
+    unlock(&session, &daemon, 2);
+
+    write_look_with(&session, "motion = \"continuous\"\n", &[("lock.scn", &moving())]);
+    wait_for("the face ready", || count(&daemon, "face ready") == 2);
+    lock_once(&session, &daemon, &socket, 3);
+    wait_for("the face shown", || count(&daemon, "face shown") == 2);
+    std::thread::sleep(Duration::from_secs(3));
+    let moving = at_rest(&session, &daemon, secs);
+    unlock(&session, &daemon, 3);
+
+    for (what, (fps, lock, worker)) in [
+        ("the lock's own face", own),
+        ("a still face", still),
+        ("a moving face", moving),
+    ] {
+        println!(
+            "at rest, {what}: {fps:.2} frames/s, the lock {lock:.1} wake-ups/s, its face worker {worker:.1} wake-ups/s"
+        );
+    }
+    assert!(
+        still.0 <= own.0 + 0.2,
+        "a still face draws more than the lock's own: {still:?} against {own:?}"
+    );
+    assert!(moving.0 <= 31.0, "a moving face over 30 frames a second: {moving:?}");
+    assert!(moving.0 >= 5.0, "a moving face does not move: {moving:?}");
+    assert!(
+        !daemon.lines().iter().any(|l| l == "face fallback"),
+        "{:?}",
+        daemon.lines()
+    );
+}
+
 /// The lock's own face, with nothing of the look's: the lock's clock is
 /// there (not the face's magenta), and the password unlocks.
 fn assert_own_face(session: &Session, label: &str) {
@@ -208,6 +539,70 @@ fn assert_own_face(session: &Session, label: &str) {
         p.count(|c| c != [0, 0, 0]) > (SIZE.0 * SIZE.1 / 2) as usize,
         "the lock's own face is not drawn"
     );
+}
+
+/// Four hostile faces, each in the worker that draws it (stand-ins, in the
+/// debug build only): one that keeps the processor busy, one that takes
+/// memory without end, one whose worker panics, one whose first frame
+/// takes 5 s. Each is dropped when it runs over its budget: the lock shows
+/// its own face, typing goes on working all along (what is typed shows
+/// while the hostile face still runs or is still awaited), and the password
+/// unlocks.
+#[test]
+fn a_hostile_face_is_dropped_and_typing_goes_on() {
+    let Some(session) = Session::start("face-hostile") else {
+        return;
+    };
+    write_look(&session, &[("lock.scn", MAGENTA)]);
+    let mut daemon = face_daemon(&session, "60");
+    let socket = socket_of(&session);
+    wait_line(&daemon, "face ready");
+    // The stand-in, what the lock says when it drops it, and whether to
+    // type once the face has shown (or been dropped) or at once.
+    let cases = [
+        ("busy", "more than its time on the processor", true),
+        ("alloc", "", true),
+        ("worker-panic", "panic", true),
+        ("first-frame-5s", "first frame did not come within 4 s", false),
+    ];
+    for (i, (what, why, settle)) in cases.iter().enumerate() {
+        let n = i + 1;
+        let scene = MAGENTA.replace("scene Face {", &format!("// victi-test: {what}\nscene Face {{"));
+        rewrite_face(&session, &scene);
+        wait_for("the face prepared again", || count(&daemon, "face ready") == n + 1);
+        let shown_before = count(&daemon, "face shown");
+        let asked = Instant::now();
+        lock_once(&session, &daemon, &socket, n);
+        if *settle {
+            wait_for("the face shown or dropped", || {
+                count(&daemon, "face shown") > shown_before || count(&daemon, "face fallback") == n
+            });
+        }
+        // Typing shows, whatever the face is at.
+        session.quiet();
+        let before = session.picture(&format!("hostile-{what}-0"));
+        session.type_text("a");
+        let typed = session.picture_when(&format!("hostile-{what}-1-typed"), |p| p.rgba != before.rgba);
+        assert!(typed.rgba != before.rgba, "{what}: typing shows nothing");
+        session.key(KEY_ESC);
+        wait_for("the face dropped", || count(&daemon, "face fallback") == n);
+        println!(
+            "the {what} face was dropped {} ms after the lock was asked",
+            asked.elapsed().as_millis()
+        );
+        assert!(
+            stderr_says(&daemon, "is taken away"),
+            "{:?}",
+            daemon.errors.lock().unwrap()
+        );
+        if !why.is_empty() {
+            assert!(stderr_says(&daemon, why), "{what}: {:?}", daemon.errors.lock().unwrap());
+        }
+        assert!(session.state()["lock"]["locked"] == true);
+        assert_own_face(&session, &format!("hostile-{what}-2-own"));
+        unlock(&session, &daemon, n);
+    }
+    assert!(daemon.exited().is_none(), "the lock itself stopped");
 }
 
 /// A face that makes the compiler panic, and one whose compiler never
@@ -237,7 +632,7 @@ fn a_face_that_panics_or_hangs_the_compiler_is_refused() {
     // The look changed: prepared again (inotify), and refused again.
     let hangs = MAGENTA.replace("scene Face {", "// victi-test: hang\nscene Face {");
     let started = Instant::now();
-    std::fs::write(session.dir.join("looks").join(LOOK).join("face/lock.scn"), hangs).unwrap();
+    rewrite_face(&session, &hangs);
     wait_for("the face prepared again", || count(&daemon, "face none") == 2);
     // And not again: nothing changed since.
     std::thread::sleep(Duration::from_secs(2));
@@ -261,60 +656,56 @@ fn a_face_that_panics_or_hangs_the_compiler_is_refused() {
     assert!(daemon.exited().is_none());
 }
 
-/// A shader as slow as a face's can be (one `fn shade`, no loop, under
-/// 64 KiB: hundreds of lines of sines per pixel, each frame, as it reads
-/// the time).
-fn slow_shader() -> String {
-    let mut s = String::from("fn shade(s: Shader) -> vec4<f32> {\n    var v = s.uv.x + s.time;\n");
-    while s.len() < 40_000 {
-        s.push_str("    v = sin(v * 1.7 + s.uv.y) * cos(v * 1.3 + s.uv.x);\n");
-    }
-    s.push_str("    return vec4<f32>(1.0, 0.0, 1.0, 0.5 + 0.5 * v);\n}\n");
-    s
-}
-
-/// A face too slow to draw is taken away while locked: at once the lock's
-/// own face is there (its clock), the field back in its own place, and the
-/// password unlocks; the daemon goes on.
+/// Faces that try to pass for the lock's field, or to take input, are
+/// refused when the look is applied (victi-config's `look::face`): a field
+/// of their own, a row of dots, the words of a login, a zone for the
+/// pointer, a key; the lock shows its own face and unlocks.
 #[test]
-fn a_slow_face_is_taken_away_while_locked() {
-    let Some(session) = Session::start("face-slow") else {
+fn a_face_that_imitates_the_field_or_takes_input_is_refused() {
+    let Some(session) = Session::start("face-spoof") else {
         return;
     };
-    let slow = MAGENTA.replace(
-        "    box { from: 0, 0; size: ow, oh; color: #ff00ff }\n",
-        "    shader slow = file \"slow.wgsl\"\n    box { from: 0, 0; size: ow, oh; color: #ff00ff }\n    repeat i in 0..6 {\n        shader slow { at: 0, 0; size: ow, oh }\n    }\n",
-    );
-    let shader = slow_shader();
-    write_look(&session, &[("lock.scn", &slow), ("slow.wgsl", &shader)]);
-    let mut daemon = face_daemon(&session, "60");
+    write_look(&session, &[("lock.scn", MAGENTA)]);
+    let daemon = face_daemon(&session, "60");
     let socket = socket_of(&session);
     wait_line(&daemon, "face ready");
-    let asked = Instant::now();
+    let fake_field = "    box { from: 100, 100; size: 300, 40; color: #ffffff }\n    text \"\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\" { at: 120, 110 }\n";
+    let cases = [
+        ("    input pw { at: 100, 100 }\n", "text field"),
+        (fake_field, "password field"),
+        ("    text \"Enter your password\" { at: 100, 100 }\n", "password"),
+        ("    zone box z { from: 0, 0; size: 99, 99 }\n", "a zone"),
+        ("    on key Return { dots: 1 }\n", "keys go to the program"),
+        ("    let gx = cursor.x\n", "pointer"),
+    ];
+    for (i, (part, why)) in cases.iter().enumerate() {
+        let n = i + 1;
+        let scene = MAGENTA.replace("    box { from: 0, 0;", &format!("{part}    box {{ from: 0, 0;"));
+        rewrite_face(&session, &scene);
+        wait_for("the face refused", || count(&daemon, "face none") == n);
+        assert!(stderr_says(&daemon, why), "{part}: {:?}", daemon.errors.lock().unwrap());
+    }
     lock_once(&session, &daemon, &socket, 1);
-    wait_line(&daemon, "face fallback");
-    println!(
-        "the slow face was taken away {} ms after the lock was asked",
-        asked.elapsed().as_millis()
-    );
-    assert!(
-        stderr_says(&daemon, "is taken away"),
-        "{:?}",
-        daemon.errors.lock().unwrap()
-    );
-    assert!(session.state()["lock"]["locked"] == true);
-    // The face's surfaces are gone at once: what limen shows is the lock's.
-    let own = session.picture_when("slow-1-own", |p| p.count(is_magenta) < 1000);
-    assert!(own.count(is_magenta) < 1000, "the slow face is still on screen");
-    assert_eq!(own.count(is_session_red), 0);
-    // The field is back in its own place: a dot at the lock's own field.
-    session.type_text("a");
-    let typed = session.picture_when("slow-2-typed", |p| p.rgba != own.rgba);
-    assert!(typed.rgba != own.rgba, "typing shows nothing");
-    session.key(KEY_ESC);
+    assert_own_face(&session, "spoof-1-own");
     unlock(&session, &daemon, 1);
-    assert!(daemon.exited().is_none());
-    assert!(!daemon.errors_have("panicked"), "{:?}", daemon.errors.lock().unwrap());
+}
+
+/// "Lock screen follows the look" off (`[lock] follow_look = false`): the
+/// look stays applied, its face is not prepared, the lock shows its own.
+#[test]
+fn a_face_is_not_shown_when_the_lock_does_not_follow_the_look() {
+    let Some(session) = Session::start("face-follow") else {
+        return;
+    };
+    write_look(&session, &[("lock.scn", MAGENTA)]);
+    std::fs::write(session.dir.join("config/shell.toml"), "[lock]\nfollow_look = false\n").unwrap();
+    let daemon = face_daemon(&session, "60");
+    let socket = socket_of(&session);
+    wait_line(&daemon, "face none");
+    lock_once(&session, &daemon, &socket, 1);
+    assert_own_face(&session, "follow-1-own");
+    unlock(&session, &daemon, 1);
+    assert_eq!(count(&daemon, "face shown"), 0);
 }
 
 /// The look deleted while the screen is locked: the lock goes on with the
@@ -355,7 +746,7 @@ fn a_face_changed_after_it_was_checked_is_refused() {
     let daemon = face_daemon(&session, "60");
     let socket = socket_of(&session);
     wait_line(&daemon, "face ready");
-    let changed = MAGENTA.replace("    let field_y = 0.3\n", "    service clock as c { time: text }\n");
+    let changed = MAGENTA.replace("    text typed = \"\"\n", "    service clock as c { time: text }\n");
     std::fs::write(dir.join("face/lock.scn"), changed).unwrap();
     lock_once(&session, &daemon, &socket, 1);
     wait_line(&daemon, "face refused");
@@ -393,15 +784,12 @@ fn thirty_locks_with_a_face_leave_no_objects_behind() {
     assert_objects_flat(&cycles);
     assert_eq!(count(&daemon, "face shown"), 30, "{:?}", daemon.lines());
     assert!(!daemon.lines().iter().any(|l| l == "face fallback"));
-    // Memory after each unlock: no more growth with a face than without
-    // (measured: none over 80 locks).
+    // Memory after each unlock: no more growth with a face than without.
     assert_anon_flat("face", &cycles, GROWTH_BOUND);
-    // Threads do not grow with the locks. The face's copies are stopped on
-    // a thread of their own (`lock-face-reap`), which can still be at it
-    // when a lock's numbers are read: in rounds of tests (load 20 to 30)
-    // 8 to 10 after each unlock, over the 30 locks, without a trend. A
-    // thread kept by each lock would pass the most of locks 1 to 10 by 2
-    // within the 20 locks after them.
+    // Threads do not grow with the locks. Each worker is reaped on a thread
+    // of its own (`face-reap`), which can still be at it when a lock's
+    // numbers are read; a thread kept by each lock would pass the most of
+    // locks 1 to 10 by 2 within the 20 locks after them.
     let most = cycles[1..11].iter().map(|c| c.threads).max().unwrap();
     assert!(
         cycles[20..].iter().all(|c| c.threads <= most + 2),
@@ -456,9 +844,7 @@ fn locks_in_quick_succession_with_a_face_while_kept_warm() {
 /// face: the second `limen_material_shader_v1` (without a face always
 /// there; most likely the glass of the lock's own clock, which a face
 /// hides) is made only if a frame draws it before the face takes its
-/// place, and once made is kept for good; in
-/// rounds of tests (load 20 to 55) the second shader came at lock 1, 6, 19
-/// or never, 20 objects before and 21 after.
+/// place, and once made is kept for good.
 fn assert_objects_flat(cycles: &[Cycle]) {
     let most = cycles.iter().take(5).map(|c| c.objects).max().unwrap();
     let last = cycles.last().unwrap();
