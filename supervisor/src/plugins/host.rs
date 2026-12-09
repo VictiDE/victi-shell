@@ -1273,14 +1273,16 @@ fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     system.set(
         "set",
-        lua.create_function(|lua, (what, args): (String, LuaValue)| {
+        // `f`, if given, is called with what the shell answered: `true`
+        // once it is done, `{ error = … }` if it could not be.
+        lua.create_function(|lua, (what, args, f): (String, LuaValue, Option<Function>)| {
             let granted = ctx(lua).manifest.permissions.control.contains(&what);
             if !granted {
                 let id = ctx(lua).id.clone();
                 return Err(rt(format!("{id} has no permission to control \"{what}\"")));
             }
             let args = from_lua(&args).map_err(rt)?;
-            ask(lua, "set", &what, args, None)
+            ask(lua, "set", &what, args, f)
         })?,
     )?;
     system.set(

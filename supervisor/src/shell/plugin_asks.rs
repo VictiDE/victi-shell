@@ -30,7 +30,7 @@ impl Shell {
                 if !p.control.iter().any(|c| c == name) {
                     return Err(format!("{id} has no permission to control \"{name}\""));
                 }
-                self.plugin_control(name, args).map(|()| Value::Null)
+                self.plugin_control(name, args).map(|()| Value::Bool(true))
             }
             "history" => {
                 if !p.clipboard_history {
