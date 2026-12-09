@@ -71,7 +71,9 @@ part PlgSheet {
     on key Down while sheet == plg { sk_on = true; emit plg_key(1) }
     on key Up while sheet == plg { sk_on = true; emit plg_key(-1) }
     on key Tab while sheet == plg { sk_on = true; emit plg_key(1) }
+    // Shift+Tab is ISO_Left_Tab under xkb: both said.
     on key Shift+Tab while sheet == plg { sk_on = true; emit plg_key(-1) }
+    on key Shift+ISO_Left_Tab while sheet == plg { sk_on = true; emit plg_key(-1) }
     on key Right while sheet == plg { sk_on = true; emit plg_key(2) }
     on key Left while sheet == plg { sk_on = true; emit plg_key(-2) }
     on key Return while sheet == plg and pk >= 0 { emit plg_key(0) }
