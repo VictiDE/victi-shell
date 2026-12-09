@@ -106,6 +106,11 @@ fn face_daemon(session: &Session, keep_warm: &str) -> Proc {
 
 /// `face_daemon`, the first frame's patience in milliseconds.
 fn face_daemon_with(session: &Session, keep_warm: &str, patience_ms: &str) -> Proc {
+    face_daemon_full(session, keep_warm, patience_ms, PASSWORD)
+}
+
+/// `face_daemon_with`, and the password the test build accepts.
+fn face_daemon_full(session: &Session, keep_warm: &str, patience_ms: &str, password: &str) -> Proc {
     let looks = session.dir.join("looks");
     let data = session.dir.join("data");
     let state = session.dir.join("state");
@@ -114,7 +119,7 @@ fn face_daemon_with(session: &Session, keep_warm: &str, patience_ms: &str) -> Pr
     std::fs::create_dir_all(&state).unwrap();
     session.lock(
         &[
-            ("VICTI_LOCK_TEST_PASSWORD", PASSWORD),
+            ("VICTI_LOCK_TEST_PASSWORD", password),
             // A sample name in the pictures, not the account's.
             ("VICTI_LOCK_TEST_USER", "Alex Doe"),
             ("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent/bus"),
@@ -456,6 +461,20 @@ fn switches(pid: u32) -> u64 {
     n
 }
 
+/// How many times the program's main thread has gone to sleep and woken
+/// (its voluntary context switches): its loop's wake-ups, without its other
+/// threads' or the scheduler's preemptions on a busy machine.
+fn loop_wakes(pid: u32) -> u64 {
+    std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/status"))
+        .ok()
+        .and_then(|st| {
+            st.lines()
+                .find_map(|l| l.strip_prefix("voluntary_ctxt_switches:"))
+                .and_then(|v| v.trim().parse().ok())
+        })
+        .unwrap_or(0)
+}
+
 /// Over `secs` seconds while locked: limen's frames a second, and the
 /// lock's and its face worker's wake-ups a second.
 fn at_rest(session: &Session, daemon: &Proc, secs: u64) -> (f64, f64, f64) {
@@ -534,6 +553,82 @@ fn what_a_face_costs_at_rest() {
         !daemon.lines().iter().any(|l| l == "face fallback"),
         "{:?}",
         daemon.lines()
+    );
+}
+
+/// A long password typed as fast as limen's debug socket takes keys, while
+/// a face moves at 30 frames a second: every character arrives, in order
+/// (the password is right the first time), the unlock comes within a few
+/// seconds of Enter, and the lock wakes about once per frame it shows, not
+/// in a busy loop. The face may drop frames; typing never waits for them.
+#[test]
+fn a_long_password_typed_at_full_speed_while_a_face_moves() {
+    let Some(session) = Session::start("face-typing") else {
+        return;
+    };
+    // Test data, nobody's password: 160 keys of the three letter rows and
+    // the space bar, no two neighbours alike.
+    let rows = "qwertyuiopasdfghjklzxcvbnm ";
+    let long: String = (0..160)
+        .map(|i| rows.as_bytes()[(i * 7 + i / 27) % rows.len()] as char)
+        .collect();
+    write_look_with(&session, "motion = \"continuous\"\n", &[("lock.scn", &moving())]);
+    let daemon = face_daemon_full(&session, "60", "30000", &long);
+    let socket = socket_of(&session);
+    wait_line(&daemon, "face ready");
+    lock_once(&session, &daemon, &socket, 1);
+    wait_line(&daemon, "face shown");
+    std::thread::sleep(Duration::from_secs(2));
+
+    // The face moving, nothing typed: the lock's wake-ups against limen's
+    // frames (the face's 30 a second; the lock's own scene at rest).
+    let pid = daemon.child.id();
+    let w0 = loop_wakes(pid);
+    let (fps, lock_switches, _) = at_rest(&session, &daemon, 5);
+    let loop_rate = (loop_wakes(pid) - w0) as f64 / 5.0;
+    println!(
+        "a moving face: {fps:.1} frames/s; the lock's loop {loop_rate:.1} wake-ups/s, all its threads {lock_switches:.1} switches/s"
+    );
+
+    let typing = Instant::now();
+    session.type_text(&long);
+    session.key(KEY_ENTER);
+    let entered = Instant::now();
+    let bound = Duration::from_secs(15);
+    while count(&daemon, "unlocked") == 0 && !daemon.has("failed 1") {
+        assert!(
+            entered.elapsed() < bound,
+            "no unlock {bound:?} after Enter: {:?} (stderr: {:?})",
+            daemon.lines(),
+            daemon.errors.lock().unwrap()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    println!(
+        "{} keys typed in {:?}, unlocked {:?} after Enter",
+        long.len() + 1,
+        entered - typing,
+        entered.elapsed()
+    );
+    assert!(
+        !daemon.has("failed 1"),
+        "a key was lost or came out of order: the password was refused ({:?})",
+        daemon.lines()
+    );
+    assert!(
+        !daemon.lines().iter().any(|l| l == "face fallback"),
+        "the face was dropped: {:?}",
+        daemon.lines()
+    );
+    session.wait("the session back", |s| s["lock"]["locked"] == false);
+    // A few wake-ups per frame shown (the worker's commit; the buffer it
+    // replaces let go of and the frame's callback, which the compositor
+    // sends apart), never a busy loop: with a time already past as its next
+    // wake-up, the loop woke every millisecond while a frame was owed.
+    assert!(fps >= 5.0, "the face does not move: {fps:.1} frames/s");
+    assert!(
+        loop_rate <= 4.5 * fps + 10.0,
+        "the lock's loop wakes {loop_rate:.0} times a second for {fps:.0} frames a second"
     );
 }
 
