@@ -140,16 +140,24 @@ impl Shell {
         let places = self.widget_places();
         let all: Vec<Screen> = places.iter().map(|p| p.screen.clone()).collect();
         let editing = self.desk.lock().unwrap().editing;
-        let gallery = serde_json::Value::Array(
-            widgets::TYPES
-                .iter()
-                .map(|t| serde_json::json!({ "name": t.name, "title": t.title }))
-                .collect(),
-        )
-        .to_string();
+        // The types, then the widgets of the plugins enabled.
+        let mut gallery: Vec<serde_json::Value> = widgets::TYPES
+            .iter()
+            .map(|t| serde_json::json!({ "name": t.name, "title": t.title }))
+            .collect();
+        gallery.extend(
+            self.plugins
+                .widget_kinds()
+                .into_iter()
+                .map(|(id, name)| serde_json::json!({ "name": format!("plugin:{id}"), "title": name })),
+        );
+        let gallery = serde_json::Value::Array(gallery).to_string();
         let pinned = serde_json::Value::from(self.settings.lock().unwrap().0.dock.pinned.clone()).to_string();
         // The weather is asked for only while a weather widget is shown.
         let mut weather_shown = false;
+        // The plugins whose widget is seen somewhere (they hear `open` and
+        // `close` with "widget", so they work only while it is).
+        let mut plugins_shown = std::collections::BTreeSet::new();
         for p in &places {
             let items = if config.enabled {
                 widgets::items_on(&config.items, &p.screen, &all)
@@ -165,6 +173,14 @@ impl Shell {
                 format!("text wid.layout {}", widgets::layout_json(&items, p.bounds)),
             ];
             weather_shown |= items.iter().any(|i| i.kind == "weather") && (!p.covered || editing);
+            if !p.covered || editing {
+                plugins_shown.extend(
+                    items
+                        .iter()
+                        .filter_map(|i| i.kind.strip_prefix("plugin:"))
+                        .map(str::to_owned),
+                );
+            }
             self.widget_layout_feed(&p.name).set(layout);
             self.widget_state_feed(&p.name).set(vec![
                 format!("fact wid.editing {editing}"),
@@ -172,6 +188,7 @@ impl Shell {
             ]);
         }
         self.weather.set(config.weather.clone(), weather_shown);
+        self.plugins.widgets_shown(plugins_shown);
     }
 
     /// The widget scenes that should run: one per output with widgets, or
@@ -335,7 +352,7 @@ impl Shell {
             return Err(format!("there is no output {o}"));
         }
         let config = self.settings.lock().unwrap().0.widgets.clone();
-        let item = widgets::new_item(
+        let mut item = widgets::new_item(
             &config.items,
             t,
             &place.screen,
@@ -343,6 +360,10 @@ impl Shell {
             place.usable,
             i64::from(config.grid),
         );
+        // A plugin's: its kind names the plugin.
+        if t.name == widgets::PLUGIN.name {
+            item.kind = kind.to_owned();
+        }
         let id = item.id.clone();
         self.widget_edit(&Edit::Add(item))?;
         Ok(id)
@@ -453,6 +474,11 @@ impl Shell {
             // The full-screen player, where there is one: its own order, on
             // the widget's monitor.
             [_seq, "player"] => self.answer(&["player", "open", output]).map(|_| ()),
+            // A plugin's widget: what is done with its blocks (plugins/mod.rs).
+            [_seq, "plugin", rest @ ..] => {
+                self.plugins.scene_request(rest);
+                Ok(())
+            }
             _ => Err("not a request of the widgets'".into()),
         }
     }
@@ -484,6 +510,7 @@ impl Shell {
             self.weather_feed.clone(),
             self.widget_layout_feed(output),
             self.widget_state_feed(output),
+            self.plugins.widgets.clone(),
         ]
     }
 }

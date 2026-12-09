@@ -102,6 +102,8 @@ impl Shell {
 
     /// victi.toml, now and whenever it changes.
     pub fn set_shared(&self, shared: SharedConfig) {
+        // The plugins first: nothing runs for those that are off.
+        self.plugins.configure(&shared.plugins);
         let id = shared.look.id.clone();
         let (current, refused) = {
             let mut l = self.look.lock().unwrap();
@@ -215,6 +217,16 @@ impl Shell {
         self.wallpaper_to_look(from != From::File);
         self.apply_limen();
         self.bindings_back(&new_id);
+        // A look that draws a bar of its own: the plugins' indicators go to
+        // its tray.
+        let own_bar = self
+            .look
+            .lock()
+            .unwrap()
+            .applied
+            .as_ref()
+            .is_some_and(|a| a.shell.is_some());
+        self.plugins.set_export(own_bar);
         if let Some(p) = state_path {
             let mut s = looks::State::load(&p);
             // What revert goes back to, for the next session too.

@@ -37,6 +37,7 @@ use crate::wl::watch::{Content, Keeps, Listener, Watch};
 
 mod desk;
 mod look;
+mod plugin_asks;
 
 /// Where things are.
 pub struct Paths {
@@ -190,6 +191,10 @@ pub struct Shell {
     night: Mutex<Option<Arc<NightLight>>>,
     /// The settings interface (`msg settings …`), made when first asked.
     settings_iface: std::sync::OnceLock<Option<Arc<crate::settings::Settings>>>,
+    /// The enabled shell plugins' hosts and what they show (plugins/mod.rs).
+    pub plugins: Arc<crate::plugins::Plugins>,
+    /// What the plugins that watch the window manager were last told.
+    plugins_wm_seen: Mutex<HashMap<&'static str, serde_json::Value>>,
     /// The desktop widgets: the edit mode, the outputs, each one's feeds.
     desk: Mutex<desk::Desk>,
     /// The weather widget's figures (`wx.*`), and the thread that asks for them.
@@ -549,6 +554,8 @@ impl Shell {
             keyboard: Mutex::new(None),
             night: Mutex::new(None),
             settings_iface: std::sync::OnceLock::new(),
+            plugins: crate::plugins::Plugins::new(),
+            plugins_wm_seen: Mutex::new(HashMap::new()),
             night_feed: Arc::new(Feed::new(night_lines(None))),
             locked: Mutex::new(false),
             lock_feed: Arc::new(Feed::new(crate::polkit::lock_lines(false))),
@@ -572,6 +579,12 @@ impl Shell {
             if let Some(shell) = me.upgrade() {
                 shell.copy(ClipKind::Text, "text/plain;charset=utf-8", path);
             }
+        }));
+        // What a plugin's host asks the shell (its grants checked again).
+        let me = Arc::downgrade(&shell);
+        shell.plugins.set_asker(Arc::new(move |id, m, what, name, args| {
+            let shell = me.upgrade().ok_or("the shell is stopping")?;
+            shell.plugin_asks(id, m, what, name, args)
         }));
         shell
     }
@@ -953,6 +966,27 @@ impl Shell {
 
     /// metator's state changed (`None`: metator is not there).
     pub fn set_wm(&self, state: Option<&State>) {
+        self.set_wm_state(state);
+        self.tell_plugins_wm();
+    }
+
+    /// What plugins watch of the window manager's state, when it changed.
+    fn tell_plugins_wm(&self) {
+        for what in ["windows", "workspaces", "outputs"] {
+            if self.plugins.watched(what)
+                && let Ok(v) = self.plugin_read(what)
+            {
+                let mut seen = self.plugins_wm_seen.lock().unwrap();
+                if seen.get(what) != Some(&v) {
+                    seen.insert(what, v.clone());
+                    drop(seen);
+                    self.plugins.system_changed(what, &v);
+                }
+            }
+        }
+    }
+
+    fn set_wm_state(&self, state: Option<&State>) {
         let mut wm = self.wm.lock().unwrap();
         let mut outputs_changed = false;
         match state {
@@ -1119,6 +1153,8 @@ impl Shell {
                 let n = self.deliver(&Target::Player, &crate::control::here_lines(output, "toggle"));
                 crate::debug!("the player's toggle queued for {n} scene(s)");
             }
+            // A plugin's indicator, popup or menu (plugins/mod.rs).
+            ("plugin", rest) => self.plugins.scene_request(rest),
             ("night", ["toggle"]) => {
                 if let Err(e) = self.night_order(gamma::Order::Toggle) {
                     eprintln!("victi-shell: the bar's night light switch: {e}");
@@ -1429,6 +1465,12 @@ impl Shell {
     pub fn answer(&self, words: &[&str]) -> Result<String, String> {
         if let Some(r) = self.look_answers(words) {
             return r;
+        }
+        if let ["plugin", rest @ ..] = words {
+            if matches!(rest.first(), Some(&("enable" | "disable"))) {
+                self.settings_change_allowed()?;
+            }
+            return self.plugins.order(rest, self.paths.config_dir.as_deref());
         }
         if let ["settings", sub, rest @ ..] = words
             && matches!(
@@ -2924,6 +2966,7 @@ impl Shell {
                 self.keyboard_feed.clone(),
                 self.night_feed.clone(),
                 self.updates_feed.clone(),
+                self.plugins.bar.clone(),
             ],
             Kind::Bar(None) => vec![
                 self.theme.clone(),
@@ -2933,6 +2976,7 @@ impl Shell {
                 self.keyboard_feed.clone(),
                 self.night_feed.clone(),
                 self.updates_feed.clone(),
+                self.plugins.bar.clone(),
             ],
             Kind::Notifications => vec![
                 self.theme.clone(),
@@ -2941,7 +2985,12 @@ impl Shell {
                 self.primary_output.clone(),
                 self.current_output.clone(),
             ],
-            Kind::Launcher => vec![self.theme.clone(), self.current_output.clone(), self.files.feed()],
+            Kind::Launcher => vec![
+                self.theme.clone(),
+                self.current_output.clone(),
+                self.files.feed(),
+                self.plugins.launcher.clone(),
+            ],
             Kind::Dock(Some(output)) => vec![self.theme.clone(), self.dock_settings.clone(), self.dock_feed(output)],
             Kind::Dock(None) => vec![self.theme.clone(), self.dock_settings.clone(), self.no_wm_dock.clone()],
             Kind::Wallpaper(output) => vec![self.theme.clone(), self.walls.feed(output.as_deref())],
@@ -3044,9 +3093,27 @@ impl Shell {
             // row (`files.req`), two texts so a row opened as the field
             // empties on closing is not lost to the words' change.
             Kind::Launcher => Some(Follow {
-                prefixes: vec!["files.q".into(), "files.req".into(), "launch.req".into()],
+                prefixes: vec![
+                    "files.q".into(),
+                    "files.req".into(),
+                    "launch.req".into(),
+                    "plugins.q".into(),
+                    "plugins.req".into(),
+                ],
                 heard: Arc::new(move |line| {
                     let Some(shell) = me.upgrade() else { return };
+                    // The plugins' search providers: the words, a result chosen.
+                    if let Some(v) = say::text_value(line, "plugins.q") {
+                        shell.plugins.query(&v);
+                        return;
+                    }
+                    if let Some(v) = say::text_value(line, "plugins.req") {
+                        let w: Vec<&str> = v.split_whitespace().skip(1).collect();
+                        if !w.is_empty() {
+                            shell.plugins.scene_request(&w);
+                        }
+                        return;
+                    }
                     if let Some(v) = say::text_value(line, "launch.req") {
                         if !v.is_empty() {
                             shell.launch_here(&v);
@@ -3356,6 +3423,7 @@ impl Shell {
     pub fn stop_all(&self) {
         // The files' index written, if it changed.
         self.files.stop();
+        self.plugins.stop();
         let mut groups = self.groups.lock().unwrap();
         for hosts in [false, true] {
             let keys: Vec<String> = groups

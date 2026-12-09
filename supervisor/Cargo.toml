@@ -42,8 +42,11 @@ toml = "0.9"
 # Pure Rust, no libxcb needed.
 x11rb = { version = "0.13", default-features = false, features = ["res"] }
 
+# Shell plugins' Luau, in their own host processes (`victi-shell
+# plugin-host`, src/plugins/host.rs), sandboxed as metator's scripts are;
+# also the dock's logic run in tests as scaena runs it. The same mlua and
+# Luau as scaena's and metator's.
+mlua = { version = "0.12", features = ["luau"] }
+
 [dev-dependencies]
 tempfile = "3"
-# The dock's logic (dock/logic/programs.luau) run in Luau as scaena runs it
-# (the same mlua and Luau as scaena's).
-mlua = { version = "0.12", features = ["luau"] }

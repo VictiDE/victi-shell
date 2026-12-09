@@ -568,7 +568,7 @@ fn peer_token(stream: &std::os::unix::net::UnixStream) -> Option<String> {
 /// by a supervisor that is gone is replaced; one that answers is not.
 pub fn listen(
     answer: impl Fn(&[&str]) -> Result<String, String> + Send + Sync + 'static,
-    watch: impl Fn(std::os::unix::net::UnixStream) + Send + Sync + 'static,
+    watch: impl Fn(&str, std::os::unix::net::UnixStream) + Send + Sync + 'static,
 ) -> io::Result<PathBuf> {
     let path = socket_path().map_err(io::Error::other)?;
     if crate::sockpath::connect(&path).is_ok() {
@@ -597,8 +597,13 @@ pub fn listen(
                 }
                 // `settings watch`: the connection stays open and is told
                 // each change (settings.rs).
-                if split(line.trim_end()).is_ok_and(|w| w == ["settings", "watch"]) {
-                    watch(writer);
+                // `plugin watch` too (plugins/mod.rs).
+                if let Ok(w) = split(line.trim_end())
+                    && w.len() == 2
+                    && w[1] == "watch"
+                    && (w[0] == "settings" || w[0] == "plugin")
+                {
+                    watch(&w[0], writer);
                     return;
                 }
                 let reply = match split(line.trim_end()) {
@@ -622,8 +627,8 @@ pub fn listen(
 /// `victi-shell msg …`: sends the words, returns the reply (without `ok `),
 /// or the error.
 pub fn send(words: &[String]) -> Result<String, String> {
-    if words == ["settings", "watch"] {
-        return watch_lines(&mut io::stdout());
+    if words == ["settings", "watch"] || words == ["plugin", "watch"] {
+        return watch_lines(&words[0], &mut io::stdout());
     }
     let path = socket_path()?;
     let mut stream =
@@ -657,11 +662,11 @@ pub fn send(words: &[String]) -> Result<String, String> {
 /// `victi-shell msg settings watch`: every line the supervisor sends, as it
 /// comes, until it ends the connection (a look's logic reads them one by
 /// one: `spawn` in a scene's Luau).
-pub fn watch_lines(out: &mut dyn Write) -> Result<String, String> {
+pub fn watch_lines(what: &str, out: &mut dyn Write) -> Result<String, String> {
     let path = socket_path()?;
     let mut stream =
         crate::sockpath::connect(&path).map_err(|e| format!("no victi-shell answers on {}: {e}", path.display()))?;
-    writeln!(stream, "settings watch").map_err(|e| e.to_string())?;
+    writeln!(stream, "{what} watch").map_err(|e| e.to_string())?;
     let mut lines = BufReader::new(stream).lines();
     match lines.next() {
         Some(Ok(first)) if first.starts_with("ok") => {}
@@ -986,7 +991,7 @@ mod tests {
                 }
             },
             // `settings watch`: told two changes, then the end.
-            |mut s| {
+            |_, mut s| {
                 let _ = writeln!(s, "ok watching");
                 let _ = writeln!(s, "changed a {{}}");
                 let _ = writeln!(s, "changed b {{}}");
@@ -997,9 +1002,9 @@ mod tests {
         assert_eq!(send(&["pang".into()]), Err("no pang".into()));
         assert_eq!(send(&["two words".into()]), Err("no two words".into()));
         let mut out = Vec::new();
-        assert_eq!(watch_lines(&mut out), Ok(String::new()));
+        assert_eq!(watch_lines("settings", &mut out), Ok(String::new()));
         assert_eq!(String::from_utf8(out).unwrap(), "changed a {}\nchanged b {}\n");
         // A second supervisor does not take the socket.
-        assert!(listen(|_| Ok(String::new()), |_| {}).is_err());
+        assert!(listen(|_| Ok(String::new()), |_, _| {}).is_err());
     }
 }

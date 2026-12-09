@@ -105,6 +105,12 @@ impl Settings {
                 store.reload();
                 Ok(json(&victi_config::settings::lists::record_rows(&store, page, &draft, &ctx)?))
             }
+            // A plugin's options (victi-config's `options`).
+            ["rows", page] if page.starts_with("plugin:") => {
+                let mut store = self.store.lock().unwrap();
+                store.reload();
+                Ok(json(&victi_config::options::plugin_rows(&store, &page["plugin:".len()..])?))
+            }
             ["rows", page] => {
                 let page = Page::from_id(page).ok_or_else(|| format!("no page {page}"))?;
                 let mut store = self.store.lock().unwrap();

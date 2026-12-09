@@ -34,6 +34,7 @@ mod notify;
 mod palette;
 mod picture;
 mod plan;
+mod plugins;
 mod policy;
 mod polkit;
 mod power;
@@ -116,6 +117,11 @@ victi-shell palette [--json-only] [--dark -1|0|1] [--glass] PICTURE
   a shell look that takes its colours from the wallpaper runs in place of
   Iris where Iris is not installed (src/palette.rs).
 
+victi-shell plugin-host ID DIR | --check DIR
+  A shell plugin's own process, started by the supervisor for each enabled
+  plugin (victi-session's docs/plugins.md); --check compiles a plugin's
+  Luau files and says the first error (victi-plugin check runs it).
+
 victi-shell msg COMPONENT EVENT [VALUE]
   Tells the running shell something. For a key binding in metator.toml:
   spawn = [\"victi-shell\", \"msg\", \"launcher\", \"toggle\"].
@@ -165,6 +171,12 @@ victi-shell msg COMPONENT EVENT [VALUE]
   widgets add TYPE [OUTPUT]         a widget (clock, calendar, media, system…) there
   widgets remove|size ID · move ID X Y · set ID KEY VALUE · list · on|off
                                     [[widgets.item]] of shell.toml, edited
+  plugin list · status ID          the plugins installed, and how each one runs (JSON)
+  plugin enable|disable|restart ID  turn one on (approved first) or off, or start it again
+  plugin search WORDS · show ID     what the search providers answer, what one shows
+  plugin press|scroll|menu|open|close|action|result ID …
+                                    what a panel sends to a plugin
+  plugin watch                      a line of JSON at every change of the plugins
   NAME EVENT [NUMBER]               emit EVENT to that group's scenes
   look [status]                     the look in use, as JSON (state, previous, why)
   look apply ID · revert · list     apply a look (checked first; turned back if a part
@@ -189,6 +201,8 @@ enum Parsed {
     Hold(Vec<String>),
     /// `palette ARGS...`: Iris's command line.
     Palette(Vec<String>),
+    /// `plugin-host ID DIR` or `plugin-host --check DIR`: a plugin's process.
+    PluginHost(Vec<String>),
     Help,
     Version,
 }
@@ -196,6 +210,9 @@ enum Parsed {
 fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
     if args.first().is_some_and(|a| a == "msg") {
         return Ok(Parsed::Msg(args[1..].to_vec()));
+    }
+    if args.first().is_some_and(|a| a == "plugin-host") {
+        return Ok(Parsed::PluginHost(args[1..].to_vec()));
     }
     if args.first().is_some_and(|a| a == "palette") {
         return Ok(Parsed::Palette(args[1..].to_vec()));
@@ -422,7 +439,13 @@ fn run(cli: Cli) -> ExitCode {
         let listener = shell.clone();
         match control::listen(
             move |words| shell.answer(words),
-            move |stream| listener.settings_listen(stream),
+            move |what, stream| {
+                if what == "plugin" {
+                    listener.plugins.listen(stream);
+                } else {
+                    listener.settings_listen(stream);
+                }
+            },
         ) {
             Ok(path) => Some(path),
             Err(e) => {
@@ -537,6 +560,7 @@ fn main() -> ExitCode {
         },
         Ok(Parsed::Terminal(command)) => terminal(&command),
         Ok(Parsed::Hold(command)) => hold::hold(&command),
+        Ok(Parsed::PluginHost(args)) => ExitCode::from(plugins::host::main(&args) as u8),
         Ok(Parsed::Palette(args)) => match palette::command(&args) {
             Ok(json) => {
                 println!("{json}");

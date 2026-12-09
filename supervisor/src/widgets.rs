@@ -310,7 +310,24 @@ pub const TYPES: &[Type] = &[
     },
 ];
 
+/// A plugin's widget (`plugin:ID` in shell.toml): drawn from what the
+/// plugin says, with the kit (lib/kit.scn), in widgets/types/plugin.scn.
+/// Not in [`TYPES`]: the gallery lists the enabled plugins' widgets beside
+/// them.
+pub const PLUGIN: Type = Type {
+    name: "plugin",
+    title: "Plugin",
+    sizes: &[S, M, L],
+    default_size: M,
+    data: &[],
+    options: &[],
+    internet: false,
+};
+
 pub fn type_of(name: &str) -> Option<&'static Type> {
+    if let Some(id) = name.strip_prefix("plugin:") {
+        return (!id.is_empty()).then_some(&PLUGIN);
+    }
     TYPES.iter().find(|t| t.name == name)
 }
 
@@ -589,8 +606,9 @@ pub fn layout_json(items: &[&WidgetItem], bounds: (i64, i64)) -> String {
             );
             let mut v = json!({
                 "id": item.id,
-                "type": if t.is_some() { item.kind.as_str() } else { "missing" },
+                "type": t.map_or("missing", |t| t.name),
                 "kind": item.kind,
+                "plugin": item.kind.strip_prefix("plugin:").unwrap_or(""),
                 "title": t.map_or(item.kind.as_str(), |t| t.title),
                 "slot": slot,
                 "x": r.x, "y": r.y, "w": w, "h": h,

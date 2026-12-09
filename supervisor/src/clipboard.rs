@@ -161,7 +161,6 @@ impl History {
         self.trim()
     }
 
-    #[cfg(test)]
     pub fn entries(&self) -> impl Iterator<Item = &Entry> {
         self.entries.iter()
     }
