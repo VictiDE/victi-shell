@@ -343,6 +343,26 @@ fn limen_toml_gets_the_looks_keys_only_where_the_person_set_none() {
 }
 
 #[test]
+fn a_looks_workspace_transition_goes_to_limen_toml_unless_the_person_chose_one() {
+    let m = Manifest::parse(
+        "[look]\nid = \"a\"\nname = \"A\"\nversion = \"1.0.0\"\nkind = \"style\"\n[style.motion]\nworkspace = \"fade\"\n",
+    )
+    .unwrap();
+    let want = limen_keys(&m, None);
+    assert_eq!(want.len(), 1);
+    let (text, wrote) = limen_text(None, &want, &BTreeMap::new()).unwrap();
+    let text = text.unwrap();
+    assert!(text.contains("workspace = \"fade\""), "{text}");
+    assert_eq!(wrote.keys().collect::<Vec<_>>(), vec!["motion.workspace"]);
+    // The default written by the person counts as unset; any other is theirs.
+    let (taken, _) = limen_text(Some("[motion]\nworkspace = \"slide\"\n"), &want, &BTreeMap::new()).unwrap();
+    assert!(taken.unwrap().contains("workspace = \"fade\""));
+    let (kept, wrote) = limen_text(Some("[motion]\nworkspace = \"none\"\n"), &want, &BTreeMap::new()).unwrap();
+    assert!(kept.is_none_or(|t| t.contains("workspace = \"none\"")));
+    assert!(wrote.is_empty());
+}
+
+#[test]
 fn victi_toml_names_the_look_with_the_rest_kept() {
     let text = "# mine\n[appearance]\naccent = \"#ff8800\" # orange\n";
     let out = victi_toml_with_look(Some(text), "victi-classic").unwrap();
