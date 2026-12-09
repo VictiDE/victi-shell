@@ -30,15 +30,15 @@ The VictiDE shell: the scenes for the bar, the dock, the launcher, notifications
 - **The looks it ships** (`looks/`, installed in `PREFIX/share/victi/looks/`; victi-session's docs/looks.md):
   - `victi`, the shell as it is;
   - `victi-classic`, a style;
-  - `victi-planum`, Planum, a classic desktop with parts of its own (victi-session's docs/look-planum.md). It has one solid panel per output along the bottom with:
+  - `victi-planum`, Planum, a classic desktop with parts of its own (victi-session's docs/look-planum.md). It has one panel per output along the bottom, flush with the edge, with:
     - an application menu (search, favourites, categories, the session's buttons);
-    - task buttons;
     - a pager;
+    - the programs' icons (titles as an option);
     - the tray;
-    - the indicators with their cards;
+    - the indicators with their popups;
     - a two-line clock.
 
-    It also has a desktop menu on the wallpaper, and three switches of its own in Settings.
+    It also has a calm wallpaper of its own (a shader), a desktop menu on the wallpaper, and four switches of its own in Settings.
 - **The window manager's scenes** (`wm/`: frame, window menu, switcher, overview, drop hint), which `metator` draws with scaena embedded.
 - **The screen lock** (`lock/`, binary `victi-lock`, see [lock/README.md](lock/README.md)): `ext-session-lock-v1`, PAM, `lock/lock.scn` drawn with scaena's embedding; `[lock]` of `shell.toml` (idle time, PAM service, lock before sleep), and a running `--daemon` that a plain `victi-lock` asks to lock.
 - **The login screen** (`greeter/`, binaries `victi-greeter` and `victi-greeter-session`, see [greeter/README.md](greeter/README.md)): a greetd greeter. The wrapper runs limen on DRM with the greeter as its only client; the greeter lists the users (pictures or initials) and the sessions (`wayland-sessions`, `xsessions`; VictiDE first), carries any PAM conversation through greetd, has suspend, restart and power off, the accessibility settings of the system's `victi.toml` and a menu for them, every monitor, and starts the chosen session with the environment a display manager gives.

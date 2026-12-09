@@ -6984,7 +6984,16 @@ def look_planum(s):
     # As its suggestions would have it: windows that stack, notifications at
     # the bottom right, no dock.
     s.write_config("shell.toml", SHELL_TOML.replace("[notifications]\n", "[notifications]\nposition = \"bottom-right\"\n")
-                   .replace("[bar]\n", "[bar]\nposition = \"bottom\"\n") + "[dock]\nenabled = false\n")
+                   .replace("[bar]\n", "[bar]\nposition = \"bottom\"\n") + "[dock]\nenabled = false\n[wallpaper]\nmode = \"generated\"\n")
+    # And the system's interface font, and the highlight as the accent.
+    with open(os.path.join(s.config, "victi.toml")) as f:
+        vt = vt_before = f.read()
+    vt = re.sub(r'(?m)^(font|accent) = .*\n', "", vt)
+    if "[appearance]\n" in vt:
+        vt = vt.replace("[appearance]\n", '[appearance]\nfont = ""\naccent = "#3daee9"\n', 1)
+    else:
+        vt += '\n[appearance]\nfont = ""\naccent = "#3daee9"\n'
+    s.write_config("victi.toml", vt)
     s.wm_action("set-mode", "stacking")
     out = look_order(s, "apply", PLANUM)
     check(out == "ok", f"msg look apply {PLANUM} ({out})")
@@ -6997,10 +7006,14 @@ def look_planum(s):
         check(layer.get("output") == o, f"a panel on {o}")
         check(s.zone(b, label="Applications") is not None, f"the panel on {o} has its menu button")
         check(s.get(b, "clock.time") != "", f"the panel on {o} has its clock")
+    # The pictures show a sample name in the menu, not the account's.
+    for b in (bar1, bar2):
+        s.say(b, "text me.name Alex Doe")
+        s.say(b, "text me.initial A")
     tree = look_status(s)["tree"]
     with open(os.path.join(tree, "lib", "tokens.scn")) as f:
         tokens = f.read()
-    check("let frame_app_icon    = 1" in tokens and "let radius_panel  = 6" in tokens, "the look's tree has Planum's tokens")
+    check("let frame_app_icon    = 1" in tokens and "let radius_panel  = 3" in tokens, "the look's tree has Planum's tokens")
     s.pointer(W // 2, H // 3)
     time.sleep(2)
     s.settle()
@@ -7206,7 +7219,7 @@ def look_planum(s):
     # interface; one turned off reaches the panel.
     rows = json.loads(s.msg("settings", "rows", "appearance"))
     mine = {r["id"]: r for r in rows if r["id"].startswith("look_option:")}
-    check(set(mine) == {"look_option:task_titles", "look_option:pager", "look_option:translucent"},
+    check(set(mine) == {"look_option:task_titles", "look_option:pager", "look_option:floating", "look_option:translucent"},
           f"Planum's switches are rows of Appearance ({sorted(mine)})")
     check(s.get(bar1, "opt.translucent") == "false", "the panel is solid by default")
     s.msg("settings", "set", "look_option:translucent", "on")
@@ -7215,10 +7228,34 @@ def look_planum(s):
     shot("12c-translucent")
     s.msg("settings", "reset", "look_option:translucent")
     s.until(lambda: s.get(bar1, "opt.translucent") == "false", "and back")
+    # Floating (off by default): off the edge, and flat against it while a
+    # window reaches it (here: maximized).
+    check(s.get(bar1, "opt.floating") == "false", "the panel is flush with the edge by default")
+    check(s.get(bar1, "opt.task_titles") == "false", "the task manager shows icons only by default")
+    s.msg("settings", "set", "look_option:floating", "on")
+    s.until(lambda: s.get(bar1, "opt.floating") == "true", "the floating switch reaches the panel")
+    check((s.layer(bar1) or {}).get("exclusive_zone") == 44, "a floating panel keeps the same room")
+    s.wm_action("focus-output", first)
+    s.window("pl-float", "3f5f7f")
+    s.until(lambda: s.get(bar1, "pl_settled") == "false", "a window clear of the edge leaves the panel floating")
+    time.sleep(1)
+    s.settle()
+    shot("12d-floating")
+    s.wm_action("focus-window", windows_of(s, "pl-float")[0]["id"])
+    s.wm_action("toggle-maximize")
+    s.until(lambda: s.get(bar1, "pl_settled") == "true", "a maximized window settles the floating panel")
+    time.sleep(1)
+    s.settle()
+    shot("12e-floating-settled")
+    s.wm_action("toggle-maximize")
+    s.until(lambda: s.get(bar1, "pl_settled") == "false", "and it floats again once the window is back")
+    close_window(s, windows_of(s, "pl-float")[0])
+    s.msg("settings", "reset", "look_option:floating")
+    s.until(lambda: s.get(bar1, "opt.floating") == "false", "and flush again")
 
     # At rest: nothing moves, nothing wakes more than once a second.
     s.pointer(W // 2, H // 3)
-    time.sleep(3)
+    time.sleep(8)
     s.settle()
     frames, commits = planum_rates(s, 10)
     wake = min(shell_wakeups(s, 10) for _ in range(2))
@@ -7230,6 +7267,7 @@ def look_planum(s):
     # The light scheme, then dark again.
     with open(os.path.join(s.config, "victi.toml")) as f:
         conf = f.read()
+    planum_hero(s, bar1, "dark")
 
     def scheme(name):
         text = re.sub(r'(?m)^scheme = .*\n', "", conf)
@@ -7247,6 +7285,8 @@ def look_planum(s):
     s.settle()
     shot("14-light-menu")
     s.key("Escape")
+    s.until(lambda: s.get(bar1, "pop") == "none", "the menu closed")
+    planum_hero(s, bar1, "light")
     scheme("dark")
     time.sleep(2)
     check(look_status(s)["id"] == PLANUM, "still Planum after the scheme changed")
@@ -7259,6 +7299,7 @@ def look_planum(s):
     s.until(lambda: look_status(s)["state"] == "applied", "VictiDE's own look applied again", timeout=120)
     check(look_status(s)["id"] == "victi", "reverted to VictiDE's own look")
     s.write_config("shell.toml", SHELL_TOML)
+    s.write_config("victi.toml", vt_before)
     s.wm_action("set-mode", "tiling")
     # No error of Planum's logic all along (a handler that fails says so
     # only in the log).
@@ -7266,6 +7307,135 @@ def look_planum(s):
         errors = [l.strip() for l in f if "logic  ·" in l and "error" in l]
     check(not errors, f"no error in Planum's logic ({errors[:3]})")
     print("look planum: passed", flush=True)
+
+
+def planum_hero(s, bar1, name):
+    """The desktop with real programs of this machine, where it has them (a
+    terminal, a file manager, an editor in a terminal): as it is, with the
+    application menu open, with the volume popup open and with the
+    calendar open. Pictures planum-hero-NAME-*.png of the first output.
+    Nothing is checked here but that the popups open."""
+    W, H = SIZE
+    first = "HEADLESS-1"
+    light = name == "light"
+    home = s.home
+    for d in ("Documents", "Downloads", "Music", "Pictures", "Projects", "Videos"):
+        os.makedirs(os.path.join(home, d), exist_ok=True)
+    for f, text in (("notes.md", "# Notes\n\n- Pack the release notes\n- Check the panel on two screens\n- Light and dark\n\n"
+                                  "Planum keeps one panel along the bottom.\nThe menu opens from its left end.\n"),
+                    ("todo.txt", "water the plants\nreply to the letters\n"),
+                    ("Projects/readme.txt", "Sketches and drafts.\n")):
+        with open(os.path.join(home, f), "w") as fh:
+            fh.write(text)
+    env = dict(s.env, QT_QPA_PLATFORM="wayland", QT_QPA_PLATFORMTHEME="kde")
+    # The file manager's colours and icons as this machine's toolkit has
+    # them for the scheme (read from the system, nothing of ours).
+    scheme_file = f"/usr/share/color-schemes/Breeze{'Light' if light else 'Dark'}.colors"
+    if os.path.exists(scheme_file):
+        with open(scheme_file) as fh:
+            kde = fh.read()
+        with open(os.path.join(s.env["XDG_CONFIG_HOME"], "kdeglobals"), "w") as fh:
+            fh.write(kde + f"\n[Icons]\nTheme={'breeze' if light else 'breeze-dark'}\n")
+    foot_ini = os.path.join(s.rt, f"foot-{name}.ini")
+    with open(foot_ini, "w") as fh:
+        fh.write(f"[main]\nfont=monospace:size=10\npad=8x6\ninitial-color-theme={name}\n"
+                 "[colors-dark]\nbackground=1b1e20\nforeground=fcfcfc\n"
+                 "[colors-light]\nbackground=fcfcfc\nforeground=232629\n")
+    shell = ("cd; printf '$ ls\\n'; ls -p --color=always; printf '\\n$ cat todo.txt\\n'; cat todo.txt; "
+             "exec env PS1='$ ' bash --norc --noprofile -i")
+    progs = []
+    if shutil.which("dolphin"):
+        progs.append(("org.kde.dolphin", ["dolphin", "--new-window", home], (40, 34)))
+    if shutil.which("foot"):
+        progs.append(("foot", ["foot", "-c", foot_ini, "--app-id", "foot", "-W", "88x24", "sh", "-c", shell], (W - 700, 60)))
+        if shutil.which("nvim"):
+            progs.append(("nvim", ["foot", "-c", foot_ini, "--app-id", "nvim", "-W", "80x20", "sh", "-c",
+                                   "cd; exec nvim --clean -c 'set number title' notes.md"], (W - 620, H - 44 - 380)))
+    print(f"  the hero pictures ({name}) with: {[p[0] for p in progs] or 'nothing (none of the programs is here)'}", flush=True)
+    started = []
+    for app, argv, _ in progs:
+        before = window_ids(s, app)
+        s.spawn(f"hero-{name}-{app}", argv, env=env)
+        end = time.time() + 60
+        while time.time() < end and not [w for w in windows_of(s, app) if w["id"] not in before and w.get("visible")]:
+            time.sleep(0.5)
+        new = [w for w in windows_of(s, app) if w["id"] not in before]
+        if new:
+            started.append((app, new[0]["id"]))
+        else:
+            print(f"  {app} did not open a window", flush=True)
+    time.sleep(2)
+
+    # Each where it looks like a desktop someone works at: dragged by its
+    # title bar (the frame's, just above the window), where metator lets
+    # it; else where metator put it.
+    def place(wid, x, y):
+        for dy in (-15,):
+            w = next((w for w in s.metator_state()["windows"] if w["id"] == wid), None)
+            if w is None:
+                return
+            rx, ry, rw, _ = w["rect"]
+            x0, y0 = rx + rw // 2, ry + dy
+            if not (0 <= y0 < H - 44):
+                continue
+            s.pointer(x0, y0)
+            time.sleep(0.2)
+            s.debug(f"button {BTN_LEFT} press")
+            time.sleep(0.15)
+            for i in range(1, 13):
+                s.pointer(x0 + (x + rw // 2 - x0) * i / 12, y0 + (y + dy - y0) * i / 12)
+                time.sleep(0.03)
+            s.debug(f"button {BTN_LEFT} release")
+            time.sleep(0.5)
+            w2 = next((w for w in s.metator_state()["windows"] if w["id"] == wid), None)
+            if w2 and w2["rect"][:2] != [rx, ry] and tuple(w2["rect"][:2]) != (rx, ry):
+                return
+    at = {app: xy for app, _, xy in progs}
+    for app, wid in started:
+        place(wid, *at[app])
+    dolphin = next((wid for app, wid in started if app == "org.kde.dolphin"), None)
+    if dolphin:
+        s.wm_action("focus-window", dolphin)
+    s.pointer(W // 2, H - 44 - 8)
+    time.sleep(2)
+    s.settle()
+
+    def shot(what):
+        s.debug(f"screenshot {os.path.join(s.out, f'planum-hero-{name}-{what}.png')} {first}")
+
+    shot("1-desktop")
+    btn = s.still_zone(bar1, label="Applications")
+    s.say(bar1, f"press {btn['name']}")
+    s.until(lambda: s.get(bar1, "pop") == "menu", f"[{name}] the menu over real windows")
+    time.sleep(1)
+    s.settle()
+    shot("2-menu")
+    s.key("Escape")
+    s.until(lambda: s.get(bar1, "pop") == "none", f"[{name}] the menu closed")
+    for n in [n for n in _planum_nodes(s, bar1) if n.get("name", "").startswith("ind_hit")]:
+        s.say(bar1, f"press {n['name']}")
+        time.sleep(0.6)
+        if s.get(bar1, "pop_what") == "vol" and s.get(bar1, "pop") == "card":
+            s.settle()
+            shot("3-volume")
+            s.key("Escape")
+            break
+        if s.get(bar1, "pop") != "none":
+            s.key("Escape")
+        if s.get("victi-notifications", "centre_open") == "true":
+            s.msg("notifications", "centre")
+        time.sleep(0.3)
+    s.until(lambda: s.get(bar1, "pop") == "none", f"[{name}] the popup closed")
+    s.say(bar1, f"press {s.zone(bar1, name='clock_hit')['name']}")
+    s.until(lambda: s.get(bar1, "pop") == "cal", f"[{name}] the calendar")
+    s.settle()
+    shot("4-calendar")
+    s.key("Escape")
+    s.until(lambda: s.get(bar1, "pop") == "none", f"[{name}] the calendar closed")
+    for _, wid in started:
+        w = next((w for w in s.metator_state()["windows"] if w["id"] == wid), None)
+        if w:
+            close_window(s, w)
 
 
 def _planum_cells(s, scene):
