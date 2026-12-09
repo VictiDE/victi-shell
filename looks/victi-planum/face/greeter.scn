@@ -3,7 +3,7 @@
 // (`victi-greeter set-face victi-planum`; the look installed for the whole
 // system, root's and writable by nobody else). The wallpaper blurred and
 // dimmed, the time large and light and the date at the top, centred, the
-// machine's name in the bottom left corner; the login card is the login
+// machine's name in the bottom right corner; the login card is the login
 // screen's own, centred (`[greeter] anchor = "center"`). Plain, no motion.
 //
 // A face draws; it does nothing else. The login screen tells it the facts
@@ -69,9 +69,11 @@ scene PlanumGreeter {
         color: over_2
         family: font
     }
+    // The machine's name in the bottom right corner (the login screen's own
+    // buttons are in the bottom left one).
     text host_name {
-        at: space_6, oh - space_6
-        anchor: left bottom
+        at: ow - space_6, oh - space_6
+        anchor: right bottom
         size: size_body
         color: over_2
         family: font

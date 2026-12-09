@@ -2,7 +2,7 @@
 // this look is applied (victi-session's docs/looks.md, "Faces"). As a
 // classic desktop's lock screen looks: the wallpaper blurred and dimmed,
 // the time large and light, centred, the date under it, then the user's
-// picture (a circle) and name, and under them the lock's own zone (the
+// picture (a circle), and under it the lock's own zone (the name, the
 // field, what happened, Caps Lock), centred (`[lock] anchor = "center"`).
 // Plain: no glass, no motion, no frame of its own; nearly square corners
 // come from the look's tokens, which the lock's zone takes too.
@@ -61,11 +61,11 @@ scene PlanumLock {
     box { from: 0, 0; size: ow, oh; color: #000000
           opacity: if(contrast_on, 0%, if(scheme == light, 38%, 52%)) }
 
-    // From the zone up: the name, the picture, the date, the time.
+    // From the zone up: the picture, the date, the time. The name is the
+    // zone's own, at its head: not said twice.
     let av_d = round(max(72, min(112, oh * 0.11)))
     let cx = zone.x + zone.w / 2
-    let name_y = zone.y - space_4
-    let av_y = name_y - round(size_title * 1.6) - av_d
+    let av_y = zone.y - space_6 - av_d
     let date_y = av_y - space_8
     let clock_size = max(round(oh * 0.09), size_body * 4)
 
@@ -97,12 +97,5 @@ scene PlanumLock {
             image user_pic { at: 0, 0; size: av_d, av_d; fit: cover }
         }
         ellipse { at: av_d / 2, av_d / 2; radius: av_d / 2; stroke: 1; color: #fcfcfc; opacity: 30% }
-    }
-    text user_name {
-        at: cx, name_y
-        anchor: center bottom
-        size: size_title
-        color: over
-        family: font
     }
 }

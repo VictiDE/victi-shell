@@ -8285,6 +8285,8 @@ def look_planum(s):
         vt += '\n[appearance]\nfont = ""\naccent = "#3daee9"\n'
     s.write_config("victi.toml", vt)
     s.wm_action("set-mode", "stacking")
+    # A look on trial before (the --looks run's Classic) is applied first.
+    s.until(lambda: look_status(s)["state"] in ("applied", "turned-back", "refused"), "no look on trial", timeout=90)
     out = look_order(s, "apply", PLANUM)
     check(out == "ok", f"msg look apply {PLANUM} ({out})")
     for b, o in ((bar1, first), (bar2, second)):
@@ -8658,9 +8660,17 @@ def look_planum(s):
     time.sleep(2)
     check(look_status(s)["id"] == PLANUM, "still Planum after the scheme changed")
 
-    # Reverted: VictiDE's own islands again on both outputs.
-    out = look_order(s, "revert")
-    check(out == "ok", f"msg look revert ({out})")
+    # Reverted: VictiDE's own islands again on both outputs. (After another
+    # look, as in the --looks run where Classic came before, VictiDE's own
+    # look is applied by name: revert would go back to that one.)
+    prev = look_status(s).get("previous") or "victi"
+    if prev == "victi":
+        out = look_order(s, "revert")
+        check(out == "ok", f"msg look revert ({out})")
+    else:
+        s.until(lambda: look_status(s)["state"] == "applied", "Planum's trial over", timeout=90)
+        out = look_order(s, "apply", "victi")
+        check(out == "ok", f"msg look apply victi after {prev} ({out})")
     for b, o in ((bar1, first), (bar2, second)):
         s.until(lambda b=b: (s.layer(b) or {}).get("exclusive_zone") == 46, f"VictiDE's islands back on {o}", timeout=90)
     s.until(lambda: look_status(s)["state"] == "applied", "VictiDE's own look applied again", timeout=120)
@@ -11670,6 +11680,8 @@ def main():
             look_approvals(s)
             print("switching workspace under Victi Classic:", flush=True)
             s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=90)
+            # The look before on trial no more (a look is not applied over one on trial).
+            s.until(lambda: look_status(s)["state"] == "applied", "the look before applied", timeout=90)
             check(look_order(s, "apply", "victi-classic") == "ok", "Victi Classic applied for the switch")
             s.until(lambda: (s.bar_layer() or {}).get("exclusive_zone") == 38, "Classic's bar", timeout=60)
             workspace_switch(s, "classic", lambda: s.wm_action("switch-workspace-down"),

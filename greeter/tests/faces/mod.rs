@@ -380,8 +380,14 @@ fn a_picture_of_a_face() {
     let greeter = face_greeter(&limen, &world, &[]);
     wait_line(&greeter, "face shown");
     d.up();
-    // The wallpaper, a large picture, is decoded after the first frames.
-    std::thread::sleep(Duration::from_secs(10));
+    // The wallpaper, a large picture, is decoded after the first frames
+    // (slowly on a busy machine): its line, then a moment for its frame.
+    let until = Instant::now() + Duration::from_secs(60);
+    while !greeter.lines().iter().any(|l| l.starts_with("wallpaper ")) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    std::thread::sleep(Duration::from_secs(4));
     d.picture("1-face");
+    println!("victi-greeter said: {:?}", greeter.lines());
     assert!(!greeter.has("face fallback"), "{:?}", greeter.errors());
 }
