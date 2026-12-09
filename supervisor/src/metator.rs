@@ -614,10 +614,38 @@ impl State {
                     "urgent": w.urgent,
                     "ws": ws.map_or(0, |x| x.index),
                     "shown": ws.is_none_or(|x| x.active),
+                    "edge": self.at_edge(w),
                 })
             })
             .collect();
         Value::Array(windows).to_string()
+    }
+
+    /// Which edge of its output's usable area a window on screen reaches
+    /// (`"top"`, `"bottom"`, `"both"`), or `""`: a panel along that edge
+    /// that floats off it can settle against it while the window is there.
+    /// Maximized and fullscreen windows reach both. It changes only when a
+    /// window reaches an edge or leaves it, not while it moves.
+    fn at_edge(&self, w: &WindowGeom) -> &'static str {
+        if !w.visible || w.minimized {
+            return "";
+        }
+        if w.maximized || w.fullscreen {
+            return "both";
+        }
+        let Some(r) = w.rect else { return "" };
+        let Some(o) = self.outputs.iter().find(|o| o.name == w.output) else {
+            return "";
+        };
+        let u = o.usable_area.unwrap_or(o.rect);
+        let top = r[1] <= u[1] + 2.0;
+        let bottom = r[1] + r[3] >= u[1] + u[3] - 2.0;
+        match (top, bottom) {
+            (true, true) => "both",
+            (true, false) => "top",
+            (false, true) => "bottom",
+            (false, false) => "",
+        }
     }
 
     /// The actions that give `output` the focus, from the one that has it:
@@ -1208,12 +1236,27 @@ mod tests {
         assert_eq!(
             dp[0],
             json!({ "id": "limen-window-7", "app_id": "foot", "title": "~", "focused": true,
-                    "minimized": false, "urgent": false, "ws": 1, "shown": true })
+                    "minimized": false, "urgent": false, "ws": 1, "shown": true, "edge": "" })
         );
         assert_eq!(dp[1]["ws"], 2);
         assert_eq!(dp[1]["shown"], false, "its workspace is not shown");
         assert_eq!(dp[1]["minimized"], true);
         assert_eq!(dp[1]["urgent"], true);
+        // The edges of the usable area a window on screen reaches.
+        let usable = s.outputs[0].usable_area.unwrap_or(s.outputs[0].rect);
+        s.windows[0].visible = true;
+        s.windows[0].rect = Some([usable[0] + 100.0, usable[1] + 300.0, 400.0, usable[3] - 300.0]);
+        let dp: Value = serde_json::from_str(&s.taskbar("DP-1")).unwrap();
+        assert_eq!(dp[0]["edge"], "bottom");
+        s.windows[0].rect = Some([usable[0] + 100.0, usable[1] + 100.0, 400.0, 300.0]);
+        let dp: Value = serde_json::from_str(&s.taskbar("DP-1")).unwrap();
+        assert_eq!(dp[0]["edge"], "", "a window in the middle reaches no edge");
+        s.windows[0].maximized = true;
+        let dp: Value = serde_json::from_str(&s.taskbar("DP-1")).unwrap();
+        assert_eq!(dp[0]["edge"], "both");
+        s.windows[0].minimized = true;
+        let dp: Value = serde_json::from_str(&s.taskbar("DP-1")).unwrap();
+        assert_eq!(dp[0]["edge"], "", "minimized: on no edge");
         let hdmi: Value = serde_json::from_str(&s.taskbar("HDMI-A-1")).unwrap();
         assert_eq!(hdmi[0]["app_id"], "mpv");
         assert_eq!(hdmi[0]["focused"], false);
