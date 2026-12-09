@@ -92,6 +92,12 @@ driven through limen's debug socket like a person would, and photographed.
                                        shell.toml (the whole bar, the clock
                                        in minutes), over two windows of
                                        SECONDS (30), each thread's own
+    ... --idle-after SECONDS           with any of the above: the session
+                                       locks after SECONDS of no input
+                                       (`[lock] idle_after`; the default is
+                                       300): 86400 keeps the lock screen,
+                                       which shows the account's name, out
+                                       of a long run's pictures
 
 The programs come from the environment (defaults: the side-by-side
 checkouts' release builds under ../):
@@ -172,6 +178,8 @@ show_date = true
 [notifications]
 timeout_ms = 60000
 """
+if "--idle-after" in sys.argv:
+    SHELL_TOML += f"[lock]\nidle_after = {int(sys.argv[sys.argv.index('--idle-after') + 1])}\n"
 
 # `--updates`: SHELL_TOML with [updates] (RT: the test's runtime directory,
 # where the fake check command and the stand-in terminal are).
@@ -3358,6 +3366,25 @@ def settings(s):
     s.msg("notifications", "clear")
 
 
+def session_countdown(s, seconds):
+    """The session menu's countdown set to `seconds` (`[session] countdown`,
+    the shell's own knob; None: the scene's own ten seconds), waited for
+    until the menu runs from the copy that has it. A step that has to act
+    within the countdown (Escape after a picture of it) is then not a race
+    with how slow the host draws, and one that waits for it to run out does
+    not wait ten seconds."""
+    extra = f"[session]\ncountdown = {seconds}\n" if seconds else ""
+    s.write_config("shell.toml", SHELL_TOML + extra)
+
+    def ready():
+        lines = [l for l in s.msg("status").splitlines() if "/session/session.scn" in l]
+        if seconds:
+            return bool(lines) and all(re.search(rf"scenes-tuned-\d+-{seconds}-", l) for l in lines)
+        return not any("scenes-tuned-" in l for l in lines)
+
+    s.until(ready, f"the session menu with a countdown of {seconds or 'its own'} seconds", timeout=60)
+
+
 def session(s):
     BAR = "victi-bar-HEADLESS-1"
     power = s.still_zone(BAR, name="session_hit")
@@ -3392,7 +3419,10 @@ def session(s):
     check(True, "Right, Right, Enter suspends through logind, and the menu closes")
     check(host is None or host_pid(s, "victi-host") == host, "the bar's host lived through the power button's press and tooltip")
 
-    # Restart: a block inhibitor stands in the way; the menu says who.
+    # Restart: a block inhibitor stands in the way; the menu says who. The
+    # countdown is long here (the real one is ten seconds): its picture and
+    # the Escape after it take what the host takes, never past it.
+    session_countdown(s, 300)
     s.msg("session", "reboot")
     s.until(lambda: text_of(s, MENU, "stage") == "blocked", "the restart to be held back")
     s.until(lambda: any("Firefox" in (z.get("label") or "") and "Playing video" in (z.get("label") or "")
@@ -3409,13 +3439,19 @@ def session(s):
     s.key("Escape")
     s.until(lambda: text_of(s, MENU, "stage") == "menu", "Escape to cancel it")
     time.sleep(1.2)
-    check(not any(l.startswith("call Reboot") for l in s.logind_lines) and left <= 10, "Escape cancels the countdown: nothing is done")
+    check(not any(l.startswith("call Reboot") for l in s.logind_lines) and 0 < left <= 300,
+          "Escape cancels the countdown: nothing is done")
+    s.key("Escape")
+    s.until(lambda: s.layer(MENU) is None, "the menu closed before its countdown changes")
+    # Running out: a short one, waited for.
+    session_countdown(s, 2)
     s.msg("session", "reboot")
     s.until(lambda: text_of(s, MENU, "stage") == "blocked", "held back again")
     s.click(*centre(s.zone(MENU, label="Restart anyway")["box"]))
     s.until(lambda: "call Reboot true" in s.logind_lines, "the countdown to run out and restart", timeout=20)
     check(True, "the countdown runs out and logind is asked to restart, past the inhibitor")
     s.until(lambda: s.layer(MENU) is None, "the menu to close")
+    session_countdown(s, None)
 
     # Power off: Enter acts at once.
     s.msg("session", "poweroff")
