@@ -7027,6 +7027,10 @@ def look_planum(s):
     s.say(bar2, f"press {btn['name']}")
     s.until(lambda: s.get(bar2, "pop") == "menu", "the menu open on the second output")
     s.keyboard_on(bar2, "the second output's panel with the keyboard")
+    # Each as wide as its icon and its word (a word measured as nothing
+    # leaves a 46 px button).
+    s.until(lambda: all((z := s.zone(bar2, label=w)) is not None and z["box"][2] > 60 for w in ("Sleep", "Restart", "Shut down")),
+            "the menu's foot has Sleep, Restart and Shut down, each with its word")
     s.settle()
     shot("02-menu")
     audit(s, bar2, "the application menu")
