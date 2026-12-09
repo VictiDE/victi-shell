@@ -7262,6 +7262,9 @@ def vitreus_settings(s, report, run_dir):
     check(dots == ["Ctrl+Alt+J"], f"only the added shortcut is marked changed ({dots})")
     j = next(j for j, r in enumerate(rows) if r["kind"] == "binding" and r.get("value") == "Ctrl+Alt+J")
     scroll_to(j)
+    # in view, not only among the rows drawn round it
+    y = max(0, float(slot(j, "y").split()[-1]) - 300)
+    s.say(VITREUS, f"fact vd_scroll_to {y}", f"emit vd_scrolled {y}")
     time.sleep(1)
     s.shot("uset-after-shortcuts-added")
     record = rows[j]["record"]
@@ -7289,8 +7292,13 @@ def vitreus_settings(s, report, run_dir):
             "a new window rule's page", timeout=15)
     time.sleep(1)
     s.shot("uset-after-rule-new")
+    fields = {r["id"].split(":")[-1]: r for r in json.loads(s.msg("settings", "rows", "rules:new", "{ }"))}
+    examples = {k: fields[k].get("placeholder") for k in ("blur", "corner", "opacity") if k in fields}
+    check(examples == {"blur": "16", "corner": "12", "opacity": "0.9"},
+          f"a new rule's fields give examples in their units ({examples})")
     h = float(vget(s, "vd_h").split()[-1])
-    s.say(VITREUS, f"fact vd_scroll_to {h}", f"emit vd_scrolled {h}")
+    y = max(0, h - 480)
+    s.say(VITREUS, f"fact vd_scroll_to {y}", f"emit vd_scrolled {y}")
     time.sleep(1)
     s.shot("uset-after-rule-new-end")
     s.say(VITREUS, "fact vd_scroll_to 0", "emit vd_scrolled 0", "emit vd_open 0")
