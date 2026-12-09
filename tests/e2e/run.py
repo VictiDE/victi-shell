@@ -7073,9 +7073,10 @@ def plugins_grants(s, BAR):
     set_("notifications", {"dnd": False})
     s.until(lambda: s.get(BAR, "notif.dnd") == "false", "and off", timeout=15)
     set_("night-light", {"on": True})
-    done("night-light", lambda: "on (by hand)" in s.msg("night-light", "status"), "control night-light: on")
+    # "on (by hand)", or "on (by hand, until …)" where a schedule ends it.
+    done("night-light", lambda: "night light: on (by hand" in s.msg("night-light", "status"), "control night-light: on")
     set_("night-light", {"on": False})
-    done("night-light", lambda: "off (by hand)" in s.msg("night-light", "status"), "and off")
+    done("night-light", lambda: "night light: off (by hand" in s.msg("night-light", "status"), "and off")
     if answers["volume"].get("present"):
         set_("volume", {"volume": 0.31})
         done("volume", lambda: abs(get("volume")["volume"] - 0.31) < 0.02, "control volume: set")
