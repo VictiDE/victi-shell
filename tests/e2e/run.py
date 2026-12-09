@@ -8083,15 +8083,22 @@ def workspace_switch(s, label, down, up):
     x = int((cx - out["rect"][0]) * out.get("scale", 1))
     before = frames_at_rest(s)
     s.debug("record-frames")
-    t0 = time.monotonic()
-    down()
-    s.until(lambda: not shown(a), f"{label}: the switch down")
-    s.settle()
-    took = time.monotonic() - t0
-    time.sleep(0.5)
-    s.settle()
-    d = os.path.join(s.out, f"switch-{label}")
-    frames = [f for f in s.debug(f"recorded-frames {d}")["frames"] if f.get("output", output) == output]
+    try:
+        t0 = time.monotonic()
+        down()
+        s.until(lambda: not shown(a), f"{label}: the switch down")
+        s.settle()
+        took = time.monotonic() - t0
+        time.sleep(0.5)
+        s.settle()
+        d = os.path.join(s.out, f"switch-{label}")
+        got = s.debug(f"recorded-frames {d}")
+    finally:
+        # limen reads back and keeps every frame while recording: left on,
+        # it kept every frame of the rest of the run (17 GiB once).
+        s.debug("record-frames off")
+    check(got.get("dropped", 0) == 0, f"{label}: every frame of the switch kept ({got.get('dropped')} dropped)")
+    frames = [f for f in got["frames"] if f.get("output", output) == output]
     both, gaps, last = 0, [], None
     for f in frames:
         with Image.open(f["path"]) as im:

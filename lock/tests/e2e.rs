@@ -1865,6 +1865,11 @@ fn idle_locks_then_the_monitors_go_off_and_a_key_wakes_them_to_the_lock() {
     session.quiet();
     let dir = session.dir.join("woken-frames");
     let recorded = session.request(&format!("recorded-frames {}", dir.display()));
+    assert_eq!(
+        recorded["dropped"].as_u64().unwrap_or(0),
+        0,
+        "frames limen did not keep"
+    );
     let recorded = recorded["frames"].as_array().cloned().unwrap_or_default();
     assert!(!recorded.is_empty(), "no frame after the wake");
     for frame in &recorded {
@@ -1895,6 +1900,13 @@ fn idle_locks_then_the_monitors_go_off_and_a_key_wakes_them_to_the_lock() {
 fn recorded(session: &Session, label: &str) -> Vec<(String, bool, Picture)> {
     let dir = session.dir.join(label);
     let reply = session.request(&format!("recorded-frames {}", dir.display()));
+    // Every frame is looked at, or a frame that showed the session could
+    // be one limen did not keep (its budget, `record-frames`).
+    assert_eq!(
+        reply["dropped"].as_u64().unwrap_or(0),
+        0,
+        "{label}: frames limen did not keep"
+    );
     let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/e2e");
     std::fs::create_dir_all(&out).unwrap();
     let mut frames = Vec::new();
