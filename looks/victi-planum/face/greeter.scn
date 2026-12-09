@@ -1,0 +1,79 @@
+// Planum's login screen: the face victi-greeter shows around its own card
+// when the administrator chooses this look for the login screen
+// (`victi-greeter set-face victi-planum`; the look installed for the whole
+// system, root's and writable by nobody else). The wallpaper blurred and
+// dimmed, the time large and light and the date at the top, centred, the
+// machine's name in the bottom left corner; the login card is the login
+// screen's own, centred (`[greeter] anchor = "center"`). Plain, no motion.
+//
+// A face draws; it does nothing else. The login screen tells it the facts
+// and texts below (read-only), never who is picked or what is typed.
+
+language 0.9
+import "../lib/tokens.scn"
+
+scene PlanumGreeter {
+    surface { size: full, full }
+
+    include "../lib/theme.scn"
+
+    fact ow = 0
+    fact oh = 0
+    fact form = false
+    fact zone.x = 0
+    fact zone.y = 0
+    fact zone.w = 0
+    fact zone.h = 0
+    fact wall.kind: none | picture | color = none
+    fact wall.r = 0
+    fact wall.g = 0
+    fact wall.b = 0
+    fact wall.contain = false
+    text clock_text = "--:--"
+    text date_text = ""
+    text host_name = ""
+    text wall.file = ""
+    image wall_pic = from wall.file, 0, 0
+
+    let base = if(scheme == light, #eff0f1, #2a2e32)
+    let over = if(contrast_on, ink, #fcfcfc)
+    let over_2 = if(contrast_on, ink, #e3e6e8)
+
+    box { from: 0, 0; size: ow, oh; color: base }
+    box { from: 0, 0; size: ow, oh; color: rgb(wall.r, wall.g, wall.b)
+          show: wall.kind == color and not contrast_on }
+    group {
+        show: wall.kind == picture and not contrast_on
+        blur: 40
+        image wall_pic { at: 0, 0; size: ow, oh; fit: cover }
+    }
+    box { from: 0, 0; size: ow, oh; color: #000000
+          opacity: if(contrast_on, 0%, if(scheme == light, 38%, 52%)) }
+
+    // The time and the date, above the card (on the monitor with the card;
+    // the others show only the wallpaper and the time).
+    let clock_size = max(round(oh * 0.08), size_body * 4)
+    let top = if(form, max(space_8 * 2, zone.y - clock_size - size_large * 3), round(oh * 0.3))
+    text clock_text { tabular: true
+        at: ow / 2, top
+        anchor: center top
+        size: clock_size
+        weight: weight_light
+        color: over
+        family: font
+    }
+    text date_text {
+        at: ow / 2, top + clock_size * 1.25
+        anchor: center top
+        size: size_large
+        color: over_2
+        family: font
+    }
+    text host_name {
+        at: space_6, oh - space_6
+        anchor: left bottom
+        size: size_body
+        color: over_2
+        family: font
+    }
+}

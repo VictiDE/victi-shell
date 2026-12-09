@@ -239,6 +239,12 @@ fn harden() {
 }
 
 fn host_name() -> String {
+    // A debug build (the tests') may show another name, so that its
+    // pictures carry no machine's.
+    #[cfg(debug_assertions)]
+    if let Ok(name) = std::env::var("VICTI_TEST_HOST_NAME") {
+        return name;
+    }
     let mut buf = [0u8; 256];
     // SAFETY: gethostname into our buffer, NUL-terminated within it.
     if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len() - 1) } != 0 {

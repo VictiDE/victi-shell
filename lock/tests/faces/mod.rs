@@ -108,6 +108,8 @@ fn face_daemon(session: &Session, keep_warm: &str) -> Proc {
     session.lock(
         &[
             ("VICTI_LOCK_TEST_PASSWORD", PASSWORD),
+            // A sample name in the pictures, not the account's.
+            ("VICTI_LOCK_TEST_USER", "Alex Doe"),
             ("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent/bus"),
             ("VICTI_LOOKS_SYSTEM", looks.to_str().unwrap()),
             ("XDG_DATA_HOME", data.to_str().unwrap()),

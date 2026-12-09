@@ -295,6 +295,16 @@ fn harden() {
     }
 }
 
+/// The name the lock shows: the user's; the test build's pictures may show
+/// another (`VICTI_LOCK_TEST_USER`), so that they carry no account's name.
+fn shown_user(user: &str) -> String {
+    #[cfg(feature = "test-auth")]
+    if let Ok(name) = std::env::var("VICTI_LOCK_TEST_USER") {
+        return name;
+    }
+    user.to_owned()
+}
+
 fn authenticator(pam_service_name: &str, user: &str) -> Box<dyn auth::Authenticator> {
     #[cfg(feature = "test-auth")]
     if let Some(test) = auth::TestAuth::from_env() {
@@ -571,7 +581,7 @@ fn run(
             look,
             base_scene: scene.clone(),
             appearance: theme::load(config_dir),
-            user: user.to_owned(),
+            user: shown_user(&user),
             keep_warm: cli.keep_warm.unwrap_or_else(|| lock_config(config_dir).keep_warm_for()),
         };
         match client.lock(&settings, checker, triggers) {

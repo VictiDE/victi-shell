@@ -18,6 +18,18 @@ licence = "GPL-3.0-only"
 description = "A classic desktop: one panel along the bottom with an application menu, the workspaces, the programs' icons, the tray and a clock; stacking windows."
 kind = "parts"
 
+# Its faces for the lock and the login screen: the time and the date
+# centred and light over the blurred wallpaper, the picture in a plain
+# circle and the name over the lock's zone, the login card centred.
+[lock]
+face = "face/lock.scn"
+anchor = "center"
+size = "medium"
+
+[greeter]
+face = "face/greeter.scn"
+anchor = "center"
+
 [requires]
 victide = ">=0.3.0"
 language = "0.9"
