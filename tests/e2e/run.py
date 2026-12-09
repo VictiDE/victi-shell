@@ -168,7 +168,7 @@ KEYS = {
     "a": 30, "b": 48, "c": 46, "d": 32, "e": 18, "f": 33, "g": 34, "h": 35, "i": 23, "j": 36,
     "k": 37, "l": 38, "m": 50, "n": 49, "o": 24, "p": 25, "q": 16, "r": 19, "s": 31, "t": 20,
     "u": 22, "v": 47, "w": 17, "x": 45, "y": 21, "z": 44, " ": 57,
-    "/": 53, "-": 12, "Grave": 41, "1": 2, "2": 3, "0": 11, "4": 5,
+    "/": 53, "-": 12, ".": 52, "Grave": 41, "1": 2, "2": 3, "0": 11, "4": 5,
     "Return": 28, "Escape": 1, "Up": 103, "Down": 108, "Left": 105, "Right": 106, "Tab": 15,
     "LeftMeta": 125, "LeftCtrl": 29, "LeftShift": 42, "LeftAlt": 56, "Delete": 111, "BackSpace": 14,
     "Caps_Lock": 58, "Num_Lock": 69,
@@ -7278,6 +7278,8 @@ def vitreus_session_buttons(s, report):
     # Right twice: the ring on Sleep; Return held: suspended.
     if again:
         s.key("Right")
+        time.sleep(0.3)
+        out["after Right"] = [vget(s, n) for n in ("pw_kf", "pw_kd", "panel_sub", "showing_sub", "panel")]
         s.key("Right")
         ring = seen(lambda: vget(s, "pw_kf").split()[-1:] in (["1"], ["1.0"]), "Right twice to put the ring on Sleep", timeout=5)
         s.shot("pow22-07-keyboard-ring-on-sleep")
@@ -7292,6 +7294,14 @@ def vitreus_session_buttons(s, report):
         else:
             out["Power window: Return held on Sleep"] = f"no ring ({vget(s, 'pw_kf')})"
             check(False, "the keyboard's ring on Sleep")
+            # Return alone, the ring put there by the scene's fact.
+            s.say(VITREUS, "fact pw_kf 1")
+            time.sleep(0.5)
+            e = expect("suspend")
+            s.debug(f"key {KEYS['Return']} press")
+            time.sleep(1.1)
+            s.debug(f"key {KEYS['Return']} release")
+            out["Return held, the ring set by a fact"] = "suspended" if seen(e["suspend"], "Return held on Sleep", timeout=10) else "nothing"
         # Return let go early does nothing.
         if power_window():
             s.key("Right")
@@ -7378,6 +7388,7 @@ def vitreus_session_buttons(s, report):
 
     # The launcher, from the keyboard: Suspend, and Lock session.
     # (Words only those entries have: "Settings: Lock & power" has the others.)
+    # (Its commands are a mode of their own: ">" first, as its chips say.)
     for query, want in (("suspend standby", "suspend"), ("lock session secure", "lock")):
         s.say(VITREUS, "fact panel none")
         s.pointer(*mid)
@@ -7385,6 +7396,7 @@ def vitreus_session_buttons(s, report):
         s.chord("LeftMeta", "d")
         if seen(lambda: panel(s) == "launch", "the launcher"):
             time.sleep(1)
+            s.chord("LeftShift", ".")
             s.type(query)
             time.sleep(1.2)
             s.shot(f"pow22-09-launcher-{query.split()[0]}")
