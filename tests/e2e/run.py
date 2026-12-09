@@ -8288,8 +8288,11 @@ def vitreus_plugins(s, report):
         except ValueError:
             return None
         return next((x for x in lay if isinstance(x, dict) and x.get("kind") == "plugin:e2e-kit"), None)
-    s.until(lambda: placed() is not None, "the widget's scene", timeout=60)
-    w = placed()
+    # The widgets' scene may be started again as the new kind comes: the
+    # place kept from the read that found it.
+    found = {}
+    s.until(lambda: found.setdefault("w", placed()) is not None or found.pop("w"), "the widget's scene", timeout=60)
+    w = found["w"]
     room = style()["room"]
     check(w["y"] >= room["top"] and w["x"] >= room["left"], f"the widget inside the room ({w['x']}, {w['y']}; {room})")
     s.until(lambda: s.layer(WID) is not None, f"the widgets' surface ({s.mapped_layers()})", timeout=30)
