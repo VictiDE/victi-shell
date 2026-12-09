@@ -235,7 +235,10 @@ pub fn needs_shader_check(m: &Manifest) -> bool {
 /// workspace`).
 pub fn effect_keys(m: &Manifest, plan: &Path) -> BTreeMap<String, toml_edit::Value> {
     let mut out = BTreeMap::new();
-    out.insert("motion.look_effects".to_owned(), plan.to_string_lossy().into_owned().into());
+    out.insert(
+        "motion.look_effects".to_owned(),
+        plan.to_string_lossy().into_owned().into(),
+    );
     if m.effects.contains_key("workspace") && m.style.motion.workspace.is_none() {
         out.insert("motion.workspace".to_owned(), "look".into());
     }

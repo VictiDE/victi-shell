@@ -719,12 +719,22 @@ fn a_looks_effects_go_to_limen_as_a_plan_of_their_own() {
     let root = t.path().join("effects");
     let plan = victi_config::fx::look_plan(&m, Path::new("/looks/a"), None).unwrap();
     let file = write_plan_in(&root, &plan).unwrap();
-    assert_eq!(victi_config::fx::Plan::parse(&std::fs::read_to_string(&file).unwrap()).unwrap(), plan);
+    assert_eq!(
+        victi_config::fx::Plan::parse(&std::fs::read_to_string(&file).unwrap()).unwrap(),
+        plan
+    );
     let want = effect_keys(&m, &file);
-    assert_eq!(want["motion.workspace"].as_str(), Some("look"), "its switch drawn by its effect");
+    assert_eq!(
+        want["motion.workspace"].as_str(),
+        Some("look"),
+        "its switch drawn by its effect"
+    );
     let (text, wrote) = limen_text(None, &want, &BTreeMap::new()).unwrap();
     let text = text.unwrap();
-    assert!(text.contains(&format!("look_effects = \"{}\"", file.display())), "{text}");
+    assert!(
+        text.contains(&format!("look_effects = \"{}\"", file.display())),
+        "{text}"
+    );
     assert_eq!(wrote.len(), 2);
     // Another plan (an option changed): a new file, the old one gone.
     let mut other = plan.clone();
