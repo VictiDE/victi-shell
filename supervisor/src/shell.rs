@@ -532,6 +532,7 @@ impl Listener for Heard {
 impl Shell {
     pub fn new(paths: Paths, stop: Arc<Stop>, say: Arc<dyn Say>, timing: Timing) -> Arc<Shell> {
         let shots_dir = paths.own.join("screenshot");
+        let thumbs_dir = paths.own.join("thumbnails");
         // Without a home, the scaled wallpapers go in the supervisor's own
         // folder, and the choice is not kept.
         let wall_cache = user_dir("XDG_CACHE_HOME", ".cache")
@@ -658,6 +659,8 @@ impl Shell {
             let shell = me.upgrade()?;
             shell.place_popup(x, y, body)
         }));
+        // Window thumbnails are written in the shell's own runtime folder.
+        shell.plugins.set_thumbs_dir(thumbs_dir);
         shell
     }
 
@@ -1096,6 +1099,13 @@ impl Shell {
     pub fn set_wm(&self, state: Option<&State>) {
         self.set_wm_state(state);
         self.tell_plugins_wm();
+        // Thumbnails follow the windows (gone, made secret, captured by
+        // another identifier): none without metator.
+        self.plugins.thumbs_windows(
+            state
+                .map(|s| s.windows.iter().map(crate::plugins::thumbs::Win::of).collect())
+                .unwrap_or_default(),
+        );
     }
 
     /// What plugins watch of the window manager's state, when it changed.
@@ -2254,6 +2264,8 @@ impl Shell {
             crate::debug!("the session is {}", if locked { "locked" } else { "unlocked" });
         }
         self.lock_feed.set(crate::polkit::lock_lines(locked));
+        // Nothing of the screen reaches a plugin while locked.
+        self.plugins.set_locked(locked);
     }
 
     /// At start: logind's word on whether the session is locked (a shell
@@ -3370,6 +3382,7 @@ impl Shell {
                 self.look_style_feed.clone(),
                 self.plugins.popup_feed.clone(),
                 self.plugins.mode_feed.clone(),
+                self.plugins.thumbs_feed.clone(),
             ],
             Kind::Host(_) | Kind::Look(_) => Vec::new(),
         }

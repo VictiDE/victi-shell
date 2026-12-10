@@ -26,8 +26,10 @@ pub mod picture;
 pub mod place;
 pub mod popup;
 pub mod remaps;
+pub mod sampling;
 pub mod sni;
 pub mod system;
+pub mod thumbs;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -246,6 +248,12 @@ pub struct Plugins {
     /// popup's scene.
     mode: Mutex<mode::ModeState>,
     pub mode_feed: Arc<Feed>,
+    /// Window thumbnails in the popup open ([`thumbs`]), and their lines
+    /// for the popup's scene (`text plugins.thumbs`).
+    thumbs: Mutex<thumbs::Thumbs>,
+    pub thumbs_feed: Arc<Feed>,
+    /// The bars': `fact sampling.on`, `text sampling.who` ([`sampling`]).
+    pub sampling_feed: Arc<Feed>,
 }
 
 /// The data folder of a plugin.
@@ -281,6 +289,13 @@ impl Plugins {
             keys_dropped: Mutex::new(std::collections::BTreeSet::new()),
             mode: Mutex::new(mode::ModeState::default()),
             mode_feed: Arc::new(Feed::new(vec!["text km.screen ".to_owned()])),
+            thumbs: Mutex::new(thumbs::Thumbs::default()),
+            thumbs_feed: Arc::new(Feed::new(vec!["text plugins.thumbs {}".to_owned()])),
+            sampling_feed: Arc::new(Feed::new(vec![
+                "fact sampling.on false".to_owned(),
+                "text sampling.who ".to_owned(),
+                format!("text sampling.glyph {}", kit::glyph("eye")),
+            ])),
         })
     }
 
@@ -646,6 +661,12 @@ impl Plugins {
         self.mode_check();
         // Tables follow what is enabled and approved (only a change is sent).
         self.send_remaps();
+        // The shell's list of the plugins that may see the screen, and its
+        // tray item under a shell look (worked out before the registry is
+        // locked: they read it).
+        let sampling = (!self.sampling_may().is_empty()).then(|| drawn(sampling::KEY, &self.sampling_blocks()));
+        let sampling_item = self.sampling_entry();
+        self.sampling_feed.set(self.sampling_lines());
         let mut inner = self.inner.lock().unwrap();
         if inner.entries.is_empty() && !inner.published {
             return;
@@ -680,6 +701,9 @@ impl Plugins {
             }
             search |= e.search;
         }
+        if let Some(s) = sampling {
+            popups.insert(sampling::KEY.to_owned(), s);
+        }
         self.bar.set(vec![
             format!("text plugins.bar {}", Value::Array(bar)),
             format!("text plugins.popups {}", Value::Object(popups.clone())),
@@ -700,6 +724,10 @@ impl Plugins {
         w.retain_mut(|s| writeln!(s, "{line}").is_ok());
         drop(w);
         if let Some(x) = self.export.lock().unwrap().as_mut() {
+            let mut list = list;
+            if let (Some(item), Some(l)) = (sampling_item, list.as_array_mut()) {
+                l.push(item);
+            }
             x.update(&list);
         }
     }
@@ -903,6 +931,9 @@ impl Plugins {
     /// element's id and value are worked out here, from what the plugin
     /// last drew, so a scene never handles them.
     pub fn act(&self, id: &str, place: &str, n: u64) -> Result<(), String> {
+        if id == sampling::KEY && place == "popup" {
+            return self.sampling_act(n);
+        }
         let blocks = self
             .with(id, |e| {
                 if place == "widget" {
@@ -920,7 +951,7 @@ impl Plugins {
         let (element, value) = match (s("kind").as_str(), what) {
             ("button", 0) => (s("id"), Value::Null),
             ("toggle", 0) => (s("id"), json!(!r["on"].as_bool().unwrap_or(false))),
-            ("item", 0) => (s("id"), r["item"].clone()),
+            ("item" | "thumbnail", 0) => (s("id"), r["item"].clone()),
             ("buttons", 1..=4) => (s(&format!("bi{}", what - 1)), Value::Null),
             ("slider", 5 | 6) => {
                 let step = if num("step") > 0.0 {
@@ -1124,6 +1155,23 @@ impl Plugins {
             ["keys-on", id] => Ok(json!({ "on": self.keys_on(id) }).to_string()),
             // What metator is told of the remaps (tests).
             ["remaps"] => Ok(json!(self.remaps_request()).to_string()),
+            // What the open popup's thumbnails show, and how many pictures
+            // were made (tests, `victi-plugin`).
+            ["thumbs"] => Ok(self.thumbs_status().to_string()),
+            // The bar's "stop" for a plugin's thumbnails and screen colours,
+            // for the session; `sampling-on ID` lets it again (Settings).
+            ["sampling-stop", id] => {
+                if !self.inner.lock().unwrap().entries.contains_key(*id) {
+                    return Err(format!("{id} is not enabled"));
+                }
+                self.sampling_stop(id);
+                Ok(String::new())
+            }
+            ["sampling-on", id] => {
+                self.sampling_resume(id);
+                Ok(String::new())
+            }
+            ["sampling-stopped"] => Ok(json!(self.sampling_stopped()).to_string()),
             ["keys", "reload"] => {
                 self.metator_back();
                 Ok(self.shortcuts_json().to_string())

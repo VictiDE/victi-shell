@@ -45,6 +45,9 @@ impl Plugins {
 
     /// Whether `key` provides an applet (a popup).
     fn has_applet(&self, key: &str) -> bool {
+        if key == super::sampling::KEY {
+            return !self.sampling_may().is_empty();
+        }
         self.with(key, |e| {
             e.plugin
                 .manifest
@@ -68,9 +71,12 @@ impl Plugins {
         if was.as_deref() == Some(key) {
             return;
         }
-        let body = self
-            .with(key, |e| super::drawn(key, &e.popup)["h"].as_f64().unwrap_or(0.0))
-            .unwrap_or(0.0);
+        let body = if key == super::sampling::KEY {
+            super::drawn(key, &self.sampling_blocks())["h"].as_f64().unwrap_or(0.0)
+        } else {
+            self.with(key, |e| super::drawn(key, &e.popup)["h"].as_f64().unwrap_or(0.0))
+                .unwrap_or(0.0)
+        };
         let placer = self.placer.lock().unwrap().clone();
         let Some(placed) = placer.and_then(|p| p(f64::from(x), f64::from(y), body)) else {
             return;
@@ -158,8 +164,15 @@ impl Plugins {
     }
 
     pub(super) fn popups_now(&self) -> serde_json::Map<String, Value> {
-        let inner = self.inner.lock().unwrap();
         let mut popups = serde_json::Map::new();
+        // The shell's own list of the plugins that may see the screen.
+        if !self.sampling_may().is_empty() {
+            popups.insert(
+                super::sampling::KEY.to_owned(),
+                super::drawn(super::sampling::KEY, &self.sampling_blocks()),
+            );
+        }
+        let inner = self.inner.lock().unwrap();
         for id in &inner.enabled {
             let Some(e) = inner.entries.get(id) else { continue };
             if e.plugin
@@ -180,6 +193,9 @@ impl Plugins {
         let (name, glyph) = open
             .as_ref()
             .and_then(|o| {
+                if o.key == super::sampling::KEY {
+                    return Some((super::sampling::TITLE.to_owned(), super::kit::glyph("eye")));
+                }
                 self.with(&o.key, |e| {
                     (
                         e.plugin.manifest.plugin.name.clone(),
@@ -211,5 +227,7 @@ impl Plugins {
             "text plugins.open {}",
             open.as_ref().map_or("", |o| o.key.as_str())
         )]);
+        // What its thumbnails show follows what is open and what it drew.
+        self.thumbs_check();
     }
 }

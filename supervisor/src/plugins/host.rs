@@ -846,7 +846,7 @@ local function block(t)
         return o
     end
 end
-for _, t in { "heading", "text", "stat", "row", "toggle", "slider", "button", "list", "field", "progress", "icon", "separator", "canvas" } do
+for _, t in { "heading", "text", "stat", "row", "toggle", "slider", "button", "list", "field", "progress", "icon", "separator", "canvas", "thumbnail" } do
     kit[t] = block(t)
 end
 function kit.card(items) return { type = "card", items = items } end
@@ -958,7 +958,26 @@ fn install(lua: &Lua) -> mlua::Result<()> {
                         provide.name()
                     )));
                 }
-                let mut b = Value::Array(kit::blocks(&from_lua(&t).map_err(rt)?, max).map_err(rt)?);
+                let blocks = kit::blocks(&from_lua(&t).map_err(rt)?, max).map_err(rt)?;
+                let thumbs = kit::thumbnails(&blocks);
+                if thumbs > 0 {
+                    if name == "widget" {
+                        return Err(rt("thumbnails are shown in a popup only"));
+                    }
+                    if !ctx(lua).manifest.permissions.window_thumbnails {
+                        return Err(rt(format!(
+                            "{} has no permission to show window thumbnails (window_thumbnails)",
+                            ctx(lua).id
+                        )));
+                    }
+                    if thumbs > victi_config::plugin::manifest::MAX_THUMBNAILS {
+                        return Err(rt(format!(
+                            "at most {} thumbnails a popup",
+                            victi_config::plugin::manifest::MAX_THUMBNAILS
+                        )));
+                    }
+                }
+                let mut b = Value::Array(blocks);
                 resolve_pictures(lua, &mut b)?;
                 let Value::Array(b) = b else { unreachable!() };
                 let mut o = outbox(lua);

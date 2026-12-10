@@ -7757,6 +7757,82 @@ end)
 """
 
 
+# Window thumbnails (docs/plugins.md, "Window thumbnails"), and the hostile
+# ways at them: the pixels asked for through the canvas, a file and the
+# network grant; a thumbnail in a widget; more than eight; the lock, a
+# secret window, a password prompt.
+THUMBS_TOML = """[plugin]
+id = "e2e-thumbs"
+name = "Thumbs"
+version = "1.0.0"
+kind = "shell"
+icon = "note"
+
+[requires]
+api = 1
+
+[shell]
+main = "main.luau"
+provides = ["indicator", "applet", "widget"]
+
+[permissions]
+read = ["windows"]
+window_thumbnails = true
+network = ["example.org"]
+"""
+THUMBS_LUAU = """victi.indicator({ icon = "squares-four", text = "thumbs" })
+local kit = victi.kit
+local wins = {}
+local function draw()
+    local items = { kit.heading({ text = "Windows" }) }
+    for _, w in ipairs(wins) do
+        if #items > 8 then
+            break
+        end
+        items[#items + 1] = kit.thumbnail({ window = w.id, label = w.app_id, id = "pick" })
+    end
+    victi.popup(items)
+end
+victi.system.watch("windows", function(w)
+    wins = w
+    victi.log("windows " .. victi.json.encode(w))
+    draw()
+end)
+local function try(what, f, ...)
+    local ok, e = pcall(f, ...)
+    victi.log(what .. " " .. tostring(ok) .. " " .. tostring(e))
+end
+victi.on("action", function(id, v)
+    if id == "pick" then
+        victi.log("picked " .. tostring(v))
+    elseif id == "probe" then
+        -- All the plugin holds of a thumbnail is what it gave.
+        victi.log("handle " .. victi.json.encode(kit.thumbnail({ window = "w" })))
+        -- The shell's file of a thumbnail, as a canvas picture, a file of
+        -- its own, a request through its network grant: each refused.
+        try("canvas", victi.popup, { kit.canvas({ height = 40, items = { { kind = "image", x = 0, y = 0, w = 1, h = 1, src = v } } }) })
+        try("canvas-pic", victi.popup, { kit.canvas({ height = 40, items = { { kind = "image", x = 0, y = 0, w = 1, h = 1, src = "pic:thumb-0" } } }) })
+        try("file", victi.files.read, v)
+        try("file-up", victi.files.read, "../../../" .. v)
+        try("own", victi.files.own, v)
+        try("net", victi.http.request, { url = "file://" .. v, picture = true }, function(r) victi.log("net answered") end)
+        try("net-host", victi.http.request, { url = "https://127.0.0.1/" .. v, picture = true }, function(r) victi.log("net answered") end)
+        draw()
+    elseif id == "widget" then
+        try("widget", victi.widget, { kit.thumbnail({ window = "w" }) })
+    elseif id == "many" then
+        local items = {}
+        for i = 1, 9 do
+            items[i] = kit.thumbnail({ window = "w" .. i })
+        end
+        try("many", victi.popup, items)
+        draw()
+    end
+end)
+"""
+NOGRANT_TOML = THUMBS_TOML.replace('id = "e2e-thumbs"', 'id = "e2e-nothumbs"').replace('name = "Thumbs"', 'name = "No thumbs"').replace("window_thumbnails = true\n", "")
+
+
 # A keyboard mode (docs/plugins.md, "Keys"), and the hostile ways at it:
 # asked at load, from another action, two hundred times from one press.
 MODE_TOML = """[plugin]
@@ -7937,6 +8013,11 @@ def plugins_prepare(s):
     for name, body in (("plugin.toml", GRANTS_TOML), ("main.luau", GRANTS_LUAU)):
         with open(os.path.join(own, "e2e-grants", name), "w") as f:
             f.write(body)
+    for pid, toml in (("e2e-thumbs", THUMBS_TOML), ("e2e-nothumbs", NOGRANT_TOML)):
+        os.makedirs(os.path.join(own, pid))
+        for name, body in (("plugin.toml", toml), ("main.luau", THUMBS_LUAU)):
+            with open(os.path.join(own, pid, name), "w") as f:
+                f.write(body)
     s.kit_dir = os.path.join(own, "e2e-kit")
     s.env["VICTI_PLUGINS_SYSTEM"] = os.path.join(REPO, "plugins") + ":" + own
     s.victi_plugin = binary("VICTI_PLUGIN", "victi-session", "look", "target", "release", "victi-plugin")
@@ -8088,6 +8169,185 @@ def plugins_grants(s, BAR):
     else:
         print("  --  no sound output here: the volume's control not checked", flush=True)
     s.msg("plugin", "disable", "e2e-grants")
+
+
+def png_size(path):
+    """A PNG's width and height, from its header."""
+    with open(path.split("?", 1)[0], "rb") as f:
+        head = f.read(24)
+    check(head[:8] == b"\x89PNG\r\n\x1a\n", f"{path} is a PNG")
+    return int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
+
+
+def plugins_thumbs(s, BAR):
+    """Window thumbnails: a plugin's popup with a live window, a window
+    redrawn every frame (made at most four times a second, at most 320
+    pixels a side), a password manager's window (secret by the default
+    rules) and a password prompt's (protected) as blank plates with their
+    app's icon; nothing captured while the popup is closed, while locked,
+    once stopped from the bar or turned off; the hostile ways at the
+    pixels refused; no thumbnail without the grant."""
+    thumbs = lambda: json.loads(s.msg("plugin", "thumbs"))
+    log_path = os.path.join(s.out, "shell.log")
+
+    def said(pid, prefix):
+        with open(log_path, errors="replace") as f:
+            lines = [l.split(f"plugin {pid}: ", 1)[1].strip() for l in f if f"plugin {pid}: " in l]
+        return [l[len(prefix):].strip() for l in lines if l.startswith(prefix)]
+
+    check(s.msg("plugin", "enable", "e2e-thumbs") == "", "e2e-thumbs turned on")
+    s.until(lambda: plugin_list(s)["e2e-thumbs"]["state"] == "running", "e2e-thumbs running", timeout=30)
+    s.window("e2e-thumbs-a", "3070c0")
+    s.window("org.keepassxc.KeePassXC", "c04040")
+    s.window("gcr-prompter", "40c040")
+    busy_window = s.spawn("thumbs-busy", [s.scaena, "--scene", os.path.join(HERE, "thumbs-busy.scn"), "--no-hud"])
+    s.until(lambda: any(w["app_id"] == "e2e-thumbs-busy" and w["visible"] for w in s.windows()), "the busy window", timeout=60)
+    s.until(lambda: len(said("e2e-thumbs", "windows ")) > 0
+            and "e2e-thumbs-busy" in said("e2e-thumbs", "windows ")[-1], "the plugin read the windows", timeout=20)
+    seen = json.loads(said("e2e-thumbs", "windows ")[-1])
+    check(all(set(w) <= {"id", "app_id", "title", "output", "visible"} for w in seen),
+          f"the windows read names no capture identifier and no secret ({sorted(set().union(*map(set, seen)))})")
+    t = thumbs()
+    check(not t["worker"] and t["live"] == 0, f"its popup closed: nothing captured ({t})")
+    wake0 = min(shell_wakeups(s, 5) for _ in range(2))
+
+    # Its popup opened from the bar (its indicator's zone).
+    z = s.zone(BAR, label="Thumbs: thumbs")
+    check(z is not None, "its indicator in the bar")
+    x, y = centre(z["box"], (s.bar_layer()["rect"][0], s.bar_layer()["rect"][1]))
+    s.click(x, y)
+    s.until(lambda: pop_open(s, "e2e-thumbs"), "its popup", timeout=20)
+    def shown():
+        return {r["app"]: r["live"] for r in thumbs()["shown"]}
+    s.until(lambda: shown().get("e2e-thumbs-a") is True and shown().get("e2e-thumbs-busy") is True,
+            "the two plain windows live", timeout=30)
+    sh = shown()
+    check(sh.get("org.keepassxc.KeePassXC") is False, f"the password manager's window a blank plate (a default rule: secret) ({sh})")
+    check(sh.get("gcr-prompter") is False, f"the password prompt's window a blank plate ({sh})")
+    slots = {}
+    def slots_now():
+        out = {}
+        for i in range(8):
+            if s.get(POP, f"plg_t{i}") == "true":
+                out[s.get(POP, f"plg_tn{i}")] = (s.get(POP, f"plg_tl{i}") == "true", s.get(POP, f"plg_th{i}") or "")
+        return out
+    s.until(lambda: slots_now().get("e2e-thumbs-busy", (False, ""))[0] and slots_now().get("e2e-thumbs-a", (False, ""))[0],
+            "the popup draws the two pictures", timeout=30)
+    slots = slots_now()
+    check(slots["org.keepassxc.KeePassXC"] == (False, "") and slots["gcr-prompter"] == (False, ""),
+          f"no file for a blank plate ({slots})")
+    busy = slots["e2e-thumbs-busy"][1]
+    w, h = png_size(busy)
+    check(max(w, h) <= 320, f"a thumbnail is at most 320 pixels a side ({w} x {h})")
+    check(os.stat(os.path.dirname(busy.split("?")[0])).st_mode & 0o077 == 0, "its folder is the person's alone")
+    time.sleep(1.5)
+    s.settle()
+    s.shot("plugins-thumbs-popup")
+
+    # At most four a second: the busy window changes every frame.
+    a, t0 = thumbs()["written"], time.time()
+    time.sleep(6)
+    b, dt = thumbs()["written"], time.time() - t0
+    rate = (b - a) / dt
+    print(f"  thumbnails made: {rate:.2f} a second (one window redrawn every frame)", flush=True)
+    check(0.5 <= rate <= 4.5, f"at most four a second for a window that changes every frame ({rate:.2f})")
+
+    # The hostile ways at the pixels, with the file's own path handed in.
+    path = busy.split("?")[0]
+    s.msg("plugin", "action", "e2e-thumbs", "probe", path)
+    s.until(lambda: len(said("e2e-thumbs", "net-host ")) > 0, "the probe ran", timeout=20)
+    handle = said("e2e-thumbs", "handle ")[-1]
+    check(set(json.loads(handle)) <= {"type", "window"}, f"a thumbnail in the plugin's hands is its window id only ({handle})")
+    for what, why in (("canvas", "inside the plugin's folder"), ("canvas-pic", "not a picture of this plugin"),
+                      ("file", "inside the plugin's folder"), ("file-up", "inside the plugin's folder"),
+                      ("own", "inside the plugin's folder"), ("net", "only https"), ("net-host", "no permission")):
+        r = said("e2e-thumbs", what + " ")[-1]
+        check(r.startswith("false") and why.lower() in r.lower(), f"the thumbnail's file through {what}: refused ({r})")
+    check(not said("e2e-thumbs", "net answered"), "no request was made")
+    s.msg("plugin", "action", "e2e-thumbs", "widget")
+    s.until(lambda: len(said("e2e-thumbs", "widget ")) > 0, "the widget asked", timeout=10)
+    check(said("e2e-thumbs", "widget ")[-1].startswith("false") and "popup" in said("e2e-thumbs", "widget ")[-1],
+          f"a thumbnail in a widget refused ({said('e2e-thumbs', 'widget ')[-1]})")
+    s.msg("plugin", "action", "e2e-thumbs", "many")
+    s.until(lambda: len(said("e2e-thumbs", "many ")) > 0, "nine asked", timeout=10)
+    check(said("e2e-thumbs", "many ")[-1].startswith("false") and "at most 8" in said("e2e-thumbs", "many ")[-1],
+          f"more than eight refused ({said('e2e-thumbs', 'many ')[-1]})")
+
+    # A window made secret by a rule of the person's while it is shown:
+    # a blank plate at the next state, its picture gone from the disk.
+    a_file = slots_now()["e2e-thumbs-a"][1].split("?")[0]
+    s.msg("settings", "add", "rules", '{ app_id = "e2e-thumbs-a", secret = "yes" }')
+    s.until(lambda: shown().get("e2e-thumbs-a") is False, "a window a rule makes secret: a blank plate", timeout=20)
+    s.until(lambda: not slots_now().get("e2e-thumbs-a", (True, "x"))[0], "and drawn so", timeout=10)
+    check(not os.path.exists(a_file) or slots_now()["e2e-thumbs-busy"][1].split("?")[0] == a_file,
+          "its picture is not kept")
+    time.sleep(1)
+    s.settle()
+    s.shot("plugins-thumbs-secret")
+    rows = json.loads(s.msg("settings", "rows", "rules"))
+    rule_row = next((r for r in rows if r.get("id") == "rules"), {})
+    check(any("Secret" in (i.get("help") or "") and "KeePassXC" in (i.get("label") or "") for i in rule_row.get("items", [])),
+          "Settings lists the default secret rules")
+
+    # Locked: nothing captured; the popup closes with the lock's.
+    d = LockDaemon(s)
+    check(d.lock() == "locked", "the real lock locks")
+    s.until(lambda: thumbs()["locked"] and not thumbs()["worker"], "nothing captured while locked", timeout=20)
+    check(all(not r["live"] for r in thumbs()["shown"]), "every thumbnail blank while locked")
+    s.until(lambda: d.count("shown") >= 1, "the lock shown", timeout=60)
+    s.type(LOCKFACE_PASSWORD)
+    s.key("Return")
+    s.until(lambda: d.count("unlocked") >= 1, "unlocked", timeout=60)
+    d.p.terminate()
+    s.until(lambda: not thumbs()["locked"], "the shell knows it is unlocked", timeout=20)
+
+    # Closed: the capture's thread and connection go.
+    if not pop_open(s, "e2e-thumbs"):
+        z = s.zone(BAR, label="Thumbs: thumbs")
+        x, y = centre(z["box"], (s.bar_layer()["rect"][0], s.bar_layer()["rect"][1]))
+        s.click(x, y)
+        s.until(lambda: pop_open(s, "e2e-thumbs"), "its popup again", timeout=20)
+    s.until(lambda: thumbs()["worker"], "live again once unlocked", timeout=30)
+    s.key("Escape")
+    s.until(lambda: not pop_open(s), "the popup closed")
+    s.until(lambda: not thumbs()["worker"] and thumbs()["live"] == 0, "nothing captured once it is closed", timeout=10)
+    wake1 = min(shell_wakeups(s, 5) for _ in range(2))
+    print(f"  the shell at rest, thumbnails' plugin on, popup closed: {wake1:.2f} wake-ups/s (before opening: {wake0:.2f})", flush=True)
+    check(wake1 <= wake0 + 1.0, f"a closed popup costs nothing ({wake0:.2f} -> {wake1:.2f})")
+
+    # Stopped from the bar's indicator: blank until turned on again.
+    s.click(x, y)
+    s.until(lambda: pop_open(s, "e2e-thumbs") and thumbs()["worker"], "open and live", timeout=30)
+    s.msg("plugin", "sampling-stop", "e2e-thumbs")
+    s.until(lambda: not thumbs()["worker"] and all(not r["live"] for r in thumbs()["shown"]), "stopped: nothing captured", timeout=10)
+    check(json.loads(s.msg("plugin", "sampling-stopped")) == ["e2e-thumbs"], "the stop is kept for the session")
+    s.msg("plugin", "sampling-on", "e2e-thumbs")
+    s.until(lambda: thumbs()["worker"], "on again", timeout=10)
+    # Turned off with its popup open: the popup and the capture go.
+    s.msg("plugin", "disable", "e2e-thumbs")
+    s.until(lambda: not pop_open(s) and not thumbs()["worker"], "turned off: its popup and the capture gone", timeout=10)
+
+    # Without the grant, a thumbnail is refused (its popup never has one).
+    check(s.msg("plugin", "enable", "e2e-nothumbs") == "", "e2e-nothumbs turned on")
+    s.until(lambda: plugin_list(s)["e2e-nothumbs"]["state"] in ("running", "failed"), "e2e-nothumbs started", timeout=30)
+    s.until(lambda: "window_thumbnails" in (plugin_state(s, "e2e-nothumbs").get("last_error") or ""),
+            "a thumbnail without the grant is an error of the call", timeout=20)
+    check(windows_of_popup(s, "e2e-nothumbs") == [], "its popup has no thumbnail")
+    s.msg("plugin", "disable", "e2e-nothumbs")
+    # The busy window goes (it would keep the screen drawing), and the
+    # others with it; the rules back to the defaults.
+    busy_window.terminate()
+    for name, p in s.procs:
+        if name in ("stub-e2e-thumbs-a", "stub-org.keepassxc.KeePassXC", "stub-gcr-prompter"):
+            p.terminate()
+    s.until(lambda: not any(w["app_id"] in ("e2e-thumbs-busy", "e2e-thumbs-a", "gcr-prompter") for w in s.windows()),
+            "the test's windows closed", timeout=20)
+    s.write_config("metator.toml", METATOR_TOML)
+
+
+def windows_of_popup(s, pid):
+    shown = json.loads(s.msg("plugin", "show", pid))
+    return [b for b in (shown.get("popup") or []) if isinstance(b, dict) and b.get("type") == "thumbnail"]
 
 
 POP = "victi-plugpop"
@@ -8606,7 +8866,7 @@ def plugins(s):
                                      capture_output=True, text=True, timeout=20).stdout)
     check(info["clipboard_history"] is True and any("CAN READ EVERYTHING YOU COPY" in p["what"] for p in info["permissions"]),
           "the clipboard history's permission is said in capitals")
-    for pid in ("system-monitor", "calculator", "clipboard-history", "centred-master", "monitor-rules", "e2e-hang", "e2e-kit", "e2e-grants", "e2e-mode", "e2e-remap"):
+    for pid in ("system-monitor", "calculator", "clipboard-history", "centred-master", "monitor-rules", "e2e-hang", "e2e-kit", "e2e-grants", "e2e-mode", "e2e-remap", "e2e-thumbs", "e2e-nothumbs"):
         r = subprocess.run([s.victi_plugin, "approve", pid], env=s.env, capture_output=True, text=True, timeout=20)
         check(r.returncode == 0, f"victi-plugin approve {pid} ({r.stderr.strip()})")
 
@@ -8682,6 +8942,7 @@ def plugins(s):
     plugins_mode(s)
     plugins_remap(s)
     plugins_grants(s, BAR)
+    plugins_thumbs(s, BAR)
 
     # The look changes under them: nothing of a plugin starts again.
     before = {pid: plugin_state(s, pid).get("pid") for pid in ("system-monitor", "calculator")}

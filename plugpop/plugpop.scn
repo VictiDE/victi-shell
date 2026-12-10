@@ -19,6 +19,11 @@
 //   fact pop.x/y      its top left on that output, fact pop.w/h its size
 //   fact pop.ax/ay    the point its item was pressed at (global), if told
 //   text plugins.popups   every plugin's popup, laid out (as the bar's)
+//   text plugins.thumbs   the open popup's window thumbnails, in the order
+//                         of its thumbnail rows: {key, t: [{p, app, live}]},
+//                         `p` the file of the newest picture ("" none yet,
+//                         or a blank plate), `app` the app id whose icon a
+//                         blank plate shows (supervisor/src/plugins/thumbs.rs)
 //
 // A plugin's keyboard mode (supervisor/src/plugins/mode.rs) is shown here
 // too, on a surface of its own that never asks for the keyboard (metator
@@ -121,6 +126,82 @@ scene PluginPopup {
     image plg_im1 = from plg_pic1, 0, 0
     image plg_im2 = from plg_pic2, 0, 0
     image plg_im3 = from plg_pic3, 0, 0
+    // A popup's window thumbnails (rows of kind 15, at most eight): the
+    // logic puts each one's picture (or, on a blank plate, its app's icon
+    // from the icon theme) and its row's place in a slot.
+    text plg_th0 = ""
+    text plg_tn0 = ""
+    fact plg_t0 = false
+    fact plg_tl0 = false
+    fact plg_t0y = 0
+    fact plg_t0h = 0
+    fact plg_t0c = false
+    image plg_ti0 = from plg_th0, 0, 0
+    image plg_tc0 = from plg_tn0, 48, 48
+    text plg_th1 = ""
+    text plg_tn1 = ""
+    fact plg_t1 = false
+    fact plg_tl1 = false
+    fact plg_t1y = 0
+    fact plg_t1h = 0
+    fact plg_t1c = false
+    image plg_ti1 = from plg_th1, 0, 0
+    image plg_tc1 = from plg_tn1, 48, 48
+    text plg_th2 = ""
+    text plg_tn2 = ""
+    fact plg_t2 = false
+    fact plg_tl2 = false
+    fact plg_t2y = 0
+    fact plg_t2h = 0
+    fact plg_t2c = false
+    image plg_ti2 = from plg_th2, 0, 0
+    image plg_tc2 = from plg_tn2, 48, 48
+    text plg_th3 = ""
+    text plg_tn3 = ""
+    fact plg_t3 = false
+    fact plg_tl3 = false
+    fact plg_t3y = 0
+    fact plg_t3h = 0
+    fact plg_t3c = false
+    image plg_ti3 = from plg_th3, 0, 0
+    image plg_tc3 = from plg_tn3, 48, 48
+    text plg_th4 = ""
+    text plg_tn4 = ""
+    fact plg_t4 = false
+    fact plg_tl4 = false
+    fact plg_t4y = 0
+    fact plg_t4h = 0
+    fact plg_t4c = false
+    image plg_ti4 = from plg_th4, 0, 0
+    image plg_tc4 = from plg_tn4, 48, 48
+    text plg_th5 = ""
+    text plg_tn5 = ""
+    fact plg_t5 = false
+    fact plg_tl5 = false
+    fact plg_t5y = 0
+    fact plg_t5h = 0
+    fact plg_t5c = false
+    image plg_ti5 = from plg_th5, 0, 0
+    image plg_tc5 = from plg_tn5, 48, 48
+    text plg_th6 = ""
+    text plg_tn6 = ""
+    fact plg_t6 = false
+    fact plg_tl6 = false
+    fact plg_t6y = 0
+    fact plg_t6h = 0
+    fact plg_t6c = false
+    image plg_ti6 = from plg_th6, 0, 0
+    image plg_tc6 = from plg_tn6, 48, 48
+    text plg_th7 = ""
+    text plg_tn7 = ""
+    fact plg_t7 = false
+    fact plg_tl7 = false
+    fact plg_t7y = 0
+    fact plg_t7h = 0
+    fact plg_t7c = false
+    image plg_ti7 = from plg_th7, 0, 0
+    image plg_tc7 = from plg_tn7, 48, 48
+    text plugins.thumbs = "{}"
     fact shown = false
     fact pk = -1
     fact pf = -1
@@ -213,6 +294,67 @@ scene PluginPopup {
                 image plg_im1 { show: plg_p1; at: plg_p1x * (inner - 2 * space_3), plg_p1y * plg_ch * ui; size: plg_p1w * (inner - 2 * space_3), plg_p1h * plg_ch * ui; fit: contain }
                 image plg_im2 { show: plg_p2; at: plg_p2x * (inner - 2 * space_3), plg_p2y * plg_ch * ui; size: plg_p2w * (inner - 2 * space_3), plg_p2h * plg_ch * ui; fit: contain }
                 image plg_im3 { show: plg_p3; at: plg_p3x * (inner - 2 * space_3), plg_p3y * plg_ch * ui; size: plg_p3w * (inner - 2 * space_3), plg_p3h * plg_ch * ui; fit: contain }
+            }
+        }
+        // The thumbnails, each on its row's plate (lib/kit.scn, kind 15):
+        // the window's picture, or its app's icon on a blank plate.
+        group {
+            clip box { from: pad, pad + head; size: inner, view_h }
+            group {
+                show: plg_t0
+                move: pad + if(plg_t0c, space_3, space_1) + 4, pad + head + (plg_t0y + 4) * ui - pop_list.scroll + 4
+                image plg_ti0 { show: plg_tl0; at: 0, 0; size: inner - 2 * if(plg_t0c, space_3, space_1) - 8, (plg_t0h - 28) * ui - 8; fit: contain }
+                image plg_tc0 { show: not plg_tl0; at: (inner - 2 * if(plg_t0c, space_3, space_1) - 8 - round(40 * ui)) / 2, ((plg_t0h - 28) * ui - 8 - round(40 * ui)) / 2
+                                  size: round(40 * ui), round(40 * ui); opacity: 70% }
+            }
+            group {
+                show: plg_t1
+                move: pad + if(plg_t1c, space_3, space_1) + 4, pad + head + (plg_t1y + 4) * ui - pop_list.scroll + 4
+                image plg_ti1 { show: plg_tl1; at: 0, 0; size: inner - 2 * if(plg_t1c, space_3, space_1) - 8, (plg_t1h - 28) * ui - 8; fit: contain }
+                image plg_tc1 { show: not plg_tl1; at: (inner - 2 * if(plg_t1c, space_3, space_1) - 8 - round(40 * ui)) / 2, ((plg_t1h - 28) * ui - 8 - round(40 * ui)) / 2
+                                  size: round(40 * ui), round(40 * ui); opacity: 70% }
+            }
+            group {
+                show: plg_t2
+                move: pad + if(plg_t2c, space_3, space_1) + 4, pad + head + (plg_t2y + 4) * ui - pop_list.scroll + 4
+                image plg_ti2 { show: plg_tl2; at: 0, 0; size: inner - 2 * if(plg_t2c, space_3, space_1) - 8, (plg_t2h - 28) * ui - 8; fit: contain }
+                image plg_tc2 { show: not plg_tl2; at: (inner - 2 * if(plg_t2c, space_3, space_1) - 8 - round(40 * ui)) / 2, ((plg_t2h - 28) * ui - 8 - round(40 * ui)) / 2
+                                  size: round(40 * ui), round(40 * ui); opacity: 70% }
+            }
+            group {
+                show: plg_t3
+                move: pad + if(plg_t3c, space_3, space_1) + 4, pad + head + (plg_t3y + 4) * ui - pop_list.scroll + 4
+                image plg_ti3 { show: plg_tl3; at: 0, 0; size: inner - 2 * if(plg_t3c, space_3, space_1) - 8, (plg_t3h - 28) * ui - 8; fit: contain }
+                image plg_tc3 { show: not plg_tl3; at: (inner - 2 * if(plg_t3c, space_3, space_1) - 8 - round(40 * ui)) / 2, ((plg_t3h - 28) * ui - 8 - round(40 * ui)) / 2
+                                  size: round(40 * ui), round(40 * ui); opacity: 70% }
+            }
+            group {
+                show: plg_t4
+                move: pad + if(plg_t4c, space_3, space_1) + 4, pad + head + (plg_t4y + 4) * ui - pop_list.scroll + 4
+                image plg_ti4 { show: plg_tl4; at: 0, 0; size: inner - 2 * if(plg_t4c, space_3, space_1) - 8, (plg_t4h - 28) * ui - 8; fit: contain }
+                image plg_tc4 { show: not plg_tl4; at: (inner - 2 * if(plg_t4c, space_3, space_1) - 8 - round(40 * ui)) / 2, ((plg_t4h - 28) * ui - 8 - round(40 * ui)) / 2
+                                  size: round(40 * ui), round(40 * ui); opacity: 70% }
+            }
+            group {
+                show: plg_t5
+                move: pad + if(plg_t5c, space_3, space_1) + 4, pad + head + (plg_t5y + 4) * ui - pop_list.scroll + 4
+                image plg_ti5 { show: plg_tl5; at: 0, 0; size: inner - 2 * if(plg_t5c, space_3, space_1) - 8, (plg_t5h - 28) * ui - 8; fit: contain }
+                image plg_tc5 { show: not plg_tl5; at: (inner - 2 * if(plg_t5c, space_3, space_1) - 8 - round(40 * ui)) / 2, ((plg_t5h - 28) * ui - 8 - round(40 * ui)) / 2
+                                  size: round(40 * ui), round(40 * ui); opacity: 70% }
+            }
+            group {
+                show: plg_t6
+                move: pad + if(plg_t6c, space_3, space_1) + 4, pad + head + (plg_t6y + 4) * ui - pop_list.scroll + 4
+                image plg_ti6 { show: plg_tl6; at: 0, 0; size: inner - 2 * if(plg_t6c, space_3, space_1) - 8, (plg_t6h - 28) * ui - 8; fit: contain }
+                image plg_tc6 { show: not plg_tl6; at: (inner - 2 * if(plg_t6c, space_3, space_1) - 8 - round(40 * ui)) / 2, ((plg_t6h - 28) * ui - 8 - round(40 * ui)) / 2
+                                  size: round(40 * ui), round(40 * ui); opacity: 70% }
+            }
+            group {
+                show: plg_t7
+                move: pad + if(plg_t7c, space_3, space_1) + 4, pad + head + (plg_t7y + 4) * ui - pop_list.scroll + 4
+                image plg_ti7 { show: plg_tl7; at: 0, 0; size: inner - 2 * if(plg_t7c, space_3, space_1) - 8, (plg_t7h - 28) * ui - 8; fit: contain }
+                image plg_tc7 { show: not plg_tl7; at: (inner - 2 * if(plg_t7c, space_3, space_1) - 8 - round(40 * ui)) / 2, ((plg_t7h - 28) * ui - 8 - round(40 * ui)) / 2
+                                  size: round(40 * ui), round(40 * ui); opacity: 70% }
             }
         }
         box { from: pw - space_1 - 2, pad + head + view_h * pop_list.scroll / max(pop_list.content, 1)

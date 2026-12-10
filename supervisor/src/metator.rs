@@ -143,6 +143,16 @@ pub struct WindowGeom {
     /// is more recent, 0 never (a metator from before it was said: 0 for all).
     #[serde(deserialize_with = "field::focused_at")]
     pub focused_at: u64,
+    /// Plugins must never see its content (a window rule's `secret`, or a
+    /// password, polkit or secret prompt or a portal picker): a thumbnail of
+    /// it is a blank plate. Never given to a plugin.
+    #[serde(deserialize_with = "field::secret")]
+    pub secret: bool,
+    /// Its identifier in the compositor's capture protocols (`capture`,
+    /// from limen's `capture_identifier`), which thumbnails capture it by.
+    /// Never given to a plugin.
+    #[serde(deserialize_with = "field::capture")]
+    pub capture: String,
     /// Its place from the bottom of the stack, as metator stacks the
     /// windows (`stack`). Worked out, not said.
     #[serde(skip)]
@@ -168,6 +178,8 @@ impl Default for WindowGeom {
             workspace_id: None,
             pid: None,
             focused_at: 0,
+            secret: false,
+            capture: String::new(),
             stack: 0,
         }
     }
@@ -468,9 +480,10 @@ mod field {
         )*};
     }
     lenient!(
-        active always_on_top app_id caps_lock content floating focus focused focused_at fullscreen id index keyboard
-        layout layouts maximized menu minimized mode name num_lock occupied open output outputs overlays overview pid
-        pointer primary rect switcher title urgent usable_area visible window windows workspace workspace_id workspaces
+        active always_on_top app_id capture caps_lock content floating focus focused focused_at fullscreen id index
+        keyboard layout layouts maximized menu minimized mode name num_lock occupied open output outputs overlays
+        overview pid pointer primary rect secret switcher title urgent usable_area visible window windows workspace
+        workspace_id workspaces
     );
 }
 

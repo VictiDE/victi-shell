@@ -12,7 +12,11 @@
 //
 //   k      its kind: 1 heading, 2 text, 3 stat, 4 row, 5 toggle, 6 slider,
 //          7 button, 8 buttons, 9 a list's item, 10 field, 11 progress,
-//          12 icon, 13 separator, 14 canvas (its drawing: KitSeg, KitMark)
+//          12 icon, 13 separator, 14 canvas (its drawing: KitSeg, KitMark),
+//          15 thumbnail (a window's live picture: its plate and its label
+//          here; the picture is drawn by the scene, which holds the image
+//          slots (plugpop/plugpop.scn), on the plate: 4 ui down from the
+//          row's top, h − 28 ui tall, as wide as the row less its padding)
 //   y, h   where it starts and how tall it is, in units of `ui`
 //   c      its place on a card: 0 none, 1 first, 2 middle, 3 last, 4 alone
 //   t, sub, value, glyph   its words, its icon's glyph (Phosphor Light)
@@ -228,6 +232,25 @@ library Kit {
             show: r.k == 13
             move: pad, rh / 2
             Separator(iw)
+        }
+
+        // 15 thumbnail: a plate the picture goes on (the scene draws it
+        // there), the label under it; a press says the window.
+        group {
+            show: r.k == 15
+            box { from: pad, 4 * ui; size: iw, rh - 24 * ui - 4 * ui; corner: radius_tile
+                  color: fg; opacity: if(contrast_on, 0%, 8%) }
+            box { from: pad + 0.5, 4 * ui + 0.5; size: iw - 1, rh - 24 * ui - 4 * ui - 1
+                  corner: radius_tile; stroke: border_w; color: edge; opacity: edge_alpha_glass }
+            text r.t { show: r.ht; at: w / 2, rh - 24 * ui / 2; anchor: center center; size: size_small; color: fg_2
+                       family: font; width: iw; lines: 1 }
+            group {
+                move: pad, 4 * ui
+                FocusRing(iw, rh - 24 * ui - 4 * ui, radius_tile, if(focus == 0, 1, 0))
+            }
+            zone box thumb_hit { from: pad, 4 * ui; size: iw, rh - 24 * ui - 4 * ui
+                                 corner: radius_tile; cursor: pointer; role: item; label: "{r.t}"; active: r.k == 15 }
+            on press thumb_hit { emit act(r.index * 8) }
         }
     }
 
