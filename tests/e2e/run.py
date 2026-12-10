@@ -10123,6 +10123,11 @@ def vitreus_session_buttons(s, report):
         time.sleep(0.3)
         s.chord("LeftMeta", "d")
         if seen(lambda: panel(s) == "launch", "the launcher"):
+            # Typed once the look's surface has the keyboard: on a loaded
+            # host the keys came before it and went nowhere (the field
+            # empty, Enter did nothing).
+            seen(lambda: any(l.get("focused") and l.get("mapped") for l in s.state().get("layers", [])),
+                 "the launcher with the keyboard")
             time.sleep(1)
             s.chord("LeftShift", ".")
             s.type(query)
