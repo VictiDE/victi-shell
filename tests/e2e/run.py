@@ -8589,15 +8589,16 @@ def player(s):
 
 # ── looks (victi-session's docs/looks.md) ────────────────────────
 
-def shell_wakeups(s, seconds):
+def shell_wakeups(s, seconds, skip=()):
     """The shell's wake-ups a second at rest (supervisor and scene hosts,
-    without the card driver's threads), as `idle` counts them."""
+    without the card driver's threads), as `idle` counts them; `skip`:
+    processes (pids or names) of the test's own windows."""
     a, t0 = threads_of(s), time.time()
     time.sleep(seconds)
     b, dt = threads_of(s), time.time() - t0
     total, each = 0.0, []
     for key in b:
-        if key[1] in ("limen", "metator", "dbus-daemon", "fake-pulse", "python3", "sleep"):
+        if key[1] in ("limen", "metator", "dbus-daemon", "fake-pulse", "python3", "sleep") or key[0] in skip or key[1] in skip:
             continue
         # GIO's file system daemons, which the session bus starts on a
         # program's first use of GIO: not the shell's.
@@ -9242,7 +9243,9 @@ def plugins_thumbs(s, BAR):
           f"the windows read names no capture identifier and no secret ({sorted(set().union(*map(set, seen)))})")
     t = thumbs()
     check(not t["worker"] and t["live"] == 0, f"its popup closed: nothing captured ({t})")
-    wake0 = min(shell_wakeups(s, 5) for _ in range(2))
+    # The test's windows (the busy one draws every frame) are not the shell.
+    windows_own = (busy_window.pid, "stub-client")
+    wake0 = min(shell_wakeups(s, 5, windows_own) for _ in range(2))
 
     # Its popup opened from the bar (its indicator's zone).
     z = s.zone(BAR, label="Thumbs: thumbs")
@@ -9322,6 +9325,7 @@ def plugins_thumbs(s, BAR):
     rule_row = next((r for r in rows if r.get("id") == "rules"), {})
     check(any("Secret" in (i.get("help") or "") and "KeePassXC" in (i.get("label") or "") for i in rule_row.get("items", [])),
           "Settings lists the default secret rules")
+    settings_page_shot(s, "rules", "plugins-secret-rules")
 
     # Locked: nothing captured; the popup closes with the lock's.
     d = LockDaemon(s)
@@ -9345,7 +9349,7 @@ def plugins_thumbs(s, BAR):
     s.key("Escape")
     s.until(lambda: not pop_open(s), "the popup closed")
     s.until(lambda: not thumbs()["worker"] and thumbs()["live"] == 0, "nothing captured once it is closed", timeout=10)
-    wake1 = min(shell_wakeups(s, 5) for _ in range(2))
+    wake1 = min(shell_wakeups(s, 5, windows_own) for _ in range(2))
     print(f"  the shell at rest, thumbnails' plugin on, popup closed: {wake1:.2f} wake-ups/s (before opening: {wake0:.2f})", flush=True)
     check(wake1 <= wake0 + 1.0, f"a closed popup costs nothing ({wake0:.2f} -> {wake1:.2f})")
 
@@ -9360,6 +9364,12 @@ def plugins_thumbs(s, BAR):
     s.shot("plugins-sampling-item")
     item = s.zone(BAR, label="Seeing your screen: Thumbs")
     check(item is not None, "the item is a button saying who sees the screen")
+    # The popup covers the bar: it is told where the item is, and passes a
+    # press there to the list.
+    told = lambda: [s.get(BAR, n) for n in ("samp_x", "samp_y", "samp_w", "samp_h")] + \
+        [s.get(POP, n) for n in ("pop.sx", "pop.sy", "pop.sw", "pop.sh")]
+    print(f"  the item's place, the bar's and the popup's: {told()}", flush=True)
+    s.until(lambda: float(s.get(POP, "pop.sw") or 0) > 0, "the popup told where the bar's item is", timeout=10)
     s.click(*centre(item["box"], (s.bar_layer()["rect"][0], s.bar_layer()["rect"][1])))
     s.until(lambda: pop_open(s, "screen_sampling"), "a press lists who can see the screen", timeout=20)
     s.until(lambda: s.zone(POP, label="Stop") is not None, "with Stop", timeout=10)
@@ -9382,6 +9392,7 @@ def plugins_thumbs(s, BAR):
           f"Settings shows it stopped ({row})")
     s.key("Escape")
     s.until(lambda: not pop_open(s), "the popup closed")
+    settings_page_shot(s, "plugins", "plugins-sampling-stopped")
     s.msg("settings", "set", "psample:e2e-thumbs", "on")
     check(json.loads(s.msg("plugin", "sampling-stopped")) == [], "turned on in Settings: no longer stopped")
     s.click(x, y)
@@ -9432,6 +9443,22 @@ def windows_of_popup(s, pid):
 
 
 POP = "victi-plugpop"
+
+
+def settings_page_shot(s, page, name):
+    """VictiDE's Settings opened on a page, its picture taken (NAME), then
+    closed; nothing when Settings is not built here."""
+    settings_bin = os.environ.get("VICTI_SETTINGS") or os.path.join(ROOT, "victi-settings", "target", "release", "victi-settings")
+    if not os.path.exists(settings_bin):
+        return
+    sp = s.spawn(f"victi-settings-{page}", [settings_bin, "--config-dir", s.config, "--page", page],
+                 env=dict(s.env, VICTI_SHELL_BIN=s.shell))
+    s.until(lambda: any(w["app_id"] == "victi-settings" and w["focused"] for w in s.windows()), "Settings focused", timeout=60)
+    time.sleep(2)
+    s.settle()
+    s.shot(name)
+    sp.terminate()
+    s.until(lambda: not any(w["app_id"] == "victi-settings" for w in s.windows()), "Settings closed", timeout=20)
 
 
 def pop_open(s, key=None):
