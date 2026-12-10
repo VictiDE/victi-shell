@@ -11533,9 +11533,12 @@ def vitreus_style(s, report):
     s.until(lambda: (style() or {}).get("shape") == "retro", "Retro's style told", timeout=30)
     st2 = style()
     report["style_retro"] = st2
-    check(st2["colors"]["accent"].lower() == "#e63a3a" and st2["scheme"] == "light" and st2["radius"]["window"] == 3,
-          f"Retro restyles it live: its accent, a light scheme, its corners ({st2['colors']['accent']}, {st2['scheme']}, {st2['radius']})")
-    s.until(lambda: open(os.path.join(s.rt, "victi", "look-accent")).read().strip().lower() == "#e63a3a",
+    # (Retro's accent as its theme has it, in the theme list: the look's
+    # patches may change it, as one did to hold 4.5:1 on its own plates)
+    red = str((themes[k].get("palette") or {}).get("mint", "")).lower()
+    check(st2["colors"]["accent"].lower() == red and st2["scheme"] == "light" and st2["radius"]["window"] == 3,
+          f"Retro restyles it live: its accent ({red}), a light scheme, its corners ({st2['colors']['accent']}, {st2['scheme']}, {st2['radius']})")
+    s.until(lambda: open(os.path.join(s.rt, "victi", "look-accent")).read().strip().lower() == red,
             "the lock's accent follows the theme", timeout=10)
     s.say(VITREUS, "emit glass_obs_toggle")
     s.until(lambda: (style() or {}).get("glass", {}).get("on") is False, "the glass made flat, told", timeout=30)
