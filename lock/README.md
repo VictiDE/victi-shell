@@ -60,7 +60,7 @@ lock/
     scene.rs      the scene through pleamar::embed: started on a thread of its own, two sheets per monitor, facts sent when they change
     theme.rs      victi.toml's appearance as the scene's theme facts (the supervisor's facts.rs, compiled in)
     look.rs       the lock in the look's style: a private copy of lock/ and lib/ restyled
-    memstats.rs   the test build's `memory` and `trim` on the daemon's socket: its memory by bucket (feature `test-auth`)
+    memstats.rs   the test build's `memory` and `trim` on the daemon's socket: its memory by bucket (feature `test-auth`; `turns`, the loop's turns so far, is app.rs's)
     face.rs       the look's face: prepared (checked, copied, compiled) when the look is applied, the daemon's watch
     faceshow.rs   a face while it is shown: an instance per monitor, what it is told, the watchdog, taking it away
                   (also compiled into victi-greeter)
