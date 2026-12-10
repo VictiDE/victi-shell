@@ -70,6 +70,13 @@ return function(shell)
         shell.request("plugin", "popup", "screen_sampling", math.round(fact.plg_cx or 0), math.round(fact.plg_py or 0))
     end)
 
+    -- Where the item is, for a plugin's popup over the bar to pass presses
+    -- on it to the list (plugpop).
+    on("samp_at", function()
+        shell.request("plugin", "sampling-at", math.round(fact.samp_x or 0), math.round(fact.samp_y or 0),
+            math.round(fact.samp_w or 0), math.round(fact.samp_h or 0))
+    end)
+
     local BUTTONS = { [0] = "left", [1] = "middle", [2] = "right" }
     on("plg_press", function(n)
         local it = items[n // 4 + 1]

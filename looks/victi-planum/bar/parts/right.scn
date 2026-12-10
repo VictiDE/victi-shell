@@ -186,6 +186,9 @@ part Right {
         }
     }
 
+    on change sampling.on while sampling.on { samp_x = ind_x; samp_iy = item_y; samp_w = slot_w; samp_h = item_h; emit samp_at }
+    on change ind_x while sampling.on { samp_x = ind_x; samp_iy = item_y; samp_w = slot_w; samp_h = item_h; emit samp_at }
+
     // ── the clock ────────────────────────────────────────────────
     // The time over the date, centred, the regular weight.
     group {

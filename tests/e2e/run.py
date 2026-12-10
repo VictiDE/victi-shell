@@ -10465,6 +10465,10 @@ class LockDaemon:
         lock = binary("VICTI_LOCK", os.path.basename(REPO), "lock", "target", "debug", "victi-lock")
         self.socket = os.path.join(s.rt, "victi-lock-e2e-face.sock")
         env = dict(s.env, VICTI_LOCK_TEST_PASSWORD=LOCKFACE_PASSWORD, VICTI_LOCK_SOCKET=self.socket)
+        # An earlier daemon's socket, left behind when it was stopped, would
+        # be taken for this one's before it listens.
+        if os.path.exists(self.socket):
+            os.remove(self.socket)
         self.p = s.spawn("victi-lock-daemon", [lock, "--daemon", "--idle-after", "86400",
                                                "--scene", os.path.join(REPO, "lock", "lock.scn"),
                                                "--config-dir", s.config], env=env, keep_stdout=True)

@@ -1341,6 +1341,25 @@ impl Shell {
                 self.plugins
                     .activated(key, (ox + x).round() as i32, (oy + y).round() as i32);
             }
+            // Where a bar's screen-sampling item is on its output
+            // (plugins/popup.rs: a popup over it passes presses on it).
+            ("plugin", ["sampling-at", x, y, w, h]) => {
+                let n = [x, y, w, h].map(|v| v.parse::<f64>().unwrap_or(0.0));
+                let Some(name) = output else {
+                    return;
+                };
+                let origin = {
+                    let wm = self.wm.lock().unwrap();
+                    wm.state.as_ref().and_then(|st| {
+                        st.outputs
+                            .iter()
+                            .find(|o| o.name == name)
+                            .map(|o| (o.rect[0], o.rect[1]))
+                    })
+                };
+                let (ox, oy) = origin.unwrap_or((0.0, 0.0));
+                self.plugins.sampling_at(name, [n[0], n[1], n[2], n[3], ox, oy]);
+            }
             // A plugin's indicator, popup or menu (plugins/mod.rs).
             ("plugin", rest) => self.plugins.scene_request(rest),
             ("night", ["toggle"]) => {

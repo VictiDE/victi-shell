@@ -18,6 +18,9 @@
 //   text pop.name     its name, text pop.glyph its icon
 //   fact pop.x/y      its top left on that output, fact pop.w/h its size
 //   fact pop.ax/ay    the point its item was pressed at (global), if told
+//   fact pop.sx/sy/sw/sh  the bar's screen-sampling item under it, on its
+//                     output (sw 0: not shown): a press there opens the list
+//                     of the plugins that can see the screen ("SEQ sampling")
 //   text plugins.popups   every plugin's popup, laid out (as the bar's)
 //   text plugins.thumbs   the open popup's window thumbnails, in the order
 //                         of its thumbnail rows: {key, t: [{p, app, live}]},
@@ -76,6 +79,10 @@ scene PluginPopup {
     fact pop.h = 200
     fact pop.ax = 0                // the point it was opened at, global (0, 0: none told)
     fact pop.ay = 0
+    fact pop.sx = 0                // the bar's screen-sampling item under it (sw 0: none)
+    fact pop.sy = 0
+    fact pop.sw = 0
+    fact pop.sh = 0
     text plugins.popups = "{}"
     text pop.req = ""
     text km.screen = ""
@@ -227,6 +234,13 @@ scene PluginPopup {
     on press pop_away { emit pop_close }
     on press right pop_away { emit pop_close }
     on press middle pop_away { emit pop_close }
+
+    // The bar's screen-sampling item is under it: a press there opens the
+    // list of the plugins that can see the screen in its place.
+    event pop_samp
+    zone box pop_samp_hit { from: pop.sx, pop.sy; size: pop.sw, pop.sh; cursor: pointer; role: button
+                            label: "Seeing your screen"; active: shown and pop.sw > 0 }
+    on press pop_samp_hit { emit pop_samp }
 
     prop open_t = 0 ~motion_snappy
     on change shown while shown { open_t: 1 }

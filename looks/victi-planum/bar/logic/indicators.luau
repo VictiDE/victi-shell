@@ -209,6 +209,12 @@ return function(shell)
     end)
 
     on("text:sampling.who", build)
+    -- Where the screen-sampling item is, for a plugin's popup over the
+    -- panel to pass presses on it to the list (plugpop).
+    on("samp_at", function()
+        shell.request("plugin", "sampling-at", math.round(fact.samp_x or 0), math.round(fact.samp_iy or 0),
+            math.round(fact.samp_w or 0), math.round(fact.samp_h or 0))
+    end)
     for _, name in ipairs({ "kbd.many", "kbd.caps", "capture.active", "sampling.on", "upd.shown", "upd.count", "nl.ok", "nl.on", "notif.enabled", "notif.count", "notif.dnd" }) do
         on("fact:" .. name, function()
             build()

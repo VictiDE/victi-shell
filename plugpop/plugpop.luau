@@ -244,6 +244,10 @@ on("pop_close", function()
     request("close")
 end)
 
+on("pop_samp", function()
+    request("sampling")
+end)
+
 -- A plugin's keyboard mode: its panel's rows into the model, shown while
 -- the supervisor names its output; a press outside it ends the mode.
 local function show_mode()

@@ -12,9 +12,17 @@
 // supervisor/src/plugins/sampling.rs). A press on it opens the shell's list
 // of the plugins that can see the screen, each with "Stop", in the plugins'
 // popup scene under the item ("SEQ plugin popup screen_sampling X Y").
+// While it shows, its place is told (`samp_at`, "SEQ plugin sampling-at X Y
+// W H"): a plugin's popup covers the bar, and presses on the item reach the
+// list through it.
 
 part Capture {
     event samp_pop                  // the list opened (or closed) at plg_cx, plg_py
+    event samp_at                   // the item's place: samp_x, samp_y, samp_w, samp_h
+    fact samp_x = 0
+    fact samp_y = 0
+    fact samp_w = 0
+    fact samp_h = 0
     row m_capture {
         at: mx[8], cy
         anchor: left middle
@@ -34,4 +42,7 @@ part Capture {
     zone box samp_hit { from: mx[8], item_y; size: m_capture.width, item_h; corner: radius_button; cursor: pointer; role: button
                         label: "Seeing your screen: {sampling.who}"; active: vis[8] and sampling.on }
     on press samp_hit { plg_cx = pointer.x; plg_py = if(top_edge, isl_y + bar_h, isl_y); emit samp_pop }
+    on change sampling.on while sampling.on and vis[8] { samp_x = mx[8]; samp_y = item_y; samp_w = m_capture.width; samp_h = item_h; emit samp_at }
+    on change m_capture.width while sampling.on and vis[8] { samp_x = mx[8]; samp_y = item_y; samp_w = m_capture.width; samp_h = item_h; emit samp_at }
+    on change mx[8] while sampling.on and vis[8] { samp_x = mx[8]; samp_y = item_y; samp_w = m_capture.width; samp_h = item_h; emit samp_at }
 }

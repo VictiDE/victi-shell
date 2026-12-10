@@ -235,6 +235,9 @@ pub struct Plugins {
     pub popup_feed: Arc<Feed>,
     placer: Mutex<Option<popup::Placer>>,
     popup_open: Mutex<Option<popup::Open>>,
+    /// Where each output's bar shows the screen-sampling item (x, y, w, h
+    /// on the output, then the output's origin), told by the bar.
+    sampling_at: Mutex<std::collections::BTreeMap<String, [f64; 6]>>,
     /// The running plugins' folders, watched ([`filewatch`]).
     files: Mutex<filewatch::Watch>,
     /// The last `plugin-keys` request sent to metator ([`keys`]).
@@ -283,6 +286,7 @@ impl Plugins {
             popup_feed: Arc::new(Feed::default()),
             placer: Mutex::new(None),
             popup_open: Mutex::new(None),
+            sampling_at: Mutex::new(std::collections::BTreeMap::new()),
             files: Mutex::new(filewatch::Watch::default()),
             keys_sent: Mutex::new(None),
             remaps_sent: Mutex::new(None),

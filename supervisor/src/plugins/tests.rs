@@ -560,6 +560,23 @@ fn thumbnails_are_live_only_while_the_popup_is_open_and_the_plugin_runs() {
         "{}",
         item()
     );
+    // The bar's item, under the popup: told to the popup's scene, and a
+    // press on it there opens the list in the popup's place.
+    let feed = || p.popup_feed.snapshot().1.join("\n");
+    assert!(feed().contains("fact pop.sw 0"), "{}", feed());
+    p.sampling_at("DP-1", [900.0, 4.0, 90.0, 30.0, 0.0, 0.0]);
+    assert!(
+        feed().contains("fact pop.sx 900") && feed().contains("fact pop.sw 90"),
+        "{}",
+        feed()
+    );
+    p.popup_request("7 sampling");
+    assert_eq!(p.popup_shown().map(|o| o.key), Some(sampling::KEY.to_owned()));
+    assert!(feed().contains("fact pop.sw 0"), "not over the list: {}", feed());
+    wait_for("not live with its popup closed", || live() == 0);
+    p.popup_close();
+    p.activated("peek", 100, 20);
+    wait_for("live", || live() == 1);
     // The bar's list names it, with Stop; its Stop stops it for the session.
     assert_eq!(p.sampling_may(), vec![("peek".to_owned(), "Peek".to_owned())]);
     p.sampling_stop("peek");
