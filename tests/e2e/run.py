@@ -7616,6 +7616,10 @@ def shell_wakeups(s, seconds):
     for key in b:
         if key[1] in ("limen", "metator", "dbus-daemon", "pipewire", "wireplumber", "pipewire-pulse", "python3", "sleep"):
             continue
+        # GIO's file system daemons, which the session bus starts on a
+        # program's first use of GIO: not the shell's.
+        if key[1].startswith("gvfs"):
+            continue
         before = a.get(key, {})
         for (tid, name), n in b[key].items():
             if name.startswith(DRIVER_THREADS):
