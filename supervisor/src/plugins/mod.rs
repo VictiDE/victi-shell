@@ -1230,7 +1230,7 @@ impl Plugins {
             // What the open popup's thumbnails show, and how many pictures
             // were made (tests, `victi-plugin`).
             ["thumbs"] => Ok(self.thumbs_status().to_string()),
-            // The bar's "stop" for a plugin's thumbnails and screen colours,
+            // The bar's "stop" for a plugin's window thumbnails,
             // for the session; `sampling-on ID` lets it again (Settings).
             ["sampling-stop", id] => {
                 if !self.inner.lock().unwrap().entries.contains_key(*id) {
