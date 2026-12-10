@@ -1,0 +1,38 @@
+// Extension point `panel_plate`, version 1 (places.toml): the panel's plate.
+// A derived look may put its own file here (docs/looks.md, §11): one
+// library with this component and these parameters. It is drawn under
+// everything on the panel, in the panel's whole room.
+//
+//   w, h     the panel's size
+//   clear    0 to 1: solid in the window colour, or see-through with blur
+//   top      the panel is along the top edge (its hairline at the bottom)
+//   float    0 to 1: settled against the edge, or floating free of it
+
+language 0.9
+
+library PlanumPlate {
+    // Solid, or see-through with blur where the compositor draws glass
+    // (uniform: no rim, no bend, no gradient). Floating it has round
+    // corners and a soft shadow; settled against the edge, square, with a
+    // hairline on the side that faces the windows.
+    component PanelPlate(w: number, h: number, clear: number = 0, top: bool = false, float: number = 1) {
+        size: w, h
+        body {
+            color: pl_win
+            glass: 100% * clear * if(contrast_on, 0, 1)
+            frost: 300%
+            tint: 80%
+            dim: 0%
+            lift: 0%
+            highlight: 0%
+            mirror: 0%
+            refraction: 0%
+            dispersion: 0%
+            shadow: 0, 2, 12, if(contrast_on, 0%, 40% * float)
+            box { from: 0, 0; size: w, h; corner: pl_radius_panel * float }
+        }
+        box { from: 0.5, 0.5; size: w - 1, h - 1; corner: pl_radius_panel * float; stroke: border_w; color: fg
+              opacity: pl_line_a * float * 0.6 }
+        box { from: 0, if(top, h - border_w, 0); size: w, border_w; color: fg; opacity: pl_line_a * (1 - float) }
+    }
+}

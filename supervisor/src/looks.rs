@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use victi_config::look::approvals::{Approvals, Standing};
-use victi_config::look::manifest::{Kind as LookKind, Manifest};
+use victi_config::look::manifest::Manifest;
 use victi_config::look::{self, Look, Version};
 
 /// How long every part of a new look has to come up.
@@ -181,7 +181,7 @@ pub fn gate(l: &Look, scaena_level: Option<look::Level>, approvals: &Approvals) 
         )
     })?;
     let mut carry = None;
-    if m.look.kind != LookKind::Style {
+    if m.needs_approval() {
         let lines = found.asks.lines();
         let standing = approvals.standing(m.look.id.as_str(), &m.look.version, &found.hash, &lines);
         match &standing {
@@ -370,6 +370,28 @@ pub fn prepare_tree(base: &Path, dest: &Path, l: &Look) -> Result<(), String> {
                 Path::new(want).file_name().unwrap().to_string_lossy()
             ));
         }
+    }
+    Ok(())
+}
+
+/// A derived look's components put into its tree (docs/looks.md, §11):
+/// each over its extension point's file (`table`, the places in effect),
+/// which must be there. The versions are checked before
+/// (`look::derived::check_components`); the tree's check follows.
+pub fn put_components(
+    tree: &Path,
+    d: &look::derived::Derived,
+    table: &victi_config::arrange::Table,
+) -> Result<(), String> {
+    for (point, (_, src)) in &d.components {
+        let x = table
+            .extension(point)
+            .ok_or_else(|| format!("{} has no extension point \"{point}\"", d.root().0))?;
+        let to = tree.join(&x.file);
+        if !to.is_file() {
+            return Err(format!("extension point {point}: {} is not in the look's tree", x.file));
+        }
+        fs::copy(src, &to).map_err(|e| format!("components.{point}: {e}"))?;
     }
     Ok(())
 }

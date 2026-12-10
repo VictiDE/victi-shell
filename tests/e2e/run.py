@@ -8371,6 +8371,130 @@ def plugins_planum(s, BAR):
     s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=90)
 
 
+def set_look_id(text, look_id):
+    """victi.toml's text with `[look] id` set to `look_id`."""
+    m = re.search(r'(?ms)^\[look\]\n(.*?)(?=^\[|\Z)', text)
+    if not m:
+        return text + f'\n[look]\nid = "{look_id}"\n'
+    body = m.group(1)
+    if re.search(r'(?m)^id = ', body):
+        body = re.sub(r'(?m)^id = .*$', f'id = "{look_id}"', body, count=1)
+    else:
+        body = f'id = "{look_id}"\n' + body
+    return text[:m.start(1)] + body + text[m.end(1):]
+
+
+def derived_planum(s, bar1, shot):
+    """A derived look (docs/looks.md, §11): victi-session's example, Planum
+    with its panel at the top and a clock of its own, checked, packed,
+    installed and approved (its component), applied over Planum, then
+    reverted; then a package of it whose clock is for another version of
+    Planum's extension point: refused at the start of a session, Planum in
+    its place, the person told once. Pictures place-derived-*.png."""
+    W, H = SIZE
+    example = os.path.join(ROOT, "victi-session", "docs", "examples", "planum-top")
+    if not os.path.isdir(example):
+        print(f"  derived look: skipped (no {example})", flush=True)
+        return
+    vl = os.environ.get("VICTI_LOOK") or os.path.join(ROOT, "victi-session", "look", "target", "release", "victi-look")
+    r = subprocess.run([vl, "check", example, "--scaena", s.scaena, "--scenes", REPO, "--json"], env=s.env,
+                       capture_output=True, text=True, timeout=180)
+    check(r.returncode == 0, f"victi-look check of the example ({(r.stderr or r.stdout).strip()[-300:]})")
+    pkg = os.path.join(s.rt, "planum-top.victilook")
+    r = subprocess.run([vl, "pack", example, "-o", pkg], env=s.env, capture_output=True, text=True, timeout=120)
+    check(r.returncode == 0, f"victi-look pack of the example ({r.stderr.strip()[-200:]})")
+    r = subprocess.run([vl, "install", pkg, "--yes"], env=s.env, capture_output=True, text=True, timeout=120)
+    check(r.returncode == 0, f"victi-look install ({(r.stdout + r.stderr).strip()[-300:]})")
+    check("draws its base's clock its own way" in r.stdout, f"what it asks is its component ({r.stdout.strip()[-300:]})")
+    r = subprocess.run([vl, "info", "planum-top", "--json"], env=s.env, capture_output=True, text=True, timeout=60)
+    check(r.returncode == 0 and "victi-planum" in r.stdout, f"victi-look info says its base ({r.stdout.strip()[:300]})")
+    r = subprocess.run([vl, "approve", "planum-top"], env=s.env, capture_output=True, text=True, timeout=60)
+    check(r.returncode == 0, f"victi-look approve planum-top ({(r.stdout + r.stderr).strip()})")
+    s.debug(f"screenshot {os.path.join(s.out, 'place-derived-0.png')} HEADLESS-1")
+    check(look_order(s, "apply", "planum-top") == "ok", "the derived look applied")
+    s.until(lambda: look_status(s)["id"] == "planum-top", "it is the look in use", timeout=60)
+    s.until(lambda: s.get(bar1, "pl_edge") == "top", "its panel at the top (Planum's option, its default)", timeout=90)
+    s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=90)
+    rep = json.loads(s.msg("arrange"))
+    end = [p for p in rep.get("places", []) if p.get("id") == "panel_end"]
+    check(end and [i.get("item") for i in end[0].get("items", [])] == ["tray", "status", "clock"],
+          f"its default arrangement: no desktop strip at the end ({end[:1]})")
+    check(s.zone(bar1, name="clock_hit") is not None, "the clock's zone, Planum's")
+    time.sleep(2)
+    s.settle()
+    s.debug(f"screenshot {os.path.join(s.out, 'place-derived-1.png')} HEADLESS-1")
+    lr = s.layer(bar1)["rect"]
+    z = s.zone(bar1, name="clock_hit")
+    if z:
+        from PIL import Image
+        x, y, w, h = z["box"]
+        x0, y0 = max(0, int(lr[0] + x - 40)), max(0, int(lr[1] + y))
+        with Image.open(os.path.join(s.out, "place-derived-1.png")) as im:
+            im.convert("RGB").crop((x0, y0, min(W, x0 + int(w + 80)), min(H, y0 + int(h)))).save(
+                os.path.join(s.out, "place-derived-clock.png"))
+    tree = look_status(s).get("tree") or ""
+    with open(os.path.join(example, "components", "clock.scn")) as f:
+        mine = f.read()
+    try:
+        with open(os.path.join(tree, "bar", "ext", "clock.scn")) as f:
+            put = f.read()
+    except OSError as e:
+        put = str(e)
+    check(put == mine, f"its clock put over Planum's extension point in the look's tree ({tree})")
+    with open(os.path.join(ROOT, "victi-shell", "looks", "victi-planum", "bar", "ext", "clock.scn")) as f:
+        check(f.read() != mine, "Planum's own file untouched")
+    s.pointer(W // 2, H // 2)
+    s.until(lambda: look_status(s)["state"] == "applied", "its trial to end", timeout=90)
+    check(look_order(s, "revert") == "ok", "reverted")
+    s.until(lambda: look_status(s)["id"] == PLANUM, "Planum back", timeout=60)
+    s.until(lambda: s.get(bar1, "pl_edge") == "bottom", "its panel at the bottom again", timeout=90)
+    s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=90)
+
+    # A package whose clock was written for version 2 of the point, applied
+    # by victi.toml at the next start: refused, Planum in its place, told.
+    other = os.path.join(s.rt, "planum-top-2")
+    shutil.rmtree(other, ignore_errors=True)
+    shutil.copytree(example, other)
+    with open(os.path.join(other, "look.toml")) as f:
+        t = f.read()
+    t = t.replace('version = "1.0.0"', 'version = "1.1.0"', 1).replace("[components.clock]\nversion = 1", "[components.clock]\nversion = 2")
+    with open(os.path.join(other, "look.toml"), "w") as f:
+        f.write(t)
+    pkg2 = os.path.join(s.rt, "planum-top-1.1.victilook")
+    r = subprocess.run([vl, "pack", other, "-o", pkg2], env=s.env, capture_output=True, text=True, timeout=120)
+    check(r.returncode == 0, f"the other package packed ({r.stderr.strip()[-200:]})")
+    r = subprocess.run([vl, "check", other, "--json"], env=s.env, capture_output=True, text=True, timeout=120)
+    check(r.returncode != 0 and "version 2" in r.stderr, f"victi-look check says its version ({r.stderr.strip()[-300:]})")
+    r = subprocess.run([vl, "install", pkg2, "--yes"], env=s.env, capture_output=True, text=True, timeout=120)
+    check(r.returncode == 0, f"installed all the same ({(r.stdout + r.stderr).strip()[-200:]})")
+    subprocess.run([vl, "approve", "planum-top"], env=s.env, capture_output=True, text=True, timeout=60)
+    with open(os.path.join(s.config, "victi.toml")) as f:
+        vt = f.read()
+    vt = set_look_id(vt, "planum-top")
+    with open(os.path.join(s.config, "victi.toml"), "w") as f:
+        f.write(vt)
+    s.msg("notifications", "clear")
+    supervisor_again(s, "derived-2")
+    s.until(lambda: look_status(s)["state"] == "refused", "the derived look refused", timeout=90)
+    st = look_status(s)
+    check(st["id"] == PLANUM, f"Planum in its place ({st['id']})")
+    check("version 2" in (st.get("reason") or "") and "Planum 1.0.0" in (st.get("reason") or ""),
+          f"msg look status says why ({st.get('reason')})")
+    s.until(lambda: s.layer("victi-notifications") is not None, "a notification saying so", timeout=90)
+    time.sleep(4)
+    s.settle()
+    s.shot("place-derived-refused")
+    s.msg("notifications", "clear")
+    s.until(lambda: s.layer("victi-notifications") is None, "the notice put away", timeout=30)
+    with open(os.path.join(s.config, "victi.toml")) as f:
+        vt = f.read()
+    with open(os.path.join(s.config, "victi.toml"), "w") as f:
+        f.write(set_look_id(vt, PLANUM))
+    s.until(lambda: look_status(s)["state"] == "applied", "Planum as the look again", timeout=90)
+    r = subprocess.run([vl, "remove", "planum-top"], env=s.env, capture_output=True, text=True, timeout=60)
+    check(r.returncode == 0, f"the derived look removed ({(r.stdout + r.stderr).strip()})")
+
+
 def look_status(s):
     return json.loads(s.msg("look", "status"))
 
@@ -9006,6 +9130,10 @@ def look_planum(s):
 
     # Its places arranged: what the panel and the menus show, and where.
     arrange_planum(s, bar1, shot)
+
+    # A look made on Planum (docs/looks.md, §11), applied over it and refused
+    # when its component is for another version of Planum's extension point.
+    derived_planum(s, bar1, shot)
 
     # At rest: nothing moves, nothing wakes more than once a second.
     s.pointer(W // 2, H // 3)

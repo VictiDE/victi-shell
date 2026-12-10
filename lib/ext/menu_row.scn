@@ -1,0 +1,36 @@
+// Extension point `menu_row`, version 1 (lib/places.toml): one row of a
+// menu VictiDE draws (a tray item's menu, a plugin's). A derived look may put
+// its own file here (docs/looks.md, §11): one library with this component and
+// these parameters. The row is whole here, with its zone: a press is said
+// back through `chosen`.
+//
+//   r        the row: r.label, r.enabled, r.checked (-1 no check, 0 off,
+//            1 on), r.separator, r.children (a submenu)
+//   chosen   its event, with the row's index
+//   width    its width; its height is its own (28 px at the default size)
+//   focus    0 to 1, the keyboard's ring
+
+language 0.9
+
+library MenuRows {
+    component MenuRow(r: record, chosen: event, width: number = 240, focus: number = 0) {
+        let rh = if(r.separator, 9, 28 * ui + 2)
+        size: width, rh
+        Plate(width, rh, hit.hover * r.enabled * (1 - r.separator), hit.pressed) { }
+        box { from: space_2, 4; size: width - 2 * space_2, 1; color: edge; opacity: r.separator * edge_alpha }
+        text r.label { at: space_3 + 18 * ui, rh / 2; anchor: left center; size: size_small; width: width - space_3 * 2 - 36 * ui; lines: 1
+                       color: fg; family: font; opacity: (1 - r.separator) * if(r.enabled, 100%, opacity_disabled) }
+        // A check: a short tick when on.
+        path { at: space_3, rh / 2; stroke: 1.6 * ui; color: accent; opacity: if(r.checked > 0.5, 1, 0) * (1 - r.separator)
+               move 1 * ui, 0; line 4 * ui, 3 * ui; line 10 * ui, -4 * ui }
+        IconSubmenu(width - space_3 - 8 * ui, rh / 2, if(r.children > 0, 1, 0) * if(r.enabled, 100%, opacity_disabled)) { }
+        FocusRing(width, rh, radius_button, focus * (1 - r.separator)) { }
+        // In a `role: menu` zone: a menu item, a check item while `checked`
+        // is not negative, a separator (inactive, saying nothing); `selected`
+        // where the keys are. A submenu is entered in place: not expandable.
+        zone box hit { from: 0, 0; size: width, rh; corner: radius_button; cursor: pointer; role: item; label: pick(r.separator, r.label, "")
+                       checked: r.checked; expanded: -1; selected: focus > 0.5
+                       active: r.enabled and not r.separator }
+        on press hit { emit chosen(r.index) }
+    }
+}

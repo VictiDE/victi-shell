@@ -116,6 +116,12 @@ import "../lib/controls.scn"
 import "../lib/icons.scn"
 import "../lib/glyphs.scn"
 import "../lib/kit.scn"
+// The extension points a derived look may draw its own way (lib/places.toml,
+// docs/looks.md §11): each file holds one component, alone.
+import "../lib/ext/menu_row.scn"
+import "ext/island.scn"
+import "ext/clock.scn"
+import "ext/tray_item.scn"
 
 scene Bar {
     // The surface slots take plain numbers, not names. The supervisor writes
@@ -668,7 +674,7 @@ scene Bar {
         group {
             show: isl_on[q] and not drop_mode
             move: isl_x0[q], isl_y
-            IslandGlass(max(isl_x1[q] - isl_x0[q], 2 * radius_island), bar_h)
+            BarIsland(max(isl_x1[q] - isl_x0[q], 2 * radius_island), bar_h)
         }
     }
     // The display with no island of the centre to hang from: its sheet

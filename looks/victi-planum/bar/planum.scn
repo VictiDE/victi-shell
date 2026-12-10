@@ -1,5 +1,5 @@
 // Planum's kit: the few pieces every part of the look is drawn with, by
-// the rules of docs/look-planum.md ("Design rules"). The panel's plate; a
+// the rules of docs/look-planum.md ("Design rules"). A
 // popup's body (every applet's, the calendar's, the menus'), its header
 // and its separators; a row's or a button's veil (under the pointer,
 // pressed, chosen); a section heading; a slider; the launcher's mark.
@@ -47,31 +47,7 @@ library Planum {
     let pl_head = 36
 
     // ── pieces ───────────────────────────────────────────────────
-    // The panel's plate in the window colour: solid, or see-through with
-    // blur where the compositor draws glass (`clear` 0 to 1, uniform: no
-    // rim, no bend, no gradient). Floating (`float` 0 to 1) it has round
-    // corners and a soft shadow; settled against the edge, square, with a
-    // hairline on the side that faces the windows (`top`: at the top).
-    component PanelPlate(w: number, h: number, clear: number = 0, top: bool = false, float: number = 1) {
-        size: w, h
-        body {
-            color: pl_win
-            glass: 100% * clear * if(contrast_on, 0, 1)
-            frost: 300%
-            tint: 80%
-            dim: 0%
-            lift: 0%
-            highlight: 0%
-            mirror: 0%
-            refraction: 0%
-            dispersion: 0%
-            shadow: 0, 2, 12, if(contrast_on, 0%, 40% * float)
-            box { from: 0, 0; size: w, h; corner: pl_radius_panel * float }
-        }
-        box { from: 0.5, 0.5; size: w - 1, h - 1; corner: pl_radius_panel * float; stroke: border_w; color: fg
-              opacity: pl_line_a * float * 0.6 }
-        box { from: 0, if(top, h - border_w, 0); size: w, border_w; color: fg; opacity: pl_line_a * (1 - float) }
-    }
+    // The panel's plate is an extension point: ext/plate.scn.
 
     // A popup's body: solid in the window colour, a 6 px corner, a 1 px
     // outline and a soft shadow (keep 16 px of room round it).

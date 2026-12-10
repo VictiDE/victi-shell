@@ -1,0 +1,31 @@
+// Extension point `clock`, version 1 (places.toml): the panel's clock. A
+// derived look may put its own file here (docs/looks.md, §11): one library
+// with this component and these parameters. The panel keeps the clock's
+// zone, its press (the calendar) and its label; its room is as wide as the
+// time and the date written in the body size, and what is drawn past it is
+// cut.
+//
+//   w, h     its room
+//   time     the time, as the person's format writes it
+//   date     the date (shown when `two`)
+//   two      the date under the time (Planum's option "clock_date")
+//   hover, press   0 to 1, under the pointer and pressed
+//   open     1 while the calendar is open
+//   ink      the text colour
+
+language 0.9
+
+library PlanumClock {
+    component PanelClock(w: number, h: number, time: text, date: text, two: bool, hover: number, press: number, open: number, ink: color) {
+        size: w, h
+        Veil(w, h, hover, press, open, pl_radius_sm)
+        column {
+            at: w / 2, h / 2
+            anchor: center middle
+            align: center
+            gap: 0
+            text time { size: if(two, size_body, size_body * 1.1); weight: weight_regular; family: font; color: ink; tabular: true }
+            text date { size: size_small; weight: weight_regular; family: font; color: ink; show: two }
+        }
+    }
+}

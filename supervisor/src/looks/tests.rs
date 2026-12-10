@@ -2,6 +2,7 @@
 //! limen.toml and victi.toml written as a look asks.
 
 use super::*;
+use victi_config::look::manifest::Kind as LookKind;
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_owned()
@@ -749,4 +750,113 @@ fn a_looks_effects_go_to_limen_as_a_plan_of_their_own() {
     .unwrap();
     assert!(!effect_keys(&said, &file2).contains_key("motion.workspace"));
     assert!(needs_shader_check(&m));
+}
+
+/// A derived look of Planum (docs/looks.md, §11), as the shell applies it:
+/// its base's tree, its values over the base's, its clock put over the
+/// extension point's file and the tree checked; then Planum updated with
+/// the clock's point at another version: refused, saying so, with Planum
+/// named to apply in its place.
+#[test]
+fn a_derived_look_is_applied_over_its_base_and_refused_when_the_base_moves_on() {
+    let t = tempfile::tempdir().unwrap();
+    let sys = t.path().join("looks");
+    let planum = sys.join("victi-planum");
+    crate::scenefile::copy_dir(&repo().join("looks/victi-planum"), &planum).unwrap();
+    let mine = sys.join("planum-top");
+    fs::create_dir_all(mine.join("components")).unwrap();
+    fs::write(
+        mine.join("look.toml"),
+        "[look]\nid = \"planum-top\"\nname = \"Planum on top\"\nversion = \"1.0.0\"\nkind = \"derived\"\n\
+         [base]\nid = \"victi-planum\"\nversion = \">=1.0.0, <2.0.0\"\n[base.options]\nposition = \"top\"\n\
+         [style.tokens]\nradius_button = 2\n[arrangement]\nhidden = [\"peek\"]\n\
+         [components.clock]\nversion = 1\nfile = \"components/clock.scn\"\n",
+    )
+    .unwrap();
+    let clock = fs::read_to_string(planum.join("bar/ext/clock.scn")).unwrap().replace(
+        "weight: weight_regular; family: font; color: ink; tabular: true",
+        "weight: weight_strong; family: font; color: ink; tabular: true",
+    );
+    fs::write(mine.join("components/clock.scn"), &clock).unwrap();
+    let own = Look::load(&mine, look::Origin::User).unwrap();
+    // Its own files ask for its component alone: approved like any look's.
+    let f = look::scan::check_dir(&mine, &own.manifest).unwrap();
+    assert_eq!(
+        f.asks.lines().into_iter().collect::<Vec<_>>(),
+        vec!["component clock".to_owned()]
+    );
+    let find = |id: &str| Look::load(&sys.join(id), look::Origin::System);
+    let (merged, d) = look::derived::resolve(&own, &find).unwrap();
+    let run = t.path().join("run");
+    let dir = look::derived::compose(&own, &merged, &d, &run).unwrap();
+    let eff = Look {
+        manifest: Manifest::parse(&merged).unwrap(),
+        dir: Some(dir),
+        origin: look::Origin::User,
+        derived: Some(Box::new(d)),
+    };
+    assert_eq!(eff.manifest.look.id, "planum-top");
+    assert_eq!(eff.manifest.options["position"].default.as_str(), Some("top"));
+    let d = eff.derived.as_ref().unwrap();
+    assert_eq!(d.arrangement.hidden, vec!["peek".to_owned()]);
+    let table = crate::places::table_for(&repo(), &eff, &victi_config::BarConfig::default()).unwrap();
+    look::derived::check_components("Planum on top", d, &table).unwrap();
+    let tree = t.path().join("tree");
+    prepare_tree(&repo(), &tree, &eff).unwrap();
+    put_components(&tree, d, &table).unwrap();
+    assert_eq!(
+        fs::read_to_string(tree.join("bar/ext/clock.scn")).unwrap(),
+        clock,
+        "its clock in the tree"
+    );
+    assert!(tree.join("bar/parts/right.scn").is_file(), "Planum's own panel");
+    let tokens = fs::read_to_string(tree.join("lib/tokens.scn")).unwrap();
+    assert!(tokens.contains("let radius_button = 2"), "its token over Planum's");
+    assert_eq!(
+        fs::read_to_string(planum.join("bar/ext/clock.scn")).unwrap(),
+        fs::read_to_string(repo().join("looks/victi-planum/bar/ext/clock.scn")).unwrap(),
+        "the base is never written"
+    );
+    if let Some(scaena) = std::env::var_os("SCAENA") {
+        check_tree(&scaena, &tree).unwrap();
+    }
+
+    // Planum moves on: its clock's point is version 2 now.
+    let places = fs::read_to_string(planum.join("places.toml")).unwrap();
+    let at = places.find("[[extension]]\nid = \"clock\"").unwrap();
+    let bumped = format!(
+        "{}{}",
+        &places[..at],
+        places[at..].replacen("version = 1", "version = 2", 1)
+    );
+    fs::write(planum.join("places.toml"), bumped).unwrap();
+    let (merged, d) = look::derived::resolve(&own, &find).unwrap();
+    let dir = look::derived::compose(&own, &merged, &d, &run).unwrap();
+    let eff = Look {
+        manifest: Manifest::parse(&merged).unwrap(),
+        dir: Some(dir),
+        origin: look::Origin::User,
+        derived: Some(Box::new(d)),
+    };
+    let table = crate::places::table_for(&repo(), &eff, &victi_config::BarConfig::default()).unwrap();
+    let e = look::derived::check_components("Planum on top", eff.derived.as_ref().unwrap(), &table).unwrap_err();
+    assert!(
+        e.contains("version 1") && e.contains("version 2") && e.contains("Planum 1.0.0"),
+        "{e}"
+    );
+    assert_eq!(
+        eff.derived.as_ref().unwrap().base().0,
+        "victi-planum",
+        "the base, applied in its place"
+    );
+
+    // Planum 2: outside its range, the base named to apply instead.
+    let text =
+        fs::read_to_string(planum.join("look.toml"))
+            .unwrap()
+            .replacen("version = \"1.0.0\"", "version = \"2.0.0\"", 1);
+    fs::write(planum.join("look.toml"), text).unwrap();
+    let r = look::derived::resolve(&own, &find).unwrap_err();
+    assert_eq!(r.base.as_deref(), Some("victi-planum"));
+    assert!(r.why.contains("2.0.0 is installed"), "{}", r.why);
 }

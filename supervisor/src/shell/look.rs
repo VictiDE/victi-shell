@@ -60,6 +60,10 @@ pub struct LookNow {
     /// The approval of the look in use was carried over from this version
     /// when it was applied (its files changed, asking no more).
     carried: Option<String>,
+    /// A derived look refused for its base's sake (a component written for
+    /// another version of its extension point, a base outside its range):
+    /// the base, applied in its place (docs/looks.md, §11).
+    fallback: Option<String>,
 }
 
 impl Default for LookNow {
@@ -80,6 +84,7 @@ impl Default for LookNow {
             added: Vec::new(),
             allowed: None,
             carried: None,
+            fallback: None,
         }
     }
 }
@@ -160,6 +165,19 @@ impl Shell {
                 } else if current.is_some() {
                     self.tell_look("Look not applied", &e);
                 }
+                // A derived look its base cannot carry: the base in its place.
+                let fallback = self.look.lock().unwrap().fallback.take();
+                if let Some(base) = fallback
+                    && current.as_deref() != Some(base.as_str())
+                {
+                    if let Err(be) = self.apply_look(&base, From::File) {
+                        eprintln!("victi-shell: look {id}: its base {base}: not applied either: {be}");
+                    }
+                    let mut l = self.look.lock().unwrap();
+                    l.refused = Some(id.clone());
+                    l.state = "refused";
+                    l.reason = e.clone();
+                }
                 if self.look.lock().unwrap().applied.is_none() {
                     // Nothing applied yet (the session starts): VictiDE's own.
                     let (added, allowed) = {
@@ -176,7 +194,14 @@ impl Shell {
             }
         } else {
             if !want_other {
-                self.look.lock().unwrap().refused = None;
+                // victi.toml names the look that stood in for a refused one
+                // (a derived look's base, VictiDE's own): it is the person's
+                // look now, applied.
+                let mut l = self.look.lock().unwrap();
+                if l.refused.take().is_some() && l.state == "refused" {
+                    l.state = "applied";
+                    l.reason.clear();
+                }
             }
             self.push_palette();
             // The look's options may be its effects' numbers.
@@ -266,6 +291,7 @@ impl Shell {
             l.tell = None;
             l.added.clear();
             l.allowed = None;
+            l.fallback = None;
         }
         let look = match vlook::find(id) {
             Ok(l) => l,
@@ -318,6 +344,12 @@ impl Shell {
                 "it was turned back before ({why}); apply it again from Settings to try it"
             ));
         }
+        // A derived look: its base's with its own values over them.
+        let look = if look.manifest.look.kind == vlook::Kind::Derived {
+            self.derived_in_effect(&look, hash.as_deref().unwrap_or(""))?
+        } else {
+            look
+        };
         let applied = self.prepare_look(look, hash)?;
         let new_id = applied.id().to_owned();
         let name = applied.look.manifest.look.name.clone();
@@ -421,8 +453,31 @@ impl Shell {
         };
         let tree = self.paths.own.join(format!("look-{generation}"));
         looks::prepare_tree(&self.paths.scenes, &tree, &look)?;
+        // A derived look's components, over their extension points' files.
+        if let Some(d) = &look.derived {
+            let bar = self.settings.lock().unwrap().0.bar.clone();
+            let table = crate::places::table_for(&self.paths.scenes, &look, &bar).unwrap_or_default();
+            if let Err(e) = looks::put_components(&tree, d, &table) {
+                let _ = std::fs::remove_dir_all(&tree);
+                return Err(e);
+            }
+        }
         if let Err(e) = looks::check_tree(&self.paths.scaena, &tree) {
             let _ = std::fs::remove_dir_all(&tree);
+            if let Some(d) = look.derived.as_ref().filter(|d| !d.components.is_empty()) {
+                let why = format!(
+                    "{}'s own drawing of {} does not fit {} {} ({e}): {} is used in its place",
+                    look.manifest.look.name,
+                    d.components.keys().cloned().collect::<Vec<_>>().join(", "),
+                    base_name(d.base().0),
+                    d.base().1,
+                    base_name(d.base().0)
+                );
+                let mut l = self.look.lock().unwrap();
+                l.tell = Some((format!("derived {} check {}", look.id(), d.base().1), why.clone()));
+                l.fallback = Some(d.base().0.to_owned());
+                return Err(why);
+            }
             return Err(e);
         }
         let shell = if look.manifest.look.kind == vlook::Kind::Shell {
@@ -478,6 +533,66 @@ impl Shell {
             gap,
             shell,
         })
+    }
+
+    /// A derived look in effect (docs/looks.md, §11): its bases found and
+    /// each gated as itself (`own_hash`, the derived look's own files',
+    /// gated already), its values over theirs in one folder, its components
+    /// checked against its base's extension points. A refusal its base can
+    /// stand in for names the base (`fallback`) with a notice told once.
+    fn derived_in_effect(&self, own: &Look, own_hash: &str) -> Result<Look, String> {
+        let refuse = |r: vlook::derived::Refused, key: String| -> String {
+            let mut l = self.look.lock().unwrap();
+            if r.base.is_some() {
+                l.tell = Some((key, r.why.clone()));
+            }
+            l.fallback = r.base;
+            r.why
+        };
+        let (merged, d) = vlook::derived::resolve(own, &vlook::find)
+            .map_err(|r| refuse(r, format!("derived {} {own_hash} base", own.id())))?;
+        let level = looks::scaena_level(&self.paths.scaena);
+        for (id, _, _) in &d.chain[1..] {
+            let base = vlook::find(id)?;
+            if !base.is_plain() {
+                looks::gate(&base, level, &Self::approvals()).map_err(|r| {
+                    format!(
+                        "{} is made on {}: {}",
+                        own.manifest.look.name, base.manifest.look.name, r.why
+                    )
+                })?;
+            }
+        }
+        let root = vlook::derived::compose_root().unwrap_or_else(|| self.paths.own.join("derived"));
+        std::fs::create_dir_all(&root).map_err(|e| format!("{}: {e}", root.display()))?;
+        let dir = vlook::derived::compose(own, &merged, &d, &root).map_err(|e| {
+            refuse(
+                vlook::derived::Refused {
+                    why: format!("{}: {e}", own.manifest.look.name),
+                    base: None,
+                },
+                String::new(),
+            )
+        })?;
+        let look = Look {
+            manifest: vlook::Manifest::parse(&merged)?,
+            dir: Some(dir),
+            origin: own.origin,
+            derived: Some(Box::new(d)),
+        };
+        let d = look.derived.as_ref().expect("derived");
+        let bar = self.settings.lock().unwrap().0.bar.clone();
+        let table = crate::places::table_for(&self.paths.scenes, &look, &bar).unwrap_or_default();
+        vlook::derived::check_components(&own.manifest.look.name, d, &table).map_err(|why| {
+            refuse(
+                vlook::derived::Refused {
+                    why: format!("{why}; {} is used in its place", base_name(d.base().0)),
+                    base: Some(d.base().0.to_owned()),
+                },
+                format!("derived {} {own_hash} points {}", own.id(), d.root().1),
+            )
+        })?;
+        Ok(look)
     }
 
     /// `[look] id` of victi.toml, written with the rest of the file kept.
@@ -1069,4 +1184,9 @@ impl Shell {
             }
         }
     }
+}
+
+/// A look's name as the person knows it, its id when it cannot be read.
+fn base_name(id: &str) -> String {
+    vlook::find(id).map_or_else(|_| id.to_owned(), |l| l.manifest.look.name.clone())
 }

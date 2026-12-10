@@ -155,24 +155,13 @@ part Menu {
                     let rh = if(r.kind == 2, round(28 * ui), row_h)
                     let on = msel == r.index and r.kind != 2
                     size: list_w, if(r.kind == 2, round(28 * ui), row_h)
-                    Veil(list_w, rh, row_hit.hover * if(r.kind == 2, 0, 1), row_hit.pressed, if(on, 1, 0), pl_radius_sm) { show: r.kind != 2 }
-                    text r.name { at: 8, rh / 2 + 3; anchor: left center; size: size_small; weight: weight_regular; family: font; color: fg_2
-                                  show: r.kind == 2 }
                     group {
                         show: r.kind != 2
-                        group {
-                            move: 8, round((rh - pl_icon_m * ui) / 2)
-                            image r.icon { at: 0, 0; size: round(pl_icon_m * ui), round(pl_icon_m * ui); show: r.has_icon }
-                            image generic_app { at: 0, 0; size: round(pl_icon_m * ui), round(pl_icon_m * ui); show: not r.has_icon and r.kind == 0 }
-                            group { move: round(6 * ui), round(6 * ui); show: r.kind == 1; IconGear(round(20 * ui), fg) }
-                        }
-                        column {
-                            at: 8 + round(pl_icon_m * ui) + 12, rh / 2
-                            anchor: left middle
-                            text r.name { size: size_body; weight: weight_regular; family: font; color: fg; width: list_w - 80 * ui; lines: 1 }
-                            text r.detail { size: size_small; family: font; color: fg_2; width: list_w - 80 * ui; lines: 1; show: r.two }
-                        }
+                        clip box { from: 0, 0; size: list_w, rh }
+                        AppRow(r, list_w, rh, on, row_hit.hover, row_hit.pressed)
                     }
+                    text r.name { at: 8, rh / 2 + 3; anchor: left center; size: size_small; weight: weight_regular; family: font; color: fg_2
+                                  show: r.kind == 2 }
                     zone box row_hit { from: 0, 0; size: list_w, rh; corner: pl_radius_sm; cursor: if(r.kind == 2, default, pointer); role: item
                                        label: r.name; selected: on; active: pop == menu and r.kind != 2 }
                     on enter row_hit while r.kind != 2 { msel = r.index }

@@ -47,8 +47,7 @@ part Clock {
         gap: space_2
         align: center
         space bar_item_pad - space_2
-        text clock_text { tabular: true; size: size_body; weight: weight_medium; color: fg; family: font }
-        text date_text { tabular: true; size: size_body; weight: weight_regular; color: fg_2; family: font; show: clock.show_date }
+        BarClock(clock_text, date_text, clock.show_date, item_h)
         space bar_item_pad - space_2
     }
     on press clock_hit { toggle cal_open }

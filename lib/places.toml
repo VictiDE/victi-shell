@@ -221,3 +221,67 @@ kind = "action"
 # ── extension points (derived looks replace these components) ────
 # Each a component alone in its file, the inputs it is given, and the room
 # it has; `version` goes up whenever either changes incompatibly.
+
+# ── extension points ─────────────────────────────────────────────
+# The pieces a derived look may draw its own way (docs/looks.md, §11): each
+# a file of the scenes' tree that holds one component, alone, with its
+# parameters (`inputs`) and its room. A change to what a piece is handed
+# bumps its version, and a derived look written for another is refused.
+
+[[extension]]
+id = "panel_plate"
+part = "bar"
+label = "An island of the bar"
+file = "bar/ext/island.scn"
+component = "BarIsland"
+inputs = ["w: number", "h: number"]
+version = 1
+width = 4096
+height = 96
+help = "The glass under one island's modules."
+
+[[extension]]
+id = "clock"
+part = "bar"
+label = "The bar's clock"
+file = "bar/ext/clock.scn"
+component = "BarClock"
+inputs = ["time: text", "date: text", "two: bool", "h: number"]
+version = 1
+width = 240
+height = 64
+help = "Its words; the bar keeps its plate and the calendar."
+
+[[extension]]
+id = "tray_item"
+part = "bar"
+label = "A tray item"
+file = "bar/ext/tray_item.scn"
+component = "TrayItem"
+inputs = ["t: record", "w: number", "h: number", "hover: number", "press: number", "open: number"]
+version = 1
+width = 64
+height = 64
+
+[[extension]]
+id = "menu_row"
+part = "bar"
+label = "A row of a tray item's menu"
+file = "lib/ext/menu_row.scn"
+component = "MenuRow"
+inputs = ["r: record", "chosen: event", "width: number = 240", "focus: number = 0"]
+version = 1
+width = 480
+height = 64
+
+[[extension]]
+id = "notification_card"
+part = "notifications"
+label = "A notification's card"
+file = "notifications/ext/card.scn"
+component = "NoteCard"
+inputs = ["n: record", "opened: event", "closed: event", "swiped: event", "acted: event", "hovered: event", "w: number", "focus: number = 0", "away: number = 1", "flat: bool = false"]
+version = 1
+width = 480
+height = 640
+help = "The whole card with its zones; what it does is said back through its events."

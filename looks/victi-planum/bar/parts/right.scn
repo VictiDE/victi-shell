@@ -191,8 +191,10 @@ part Right {
             for t in tray_items {
                 group {
                     size: slot_w, item_h
-                    Veil(slot_w, item_h, tray_hit.hover, tray_hit.pressed, 0, pl_radius_sm)
-                    image t.icon { at: (slot_w - ic_s) / 2, (item_h - ic_s) / 2; size: ic_s, ic_s }
+                    group {
+                        clip box { from: 0, 0; size: slot_w, item_h }
+                        TrayItem(t, slot_w, item_h, tray_hit.hover, tray_hit.pressed)
+                    }
                     zone box tray_hit { from: 0, 0; size: slot_w, item_h; corner: pl_radius_sm; cursor: pointer; role: button; label: t.title }
                     on press tray_hit { emit tip_off; emit tray_activate(t.index) }
                     on press middle tray_hit { emit tray_secondary(t.index) }
@@ -252,15 +254,22 @@ part Right {
     group {
         move: clock_x, item_y
         show: clock_on
-        Veil(clock_w, item_h, clock_hit.hover, clock_hit.pressed, if(pop == cal, 1, 0), pl_radius_sm)
+        // The room: the time and the date as Planum writes them, measured
+        // and not drawn; the clock itself is the extension point's.
         column {
             at: clock_w / 2, item_h / 2
             anchor: center middle
             align: center
             gap: 0
-            text clock_text { size: if(pl_show_date, size_body, size_body * 1.1); weight: weight_regular; family: font; color: fg; tabular: true
+            // Laid out to be measured, in no colour (a text faded to
+            // nothing is not laid out, and its measure would be naught).
+            text clock_text { size: if(pl_show_date, size_body, size_body * 1.1); weight: weight_regular; family: font; color: #00000000; tabular: true
                               measure: clock_m }
-            text date_text { size: size_small; weight: weight_regular; family: font; color: fg; show: pl_show_date; measure: date_m }
+            text date_text { size: size_small; weight: weight_regular; family: font; color: #00000000; show: pl_show_date; measure: date_m }
+        }
+        group {
+            clip box { from: 0, 0; size: clock_w, item_h }
+            PanelClock(clock_w, item_h, clock_text, date_text, pl_show_date, clock_hit.hover, clock_hit.pressed, if(pop == cal, 1, 0), fg)
         }
         zone box clock_hit { from: 0, 0; size: clock_w, item_h; corner: pl_radius_sm; cursor: pointer; role: button
                              label: cal.today; expanded: if(pop == cal, 1, 0) }

@@ -47,6 +47,14 @@ import "../lib/controls.scn"
 import "../lib/icons.scn"
 import "../lib/glyphs.scn"
 import "planum.scn"
+// The extension points a derived look may draw its own way (places.toml,
+// docs/looks.md §11): each file holds one component, alone.
+import "ext/plate.scn"
+import "ext/launcher.scn"
+import "ext/clock.scn"
+import "ext/task.scn"
+import "ext/tray_item.scn"
+import "ext/app_row.scn"
 
 scene Planum {
     surface {
@@ -236,14 +244,12 @@ scene Planum {
     // ── the menu's button ────────────────────────────────────────
     // Planum's own mark (four tiles, one round), never a logo.
     event menu_toggle ->
-    let mk = round(min(pl_icon_m * ui, item_h - 6))
     group {
         move: lc_x + 3, item_y
         show: lc_on
-        Veil(P - 6, item_h, menu_btn.hover, menu_btn.pressed, if(pop == menu, 1, 0), pl_radius_sm)
         group {
-            move: round((P - 6 - mk) / 2), round((item_h - mk) / 2)
-            LauncherMark(mk, fg)
+            clip box { from: 0, 0; size: P - 6, item_h }
+            LauncherButton(P - 6, item_h, menu_btn.hover, menu_btn.pressed, if(pop == menu, 1, 0), fg)
         }
         zone box menu_btn { from: 0, 0; size: P - 6, item_h; corner: pl_radius_sm; cursor: pointer; role: button; label: "Applications"
                             expanded: if(pop == menu, 1, 0) }

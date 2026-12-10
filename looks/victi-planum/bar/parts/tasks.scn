@@ -45,34 +45,11 @@ part Tasks {
                 group {
                     let tw = if(t.running, tk_w, tk_icon_w)
                     let titled = opt.task_titles and t.running
-                    let ix = if(titled, 8, round((tw - ic_t) / 2))
-                    let iy = round((item_h - ic_t) / 2)
                     size: if(t.running, tk_w, tk_icon_w), item_h
-                    // Attention: the neutral tone behind it until it takes the focus.
-                    box { from: 0, 0; size: tw, item_h; corner: pl_radius_sm; color: tone_warning
-                          opacity: if(t.urgent and not t.active, 45%, 0%) }
-                    // The active one: a faint fill of the highlight; hover and press on top.
-                    Veil(tw, item_h, task_hit.hover, task_hit.pressed, if(t.active, 0.6, 0), pl_radius_sm)
-                    // Running: a line of the highlight along the panel's edge side.
-                    box { from: 3, tk_line; size: tw - 6, 2; corner: 0; color: pl_hl
-                          opacity: if(t.running, if(t.active, 100%, 70%), 0%) }
                     group {
-                        move: ix, iy
-                        opacity: if(t.minimized and not t.active, 55%, 100%)
-                        image t.icon { at: 0, 0; size: ic_t, ic_t; show: t.has_icon }
-                        image generic_app { at: 0, 0; size: ic_t, ic_t; show: not t.has_icon }
+                        clip box { from: 0, 0; size: tw, item_h }
+                        TaskItem(t, tw, item_h, titled, tk_line, task_hit.hover, task_hit.pressed)
                     }
-                    // Several windows: how many, small, at the icon's corner.
-                    group {
-                        show: t.n > 1
-                        box { from: ix + ic_t - 9, iy + ic_t - 10; size: 14, 13; corner: pl_radius_sm; color: pl_win }
-                        box { from: ix + ic_t - 8.5, iy + ic_t - 9.5; size: 13, 12; corner: pl_radius_sm; stroke: 1; color: fg; opacity: 45% }
-                        text "{t.n}" { at: ix + ic_t - 2, iy + ic_t - 3.5; anchor: center; size: 8.5; weight: weight_regular; family: font
-                                       tabular: true; color: fg }
-                    }
-                    text t.title { at: ix + ic_t + 6, item_h / 2; anchor: left center; size: size_body; family: font; lines: 1
-                                   width: max(tw - ix - ic_t - 14, 0); color: fg; weight: weight_regular
-                                   opacity: if(t.minimized and not t.active, 65%, 100%); show: titled }
                     zone box task_hit { from: 0, 0; size: tw, item_h; corner: pl_radius_sm; cursor: pointer; role: tab
                                         label: if(t.running, t.title, "{t.title}, not running"); selected: t.active }
                     on press task_hit { pop_from = pointer.x; emit tip_off; emit task_press(t.index) }

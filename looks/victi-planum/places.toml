@@ -264,3 +264,77 @@ id = "desk_leave"
 part = "bar"
 label = "Leave…"
 kind = "desk"
+
+# ── extension points ─────────────────────────────────────────────
+# The pieces a derived look may draw its own way (docs/looks.md, §11): each
+# a file of the look's tree that holds one component, alone, with its
+# parameters (`inputs`) and its room. A change to what a piece is handed
+# bumps its version, and a derived look written for another is refused.
+
+[[extension]]
+id = "panel_plate"
+part = "bar"
+label = "The panel's plate"
+file = "bar/ext/plate.scn"
+component = "PanelPlate"
+inputs = ["w: number", "h: number", "clear: number = 0", "top: bool = false", "float: number = 1"]
+version = 1
+width = 4096
+height = 96
+help = "Drawn under everything on the panel, in its whole room."
+
+[[extension]]
+id = "launcher_button"
+part = "bar"
+label = "The application menu's button"
+file = "bar/ext/launcher.scn"
+component = "LauncherButton"
+inputs = ["w: number", "h: number", "hover: number", "press: number", "open: number", "ink: color"]
+version = 1
+width = 64
+height = 64
+
+[[extension]]
+id = "clock"
+part = "bar"
+label = "The panel's clock"
+file = "bar/ext/clock.scn"
+component = "PanelClock"
+inputs = ["w: number", "h: number", "time: text", "date: text", "two: bool", "hover: number", "press: number", "open: number", "ink: color"]
+version = 1
+width = 240
+height = 64
+help = "Its room is as wide as Planum's own time and date."
+
+[[extension]]
+id = "task_item"
+part = "bar"
+label = "A task button"
+file = "bar/ext/task.scn"
+component = "TaskItem"
+inputs = ["t: record", "w: number", "h: number", "titled: bool", "edge: number", "hover: number", "press: number"]
+version = 1
+width = 240
+height = 64
+
+[[extension]]
+id = "tray_item"
+part = "bar"
+label = "A tray item"
+file = "bar/ext/tray_item.scn"
+component = "TrayItem"
+inputs = ["t: record", "w: number", "h: number", "hover: number", "press: number"]
+version = 1
+width = 64
+height = 64
+
+[[extension]]
+id = "menu_row"
+part = "bar"
+label = "A row of the application menu"
+file = "bar/ext/app_row.scn"
+component = "AppRow"
+inputs = ["r: record", "w: number", "h: number", "on: bool", "hover: number", "press: number"]
+version = 1
+width = 720
+height = 64

@@ -920,7 +920,7 @@ impl Shell {
                 a.id().to_owned(),
                 a.look.manifest.look.name.clone(),
                 table,
-                None,
+                a.look.derived.as_ref().map(|d| d.arrangement.clone()),
                 l.shared
                     .as_ref()
                     .map(|s| s.look.arrangement.clone())
