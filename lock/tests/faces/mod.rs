@@ -807,11 +807,22 @@ fn a_face_that_imitates_the_field_or_takes_input_is_refused() {
         ("    on key Return { dots: 1 }\n", "keys go to the program"),
         ("    let gx = cursor.x\n", "pointer"),
     ];
-    for (i, (part, why)) in cases.iter().enumerate() {
-        let n = i + 1;
+    for (part, why) in cases {
+        // Refused once more than before (counted from here: a change seen
+        // twice is prepared twice), for this case's reason.
+        let before = count(&daemon, "face none");
         let scene = MAGENTA.replace("    box { from: 0, 0;", &format!("{part}    box {{ from: 0, 0;"));
         rewrite_face(&session, &scene);
-        wait_for("the face refused", || count(&daemon, "face none") == n);
+        let deadline = Instant::now() + TIMEOUT;
+        while count(&daemon, "face none") <= before {
+            assert!(
+                Instant::now() < deadline,
+                "{part}: the face was not refused: {:?} (stderr: {:?})",
+                daemon.lines(),
+                daemon.errors.lock().unwrap()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
         assert!(stderr_says(&daemon, why), "{part}: {:?}", daemon.errors.lock().unwrap());
     }
     lock_once(&session, &daemon, &socket, 1);
