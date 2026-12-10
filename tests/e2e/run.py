@@ -8444,6 +8444,8 @@ def plugins_remap(s):
             "one notification naming it", timeout=20)
     s.settle()
     s.shot("plugins-remap-panic")
+    s.msg("notifications", "clear")
+    s.until(lambda: s.layer("victi-notifications") is None, "the notification cleared (nothing left moving)", timeout=20)
     time.sleep(0.5)
     m = a.mark()
     s.key("a")
