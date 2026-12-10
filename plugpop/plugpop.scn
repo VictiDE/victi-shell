@@ -16,6 +16,11 @@
 //   fact pop.x/y      its top left on that output, fact pop.w/h its size
 //   text plugins.popups   every plugin's popup, laid out (as the bar's)
 //
+// It also runs under a parts look whose bar is its own (Planum): opened
+// at the plugin's indicator on that panel, in the look's own popup frame
+// when its style says `popup_flat` (lib/tokens.scn): solid, a hairline,
+// the name at the left over a rule, as the look's own popups.
+//
 // One at a time. It closes on a press outside it, on Escape, and when the
 // item is pressed again (the supervisor). The keyboard in it is the bar's
 // plugin sheet's (bar/modules/plgsheet.scn): Tab and the arrows go along
@@ -115,6 +120,7 @@ scene PluginPopup {
     let gs = round(icon_sm * ui)
     let inner = pw - 2 * pad
     let view_h = ph - 2 * pad - head
+    let flat = popup_flat > 0.5
 
     // A press anywhere else closes it, and goes no further.
     zone box pop_away { from: 0, 0; size: screen.width, screen.height; role: button; label: "Close {pop.name}"; active: shown }
@@ -131,6 +137,7 @@ scene PluginPopup {
         opacity: if(still, 1, open_t)
         // The look's glass (or its flat plate), its corners.
         body {
+            show: not flat
             color: mix(if(ls_glass == 0, surface_0, if(ls_tint >= 0, ls_c_tint, glass_tint)), solid_plate, contrast_on)
             glass: if(ls_glass == 0, 0%, 100%) - if(ls_glass == 0, 0%, 100%) * contrast_on
             frost: frost_glass * if(ls_glass >= 0, ls_frost, 1)
@@ -144,13 +151,27 @@ scene PluginPopup {
             border: border_w, edge_line
             box { from: 0, 0; size: pw, ph; corner: kit_r_panel }
         }
+        // A look's own flat frame (`popup_flat`): solid in the window
+        // colour, a hairline round it, the name over a rule.
+        group {
+            show: flat
+            body {
+                color: if(contrast_on, solid_plate, surface_1)
+                shadow: 0, 4, 16, 45% - 45% * contrast_on
+                box { from: 0, 0; size: pw, ph; corner: kit_r_panel }
+            }
+            box { from: 0.5, 0.5; size: pw - 1, ph - 1; corner: kit_r_panel; stroke: border_w; color: fg; opacity: if(contrast_on, 100%, 20%) }
+            box { from: 0, pad + head - border_w; size: pw, border_w; color: fg; opacity: if(contrast_on, 100%, 20%) }
+        }
         zone box pop_box { from: 0, 0; size: pw, ph; corner: kit_r_panel; role: region; label: pop.name; active: shown }
         group {
+            show: not flat
             move: pad + space_1, pad + (head - gs) / 2
             PhGlyph(pop.glyph, gs, fg_2)
         }
-        text pop.name { at: pad + space_1 + gs + space_2, pad + head / 2; anchor: left center; size: size_body
-                        weight: weight_strong; color: fg; family: font; width: inner - gs - space_3; lines: 1 }
+        text pop.name { at: pad + if(flat, space_1, space_1 + gs + space_2), pad + head / 2; anchor: left center
+                        size: if(flat, size_body * 1.1, size_body); weight: if(flat, weight_regular, weight_strong)
+                        color: fg; family: font; width: inner - if(flat, 0, gs) - space_3; lines: 1 }
         column pop_list {
             at: pad, pad + head
             view: inner, view_h

@@ -105,6 +105,7 @@ library Tokens {
     // A window of VictiDE's own (Settings), as a look restyles it.
     let nav_flat = 0              // 1: the sidebar's selected page is a flat highlight in the accent (no lit glass, no mark at its side)
     let page_rule = 0             // 1: a hairline under the page's title, across the page
+    let popup_flat = 0            // 1: a plugin's popup (plugpop/) as a flat window: solid, a hairline, its name over a rule, no glyph
     let float_solid = 0           // 1: the window menu, Alt+Tab and the drop hint solid in the frames' surface, not glass
     let window_solid = 0          // 1: Settings' sidebar solid in the theme's `surface_1`, not glass
     let slider_knob = 8           // a slider's handle: its radius

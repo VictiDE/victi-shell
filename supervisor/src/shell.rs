@@ -1357,6 +1357,9 @@ impl Shell {
                 let n = self.deliver(&Target::Player, &crate::control::here_lines(output, "toggle"));
                 crate::debug!("the player's toggle queued for {n} scene(s)");
             }
+            // A look's own bar (Planum): a plugin's indicator pressed at x:
+            // its popup there (plugpop/), or the plugin's press.
+            ("plugin", ["pop", key, x]) => self.plugin_pop(output, key, x),
             // A plugin's indicator, popup or menu (plugins/mod.rs).
             ("plugin", rest) => self.plugins.scene_request(rest),
             ("night", ["toggle"]) => {
@@ -3726,6 +3729,7 @@ impl Shell {
         self.use_tuned_scenes(&config, &mut planned);
         self.use_netagent_scene(&config, &mut planned);
         self.use_look_shell(&mut planned, outputs.as_deref());
+        self.use_plugin_popup(&mut planned);
         self.copies.planned(planned.iter().map(|p| p.scene.as_path()));
         let hosting = plan::hosting(&config, std::env::var("VICTI_SHELL_HOST").ok().as_deref());
         let planned = plan::with_hosts(planned, hosting);

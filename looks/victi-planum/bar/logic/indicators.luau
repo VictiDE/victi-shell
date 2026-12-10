@@ -206,8 +206,14 @@ return function(shell)
 
     -- The plugins' indicators, as the supervisor says them (the same list
     -- VictiDE's bar shows): their text, or their name's first letters, and
-    -- a press, a middle press and the wheel told to the plugin. Their
-    -- applets and menus are VictiDE's bar's; here a press is the plugin's.
+    -- a press, a middle press and the wheel told to the plugin. A left
+    -- press opens the plugin's popup at the indicator (VictiDE's plugpop/,
+    -- in Planum's frame), or is the plugin's when it has none: the
+    -- supervisor says which, told where the press was (`ind_at`).
+    local pressed_x = -1
+    on("ind_at", function(x)
+        pressed_x = math.floor(tonumber(x) or -1)
+    end)
     on("text:plugins.bar", function(raw)
         local ok, items = pcall(json.decode, raw or "[]")
         plugged = {}
@@ -224,7 +230,7 @@ return function(shell)
                     label = if label ~= "" then string.sub(label, 1, 6) else string.upper(string.sub(name, 1, 2)),
                     tip = if (it.tip or "") ~= "" then tostring(it.tip) else name,
                     press = function()
-                        shell.request("plugin", "press", key, "left")
+                        shell.request("plugin", "pop", key, pressed_x)
                     end,
                     middle = function()
                         shell.request("plugin", "press", key, "middle")

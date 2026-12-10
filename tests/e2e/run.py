@@ -8323,6 +8323,7 @@ def plugin_in_planum_foot(s, bar1, plugin):
     """Under Planum: a plugin's indicator added to the application menu's
     foot (as a person does from Settings), shown there beside the session's
     buttons, then taken out again."""
+    s.until(lambda: s.layer(bar1) is not None, "Planum's panel on the screen", timeout=30)
     lx, ly = s.layer(bar1)["rect"][0], s.layer(bar1)["rect"][1]
 
     def open_menu():
@@ -8349,6 +8350,55 @@ def plugin_in_planum_foot(s, bar1, plugin):
     s.key("Escape")
 
 
+def planum_plugin_popup(s, BAR, plugin):
+    """A plugin's indicator pressed on Planum's panel: its popup is
+    VictiDE's on-demand plugpop, at the indicator and above the panel, in
+    Planum's popup frame (`popup_flat`); Escape closes it, a press on the
+    indicator opens it again and a second one closes it. Picture
+    place-planum-plugpop.png."""
+    POP = "victi-plugpop"
+    W, H = SIZE
+
+    def indicator():
+        def walk(nodes):
+            for n in nodes:
+                if n.get("name", "").startswith("ind_hit") and "lipboard" in (n.get("label") or ""):
+                    yield n
+                yield from walk(n.get("children", []))
+        for p in s.describe(BAR):
+            for n in walk(p.get("nodes", [])):
+                return n
+        return None
+    s.until(lambda: indicator() is not None, "the plugin's indicator on Planum's panel", timeout=30)
+    lr = s.layer(BAR)["rect"]
+    z = indicator()
+    at = centre(z["box"], (lr[0], lr[1]))
+    s.click(*at)
+    s.until(lambda: s.layer(POP) is not None and s.get(POP, "pop.key") == plugin and s.get(POP, "shown") == "true",
+            "its popup open (plugpop)", timeout=60)
+    # Where it is once its rows are laid out (its height follows them).
+    time.sleep(1.5)
+    s.settle()
+    x, y = float(s.get(POP, "pop.x")), float(s.get(POP, "pop.y"))
+    w, h = float(s.get(POP, "pop.w")), float(s.get(POP, "pop.h"))
+    check(abs(x + w / 2 - at[0]) < 2 or x <= 8 + 1 or x + w >= W - 8 - 1,
+          f"at the indicator ({x:.0f}+{w:.0f}/2 against {at[0]:.0f})")
+    ez = s.layer(BAR).get("exclusive_zone") or 0
+    check(y + h <= H - ez + 1, f"above Planum's panel ({y:.0f}+{h:.0f} <= {H - ez})")
+    whole = s.shot("place-planum-plugpop")
+    from PIL import Image
+    with Image.open(whole) as im:
+        x0, y0 = int(max(x - 24, 0)), int(max(y - 24, 0))
+        im.convert("RGB").crop((x0, y0, min(W, x0 + int(w + 48)), H)).save(
+            os.path.join(s.out, "place-planum-plugpop-crop.png"))
+    s.key("Escape")
+    s.until(lambda: s.get(POP, "shown") == "false", "Escape closed it")
+    s.click(*at)
+    s.until(lambda: s.get(POP, "shown") == "true", "opened again from its indicator")
+    s.click(*at)
+    s.until(lambda: s.get(POP, "shown") == "false", "a second press closed it")
+
+
 def plugins_planum(s, BAR):
     """Planum under the plugins: an indicator of theirs added to its menu's
     foot (places), and pressed on its panel."""
@@ -8364,6 +8414,7 @@ def plugins_planum(s, BAR):
     s.until(lambda: s.zone(BAR, label="Applications") is not None, "Planum's panel", timeout=90)
     s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=90)
     plugin_in_planum_foot(s, BAR, "clipboard-history")
+    planum_plugin_popup(s, BAR, "clipboard-history")
     s.pointer(SIZE[0] // 2, SIZE[1] // 2)
     s.until(lambda: look_status(s)["state"] == "applied", "Planum's trial to end", timeout=90)
     check(look_order(s, "revert") == "ok", "back to VictiDE's look")

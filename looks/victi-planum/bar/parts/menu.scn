@@ -236,7 +236,7 @@ part Menu {
                         text f.label { at: bh / 2, bh / 2; anchor: center; size: size_small; family: font; color: fg; show: f.kind == 1 }
                         zone box f_hit { from: 0, 0; size: fw, bh; corner: pl_radius_sm; cursor: pointer; role: button; label: f.label
                                          active: pop == menu and f.kind != 2 }
-                        on press f_hit { m_more = false; pop_from = pointer.x; emit foot_press(f.index) }
+                        on press f_hit { m_more = false; pop_from = pointer.x; emit ind_at(pointer.x); emit foot_press(f.index) }
                     }
                 }
                 group {

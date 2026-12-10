@@ -165,6 +165,10 @@ nav_flat = 1
 page_rule = 1
 window_solid = 1
 float_solid = 1
+# A plugin's popup (VictiDE's plugpop/, opened at the plugin's indicator)
+# in Planum's popup frame: solid in the window colour, a hairline, the
+# name at the left over a rule.
+popup_flat = 1
 
 [style.glass]
 # Everything of VictiDE's shell that Planum keeps (notifications and
