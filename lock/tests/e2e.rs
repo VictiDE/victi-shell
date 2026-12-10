@@ -1553,15 +1553,25 @@ fn locks_wanted(default: usize) -> usize {
 /// `ext_idle_notification_v1`, is the wait for the next lock, asked for
 /// once the unlock is over. Objects a lock keeps stay for good, and still
 /// differ.
-fn settled_client(session: &Session, pid: u32) -> serde_json::Value {
-    let deadline = Instant::now() + Duration::from_secs(5);
+///
+/// With `want` (the first lock's count), read until the count is that one
+/// for up to 10 s: under a load of 18 the daemon had not yet made its
+/// idle-after notification again (`wait_trigger`) at two readings 300 ms
+/// apart (20 objects, the first 21). A count that stays apart from it is
+/// still what is said.
+fn settled_client(session: &Session, pid: u32, want: Option<&serde_json::Value>) -> serde_json::Value {
+    let deadline = Instant::now() + Duration::from_secs(if want.is_some() { 10 } else { 5 });
     std::thread::sleep(Duration::from_millis(300));
     let first = client_of(session, pid);
     let mut client = first.clone();
     loop {
         std::thread::sleep(Duration::from_millis(300));
         let again = client_of(session, pid);
-        if again["objects"] == client["objects"] || Instant::now() > deadline {
+        let settled = match want {
+            Some(want) => again["objects"] == *want,
+            None => again["objects"] == client["objects"],
+        };
+        if settled || Instant::now() > deadline {
             if again["objects"] != first["objects"] {
                 println!(
                     "after the unlock, 300 ms: {} objects {}; then {} objects {}",
@@ -1624,7 +1634,8 @@ fn lock_cycles_after(
         std::thread::sleep(pause);
         // The lock's teardown and the card let go of come right after
         // `unlocked`: looked at once they are done.
-        let client = settled_client(session, pid);
+        let first = out.first().map(|c: &Cycle| serde_json::Value::from(c.objects));
+        let client = settled_client(session, pid, first.as_ref());
         let (rss, anon, threads) = memory_of(pid);
         let memory = serde_json::from_str(&ask_daemon_line(socket, "memory")).unwrap_or_default();
         out.push(Cycle {
