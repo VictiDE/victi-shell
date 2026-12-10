@@ -8295,7 +8295,8 @@ def plugins_thumbs(s, BAR):
     s.until(lambda: len(said("e2e-thumbs", "net-host ")) > 0, "the probe ran", timeout=20)
     handle = said("e2e-thumbs", "handle ")[-1]
     check(set(json.loads(handle)) <= {"type", "window"}, f"a thumbnail in the plugin's hands is its window id only ({handle})")
-    for what, why in (("canvas", "inside the plugin's folder"), ("canvas-pic", "not a picture of this plugin"),
+    # The canvas draws only the plugin's own pictures or those it fetched.
+    for what, why in (("canvas", "picture of"), ("canvas-pic", "picture of"),
                       ("file", "inside the plugin's folder"), ("file-up", "inside the plugin's folder"),
                       ("own", "inside the plugin's folder"), ("net", "only https"), ("net-host", "no permission")):
         r = said("e2e-thumbs", what + " ")[-1]

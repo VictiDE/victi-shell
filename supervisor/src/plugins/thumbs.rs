@@ -189,6 +189,12 @@ impl Plugins {
     /// Where thumbnails are written: a folder of the supervisor's own
     /// runtime folder (private to the person).
     pub fn set_thumbs_dir(&self, dir: PathBuf) {
+        // The person's alone, as the folder it is in: made 0700, or made so.
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let made = std::fs::DirBuilder::new().mode(0o700).create(&dir);
+        if made.is_err() {
+            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        }
         self.thumbs.lock().unwrap().dir = Some(dir);
     }
 
