@@ -595,11 +595,14 @@ fn lock_wrong_then_right_password() {
     session.wait("the lock surface drawn", |s| {
         s["lock"]["confirmed"] == true && s["lock"]["surfaces"][0]["size"] == serde_json::json!([SIZE.0, SIZE.1])
     });
-    session.quiet();
-    let locked = session.picture("1-locked");
+    // Not black: the lock's own backdrop and card are drawn (once its scene
+    // has started and come in: on a busy machine the screen can rest on
+    // the plain black surface a while first).
+    wait_line(&lock, "shown");
+    let drawn = |p: &Picture| p.count(|c| c != [0, 0, 0]) > (SIZE.0 * SIZE.1 / 2) as usize;
+    let locked = session.picture_when("1-locked", drawn);
     assert_eq!(locked.count(is_session_red), 0, "the session shows through the lock");
-    // Not black: the lock's own backdrop and card are drawn.
-    assert!(locked.count(|p| p != [0, 0, 0]) > (SIZE.0 * SIZE.1 / 2) as usize);
+    assert!(drawn(&locked), "the lock's backdrop is not drawn");
     assert_eq!(locked.count(is_danger), 0, "an error is shown before any try");
 
     // Something typed, then cleared with Escape: nothing to submit.
@@ -1965,34 +1968,66 @@ fn the_lock_comes_in_from_black_and_goes_out_over_the_session() {
     }
     let centre = ((wx / n) as u32, (wy / n) as u32);
 
-    session.request("record-frames");
-    let mut lock = session.lock(&[("VICTI_LOCK_TEST_PASSWORD", PASSWORD)], &[]);
-    session.wait_locked(&lock);
-    wait_line(&lock, "shown");
-    session.quiet();
-    let frames = recorded(&session, "in");
-    for output in ["HEADLESS-1", "HEADLESS-2"] {
-        let mine: Vec<&Picture> = frames.iter().filter(|f| f.0 == output).map(|f| &f.2).collect();
-        assert!(!mine.is_empty(), "no frame of {output}");
-        let end = backdrop(mine.last().unwrap());
-        assert!(end > 4.0, "{output}: the lock is not drawn");
-        if output == "HEADLESS-1" {
-            assert!(
-                mine.iter().any(|p| {
-                    let b = backdrop(p);
-                    b > 0.5 && b < end - 0.5
-                }),
-                "{output}: no frame on the way in ({} frames)",
-                mine.len()
+    // The entrance takes a fraction of a second: on a busy machine the lock
+    // may draw no frame within it (black, then the lock at rest). Every
+    // frame of every try is checked (locked, nothing of the session); a
+    // frame on the way in is looked for in up to three tries.
+    let mut tries = Vec::new();
+    let mut lock = loop {
+        session.request("record-frames off");
+        session.request("record-frames");
+        let mut lock = session.lock(&[("VICTI_LOCK_TEST_PASSWORD", PASSWORD)], &[]);
+        session.wait_locked(&lock);
+        wait_line(&lock, "shown");
+        session.quiet();
+        let frames = recorded(&session, &format!("in-{}", tries.len() + 1));
+        for (i, (output, locked, picture)) in frames.iter().enumerate() {
+            assert!(*locked, "frame {i} ({output}) after the lock request was not locked");
+            assert_eq!(
+                picture.count(is_session_red),
+                0,
+                "frame {i} ({output}) shows the session"
             );
         }
-    }
-    for (i, (output, locked, picture)) in frames.iter().enumerate() {
-        assert!(*locked, "frame {i} ({output}) after the lock request was not locked");
-        assert_eq!(
-            picture.count(is_session_red),
-            0,
-            "frame {i} ({output}) shows the session"
+        println!(
+            "the way in, try {}: {} frames since the lock was asked, every one locked, none showing the session",
+            tries.len() + 1,
+            frames.len()
+        );
+        let mut on_the_way = false;
+        for output in ["HEADLESS-1", "HEADLESS-2"] {
+            let mine: Vec<&Picture> = frames.iter().filter(|f| f.0 == output).map(|f| &f.2).collect();
+            assert!(!mine.is_empty(), "no frame of {output}");
+            let end = backdrop(mine.last().unwrap());
+            assert!(end > 4.0, "{output}: the lock is not drawn");
+            if output == "HEADLESS-1" {
+                on_the_way = mine.iter().any(|p| {
+                    let b = backdrop(p);
+                    b > 0.5 && b < end - 0.5
+                });
+                tries.push(mine.len());
+            }
+        }
+        if on_the_way {
+            break lock;
+        }
+        assert!(
+            tries.len() < 3,
+            "HEADLESS-1: no frame on the way in, in {} tries (frames of each: {tries:?})",
+            tries.len()
+        );
+        session.type_text(PASSWORD);
+        session.key(KEY_ENTER);
+        wait_line(&lock, "unlocked");
+        assert!(wait_exit(&mut lock).success());
+        session.wait("the session back", |s| {
+            s["lock"]["locked"] == false && s["settled"] == true
+        });
+    };
+    if tries.len() > 1 {
+        eprintln!(
+            "a frame on the way in at try {} (frames of each: {tries:?})",
+            tries.len()
         );
     }
 
