@@ -1277,7 +1277,8 @@ impl Plugins {
                     w[0] = "choose";
                 }
                 let id = w.get(1).ok_or("which plugin")?;
-                if !self.inner.lock().unwrap().entries.contains_key(*id) {
+                // The shell's list of who sees the screen is no plugin's.
+                if *id != sampling::KEY && !self.inner.lock().unwrap().entries.contains_key(*id) {
                     return Err(format!("{id} is not enabled"));
                 }
                 self.scene_request(&w);
