@@ -8179,6 +8179,43 @@ def png_size(path):
     return int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
 
 
+def sampling_shots(s, BAR, look, planum=False):
+    """The bar's screen-sampling item and its list under a look: the shipped
+    window switcher's popup open over a window, the item naming it, then
+    its list (pictures plugins-sampling-item-LOOK, plugins-sampling-list-LOOK)."""
+    thumbs = lambda: json.loads(s.msg("plugin", "thumbs"))
+    s.window("e2e-sampling", "3070c0")
+    check(s.msg("plugin", "enable", "window-switcher") == "", f"the window switcher on under {look}")
+    s.until(lambda: plugin_list(s)["window-switcher"]["state"] == "running", "the window switcher running", timeout=30)
+    if planum:
+        # Planum's panel hands a plugin's press to the plugin: the popup is
+        # opened by its order.
+        s.msg("plugin", "open", "window-switcher", "popup")
+    else:
+        s.until(lambda: s.zone(BAR, label="Window switcher") is not None, f"its indicator under {look}", timeout=30)
+        ws = s.zone(BAR, label="Window switcher")
+        s.click(*centre(ws["box"], (s.bar_layer()["rect"][0], s.bar_layer()["rect"][1])))
+    s.until(lambda: pop_open(s, "window-switcher") and thumbs()["live"] > 0, f"live thumbnails under {look}", timeout=30)
+    label = "Seeing your screen: Window switcher"
+    s.until(lambda: s.zone(BAR, label=label) is not None, f"the screen-sampling item in {look}'s bar", timeout=20)
+    time.sleep(1)
+    s.settle()
+    s.shot(f"plugins-sampling-item-{look}")
+    item = s.zone(BAR, label=label)
+    s.click(*centre(item["box"], (s.bar_layer()["rect"][0], s.bar_layer()["rect"][1])))
+    s.until(lambda: pop_open(s, "screen_sampling"), f"its list under {look}", timeout=20)
+    time.sleep(1)
+    s.settle()
+    s.shot(f"plugins-sampling-list-{look}")
+    s.key("Escape")
+    s.until(lambda: not pop_open(s), f"the list closed under {look}")
+    s.msg("plugin", "disable", "window-switcher")
+    for name, p in s.procs:
+        if name == "stub-e2e-sampling":
+            p.terminate()
+    s.until(lambda: not any(w["app_id"] == "e2e-sampling" for w in s.windows()), "its window gone", timeout=20)
+
+
 def plugins_thumbs(s, BAR):
     """Window thumbnails: a plugin's popup with a live window, a window
     redrawn every frame (made at most four times a second, at most 320
@@ -8363,6 +8400,24 @@ def plugins_thumbs(s, BAR):
             "a thumbnail without the grant is an error of the call", timeout=20)
     check(windows_of_popup(s, "e2e-nothumbs") == [], "its popup has no thumbnail")
     s.msg("plugin", "disable", "e2e-nothumbs")
+
+    # The shipped window switcher: the same, from its own popup.
+    check(s.msg("plugin", "enable", "window-switcher") == "", "the window switcher turned on")
+    s.until(lambda: s.zone(BAR, label="Window switcher") is not None, "its indicator", timeout=30)
+    ws = s.zone(BAR, label="Window switcher")
+    s.click(*centre(ws["box"], (s.bar_layer()["rect"][0], s.bar_layer()["rect"][1])))
+    s.until(lambda: pop_open(s, "window-switcher"), "its popup", timeout=20)
+    s.until(lambda: thumbs()["key"] == "window-switcher" and thumbs()["worker"] and thumbs()["written"] > 0,
+            "its windows as live pictures", timeout=30)
+    sw = {r["app"]: r["live"] for r in thumbs()["shown"]}
+    check(sw.get("e2e-thumbs-busy") is True and sw.get("org.keepassxc.KeePassXC") is False and sw.get("gcr-prompter") is False,
+          f"live, the password manager and the prompt blank ({sw})")
+    time.sleep(1)
+    s.settle()
+    s.shot("plugins-switcher")
+    s.key("Escape")
+    s.until(lambda: not pop_open(s) and not thumbs()["worker"], "closed: nothing captured", timeout=10)
+    s.msg("plugin", "disable", "window-switcher")
     # The busy window goes (it would keep the screen drawing), and the
     # others with it; the rules back to the defaults.
     busy_window.terminate()
@@ -8879,7 +8934,7 @@ def plugins(s):
     BAR = "victi-bar-HEADLESS-1"
     s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=90)
     listed = plugin_list(s)
-    for pid in ("weather", "system-monitor", "calculator", "clipboard-history", "centred-master", "monitor-rules", "e2e-hang"):
+    for pid in ("weather", "system-monitor", "calculator", "clipboard-history", "window-switcher", "centred-master", "monitor-rules", "e2e-hang"):
         check(pid in listed and not listed[pid]["enabled"], f"{pid} is installed and off")
     check(plugin_hosts(s) == [], "no plugin process while none is on")
     check(s.zone(BAR, name="p_hit") is None, "no plugin module in the bar while none is on")
@@ -8895,7 +8950,7 @@ def plugins(s):
                                      capture_output=True, text=True, timeout=20).stdout)
     check(info["clipboard_history"] is True and any("CAN READ EVERYTHING YOU COPY" in p["what"] for p in info["permissions"]),
           "the clipboard history's permission is said in capitals")
-    for pid in ("system-monitor", "calculator", "clipboard-history", "centred-master", "monitor-rules", "e2e-hang", "e2e-kit", "e2e-grants", "e2e-mode", "e2e-remap", "e2e-thumbs", "e2e-nothumbs"):
+    for pid in ("system-monitor", "calculator", "clipboard-history", "window-switcher", "centred-master", "monitor-rules", "e2e-hang", "e2e-kit", "e2e-grants", "e2e-mode", "e2e-remap", "e2e-thumbs", "e2e-nothumbs"):
         r = subprocess.run([s.victi_plugin, "approve", pid], env=s.env, capture_output=True, text=True, timeout=20)
         check(r.returncode == 0, f"victi-plugin approve {pid} ({r.stderr.strip()})")
 
@@ -8990,11 +9045,20 @@ def plugins(s):
     s.shot("plugins-popup-classic")
     s.key("Escape")
     s.until(lambda: not pop_open(s), "the popup closed under Classic")
+    sampling_shots(s, BAR, "classic")
     s.pointer(SIZE[0] // 2, SIZE[1] // 2)
     s.until(lambda: look_status(s)["state"] == "applied", "Classic's trial to end", timeout=90)
     check(look_order(s, "revert") == "ok", "back to VictiDE's look")
     s.until(lambda: (s.bar_layer() or {}).get("exclusive_zone") == 46, "the islands back", timeout=60)
     s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=90)
+    # Planum's panel: the screen-sampling item among its indicators.
+    check(look_order(s, "apply", "victi-planum") == "ok", "Planum applied")
+    s.until(lambda: "starting" not in s.msg("status"), "every scene running under Planum", timeout=90)
+    sampling_shots(s, BAR, "planum", planum=True)
+    s.until(lambda: look_status(s)["state"] == "applied", "Planum's trial to end", timeout=90)
+    check(look_order(s, "revert") == "ok", "back to VictiDE's look from Planum")
+    s.until(lambda: (s.bar_layer() or {}).get("exclusive_zone") == 46, "the islands back again", timeout=60)
+    s.until(lambda: "starting" not in s.msg("status"), "every scene running again", timeout=90)
 
     # A layout: centred-master, metator's, the middle window in the middle.
     check(s.msg("plugin", "enable", "centred-master") == "", "centred-master turned on")
