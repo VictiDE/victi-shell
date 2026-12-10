@@ -178,23 +178,16 @@ fn watch_files(me: &std::sync::Weak<Plugins>, bell: &Bell) {
         }
         // Gathered for a moment: an editor writes a file in steps.
         std::thread::sleep(SETTLE);
-        let mut changed: Vec<String> = Vec::new();
-        let mut all = false;
-        for ev in ino.read() {
-            if ev.mask & libc::IN_Q_OVERFLOW != 0 {
-                all = true;
-            }
-            if let Some(id) = wds.get(&ev.wd)
-                && !changed.contains(id)
-            {
-                changed.push(id.clone());
-            }
-        }
+        let (mut changed, all, again) = sort_events(&ino.read(), &wds);
         if all {
             changed = now.keys().cloned().collect();
         }
-        // A folder made or gone: watched again from scratch.
-        now.clear();
+        // A folder made or gone: watched again from scratch. Only then: the
+        // watches taken off for it say so (`IN_IGNORED`), and were every
+        // wake-up to watch again, those would wake the next, for good.
+        if again {
+            now.clear();
+        }
         let Some(p) = me.upgrade() else { return };
         for id in changed {
             p.files_changed(&id);
@@ -202,9 +195,68 @@ fn watch_files(me: &std::sync::Weak<Plugins>, bell: &Bell) {
     }
 }
 
+/// What inotify said, sorted: the plugins whose files changed, whether the
+/// kernel dropped some (every plugin then), and whether a folder came, went
+/// or moved (the folders are then watched again). A watch taken off
+/// (`IN_IGNORED`: by `remove`, or its folder gone) is no change.
+fn sort_events(events: &[crate::files::watch::Event], wds: &HashMap<i32, String>) -> (Vec<String>, bool, bool) {
+    let mut changed: Vec<String> = Vec::new();
+    let (mut all, mut again) = (false, false);
+    for ev in events {
+        if ev.mask & libc::IN_Q_OVERFLOW != 0 {
+            all = true;
+            again = true;
+        }
+        if ev.mask & libc::IN_IGNORED != 0 {
+            continue;
+        }
+        if ev.mask & (libc::IN_ISDIR | libc::IN_DELETE_SELF | libc::IN_MOVE_SELF) != 0 {
+            again = true;
+        }
+        if let Some(id) = wds.get(&ev.wd)
+            && !changed.contains(id)
+        {
+            changed.push(id.clone());
+        }
+    }
+    (changed, all, again)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Watching a plugin's folders again (as after a folder came or went)
+    /// says that the old watches went: that is no change of its files and
+    /// asks for no watching again, so the thread goes back to sleep.
+    #[test]
+    fn watches_taken_off_are_no_change_and_wake_nothing_more() {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(t.path().join("lib")).unwrap();
+        let ino = Inotify::new().unwrap();
+        let mut wds = HashMap::new();
+        for d in folders(t.path()) {
+            wds.insert(ino.add(&d).unwrap(), "p".to_owned());
+        }
+        for wd in wds.keys() {
+            ino.remove(*wd);
+        }
+        wds.clear();
+        for d in folders(t.path()) {
+            wds.insert(ino.add(&d).unwrap(), "p".to_owned());
+        }
+        let events = ino.read();
+        assert!(events.iter().any(|e| e.mask & libc::IN_IGNORED != 0), "{events:?}");
+        assert_eq!(sort_events(&events, &wds), (vec![], false, false));
+        // A file written is a change; a folder made is one and asks for the
+        // folders to be watched again.
+        std::fs::write(t.path().join("main.luau"), "return {}").unwrap();
+        let (changed, all, again) = sort_events(&ino.read(), &wds);
+        assert_eq!((changed, all, again), (vec!["p".to_owned()], false, false));
+        std::fs::create_dir(t.path().join("more")).unwrap();
+        let (changed, _, again) = sort_events(&ino.read(), &wds);
+        assert_eq!((changed, again), (vec!["p".to_owned()], true));
+    }
 
     #[test]
     fn a_plugin_s_folders_are_watched_down_to_a_limit() {
