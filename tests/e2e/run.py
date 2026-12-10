@@ -8102,6 +8102,13 @@ def fact_is(s, scene, name, value):
         return False
 
 
+def arrangement_in_file(s, look_id):
+    """`[look.arrangement.ID]` of the person's victi.toml, as written."""
+    import tomllib
+    with open(os.path.join(s.config, "victi.toml"), "rb") as f:
+        return tomllib.load(f).get("look", {}).get("arrangement", {}).get(look_id, {})
+
+
 def arrange_page_shot(s, name):
     """Settings on Appearance, at Arrange (found by its words, as a person
     would): a picture place-NAME-settings.png."""
@@ -8151,9 +8158,9 @@ def arrange_shell_bar(s, name, bar):
     ok, said = arrange_settings(s, "add", "arrange:hidden", "clock")
     check(ok, f"[{name}] msg settings add arrange:hidden clock ({said})")
     s.until(lambda: fact_is(s, bar, "arr.clock", -1), f"[{name}] the bar told its clock is not shown")
-    with open(os.path.join(s.config, "victi.toml")) as f:
-        vt = f.read()
-    check("[look.arrangement." in vt and '"clock"' in vt, f"[{name}] the arrangement is in victi.toml")
+    look_id = look_status(s)["id"]
+    mine = arrangement_in_file(s, look_id)
+    check("clock" in mine.get("hidden", []), f"[{name}] the arrangement is in victi.toml ({look_id}: {mine})")
     time.sleep(1)
     s.settle()
     s.shot(f"place-{name}-1-clock-hidden")
@@ -8190,9 +8197,7 @@ def arrange_shell_bar(s, name, bar):
     s.msg("arrange", "reset")
     s.until(lambda: fact_is(s, bar, "arr.clock", 101) and fact_is(s, bar, "arr.workspaces", 0),
             f"[{name}] the bar as it comes after a reset")
-    with open(os.path.join(s.config, "victi.toml")) as f:
-        vt = f.read()
-    check("[look.arrangement." not in vt, f"[{name}] the reset leaves no arrangement in victi.toml")
+    check(arrangement_in_file(s, look_id) == {}, f"[{name}] the reset leaves no arrangement in victi.toml")
     time.sleep(1)
     s.settle()
     s.shot(f"place-{name}-4-reset")
