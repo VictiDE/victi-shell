@@ -5953,7 +5953,8 @@ def vitreus_surfaces_legibility(s, wallpapers, themes, tag="vsurf", surfaces=Non
                 elif name == "osd volume":
                     s.debug("key 115 press")
                     s.debug("key 115 release")
-                    time.sleep(0.8)
+                    # (its slide in, and its words after its plate)
+                    time.sleep(1.5)
                 elif name in ("tray menu", "tooltip"):
                     at = vitreus_where(s, "Rich item")
                     if at is None:
