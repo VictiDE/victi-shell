@@ -98,9 +98,9 @@ fn taken_chords() -> Vec<(victi_config::Chord, String)> {
         .iter()
         .map(|b| (b.chord.clone(), "a shortcut in Settings, Keyboard shortcuts".to_owned()))
         .collect();
-    // The remap panic combination is the compositor's.
+    // Kept for dropping key remaps, when they come.
     if let Ok(p) = keys::PANIC.parse() {
-        out.push((p, "the remap panic combination".to_owned()));
+        out.push((p, "kept for key remaps".to_owned()));
     }
     out
 }
