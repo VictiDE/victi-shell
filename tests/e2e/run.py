@@ -6169,6 +6169,12 @@ def features_gallery(s, name):
     """The wallpaper, the on-screen display, the session menu, the screenshot
     tool and the clipboard history in one theme."""
     s.msg("notifications", "clear")
+    # Windows for the pictures and the window list: the dock's section
+    # before closed every window of the checks.
+    s.wm_action("focus-workspace", "1")
+    if not any(w["visible"] for w in s.windows()):
+        s.window("gallery-editor", "3b6ea5")
+        s.window("gallery-files", "5c8a4e")
     # The wallpaper (VictiDE's own picture, the default), on an empty workspace.
     s.wm_action("focus-workspace", "9")
     s.until(lambda: not any(w["visible"] for w in s.windows()), "an empty workspace")
