@@ -532,6 +532,15 @@ fn thumbnails_are_live_only_while_the_popup_is_open_and_the_plugin_runs() {
     plugin::approve(&plugin::find("peek").unwrap()).unwrap();
     let p = Plugins::new();
     p.set_exe(exe);
+    p.set_placer(std::sync::Arc::new(|x, y, _| {
+        Some(super::popup::Placed {
+            output: "DP-1".into(),
+            x,
+            y,
+            w: 320.0,
+            h: 200.0,
+        })
+    }));
     p.configure(&cfg(&["peek"]));
     wait_for("running", || state(&p, "peek") == "running");
     p.thumbs_windows(vec![thumbs::Win {
