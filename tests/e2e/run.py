@@ -10527,8 +10527,15 @@ VITREUS_OWN_PAGES = ("pg_wall", "pg_glass", "pg_disp", "pg_hypr", "pg_idle", "pg
 
 
 def vget(s, name):
-    """A fact, text or property of Vitreus's scene, as it says it."""
-    return s.say(VITREUS, f"get {name}").strip()
+    """A fact, text or property of Vitreus's scene, as it says it. Asked
+    again, up to three times, when its render was too busy to answer within
+    the second the scene gives it (a loaded machine, not a wrong answer)."""
+    for _ in range(3):
+        said = s.say(VITREUS, f"get {name}").strip()
+        if said != "? the render does not answer":
+            return said
+        time.sleep(0.5)
+    return said
 
 
 def said_number(said, what):
