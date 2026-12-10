@@ -5592,7 +5592,7 @@ def changed_share(px, ref, size, box, step=3):
     return d / n if n else 0.0
 
 
-def worded_boxes(parts, size, screen=0, origin=(0, 0)):
+def worded_boxes(parts, size, screen=0, origin=(0, 0), cards=False):
     """What a scene's description (`describe json`) says is written where:
     (words, box on the screen, kind) for each loose text and each zone with
     a label (a zone's words are its label), on its surfaces as big as the
@@ -5609,7 +5609,12 @@ def worded_boxes(parts, size, screen=0, origin=(0, 0)):
     "large" (a loose text 24 px tall or more, about 18 pt: large text, 3:1),
     "words" (4.5:1), "icon" (a zone with no text in it: what it shows is a
     glyph, 3:1 as a graphic; "words" if its label is a number, as a
-    calendar's day). A zone with texts in it is left to them."""
+    calendar's day). A zone with texts in it is left to them. `cards`: a
+    zone over a whole card with a label and no texts in it (Vitreus's
+    overview: a workspace's card says "1 0 windows Nothing here") is cut
+    into cells (`window_cells`), its words found by the pixels; only where
+    the cards hold words and no pictures (the dashboard's cards hold
+    illustrations and gauges, which cells would count as words)."""
     out = []
 
     def texts(nodes, into):
@@ -5628,10 +5633,14 @@ def worded_boxes(parts, size, screen=0, origin=(0, 0)):
                     out.append((label, [b[0] + origin[0], b[1] + origin[1], b[2], b[3]],
                                 "large" if b[3] >= 24 else "words"))
                 elif not any(b[0] <= t[0] + t[2] / 2 <= b[0] + b[2] and b[1] <= t[1] + t[3] / 2 <= b[1] + b[3]
-                             for t in inside) and not (b[2] > 300 and b[3] > 150):
-                    # (one labelled with a number shows it: a calendar's day)
-                    out.append((label, [b[0] + origin[0], b[1] + origin[1], b[2], b[3]],
-                                "words" if label.isdigit() else "icon"))
+                             for t in inside):
+                    if not (b[2] > 300 and b[3] > 150):
+                        # (one labelled with a number shows it: a calendar's day)
+                        out.append((label, [b[0] + origin[0], b[1] + origin[1], b[2], b[3]],
+                                    "words" if label.isdigit() else "icon"))
+                    elif cards:
+                        out.extend((f"{label} (cell)", box, kind) for _, box, kind
+                                   in window_cells((b[0] + origin[0], b[1] + origin[1], b[2], b[3]), size))
             walk(n.get("children", []), inside)
     for p in parts:
         if p.get("kind") == "popup" or p.get("size") != [size[0], size[1]]:
@@ -5921,7 +5930,7 @@ def vitreus_surfaces_legibility(s, wallpapers, themes, tag="vsurf", surfaces=Non
                     continue
                 path = s.shot(f"{tag}-{theme}-{wp}-{name.replace(' ', '-')}")
                 im = Image.open(path).convert("RGB")
-                add(name, surface_words(im, base, own(worded_boxes(s.describe(VITREUS), SIZE)), roles))
+                add(name, surface_words(im, base, own(worded_boxes(s.describe(VITREUS), SIZE, cards=name == "overview")), roles))
                 keep(path)
                 for line in closes:
                     s.say(VITREUS, line)
@@ -5932,7 +5941,15 @@ def vitreus_surfaces_legibility(s, wallpapers, themes, tag="vsurf", surfaces=Non
                 if name == "toast":
                     subprocess.run(["notify-send", "-a", "Mail", "A new message", "From the team: the review moved to 3 pm"],
                                    env=s.env, timeout=10)
-                    time.sleep(1.6)
+                    try:
+                        s.until(lambda: any("A new message" in w for w, _, _ in worded_boxes(s.describe(VITREUS), SIZE)),
+                                "the notification", timeout=15)
+                    except Failure as e:
+                        print(f"  toast: {e}", flush=True)
+                    # (its slide in and its words' fade, which come after
+                    # its plate; it goes by itself, so no waiting for the
+                    # glass to settle, as for the OSD)
+                    time.sleep(1.5)
                 elif name == "osd volume":
                     s.debug("key 115 press")
                     s.debug("key 115 release")
@@ -5952,10 +5969,11 @@ def vitreus_surfaces_legibility(s, wallpapers, themes, tag="vsurf", surfaces=Non
                     else:
                         s.pointer(*at)
                         time.sleep(1.4)
-                calm(s)
+                if name not in ("toast", "osd volume"):
+                    calm(s)
                 path = s.shot(f"{tag}-{theme}-{wp}-{name.replace(' ', '-')}")
                 im = Image.open(path).convert("RGB")
-                add(name, surface_words(im, base, own(worded_boxes(s.describe(VITREUS), SIZE)), roles))
+                add(name, surface_words(im, base, own(worded_boxes(s.describe(VITREUS), SIZE, cards=name == "overview")), roles))
                 keep(path)
                 if name == "osd volume":
                     s.debug("key 114 press")
