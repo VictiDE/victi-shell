@@ -147,6 +147,10 @@ fn stderr_says(p: &Proc, part: &str) -> bool {
 /// face (its green square never shows), nor a refused login (its blue one),
 /// and the right password starts the session.
 #[test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "VICTI_TEST_LOOKS_OWNER is a debug build's: a release build wants root's files"
+)]
 fn a_chosen_face_is_shown_under_the_card_and_hears_nothing_typed() {
     let world = World::new("face");
     let Some(limen) = Limen::start(&world, "face", "1280x720") else {
@@ -227,6 +231,10 @@ fn a_chosen_face_is_shown_under_the_card_and_hears_nothing_typed() {
 /// files changed since, or that others can write, is not shown (`face
 /// refused`), and the login screen is its own.
 #[test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "VICTI_TEST_LOOKS_OWNER is a debug build's: a release build wants root's files"
+)]
 fn a_face_not_chosen_of_a_user_or_changed_is_not_shown() {
     let world = World::new("face-not");
     let Some(limen) = Limen::start(&world, "face-not", "1280x720") else {
@@ -296,6 +304,10 @@ fn a_face_not_chosen_of_a_user_or_changed_is_not_shown() {
 /// dropped at once: the login screen's own face, the card in its own place,
 /// and the login works.
 #[test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "VICTI_TEST_LOOKS_OWNER is a debug build's: a release build wants root's files"
+)]
 fn a_failing_face_is_dropped_from_the_login_screen() {
     let world = World::new("face-fail");
     let Some(limen) = Limen::start(&world, "face-fail", "1280x720") else {
@@ -329,6 +341,10 @@ fn a_failing_face_is_dropped_from_the_login_screen() {
 /// `[greeter]` lines in `VICTI_GREETER_E2E_FACE_LINES`, default none), else
 /// Victi Classic's. `target/e2e/face-shot-1-face.png`.
 #[test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "VICTI_TEST_LOOKS_OWNER is a debug build's: a release build wants root's files"
+)]
 fn a_picture_of_a_face() {
     let world = World::new("face-shot");
     let Some(limen) = Limen::start(&world, "face-shot", "1280x720") else {
