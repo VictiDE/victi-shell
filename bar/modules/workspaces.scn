@@ -37,6 +37,9 @@ part Workspaces {
     // What the wide mark adds to a mark's width.
     let ws_extra = ws_wide - ws_mark
     let ws_cells_w = 2 * ws_pad + max(ws.count, 1) * ws_cw + ws_extra
+    // The mode's glyph: full ink over glass, where the quieter ink fell under
+    // 3:1 on a busy wallpaper; a solid bar keeps its quieter one.
+    let mode_tone = if(float_solid > 0.5, fg_2, fg)
 
     // The module as one thing, for the wheel (anywhere on it) and for
     // assistive technology. Declared before the cells and the mode, so a press
@@ -73,6 +76,12 @@ part Workspaces {
                         box { from: 0.5, 0.5; size: mark_w - 1, ws_mark - 1; corner: radius_mark - 0.5; stroke: if(contrast_on, 1.5, 1); color: fg
                               opacity: (1 - here) * if(contrast_on, 100%, if(w.occupied, 40%, 22%)) }
                         LitGlass(mark_w, ws_mark, radius_mark, here)
+                        // In the light scheme the lit mark is white glass on a
+                        // light island (about 1.9:1): a ring of the accent taken
+                        // halfway to the text colour tells the workspace shown
+                        // at 3:1 (`glow` itself, a mid tone, was 2.4:1).
+                        box { from: 0.75, 0.75; size: mark_w - 1.5, ws_mark - 1.5; corner: radius_mark - 0.75; stroke: 1.5; color: mix(glow, fg, 0.5)
+                              opacity: here * if(contrast_on or scheme != light, 0%, 100%) }
                         box { from: 0, 0; size: mark_w, ws_mark; corner: radius_mark; color: fg
                               opacity: here * if(contrast_on, 100%, 0%) }
                     }
@@ -98,17 +107,17 @@ part Workspaces {
             group {
                 move: (item_h - icon_s) / 2, (item_h - icon_s) / 2
                 show: wm.mode == scrolling
-                IconScrolling(icon_s, fg_2)
+                IconScrolling(icon_s, mode_tone)
             }
             group {
                 move: (item_h - icon_s) / 2, (item_h - icon_s) / 2
                 show: wm.mode == tiling
-                IconTiling(icon_s, fg_2)
+                IconTiling(icon_s, mode_tone)
             }
             group {
                 move: (item_h - icon_s) / 2, (item_h - icon_s) / 2
                 show: wm.mode == stacking
-                IconStacked(icon_s, fg_2)
+                IconStacked(icon_s, mode_tone)
             }
             FocusRing(item_h, item_h, radius_button, if(ring_at == 10, 1, 0))
             zone box mode_hit {

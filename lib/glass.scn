@@ -48,8 +48,9 @@ library Glass {
     // of the look with their contrast tables): the islands and the dock 22 %
     // at 65 %; the sheets, the notification cards, the centre and the
     // display's pill 62 % at 60 % (their secondary words, `fg_2`, need the
-    // darker glass); the launcher nearly clear, 30 % at 72 %, little blur
-    // and the colours behind it lifted (`vivid`, the earlier design's vibrance). On a
+    // darker glass); the launcher nearly clear, 30 % at 80 % (at 72 % its
+    // counts and keys, `fg_2`, read at about 4.2:1 over a light and busy
+    // wallpaper), little blur and the colours behind it lifted (`vivid`, the earlier design's vibrance). On a
     // compositor without version 3, scaena folds the dim into the tint as a
     // black veil: the glass is darker there, and the words read the same.
     //
@@ -85,7 +86,7 @@ library Glass {
     let tint_launcher_on = 30%
     let dim_island_on = 65%
     let dim_sheet_on = 60%
-    let dim_launcher_on = 72%
+    let dim_launcher_on = 80%
     let lift_island_on = 65%
     let lift_sheet_on = 60%
     let lift_launcher_on = 72%

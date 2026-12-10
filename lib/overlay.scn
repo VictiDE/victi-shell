@@ -100,6 +100,9 @@ library Overlay {
     }
 
     // A key and what it does, for the hints at the foot of a panel.
+    // The key's name in the strongest text colour over glass: on its 10 %
+    // plate the secondary one read at about 3.3:1 over a light wallpaper (a
+    // look whose floating pieces are solid, `float_solid`, keeps it).
     component KeyHint(key: text, what: text) {
         size: kh_row.width, round(20 * ui)
         row kh_row {
@@ -111,7 +114,7 @@ library Overlay {
                 size: kh_key.width + 10, round(17 * ui)
                 box { from: 0, 0; size: kh_key.width + 10, round(17 * ui); corner: radius_sm; color: fg; opacity: if(contrast_on, 0%, 10%) }
                 box { from: 0, 0; size: kh_key.width + 10, round(17 * ui); corner: radius_sm; stroke: 1; color: fg; opacity: if(contrast_on, 100%, 0%) }
-                text key { at: 5, round(8.5 * ui); anchor: left center; size: size_caption; weight: weight_medium; color: fg_2; family: font; measure: kh_key }
+                text key { at: 5, round(8.5 * ui); anchor: left center; size: size_caption; weight: weight_medium; color: if(float_solid > 0.5, fg_2, fg); family: font; measure: kh_key }
             }
             text what { size: size_caption; color: fg_3; family: font }
         }

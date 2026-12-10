@@ -246,11 +246,14 @@ scene Notifications {
             box { from: cr, card_h - 3; size: max((w - 2 * cr) * if(still, n.life, life_now), 0), 2; corner: 1; color: accent
                   opacity: if(note_timeout_line > 0.5 and not flat and not n.sticky, if(contrast_on, 100%, 75%), 0) }
 
-            // The cross, always there and quiet, with its plate under the pointer.
+            // The cross, always there and quiet, with its plate under the pointer
+            // (on glass, in the secondary text colour, and the text colour
+            // itself in the light scheme: its thin strokes in the tertiary one
+            // read under 3:1 on a light toast).
             group {
                 move: w - pad - 20 * ui + 6, pad - 6
                 Plate(20 * ui, 20 * ui, close_hit.hover, close_hit.pressed)
-                group { move: 2 * ui, 2 * ui; IconClose(16 * ui, if(contrast_on, fg, fg_3)) }
+                group { move: 2 * ui, 2 * ui; IconClose(16 * ui, if(contrast_on or scheme == light and float_solid < 0.5, fg, if(float_solid > 0.5, fg_3, fg_2))) }
             }
             zone box close_hit { from: w - pad - 20 * ui + 6, pad - 6; size: 20 * ui, 20 * ui; corner: radius_button; cursor: pointer; role: button; label: "Dismiss: {n.title}" }
         }

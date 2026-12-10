@@ -51,19 +51,22 @@ motion_smooth = [1000, 63.2]
 motion_base = [1000, 63.2]
 
 [style.glass]
-# Denser glass: more of its own colour, less of the compositor's dim.
+# Denser glass: more of its own colour. The strip along the edge keeps
+# most of the compositor's dim and lift (60 % and 55 %, VictiDE's own 65 %):
+# at 40 % its icons read at about 2.7:1 over a white wallpaper. So does
+# the launcher (65 % and 60 %): at 45 % its key hints read at about 3:1.
 tint_island_on = "54%"
 tint_dock_on = "54%"
 tint_sheet_on = "82%"
 tint_note_on = "82%"
 tint_panel_on = "82%"
 tint_launcher_on = "74%"
-dim_island_on = "40%"
+dim_island_on = "60%"
 dim_sheet_on = "35%"
-dim_launcher_on = "45%"
-lift_island_on = "40%"
+dim_launcher_on = "65%"
+lift_island_on = "55%"
 lift_sheet_on = "35%"
-lift_launcher_on = "45%"
+lift_launcher_on = "60%"
 
 [style.colors]
 surface_0 = { dark = "#181b20", light = "#fbfcfd" }
