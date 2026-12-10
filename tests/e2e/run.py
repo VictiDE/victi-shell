@@ -12806,6 +12806,9 @@ def vitreus_settings(s, report, run_dir):
         s.say(VITREUS, "fact set_page pg_victi", f"fact vd_sel {i}", f"emit vd_page {i}")
         want = pages[i]["title"]
         s.until(lambda: vget(s, "vd_title").endswith(want), f"VictiDE's {pid} page drawn", timeout=20 * patience())
+        # The page as it is now: a change made on another page can change
+        # its rows (the Shortcuts page's Plugins section, say).
+        rows_of[pid] = json.loads(s.msg("settings", "rows", pid))
         rows = rows_of[pid]
         if not base:
             first = rows[0]["label"]
@@ -12816,7 +12819,11 @@ def vitreus_settings(s, report, run_dir):
                 timeout=20 * patience())
         if signals:
             n = len(shown(rows))
-            s.until(lambda: number("vd_laid") == n, f"VictiDE's {pid} page laid out ({n} rows)", timeout=20 * patience())
+            try:
+                s.until(lambda: number("vd_laid") == n, f"VictiDE's {pid} page laid out ({n} rows)", timeout=20 * patience())
+            except Failure:
+                raise Failure(f"VictiDE's {pid} page: {number('vd_laid')} rows laid out, the interface has {n} "
+                              f"(now {len(shown(json.loads(s.msg('settings', 'rows', pid))))})")
 
     def walk(pid):
         """Every row of the page drawn, scrolling down it: what each slot shows is its row's."""
