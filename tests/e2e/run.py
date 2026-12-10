@@ -9166,8 +9166,9 @@ def plugins_grants(s, BAR):
     s.msg("plugin", "disable", "e2e-grants")
 
 
-def png_size(path):
-    """A PNG's width and height, from its header."""
+def thumb_png_size(path):
+    """A thumbnail's width and height, from its PNG header (its file name
+    may carry a `?N` the scene reads again by)."""
     with open(path.split("?", 1)[0], "rb") as f:
         head = f.read(24)
     check(head[:8] == b"\x89PNG\r\n\x1a\n", f"{path} is a PNG")
@@ -9269,7 +9270,7 @@ def plugins_thumbs(s, BAR):
     check(slots["org.keepassxc.KeePassXC"] == (False, "") and slots["gcr-prompter"] == (False, ""),
           f"no file for a blank plate ({slots})")
     busy = slots["e2e-thumbs-busy"][1]
-    w, h = png_size(busy)
+    w, h = thumb_png_size(busy)
     check(max(w, h) <= 320, f"a thumbnail is at most 320 pixels a side ({w} x {h})")
     check(os.stat(os.path.dirname(busy.split("?")[0])).st_mode & 0o077 == 0, "its folder is the person's alone")
     time.sleep(1.5)
