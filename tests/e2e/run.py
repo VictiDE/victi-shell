@@ -214,7 +214,7 @@ KEYS = {
     "/": 53, "-": 12, ".": 52, "Grave": 41, "1": 2, "2": 3, "0": 11, "4": 5,
     "Return": 28, "Escape": 1, "Up": 103, "Down": 108, "Left": 105, "Right": 106, "Tab": 15,
     "LeftMeta": 125, "LeftCtrl": 29, "LeftShift": 42, "LeftAlt": 56, "Delete": 111, "BackSpace": 14,
-    "Caps_Lock": 58, "Num_Lock": 69,
+    "Caps_Lock": 58, "Num_Lock": 69, "F5": 63, "F6": 64, "F7": 65, "RightCtrl": 97, "RightAlt": 100,
     "=": 13, "3": 4, "5": 6, "6": 7, "7": 8, "8": 9, "9": 10,
 }
 # Characters typed with Shift held (a US layout).
@@ -7835,6 +7835,63 @@ show()
 """
 
 
+# Key remaps (docs/plugins.md, "Key remaps"): every letter but x made x in
+# every window, a layer its shortcut switches, Caps Lock made Escape for one
+# app; a shortcut whose handler never returns, to hang its host.
+REMAP_TOML = """[plugin]
+id = "e2e-remap"
+name = "Remap"
+version = "1.0.0"
+kind = "shell"
+icon = "keyboard"
+
+[requires]
+api = 1
+
+[shell]
+main = "main.luau"
+provides = ["indicator"]
+
+[permissions]
+remap_keys = true
+
+[[keys.actions]]
+name = "nav"
+label = "Navigation layer"
+chord = "Super+Alt+F5"
+
+[[keys.actions]]
+name = "hang"
+label = "Hang"
+chord = "Super+Alt+F7"
+
+[keys.layers]
+nav = "nav"
+""" + "".join(f'\n[[keys.remap]]\nfrom = "{c}"\nto = "x"\n' for c in "abcdefghijklmnopqrstuvwyz") + """
+[[keys.remap]]
+layer = "nav"
+from = "h"
+to = "Left"
+
+[[keys.remap]]
+app = "rm-b"
+from = "CapsLock"
+to = "Escape"
+"""
+REMAP_LUAU = """local said = "-"
+local function show() victi.indicator({ icon = "keyboard", text = said, tooltip = "The remaps' test" }) end
+victi.on("key", function(name)
+    said = "key " .. name
+    show()
+    if name == "hang" then
+        while true do
+        end
+    end
+end)
+show()
+"""
+
+
 def kit_icon_png(w=48, h=48):
     """A small PNG (a mint disc on a dark square), written by hand."""
     import struct
@@ -7871,6 +7928,10 @@ def plugins_prepare(s):
     os.makedirs(os.path.join(own, "e2e-mode"))
     for name, body in (("plugin.toml", MODE_TOML), ("main.luau", MODE_LUAU)):
         with open(os.path.join(own, "e2e-mode", name), "w") as f:
+            f.write(body)
+    os.makedirs(os.path.join(own, "e2e-remap"))
+    for name, body in (("plugin.toml", REMAP_TOML), ("main.luau", REMAP_LUAU)):
+        with open(os.path.join(own, "e2e-remap", name), "w") as f:
             f.write(body)
     os.makedirs(os.path.join(own, "e2e-grants"))
     for name, body in (("plugin.toml", GRANTS_TOML), ("main.luau", GRANTS_LUAU)):
@@ -8194,6 +8255,242 @@ def plugins_mode(s):
         s.wm_action("close-window", w["id"])
 
 
+def mode_panel_under_look(s, look):
+    """A plugin's keyboard mode under a look: the panel drawn by the shell
+    in the look's style (plugpop's `keymode` surface), its keys listed;
+    Escape leaves. Picture `LOOK-mode-panel`."""
+    r = subprocess.run([s.victi_plugin, "approve", "e2e-mode"], env=s.env, capture_output=True, text=True, timeout=20)
+    check(r.returncode == 0, f"victi-plugin approve e2e-mode ({r.stderr.strip()})")
+    check(s.msg("plugin", "enable", "e2e-mode") == "", f"e2e-mode turned on under {look}")
+    s.until(lambda: plugin_list(s)["e2e-mode"]["state"] == "running", "e2e-mode running", timeout=30)
+    said = lambda: json.loads(s.msg("plugin", "show", "e2e-mode"))["indicator"].get("text")
+    panel = lambda: (s.get(POP, "km.screen") or "") != ""
+    s.window("km-look", "2f5f8f")
+    s.until(lambda: any(w["app_id"] == "km-look" and w["focused"] for w in s.windows()), "a window with the focus")
+    time.sleep(1)
+    s.chord("LeftMeta", "LeftAlt", "g")
+    s.until(lambda: said() == "mode on", f"the mode on under {look}", timeout=10)
+    s.until(panel, f"the panel shown under {look}", timeout=10)
+    rows = json.loads(s.get(POP, "km.rows") or "[]")
+    check({"k": "Esc", "t": "Leave"} in rows and len(rows) == 5, f"its keys and Escape listed under {look} ({rows})")
+    time.sleep(0.5)
+    s.settle()
+    s.shot(f"{look}-mode-panel")
+    s.key("Escape")
+    s.until(lambda: said() == "end escape", f"Escape leaves under {look}")
+    s.msg("plugin", "disable", "e2e-mode")
+    for w in [w for w in s.metator_state()["windows"] if w["app_id"] == "km-look"]:
+        s.wm_action("close-window", w["id"])
+
+
+class KeyWindow:
+    """A stub window whose keys are read: the codes it gets, pressed and
+    released, as the client was sent them."""
+
+    def __init__(self, s, app_id, colour):
+        import threading
+        self.app_id = app_id
+        self.lines = []
+        p = s.spawn(f"stub-{app_id}", [s.stub, "--window", f"{app_id}={colour}"], keep_stdout=True)
+        threading.Thread(target=lambda: [self.lines.append(l.split()) for l in p.stdout], daemon=True).start()
+        s.until(lambda: any(w["app_id"] == app_id and w["visible"] for w in s.windows()), f"window {app_id}")
+
+    def keys(self):
+        return [(int(l[2]), l[3]) for l in list(self.lines) if len(l) == 4 and l[0] == "key" and l[1] == self.app_id]
+
+    def mark(self):
+        return len(self.keys())
+
+    def since(self, mark):
+        return self.keys()[mark:]
+
+    def pressed_since(self, mark):
+        return [c for c, st in self.since(mark) if st == "pressed"]
+
+
+def plugins_remap(s):
+    """A plugin's key remaps (`remap_keys`): the consent in capitals; every
+    letter made x in a window, a key's release following its press; a
+    layer switched by its shortcut, a rule for one app only; never for a
+    password prompt's window, at the real lock (the password typed through
+    a table that makes every letter x unlocks), or in the polkit dialog
+    (its password accepted); kept while the plugin's host hangs; Settings'
+    switch turns them off and on; the panic combination drops them for the
+    session with one notification, Settings showing them off until they
+    are turned on; a key held while the table goes is released as it was
+    pressed (no stuck key)."""
+    X, A, H, LEFT, CAPS, ESC = 45, 30, 35, 105, 58, 1
+    info = json.loads(subprocess.run([s.victi_plugin, "info", "e2e-remap", "--json"], env=s.env,
+                                     capture_output=True, text=True, timeout=20).stdout)
+    check(any("CHANGES WHAT KEYS DO" in p["what"] for p in info["permissions"]),
+          f"the remaps said in capitals in the consent ({[p['what'] for p in info['permissions']]})")
+    check(s.msg("plugin", "enable", "e2e-remap") == "", "e2e-remap turned on")
+    s.until(lambda: plugin_list(s)["e2e-remap"]["state"] == "running", "e2e-remap running", timeout=30)
+    sent = json.loads(s.msg("plugin", "remaps"))
+    check(sent.startswith("plugin-remaps e2e-remap * base a>x,") and "nav@nav h>Left" in sent and "rm-b base CapsLock>Escape" in sent,
+          f"its approved tables, as metator is told them ({sent[:120]}…)")
+    said = lambda: json.loads(s.msg("plugin", "show", "e2e-remap"))["indicator"].get("text")
+    a = KeyWindow(s, "rm-a", "2f5f8f")
+    s.until(lambda: any(w["app_id"] == "rm-a" and w["focused"] for w in s.windows()), "rm-a with the focus")
+    time.sleep(1)  # the tables reach limen in metator's next update
+    m = a.mark()
+    s.type("abc")
+    s.until(lambda: a.pressed_since(m) == [X, X, X], f"a, b, c reach the window as x ({a.since(m)})", timeout=10)
+    check(a.since(m) == [(X, "pressed"), (X, "released")] * 3, f"each release follows its press ({a.since(m)})")
+    m = a.mark()
+    s.type("x")
+    s.key("Caps_Lock")
+    s.until(lambda: a.pressed_since(m) == [X, CAPS], f"x stays x, Caps Lock stays Caps Lock in rm-a ({a.since(m)})", timeout=10)
+    s.key("Caps_Lock")
+    # The layer: its shortcut switches it, h is Left while it is on.
+    s.chord("LeftMeta", "LeftAlt", "F5")
+    s.until(lambda: said() == "key nav", "the layer's shortcut heard", timeout=10)
+    time.sleep(0.5)
+    m = a.mark()
+    s.key("h")
+    s.until(lambda: a.pressed_since(m) == [LEFT], f"h is Left with the layer on ({a.since(m)})", timeout=10)
+    s.chord("LeftMeta", "LeftAlt", "F5")
+    time.sleep(0.5)
+    m = a.mark()
+    s.key("h")
+    s.until(lambda: a.pressed_since(m) == [X], f"h is x again with the layer off ({a.since(m)})", timeout=10)
+    # A rule for one app: Caps Lock is Escape in rm-b only.
+    b = KeyWindow(s, "rm-b", "8f5f2f")
+    s.until(lambda: any(w["app_id"] == "rm-b" and w["focused"] for w in s.windows()), "rm-b with the focus")
+    time.sleep(0.5)
+    m = b.mark()
+    s.key("Caps_Lock")
+    s.key("a")
+    s.until(lambda: b.pressed_since(m) == [ESC, X], f"Caps Lock is Escape in rm-b, a still x ({b.since(m)})", timeout=10)
+    # A password prompt's window: no remap.
+    g = KeyWindow(s, "gcr-prompter", "5f2f2f")
+    s.until(lambda: any(w["app_id"] == "gcr-prompter" and w["focused"] for w in s.windows()), "the prompt with the focus")
+    time.sleep(0.5)
+    m = g.mark()
+    s.type("ab")
+    s.until(lambda: g.pressed_since(m) == [A, 48], f"the prompt gets the keys as typed ({g.since(m)})", timeout=10)
+    for w in [w for w in s.metator_state()["windows"] if w["app_id"] in ("gcr-prompter", "rm-b")]:
+        s.wm_action("close-window", w["id"])
+    s.until(lambda: not any(w["app_id"] in ("gcr-prompter", "rm-b") for w in s.windows()), "the prompt and rm-b gone")
+    s.until(lambda: any(w["app_id"] == "rm-a" and w["focused"] for w in s.windows()), "rm-a with the focus again")
+    # The real lock: the password, typed through a table that makes every
+    # letter x, unlocks. (The socket of an earlier daemon of this run goes
+    # first, so the wait is for this one's.)
+    stale = os.path.join(s.rt, "victi-lock-e2e-face.sock")
+    if os.path.exists(stale):
+        os.remove(stale)
+    d = LockDaemon(s)
+    check(d.lock() == "locked", "the real lock locks")
+    s.until(lambda: d.count("shown") == 1, "the lock shown", timeout=60)
+    s.type(LOCKFACE_PASSWORD)
+    s.key("Return")
+    s.until(lambda: d.count("unlocked") == 1, "the password typed with every letter remapped unlocks", timeout=60)
+    d.p.terminate()
+    time.sleep(0.5)
+    m = a.mark()
+    s.key("a")
+    s.until(lambda: a.pressed_since(m) == [X], f"the remaps back after the unlock ({a.since(m)})", timeout=10)
+    # The polkit dialog: its password, all letters, accepted.
+    uid = os.getuid()
+    s.until(lambda: any(l.split()[2] == "e2e" for l in registrations(s)), "the shell registered as the polkit agent", timeout=60)
+    s.polkit_order(f"begin rm1 {uid} org.victi.test.mount Authentication is needed to test remaps")
+    s.keyboard_on(POLKIT, "the polkit dialog, with the keyboard")
+    s.until(lambda: s.says(POLKIT, "Password:"), "PAM's prompt")
+    s.type(s.polkit_password)
+    s.key("Return")
+    s.until(lambda: polkit_result(s, "rm1") is not None, "the request to end", timeout=30)
+    check(polkit_result(s, "rm1") == "ok", f"the polkit password typed with every letter remapped is accepted ({polkit_result(s, 'rm1')})")
+    s.until(lambda: s.layer(POLKIT) is None, "the dialog gone")
+    s.until(lambda: any(w["app_id"] == "rm-a" and w["focused"] for w in s.windows()), "rm-a with the focus again")
+    # Its host hung: the remaps stay (they are the shell's, from the
+    # approved manifest, and limen's).
+    s.chord("LeftMeta", "LeftAlt", "F7")
+    s.until(lambda: plugin_list(s)["e2e-remap"]["state"] != "running"
+            or (plugin_state(s, "e2e-remap").get("last_error") or ""), "its hung host cut", timeout=30)
+    m = a.mark()
+    s.key("a")
+    s.until(lambda: a.pressed_since(m) == [X], f"the remaps kept while its host hangs ({a.since(m)})", timeout=10)
+    s.msg("plugin", "restart", "e2e-remap")
+    s.until(lambda: plugin_list(s)["e2e-remap"]["state"] == "running", "e2e-remap running again", timeout=30)
+    # Settings' switch.
+    rows = {r["id"]: r for r in json.loads(s.msg("settings", "rows", "keyboard"))}
+    row = rows.get("pkeys:e2e-remap")
+    check(row is not None and row["kind"] == "toggle" and row["value"] is True and "Remap" in row["label"],
+          f"its switch on Settings' Keyboard page, on ({row})")
+    s.msg("settings", "set", "pkeys:e2e-remap", "off")
+    s.until(lambda: json.loads(s.msg("plugin", "remaps")) == "plugin-remaps", "off in Settings: no table", timeout=10)
+    time.sleep(0.5)
+    m = a.mark()
+    s.key("a")
+    s.until(lambda: a.pressed_since(m) == [A], f"a is a with its switch off ({a.since(m)})", timeout=10)
+    s.msg("settings", "set", "pkeys:e2e-remap", "on")
+    time.sleep(1)
+    # A key held while the table goes: released as it was pressed.
+    m = a.mark()
+    s.debug(f"key {A} press")
+    s.until(lambda: a.pressed_since(m) == [X], "a held, x pressed", timeout=10)
+    s.msg("settings", "set", "pkeys:e2e-remap", "off")
+    time.sleep(1)
+    s.debug(f"key {A} release")
+    s.until(lambda: a.since(m) == [(X, "pressed"), (X, "released")], f"x released, nothing stuck ({a.since(m)})", timeout=10)
+    s.msg("settings", "set", "pkeys:e2e-remap", "on")
+    time.sleep(1)
+    # The panic combination: the remaps gone for the session, said once,
+    # Settings showing them off; its switch turned on brings them back.
+    m0 = a.mark()
+    s.chord("LeftCtrl", "LeftAlt", "LeftShift", "Escape")
+    s.until(lambda: json.loads(s.msg("plugin", "keys-dropped")) == ["e2e-remap"], "dropped for the session", timeout=10)
+    s.until(lambda: s.layer("victi-notifications") is not None and s.says("victi-notifications", "Plugins' keys turned off"),
+            "one notification naming it", timeout=20)
+    s.settle()
+    s.shot("plugins-remap-panic")
+    time.sleep(0.5)
+    m = a.mark()
+    s.key("a")
+    s.until(lambda: a.pressed_since(m) == [A], f"a is a after the panic combination ({a.since(m)})", timeout=10)
+    check(not any(c == ESC for c, _ in a.since(m0)), f"the panic combination's Escape reached no window ({a.since(m0)})")
+    rows = {r["id"]: r for r in json.loads(s.msg("settings", "rows", "keyboard"))}
+    row = rows.get("pkeys:e2e-remap")
+    check(row is not None and row["value"] is False and "off for this session" in row["help"],
+          f"Settings shows it off for the session ({row and (row['value'], row['help'])})")
+    settings_bin = os.environ.get("VICTI_SETTINGS") or os.path.join(ROOT, "victi-settings", "target", "release", "victi-settings")
+    if os.path.exists(settings_bin):
+        # VictiDE's Settings, Keyboard: the plugin's switch at the end, off.
+        log = os.path.join(s.out, "victi-settings-remap.log")
+        sp = s.spawn("victi-settings-remap", [settings_bin, "--config-dir", s.config, "--page", "keyboard"],
+                     env=dict(s.env, VICTI_SETTINGS_DEBUG_KEYS="1", VICTI_SHELL_BIN=s.shell))
+        s.until(lambda: any(w["app_id"] == "victi-settings" and w["focused"] for w in s.windows()), "Settings focused", timeout=60)
+        time.sleep(1)
+        s.key("Right")
+        s.debug("key 107 press")
+        s.debug("key 107 release")
+        s.until(lambda: "focus row pkeys:e2e-remap" in open(log, errors="replace").read(), "Settings' switch for its keys focused", timeout=15)
+        time.sleep(1)
+        s.settle()
+        s.shot("plugins-remap-settings")
+        sp.terminate()
+        s.until(lambda: not any(w["app_id"] == "victi-settings" for w in s.windows()), "Settings closed", timeout=20)
+        s.until(lambda: any(w["app_id"] == "rm-a" and w["focused"] for w in s.windows()), "rm-a with the focus again")
+    s.msg("settings", "set", "pkeys:e2e-remap", "on")
+    s.until(lambda: json.loads(s.msg("plugin", "keys-dropped")) == [], "on again from Settings", timeout=10)
+    time.sleep(1)
+    m = a.mark()
+    s.key("a")
+    s.until(lambda: a.pressed_since(m) == [X], f"the remaps back ({a.since(m)})", timeout=10)
+    with open(os.path.join(s.out, "shell.log"), errors="replace") as f:
+        n = sum(1 for l in f if "the panic combination: plugins' keys off" in l)
+    check(n == 1, f"the panic combination said once ({n})")
+    # Off: its tables go with it.
+    s.msg("plugin", "disable", "e2e-remap")
+    s.until(lambda: json.loads(s.msg("plugin", "remaps")) == "plugin-remaps", "turned off: no table", timeout=10)
+    time.sleep(1)
+    m = a.mark()
+    s.key("a")
+    s.until(lambda: a.pressed_since(m) == [A], f"a is a with the plugin off ({a.since(m)})", timeout=10)
+    for w in [w for w in s.metator_state()["windows"] if w["app_id"] == "rm-a"]:
+        s.wm_action("close-window", w["id"])
+
+
 def plugins_kit(s, BAR):
     """The kit's test plugin: a popup opened from the bar's keyboard path
     (drawn by the plugins' popup scene, never the bar), Tab and the arrows
@@ -8307,7 +8604,7 @@ def plugins(s):
                                      capture_output=True, text=True, timeout=20).stdout)
     check(info["clipboard_history"] is True and any("CAN READ EVERYTHING YOU COPY" in p["what"] for p in info["permissions"]),
           "the clipboard history's permission is said in capitals")
-    for pid in ("system-monitor", "calculator", "clipboard-history", "centred-master", "monitor-rules", "e2e-hang", "e2e-kit", "e2e-grants", "e2e-mode"):
+    for pid in ("system-monitor", "calculator", "clipboard-history", "centred-master", "monitor-rules", "e2e-hang", "e2e-kit", "e2e-grants", "e2e-mode", "e2e-remap"):
         r = subprocess.run([s.victi_plugin, "approve", pid], env=s.env, capture_output=True, text=True, timeout=20)
         check(r.returncode == 0, f"victi-plugin approve {pid} ({r.stderr.strip()})")
 
@@ -8381,6 +8678,7 @@ def plugins(s):
 
     plugins_kit(s, BAR)
     plugins_mode(s)
+    plugins_remap(s)
     plugins_grants(s, BAR)
 
     # The look changes under them: nothing of a plugin starts again.
@@ -11079,6 +11377,7 @@ def vitreus_plugins(s, report):
     s.until(lambda: "plugin:e2e-kit" not in (s.get(WID, "plugins.widgets") or ""), "its widget's content gone", timeout=30)
     s.msg("widgets", "remove", wid)
     check(True, "disabled: the item, the popup and the widget are gone")
+    mode_panel_under_look(s, "vitreus")
 
 
 def vitreus_style(s, report):
@@ -12204,7 +12503,7 @@ def main():
             s.env["VICTI_LOOK_TRIAL"] = "10"
             s.env["VICTI_LOOKS_SYSTEM"] = os.path.join(REPO, "looks")
             plugins_prepare(s)
-            s.start()
+            s.start(polkit=True)
             print("plugins:", flush=True)
             plugins(s)
         elif "--planum-shots" in sys.argv:
@@ -12222,9 +12521,17 @@ def main():
             # repository, the trial shortened.
             s.env["VICTI_LOOK_TRIAL"] = "10"
             s.env["VICTI_LOOKS_SYSTEM"] = os.path.join(REPO, "looks")
+            plugins_prepare(s)
             s.start()
             print("look planum:", flush=True)
             look_planum(s)
+            if look_status(s).get("state") in ("applied", "turned-back", "refused"):
+                check(look_order(s, "apply", PLANUM) == "ok", "Planum applied for a plugin's keyboard mode")
+                s.until(lambda: (s.bar_layer() or {}).get("exclusive_zone") == 44, "Planum's panel", timeout=90)
+                s.until(lambda: "starting" not in s.msg("status"), "every scene running with Planum", timeout=90)
+                mode_panel_under_look(s, "planum")
+                s.until(lambda: look_status(s)["state"] == "applied", "Planum's trial to end", timeout=120)
+                check(look_order(s, "apply", "victi") == "ok", "back to VictiDE's look")
         elif "--pointer-load" in sys.argv:
             at = sys.argv.index("--pointer-load")
             seconds = float(sys.argv[at + 1]) if len(sys.argv) > at + 1 and not sys.argv[at + 1].startswith("-") else 4.0

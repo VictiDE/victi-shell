@@ -459,7 +459,9 @@ fn run(cli: Cli) -> ExitCode {
                         shell.set_wm(state);
                     },
                     &|v| {
-                        if v["event"] == "plugin-key" {
+                        if v["event"] == "plugin-keys-panic" {
+                            shell.plugin_keys_panic();
+                        } else if v["event"] == "plugin-key" {
                             let (plugin, action) =
                                 (v["plugin"].as_str().unwrap_or(""), v["action"].as_str().unwrap_or(""));
                             if let Err(e) = shell.plugins.shortcut_pressed(plugin, action) {

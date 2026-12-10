@@ -112,6 +112,10 @@ impl Plugins {
             _ => return Err(format!("{id} has no permission to take the keyboard")),
         };
         match what {
+            "enter" if self.keys_are_off(id) => Err(format!(
+                "{id}'s keys are off (Settings, Keyboard, or {} for the session)",
+                victi_config::plugin::keys::PANIC
+            )),
             "enter" => {
                 {
                     let mut s = self.mode.lock().unwrap();

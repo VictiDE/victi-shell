@@ -93,6 +93,12 @@ impl Settings {
         }
     }
 
+    /// The plugins whose keys the panic combination turned off for the
+    /// session (their `pkeys:ID` rows show them off).
+    pub fn set_keys_dropped(&self, dropped: std::collections::BTreeSet<String>) {
+        self.ctx.lock().unwrap().keys_dropped = dropped;
+    }
+
     fn ctx(&self) -> Context {
         self.ctx.lock().unwrap().clone()
     }

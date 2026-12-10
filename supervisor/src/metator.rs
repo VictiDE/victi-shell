@@ -877,7 +877,13 @@ pub fn run_client(
                         && let Ok(v) = serde_json::from_str::<Value>(line.trim_end())
                         && matches!(
                             v["event"].as_str(),
-                            Some("plugin-key" | "plugin-mode" | "plugin-mode-start" | "plugin-mode-end")
+                            Some(
+                                "plugin-key"
+                                    | "plugin-mode"
+                                    | "plugin-mode-start"
+                                    | "plugin-mode-end"
+                                    | "plugin-keys-panic"
+                            )
                         )
                     {
                         plugin_event(&v);

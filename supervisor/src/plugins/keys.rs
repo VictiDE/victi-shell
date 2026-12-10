@@ -43,6 +43,7 @@ impl Plugins {
     /// person's keys changed, metator.toml changed, or metator came back). Not on the caller's
     /// thread: metator may be slow to answer.
     pub fn send_shortcuts(&self) {
+        self.send_remaps();
         let line = self.shortcuts_request();
         {
             let mut last = self.keys_sent.lock().unwrap();
@@ -64,7 +65,9 @@ impl Plugins {
     /// metator came back (or went): the shortcuts are sent again.
     pub fn metator_back(&self) {
         *self.keys_sent.lock().unwrap() = None;
+        *self.remaps_sent.lock().unwrap() = None;
         self.send_shortcuts();
+        self.send_remaps();
     }
 
     /// A plugin's shortcut was pressed (metator's `plugin-key`): the
@@ -98,9 +101,9 @@ fn taken_chords() -> Vec<(victi_config::Chord, String)> {
         .iter()
         .map(|b| (b.chord.clone(), "a shortcut in Settings, Keyboard shortcuts".to_owned()))
         .collect();
-    // Kept for dropping key remaps, when they come.
+    // The panic combination, which drops plugins' remaps and modes.
     if let Ok(p) = keys::PANIC.parse() {
-        out.push((p, "kept for key remaps".to_owned()));
+        out.push((p, "kept for dropping plugins' keys".to_owned()));
     }
     out
 }

@@ -25,6 +25,7 @@ pub mod mode;
 pub mod picture;
 pub mod place;
 pub mod popup;
+pub mod remaps;
 pub mod sni;
 pub mod system;
 
@@ -115,6 +116,10 @@ struct Entry {
     /// Run from a folder by `victi-plugin run DIR` for as long as that
     /// runs ([`dev`]): not approved, started again when its files change.
     dev: bool,
+    /// Its files are the ones approved (its manifest is the approved
+    /// one): its key remaps may apply ([`remaps`]), even while its host
+    /// does not run.
+    approved: bool,
     /// That command's connection, told what happens to it.
     dev_say: Option<std::os::unix::net::UnixStream>,
     /// Its canvas's pictures kept in the runtime folder, oldest first.
@@ -156,6 +161,7 @@ impl Entry {
             options: json!({}),
             watching: Vec::new(),
             dev: false,
+            approved: false,
             dev_say: None,
             run: 0,
             pictures: Pictures::default(),
@@ -184,6 +190,9 @@ struct Inner {
     options: BTreeMap<String, toml::Table>,
     /// The person's keys for the plugins' shortcuts (`[plugins.keys]`).
     keys: victi_config::plugin::keys::Overrides,
+    /// The plugins whose remaps and keyboard mode are off
+    /// (`[plugins] keys_off`).
+    keys_off: Vec<String>,
     entries: BTreeMap<String, Entry>,
     /// Something was published: from then on the feeds always say all.
     published: bool,
@@ -228,6 +237,11 @@ pub struct Plugins {
     files: Mutex<filewatch::Watch>,
     /// The last `plugin-keys` request sent to metator ([`keys`]).
     keys_sent: Mutex<Option<String>>,
+    /// The last `plugin-remaps` request sent to metator ([`remaps`]).
+    remaps_sent: Mutex<Option<String>>,
+    /// The plugins whose keys the panic combination turned off for the
+    /// session ([`remaps`]).
+    keys_dropped: Mutex<std::collections::BTreeSet<String>>,
     /// A plugin's keyboard mode ([`mode`]), and its panel's lines for the
     /// popup's scene.
     mode: Mutex<mode::ModeState>,
@@ -263,6 +277,8 @@ impl Plugins {
             popup_open: Mutex::new(None),
             files: Mutex::new(filewatch::Watch::default()),
             keys_sent: Mutex::new(None),
+            remaps_sent: Mutex::new(None),
+            keys_dropped: Mutex::new(std::collections::BTreeSet::new()),
             mode: Mutex::new(mode::ModeState::default()),
             mode_feed: Arc::new(Feed::new(vec!["text km.screen ".to_owned()])),
         })
@@ -307,8 +323,9 @@ impl Plugins {
     /// was disabled, gives the running ones their options when they changed.
     pub fn configure(&self, cfg: &PluginsConfig) {
         let mut inner = self.inner.lock().unwrap();
-        if inner.keys != cfg.keys {
+        if inner.keys != cfg.keys || inner.keys_off != cfg.keys_off {
             inner.keys = cfg.keys.clone();
+            inner.keys_off = cfg.keys_off.clone();
             if inner.enabled == cfg.enabled && inner.options == cfg.options {
                 drop(inner);
                 self.send_shortcuts();
@@ -393,7 +410,7 @@ impl Plugins {
         let mut e = Entry::new(p);
         e.options = options;
         match plugin::readiness(&e.plugin, approvals) {
-            Readiness::Runs { .. } => {}
+            Readiness::Runs { .. } => e.approved = true,
             other => {
                 e.state = match &other {
                     Readiness::NeedsApproval { .. } => "needs-approval",
@@ -627,6 +644,8 @@ impl Plugins {
     pub fn publish(&self) {
         // A mode whose plugin no longer runs ends.
         self.mode_check();
+        // Tables follow what is enabled and approved (only a change is sent).
+        self.send_remaps();
         let mut inner = self.inner.lock().unwrap();
         if inner.entries.is_empty() && !inner.published {
             return;
@@ -1099,6 +1118,12 @@ impl Plugins {
             // The enabled plugins' shortcuts, as they stand (Settings'
             // list); `keys reload` sends them to metator again.
             ["keys"] => Ok(self.shortcuts_json().to_string()),
+            // Plugins' keys turned off by the panic combination for the
+            // session; `keys-on ID` turns one's back on (Settings).
+            ["keys-dropped"] => Ok(self.keys_dropped_json().to_string()),
+            ["keys-on", id] => Ok(json!({ "on": self.keys_on(id) }).to_string()),
+            // What metator is told of the remaps (tests).
+            ["remaps"] => Ok(json!(self.remaps_request()).to_string()),
             ["keys", "reload"] => {
                 self.metator_back();
                 Ok(self.shortcuts_json().to_string())

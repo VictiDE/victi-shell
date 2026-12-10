@@ -1676,7 +1676,16 @@ impl Shell {
                     self.shell_look_owns(),
                     self.applied_look_options(),
                 );
+                s.set_keys_dropped(self.plugins.keys_dropped());
                 let out = s.answer(words)?;
+                // A plugin's keys turned on: on for the session too, after
+                // the panic combination.
+                if let ["set" | "reset", id, value @ ..] = words
+                    && let Some(plugin) = id.strip_prefix("pkeys:")
+                    && (words[0] == "reset" || matches!(value, ["on" | "true" | "yes" | "1"]))
+                {
+                    self.plugins.keys_on(plugin);
+                }
                 // Appearance starts with the look.
                 if let ["rows", page] = words
                     && victi_config::settings::catalog::Page::from_id(page)
