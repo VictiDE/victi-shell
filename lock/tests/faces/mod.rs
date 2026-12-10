@@ -659,56 +659,79 @@ fn a_hostile_face_is_dropped_and_typing_goes_on() {
         return;
     };
     write_look(&session, &[("lock.scn", MAGENTA)]);
-    // The lock's own patience: the late face is dropped after 4 s.
-    let mut daemon = face_daemon_with(&session, "60", "4000");
-    let socket = socket_of(&session);
-    wait_line(&daemon, "face ready");
     // The stand-in, what the lock says when it drops it, and whether to
-    // type once the face has shown (or been dropped) or at once.
+    // type once the face has shown (or been dropped) or at once. The first
+    // three draw their first frame, then go wrong: a first frame that a
+    // busy machine makes late is not what they are about, so the daemon
+    // waits for it as long as the other tests' (and a busy face is still
+    // dropped for its time on the processor, not for a late first frame).
     let cases = [
         ("busy", "more than its time on the processor", true),
         ("alloc", "", true),
         ("worker-panic", "panic", true),
-        ("first-frame-5s", "first frame did not come within 4 s", false),
     ];
+    let mut daemon = face_daemon(&session, "60");
+    let socket = socket_of(&session);
+    wait_line(&daemon, "face ready");
     for (i, (what, why, settle)) in cases.iter().enumerate() {
-        let n = i + 1;
-        let scene = MAGENTA.replace("scene Face {", &format!("// victi-test: {what}\nscene Face {{"));
-        rewrite_face(&session, &scene);
-        wait_for("the face prepared again", || count(&daemon, "face ready") == n + 1);
-        let shown_before = count(&daemon, "face shown");
-        let asked = Instant::now();
-        lock_once(&session, &daemon, &socket, n);
-        if *settle {
-            wait_for("the face shown or dropped", || {
-                count(&daemon, "face shown") > shown_before || count(&daemon, "face fallback") == n
-            });
-        }
-        // Typing shows, whatever the face is at.
-        session.quiet();
-        let before = session.picture(&format!("hostile-{what}-0"));
-        session.type_text("a");
-        let typed = session.picture_when(&format!("hostile-{what}-1-typed"), |p| p.rgba != before.rgba);
-        assert!(typed.rgba != before.rgba, "{what}: typing shows nothing");
-        session.key(KEY_ESC);
-        wait_for("the face dropped", || count(&daemon, "face fallback") == n);
-        println!(
-            "the {what} face was dropped {} ms after the lock was asked",
-            asked.elapsed().as_millis()
-        );
-        assert!(
-            stderr_says(&daemon, "is taken away"),
-            "{:?}",
-            daemon.errors.lock().unwrap()
-        );
-        if !why.is_empty() {
-            assert!(stderr_says(&daemon, why), "{what}: {:?}", daemon.errors.lock().unwrap());
-        }
-        assert!(session.state()["lock"]["locked"] == true);
-        assert_own_face(&session, &format!("hostile-{what}-2-own"));
-        unlock(&session, &daemon, n);
+        hostile_face(&session, &daemon, &socket, i + 1, what, why, *settle);
     }
     assert!(daemon.exited().is_none(), "the lock itself stopped");
+    daemon.kill();
+    // The late first frame, with the lock's own patience: dropped after 4 s.
+    let _ = std::fs::remove_file(&socket);
+    let mut daemon = face_daemon_with(&session, "60", "4000");
+    let socket = socket_of(&session);
+    wait_line(&daemon, "face ready");
+    hostile_face(
+        &session,
+        &daemon,
+        &socket,
+        1,
+        "first-frame-5s",
+        "first frame did not come within 4 s",
+        false,
+    );
+    assert!(daemon.exited().is_none(), "the lock itself stopped");
+}
+
+/// One case of `a_hostile_face_is_dropped_and_typing_goes_on`: the face
+/// made the stand-in `what`, the `n`th lock of `daemon`.
+fn hostile_face(session: &Session, daemon: &Proc, socket: &Path, n: usize, what: &str, why: &str, settle: bool) {
+    let scene = MAGENTA.replace("scene Face {", &format!("// victi-test: {what}\nscene Face {{"));
+    rewrite_face(session, &scene);
+    wait_for("the face prepared again", || count(daemon, "face ready") == n + 1);
+    let shown_before = count(daemon, "face shown");
+    let asked = Instant::now();
+    lock_once(session, daemon, socket, n);
+    if settle {
+        wait_for("the face shown or dropped", || {
+            count(daemon, "face shown") > shown_before || count(daemon, "face fallback") == n
+        });
+    }
+    // Typing shows, whatever the face is at.
+    session.quiet();
+    let before = session.picture(&format!("hostile-{what}-0"));
+    session.type_text("a");
+    let typed = session.picture_when(&format!("hostile-{what}-1-typed"), |p| p.rgba != before.rgba);
+    assert!(typed.rgba != before.rgba, "{what}: typing shows nothing");
+    session.key(KEY_ESC);
+    wait_for("the face dropped", || count(daemon, "face fallback") == n);
+    println!(
+        "the {what} face was dropped {} ms after the lock was asked",
+        asked.elapsed().as_millis()
+    );
+    assert!(
+        stderr_says(daemon, "is taken away"),
+        "{:?}",
+        daemon.errors.lock().unwrap()
+    );
+    if !why.is_empty() {
+        assert!(stderr_says(daemon, why), "{what}: {:?}", daemon.errors.lock().unwrap());
+    }
+    assert!(session.state()["lock"]["locked"] == true);
+    assert_own_face(session, &format!("hostile-{what}-2-own"));
+    unlock(session, daemon, n);
 }
 
 /// A face that makes the compiler panic, and one whose compiler never
