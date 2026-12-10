@@ -451,12 +451,22 @@ fn run(cli: Cli) -> ExitCode {
                         if state.is_some() && !was.get() {
                             shell.plugins.metator_back();
                         }
+                        // A mode does not outlive metator.
+                        if state.is_none() || !was.get() {
+                            shell.plugins.mode_metator_gone();
+                        }
                         was.set(state.is_some());
                         shell.set_wm(state);
                     },
-                    &|plugin, action| {
-                        if let Err(e) = shell.plugins.shortcut_pressed(plugin, action) {
-                            eprintln!("victi-shell: plugin shortcut: {e}");
+                    &|v| {
+                        if v["event"] == "plugin-key" {
+                            let (plugin, action) =
+                                (v["plugin"].as_str().unwrap_or(""), v["action"].as_str().unwrap_or(""));
+                            if let Err(e) = shell.plugins.shortcut_pressed(plugin, action) {
+                                eprintln!("victi-shell: plugin shortcut: {e}");
+                            }
+                        } else {
+                            shell.plugins.mode_event(v);
                         }
                     },
                 );

@@ -20,6 +20,17 @@
 //   fact pop.ax/ay    the point its item was pressed at (global), if told
 //   text plugins.popups   every plugin's popup, laid out (as the bar's)
 //
+// A plugin's keyboard mode (supervisor/src/plugins/mode.rs) is shown here
+// too, on a surface of its own that never asks for the keyboard (metator
+// holds it while the mode lasts): the plugin's name and the mode's label,
+// each key it lists with what it does, and Escape. A press outside it ends
+// the mode ("SEQ keymode close").
+//
+//   text km.screen    the output it is on ("" none)
+//   text km.title     the plugin's name and the mode's label
+//   text km.glyph     the plugin's icon
+//   text km.rows      [{k, t}]: a key and what it does
+//
 // One at a time. It closes on a press outside it, on Escape, and when the
 // item is pressed again (the supervisor). The keyboard is in it from the
 // start: Tab and the arrows go along its controls (a list's items one by
@@ -62,6 +73,14 @@ scene PluginPopup {
     fact pop.ay = 0
     text plugins.popups = "{}"
     text pop.req = ""
+    text km.screen = ""
+    text km.title = ""
+    text km.glyph = ""
+    text km.rows = "[]"
+    fact km_on = false
+    fact km_n = 0
+    model km_rows max 33 { k: text; t: text }
+    event km_close ->
 
     model plg_rows max 32 { k: number; c: number; st: number; y: number; g: number; h: number
                             t: text; sub: text; value: text; glyph: text; tone: number
@@ -218,4 +237,60 @@ scene PluginPopup {
     on change pf while pf >= 0 { focus plg_text }
     on change pf while pf < 0 { blur }
     on submit plg_text { emit plg_write }
+
+    // ── a plugin's keyboard mode ─────────────────────────────────
+    surface keymode {
+        size: full, full
+        anchor: center
+        level: overlay
+        reserve: -1
+        keyboard: none
+        open: km_on
+        screens: km.screen
+
+        let km_w = round(320 * max(ui, 1))
+        let km_rh = round(26 * ui)
+        let km_head = round(40 * ui)
+        let km_kw = round(72 * ui)
+        let km_h = km_head + km_n * km_rh + 2 * pad
+        let km_gs = round(icon_sm * ui)
+        // A press anywhere else ends the mode.
+        zone box km_away { from: 0, 0; size: keymode.width, keymode.height; role: button; label: "Leave {km.title}"; active: km_on }
+        on press km_away { emit km_close }
+        on press right km_away { emit km_close }
+        group {
+            move: round((keymode.width - km_w) / 2), keymode.height - km_h - round(120 * ui)
+            body {
+                color: mix(if(ls_glass == 0, surface_0, if(ls_tint >= 0, ls_c_tint, glass_tint)), solid_plate, contrast_on)
+                glass: if(ls_glass == 0, 0%, 100%) - if(ls_glass == 0, 0%, 100%) * contrast_on
+                frost: frost_glass * if(ls_glass >= 0, ls_frost, 1)
+                tint: if(ls_glass >= 0, 40% + 55% * ls_glass_opacity, tint_sheet)
+                dim: dim_sheet
+                lift: lift_sheet
+                refraction: 18%
+                dispersion: 0%
+                highlight: highlight_sheet * if(ls_glass >= 0, ls_rim, 1)
+                shadow: 0, 6, 12, 28% - 28% * contrast_on
+                border: border_w, edge_line
+                box { from: 0, 0; size: km_w, km_h; corner: kit_r_panel }
+            }
+            zone box km_box { from: 0, 0; size: km_w, km_h; corner: kit_r_panel; role: region; label: km.title; active: km_on }
+            group {
+                move: pad + space_1, pad + (km_head - km_gs) / 2
+                PhGlyph(km.glyph, km_gs, accent)
+            }
+            text km.title { at: pad + space_1 + km_gs + space_2, pad + km_head / 2; anchor: left center; size: size_body
+                            weight: weight_strong; color: fg; family: font; width: km_w - 2 * pad - km_gs - space_3; lines: 1 }
+            for r in km_rows {
+                group {
+                    move: pad, pad + km_head + r.index * km_rh
+                    Plate(km_kw, km_rh - space_1, 0, 0, 1, kit_r_control) { }
+                    text r.k { at: km_kw / 2, (km_rh - space_1) / 2; anchor: center center; size: size_body * 0.9
+                               weight: weight_strong; color: fg; family: font }
+                    text r.t { at: km_kw + space_3, (km_rh - space_1) / 2; anchor: left center; size: size_body
+                               color: fg_2; family: font; width: km_w - 2 * pad - km_kw - space_3; lines: 1 }
+                }
+            }
+        }
+    }
 }

@@ -114,6 +114,8 @@ impl Plugins {
         let words: Vec<&str> = line.split_whitespace().collect();
         match words.as_slice() {
             [_seq, "close"] => self.popup_close(),
+            // A press outside the keyboard mode's panel.
+            [_seq, "keymode", "close"] => self.mode_close_pressed(),
             [_seq, "plugin", rest @ ..] => {
                 // Only the popup open: a scene asks nothing of another plugin.
                 let open = self.popup_open.lock().unwrap().as_ref().map(|o| o.key.clone());

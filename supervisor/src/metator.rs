@@ -840,7 +840,7 @@ pub fn run_client(
     keep_going: &dyn Fn() -> bool,
     wait: &dyn Fn(Duration) -> bool,
     changed: &dyn Fn(Option<&State>),
-    plugin_key: &dyn Fn(&str, &str),
+    plugin_event: &dyn Fn(&Value),
 ) {
     let mut told_absent = false;
     while keep_going() {
@@ -871,12 +871,16 @@ pub fn run_client(
             match reader.read_line(&mut line) {
                 Ok(0) => break,
                 Ok(_) => {
-                    // A plugin's shortcut: its action's name only.
-                    if line.contains("\"plugin-key\"")
+                    // A plugin's shortcut or keyboard mode: its action's
+                    // name only, or the mode's start and end.
+                    if line.contains("\"plugin-")
                         && let Ok(v) = serde_json::from_str::<Value>(line.trim_end())
-                        && v["event"] == "plugin-key"
+                        && matches!(
+                            v["event"].as_str(),
+                            Some("plugin-key" | "plugin-mode" | "plugin-mode-start" | "plugin-mode-end")
+                        )
                     {
-                        plugin_key(v["plugin"].as_str().unwrap_or(""), v["action"].as_str().unwrap_or(""));
+                        plugin_event(&v);
                         line.clear();
                         continue;
                     }

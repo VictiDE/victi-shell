@@ -21,6 +21,7 @@ mod filewatch;
 pub mod host;
 pub mod keys;
 pub mod kit;
+pub mod mode;
 pub mod picture;
 pub mod place;
 pub mod popup;
@@ -227,6 +228,10 @@ pub struct Plugins {
     files: Mutex<filewatch::Watch>,
     /// The last `plugin-keys` request sent to metator ([`keys`]).
     keys_sent: Mutex<Option<String>>,
+    /// A plugin's keyboard mode ([`mode`]), and its panel's lines for the
+    /// popup's scene.
+    mode: Mutex<mode::ModeState>,
+    pub mode_feed: Arc<Feed>,
 }
 
 /// The data folder of a plugin.
@@ -258,6 +263,8 @@ impl Plugins {
             popup_open: Mutex::new(None),
             files: Mutex::new(filewatch::Watch::default()),
             keys_sent: Mutex::new(None),
+            mode: Mutex::new(mode::ModeState::default()),
+            mode_feed: Arc::new(Feed::new(vec!["text km.screen ".to_owned()])),
         })
     }
 
@@ -571,6 +578,8 @@ impl Plugins {
             let manifest = self.with(id, |e| e.plugin.manifest.clone());
             let asker = self.asker.lock().unwrap().clone();
             let r = match (manifest, asker) {
+                // The keyboard mode is the plugins' own business ([`mode`]).
+                (Some(m), _) if what == "mode" => self.mode_ask(id, &m, &name),
                 (Some(m), Some(a)) => a(id, &m, &what, &name, &args),
                 _ => Err("the shell cannot answer that now".into()),
             };
@@ -616,6 +625,8 @@ impl Plugins {
 
     /// The registry, said to the scenes, to `plugin watch` and to the tray.
     pub fn publish(&self) {
+        // A mode whose plugin no longer runs ends.
+        self.mode_check();
         let mut inner = self.inner.lock().unwrap();
         if inner.entries.is_empty() && !inner.published {
             return;
@@ -949,16 +960,15 @@ impl Plugins {
         }
     }
 
-    /// Whether an enabled plugin provides an applet: the plugins' popup
-    /// scene (plugpop/) runs only then, under any look.
+    /// Whether an enabled plugin provides an applet or has a keyboard
+    /// mode: the plugins' popup scene (plugpop/), which draws both, runs
+    /// only then, under any look.
     pub fn any_applet(&self) -> bool {
         let inner = self.inner.lock().unwrap();
         inner.enabled.iter().filter_map(|id| inner.entries.get(id)).any(|e| {
-            e.plugin
-                .manifest
-                .shell
-                .as_ref()
-                .is_some_and(|s| s.provides(Provide::Applet))
+            let m = &e.plugin.manifest;
+            m.shell.as_ref().is_some_and(|s| s.provides(Provide::Applet))
+                || (m.permissions.keyboard_mode && m.keys.mode.is_some())
         })
     }
 
@@ -1098,6 +1108,8 @@ impl Plugins {
                 self.shortcut_pressed(id, action)?;
                 Ok(String::new())
             }
+            // The keyboard mode on now: its plugin's id, or null.
+            ["mode"] => Ok(json!(self.mode_on()).to_string()),
             ["show", id] => {
                 let inner = self.inner.lock().unwrap();
                 let e = inner.entries.get(*id).ok_or_else(|| format!("{id} is not enabled"))?;
@@ -1126,7 +1138,7 @@ impl Plugins {
                 self.scene_request(&w);
                 Ok(String::new())
             }
-            _ => Err("plugin: list, status ID, enable ID, disable ID, restart ID, search WORDS, show ID, keys [reload], key ID ACTION, press|scroll|menu|open|close|action|result ID …, watch".into()),
+            _ => Err("plugin: list, status ID, enable ID, disable ID, restart ID, search WORDS, show ID, mode, keys [reload], key ID ACTION, press|scroll|menu|open|close|action|result ID …, watch".into()),
         }
     }
 }

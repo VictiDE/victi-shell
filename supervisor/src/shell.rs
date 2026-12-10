@@ -3357,7 +3357,11 @@ impl Shell {
             ],
             Kind::NetAgent => vec![self.theme.clone(), self.current_output.clone(), self.lock_feed.clone()],
             Kind::Component(_) => vec![self.theme.clone()],
-            Kind::PluginPopup => vec![self.look_style_feed.clone(), self.plugins.popup_feed.clone()],
+            Kind::PluginPopup => vec![
+                self.look_style_feed.clone(),
+                self.plugins.popup_feed.clone(),
+                self.plugins.mode_feed.clone(),
+            ],
             Kind::Host(_) | Kind::Look(_) => Vec::new(),
         }
     }
@@ -3681,8 +3685,9 @@ impl Shell {
         self.use_tuned_scenes(&config, &mut planned);
         self.use_netagent_scene(&config, &mut planned);
         self.use_look_shell(&mut planned, outputs.as_deref());
-        // A plugin's popup (plugpop/), under every look: only while a
-        // plugin that has one is enabled, so the bar holds none of it.
+        // A plugin's popup and a keyboard mode's panel (plugpop/), under
+        // every look: only while a plugin that has one is enabled, so the
+        // bar holds none of it.
         if self.plugins.any_applet() {
             planned.push(Planned {
                 key: "plugpop".into(),

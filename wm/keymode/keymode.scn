@@ -1,0 +1,15 @@
+// A plugin's keyboard mode, metator's side (metator's src/chrome/keymode.rs):
+// one transparent pixel on a shell surface of metator's, which holds the
+// keyboard while the mode lasts, as the switcher's and the overview's
+// surfaces do. It shows nothing: the panel that says the mode is on, with
+// the plugin's name and its keys, is the shell's (plugpop/plugpop.scn, in
+// the look's style), and every key goes to metator, not to this scene's
+// rules.
+
+language 0.9
+
+scene Keymode {
+    surface { size: 1, 1 }
+
+    box { from: 0, 0; size: 1, 1; color: #000000; opacity: 0 }
+}

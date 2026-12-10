@@ -36,8 +36,10 @@ driven through limen's debug socket like a person would, and photographed.
                                        plugin from the bar's keyboard (Tab, Shift+Tab, arrows,
                                        Space, Enter, a field written in, Escape back to its
                                        indicator), a canvas picture, a choice of five as a
-                                       drop-down, its files changed under it; all off again
-                                       (pictures OUTDIR/plugins-*.png)
+                                       drop-down, its files changed under it; a keyboard mode
+                                       (its gate, its panel, its keys, Escape, its timeout, the
+                                       real lock as with --looks, a password prompt, turned off);
+                                       all off again (pictures OUTDIR/plugins-*.png)
     tests/e2e/run.py OUTDIR --launch-output
                                        only where started programs open: two
                                        outputs of different sizes, the
@@ -7755,6 +7757,84 @@ end)
 """
 
 
+# A keyboard mode (docs/plugins.md, "Keys"), and the hostile ways at it:
+# asked at load, from another action, two hundred times from one press.
+MODE_TOML = """[plugin]
+id = "e2e-mode"
+name = "Mode"
+version = "1.0.0"
+kind = "shell"
+icon = "note"
+
+[requires]
+api = 1
+
+[shell]
+main = "main.luau"
+provides = ["indicator"]
+
+[permissions]
+keyboard_mode = true
+
+[[keys.actions]]
+name = "resize"
+label = "Resize mode"
+chord = "Super+Alt+G"
+
+[[keys.actions]]
+name = "flood"
+label = "Not the mode's"
+chord = "Super+Alt+N"
+
+[keys.mode]
+action = "resize"
+label = "Resize"
+timeout = 3
+unlisted = "end"
+keys = { h = "narrower", l = "wider", "Shift+h" = "much-narrower", Return = "done" }
+
+[keys.mode.labels]
+narrower = "Narrower"
+wider = "Wider"
+much-narrower = "Much narrower"
+done = "Done"
+"""
+MODE_LUAU = """local said = "-"
+local function show() victi.indicator({ icon = "note", text = said, tooltip = "The mode's test" }) end
+local ok, e = pcall(function() victi.keys.mode() end)
+victi.log("mode at load " .. (ok and "asked" or tostring(e)))
+victi.on("key", function(name)
+    if name == "resize" then
+        local n = 0
+        for i = 1, 200 do
+            if pcall(function()
+                victi.keys.mode(function(r)
+                    if type(r) == "table" and r.error then
+                        said = "refused"
+                        victi.log("mode refused: " .. tostring(r.error))
+                    else
+                        said = "mode on"
+                    end
+                    show()
+                end)
+            end) then n = n + 1 end
+        end
+        victi.log("mode asked " .. n)
+    elseif name == "flood" then
+        local n = 0
+        for i = 1, 200 do
+            if pcall(function() victi.keys.mode() end) then n = n + 1 end
+        end
+        said = "flood " .. n
+        show()
+    end
+end)
+victi.on("mode", function(a) said = "mode " .. tostring(a); show() end)
+victi.on("mode-end", function(w) said = "end " .. tostring(w); show() end)
+show()
+"""
+
+
 def kit_icon_png(w=48, h=48):
     """A small PNG (a mint disc on a dark square), written by hand."""
     import struct
@@ -7788,6 +7868,10 @@ def plugins_prepare(s):
             f.write(body)
     with open(os.path.join(own, "e2e-kit", "icon.png"), "wb") as f:
         f.write(kit_icon_png())
+    os.makedirs(os.path.join(own, "e2e-mode"))
+    for name, body in (("plugin.toml", MODE_TOML), ("main.luau", MODE_LUAU)):
+        with open(os.path.join(own, "e2e-mode", name), "w") as f:
+            f.write(body)
     os.makedirs(os.path.join(own, "e2e-grants"))
     for name, body in (("plugin.toml", GRANTS_TOML), ("main.luau", GRANTS_LUAU)):
         with open(os.path.join(own, "e2e-grants", name), "w") as f:
@@ -7996,6 +8080,120 @@ def plugin_shortcuts(s):
     check(r.returncode != 0 and "no shortcut" in r.stderr, f"an undeclared action is refused ({r.stderr.strip()!r})")
 
 
+def plugins_mode(s):
+    """A plugin's keyboard mode: started by its own shortcut only (not at
+    load, not from another action, once for two hundred asks), the panel
+    drawn by the shell on the focused output listing its keys and Escape;
+    listed keys heard as their actions' names, Escape always leaving, an
+    unlisted key ending it, the timeout ending it; the normal bindings off
+    while it lasts and back after; never at the lock, and the lock ends it;
+    a password prompt's window ends it; turning the plugin off ends it."""
+    check(s.msg("plugin", "enable", "e2e-mode") == "", "e2e-mode turned on")
+    s.until(lambda: plugin_list(s)["e2e-mode"]["state"] == "running", "e2e-mode running", timeout=30)
+    said = lambda: json.loads(s.msg("plugin", "show", "e2e-mode"))["indicator"].get("text")
+    s.until(lambda: said() == "-", "its indicator")
+    def log():
+        with open(os.path.join(s.out, "shell.log"), errors="replace") as f:
+            return "\n".join(l for l in f if "e2e-mode" in l)
+    s.until(lambda: "mode at load" in log(), "its load said")
+    check("only from the handler" in log(), "a mode asked at load is refused by its host")
+    keys = {k["action"]: k for k in json.loads(s.msg("plugin", "keys")) if k["plugin"] == "e2e-mode"}
+    check(keys["resize"]["chord"] == "Super+Alt+G", f"its mode's shortcut bound ({keys['resize']})")
+    mode_on = lambda: json.loads(s.msg("plugin", "mode") or "null")
+    panel = lambda: (s.get(POP, "km.screen") or "") != ""
+    time.sleep(1)  # metator registers the shortcuts in its next update
+    # Another of its actions cannot start it, however often it asks.
+    s.chord("LeftMeta", "LeftAlt", "n")
+    s.until(lambda: said() == "flood 0", "two hundred asks from another action: none taken", timeout=10)
+    check(mode_on() is None, "no mode from another action")
+    # Its own shortcut: one mode, whatever the handler asks after.
+    s.window("km-a", "2f5f8f")
+    s.until(lambda: any(w["app_id"] == "km-a" and w["focused"] for w in s.windows()), "a window with the focus")
+    s.chord("LeftMeta", "LeftAlt", "g")
+    s.until(lambda: said() == "mode on", "the mode on from its own shortcut", timeout=10)
+    s.until(lambda: "mode asked 1" in log(), "one ask of two hundred taken by its host")
+    s.until(panel, "the panel shown", timeout=10)
+    check(s.get(POP, "km.screen") == "HEADLESS-1" and "Resize" in (s.get(POP, "km.title") or ""),
+          f"on the focused output, named ({s.get(POP, 'km.screen')}, {s.get(POP, 'km.title')})")
+    rows = json.loads(s.get(POP, "km.rows") or "[]")
+    check({"k": "Esc", "t": "Leave"} in rows and {"k": "H", "t": "Narrower"} in rows and len(rows) == 5,
+          f"its keys and Escape listed ({rows})")
+    s.settle()
+    s.shot("plugins-mode-panel")
+    # A listed key is its action's name; Shift+h another.
+    s.key("h")
+    s.until(lambda: said() == "mode narrower", "h heard as narrower")
+    s.chord("LeftShift", "h")
+    s.until(lambda: said() == "mode much-narrower", "Shift+h heard as much-narrower")
+    # The normal bindings are off: Super+D (the launcher) does nothing.
+    s.chord("LeftMeta", "d")
+    time.sleep(0.5)
+    check(s.layer("victi-launcher") is None, "the launcher's shortcut does nothing during the mode")
+    # Super+D is not listed: it ended the mode.
+    s.until(lambda: said() == "end unlisted", "an unlisted key ends the mode", timeout=10)
+    s.until(lambda: not panel(), "the panel gone")
+    # Escape always leaves.
+    s.chord("LeftMeta", "LeftAlt", "g")
+    s.until(lambda: said() == "mode on", "the mode on again", timeout=10)
+    s.until(panel, "the panel again", timeout=10)
+    s.key("Escape")
+    s.until(lambda: said() == "end escape", "Escape leaves")
+    s.until(lambda: any(w["app_id"] == "km-a" and w["focused"] for w in s.windows()), "the focus back on the window")
+    # The bindings are back.
+    s.chord("LeftMeta", "d")
+    s.until(lambda: s.layer("victi-launcher") is not None, "the launcher's shortcut works after the mode")
+    s.msg("launcher", "close")
+    s.until(lambda: s.layer("victi-launcher") is None, "the launcher closed")
+    # Without a key for its timeout (3 s), it ends.
+    s.chord("LeftMeta", "LeftAlt", "g")
+    s.until(lambda: said() == "mode on", "the mode on again", timeout=10)
+    s.until(lambda: said() == "end timeout", "its timeout ends it", timeout=10)
+    # The lock ends it, and it never starts at the lock.
+    s.chord("LeftMeta", "LeftAlt", "g")
+    s.until(lambda: said() == "mode on", "the mode on again", timeout=10)
+    s.until(panel, "the panel again", timeout=10)
+    d = LockDaemon(s)
+    check(d.lock() == "locked", "the real lock locks")
+    s.until(lambda: said() == "end lock", "the lock ends the mode", timeout=10)
+    s.until(lambda: not panel(), "no panel at the lock")
+    s.until(lambda: d.count("shown") == 1, "the lock shown", timeout=60)
+    # Its shortcut does nothing at the lock (not a `when_locked` binding),
+    # and a mode asked for there is refused by metator.
+    s.chord("LeftMeta", "LeftAlt", "g")
+    time.sleep(1.5)
+    check(said() == "end lock" and mode_on() is None, f"no mode while locked ({said()})")
+    r = subprocess.run([s.metator, "msg", "plugin-mode", "e2e-mode", "3000", "end", "h", "narrower"],
+                       env=dict(s.env, WAYLAND_DISPLAY="e2e"), capture_output=True, text=True, timeout=10)
+    check(r.returncode != 0 and "locked" in (r.stdout + r.stderr), f"metator refuses a mode at the lock ({(r.stdout + r.stderr).strip()!r})")
+    s.shot("plugins-mode-locked")
+    # The password reaches the lock, not the plugin.
+    s.type(LOCKFACE_PASSWORD)
+    s.key("Return")
+    s.until(lambda: d.count("unlocked") == 1, "unlocked", timeout=60)
+    check(said() == "end lock", "nothing typed at the lock reached the plugin")
+    d.p.terminate()
+    # A password prompt's window ends it, and none starts while it is shown.
+    s.chord("LeftMeta", "LeftAlt", "g")
+    s.until(lambda: said() == "mode on", "the mode on again", timeout=10)
+    s.window("gcr-prompter", "5f2f2f")
+    s.until(lambda: said() == "end protected", "a password prompt ends the mode", timeout=10)
+    s.chord("LeftMeta", "LeftAlt", "g")
+    s.until(lambda: said() == "refused" and "mode refused: a password or authorization prompt" in log(),
+            "no mode while a password prompt is shown", timeout=10)
+    for w in [w for w in s.metator_state()["windows"] if w["app_id"] == "gcr-prompter"]:
+        s.wm_action("close-window", w["id"])
+    s.until(lambda: not any(w["app_id"] == "gcr-prompter" for w in s.windows()), "the prompt gone")
+    # Turning the plugin off ends its mode.
+    s.chord("LeftMeta", "LeftAlt", "g")
+    s.until(lambda: said() == "mode on", "the mode on again", timeout=10)
+    s.until(panel, "the panel again", timeout=10)
+    s.msg("plugin", "disable", "e2e-mode")
+    s.until(lambda: mode_on() is None and not panel(), "turning it off ends its mode", timeout=10)
+    s.until(lambda: any(w["app_id"] == "km-a" and w["focused"] for w in s.windows()), "the focus back on the window")
+    for w in [w for w in s.metator_state()["windows"] if w["app_id"] == "km-a"]:
+        s.wm_action("close-window", w["id"])
+
+
 def plugins_kit(s, BAR):
     """The kit's test plugin: a popup opened from the bar's keyboard path
     (drawn by the plugins' popup scene, never the bar), Tab and the arrows
@@ -8109,7 +8307,7 @@ def plugins(s):
                                      capture_output=True, text=True, timeout=20).stdout)
     check(info["clipboard_history"] is True and any("CAN READ EVERYTHING YOU COPY" in p["what"] for p in info["permissions"]),
           "the clipboard history's permission is said in capitals")
-    for pid in ("system-monitor", "calculator", "clipboard-history", "centred-master", "monitor-rules", "e2e-hang", "e2e-kit", "e2e-grants"):
+    for pid in ("system-monitor", "calculator", "clipboard-history", "centred-master", "monitor-rules", "e2e-hang", "e2e-kit", "e2e-grants", "e2e-mode"):
         r = subprocess.run([s.victi_plugin, "approve", pid], env=s.env, capture_output=True, text=True, timeout=20)
         check(r.returncode == 0, f"victi-plugin approve {pid} ({r.stderr.strip()})")
 
@@ -8182,6 +8380,7 @@ def plugins(s):
     check(rates.get("system-monitor", 9) <= 3, f"the system monitor wakes about at its floor ({rates})")
 
     plugins_kit(s, BAR)
+    plugins_mode(s)
     plugins_grants(s, BAR)
 
     # The look changes under them: nothing of a plugin starts again.

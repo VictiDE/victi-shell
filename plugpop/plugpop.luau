@@ -204,3 +204,19 @@ end)
 on("pop_close", function()
     request("close")
 end)
+
+-- A plugin's keyboard mode: its panel's rows into the model, shown while
+-- the supervisor names its output; a press outside it ends the mode.
+local function show_mode()
+    local rows_ = decode(text["km.rows"])
+    model.km_rows = rows_
+    fact.km_n = #rows_
+    fact.km_on = (text["km.screen"] or "") ~= ""
+end
+
+on("text:km.rows", show_mode)
+on("text:km.screen", show_mode)
+
+on("km_close", function()
+    request("keymode", "close")
+end)

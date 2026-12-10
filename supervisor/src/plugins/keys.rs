@@ -76,6 +76,8 @@ impl Plugins {
         if !declared {
             return Err(format!("{id} has no shortcut \"{action}\""));
         }
+        // The press of its mode's shortcut lets the mode start, once.
+        self.mode_arm(id, action);
         self.event(id, "key", vec![json!(action)])
     }
 
