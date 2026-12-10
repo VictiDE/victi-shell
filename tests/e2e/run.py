@@ -4705,9 +4705,15 @@ def files(s):
         s.key("Escape")
     s.until(lambda: s.layer(L) is None, "the launcher closed")
 
-    # At rest the files thread sleeps.
+    # At rest the files thread sleeps. It writes its index once, a minute
+    # after the last change (SAVE_AFTER): on a loaded host the sections
+    # above take long enough for that write to come in the 20 s looked at,
+    # so a wake-up there is looked at again over the next 20 s.
     time.sleep(1)
     wakes = files_thread_wakes(s, 20)
+    if wakes:
+        print(f"  the files thread woke {wakes} time(s) in 20 s: once more", flush=True)
+        wakes = files_thread_wakes(s, 20)
     check(wakes == 0, f"the files thread does not wake at rest ({wakes} wake-ups in 20 s)")
 
     # Turned off: no index file, no thread.
