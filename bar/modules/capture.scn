@@ -5,15 +5,33 @@
 // A hook: `capture.active` is a fact anyone may set
 // (`victi-shell msg bar capture on`); victi-portal will, once it tells the
 // shell when a cast starts and stops.
+//
+// The same island holds the screen-sampling item (`screen_sampling`): while
+// a plugin holds live window thumbnails, an eye and the plugin's name
+// (`fact sampling.on`, `text sampling.who`, from the supervisor:
+// supervisor/src/plugins/sampling.rs). A press on it opens the shell's list
+// of the plugins that can see the screen, each with "Stop", in the plugins'
+// popup scene under the item ("SEQ plugin popup screen_sampling X Y").
 
 part Capture {
+    event samp_pop                  // the list opened (or closed) at plg_cx, plg_py
     row m_capture {
         at: mx[8], cy
         anchor: left middle
         show: vis[8]
+        align: center
         space space_1
-        IconRecord(icon_s, tone_danger)
+        IconRecord(icon_s, tone_danger) { show: capture.active }
+        group { show: capture.active and sampling.on; size: space_2, 1 }
+        PhGlyph(sampling.glyph, icon_s, tone_warning) { show: sampling.on }
+        group { show: sampling.on; size: space_1, 1 }
+        text sampling.who { show: sampling.on; size: size_small; weight: weight_medium; color: tone_warning; family: font
+                            lines: 1 }
         space space_1
     }
-    zone box cap_hit { from: mx[8], item_y; size: m_capture.width, item_h; role: region; label: "The screen is being recorded or shared"; active: vis[8] }
+    zone box cap_hit { from: mx[8], item_y; size: m_capture.width, item_h; role: region; label: "The screen is being recorded or shared"
+                       active: vis[8] and not sampling.on }
+    zone box samp_hit { from: mx[8], item_y; size: m_capture.width, item_h; corner: radius_button; cursor: pointer; role: button
+                        label: "Seeing your screen: {sampling.who}"; active: vis[8] and sampling.on }
+    on press samp_hit { plg_cx = pointer.x; plg_py = if(top_edge, isl_y + bar_h, isl_y); emit samp_pop }
 }

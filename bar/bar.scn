@@ -68,7 +68,9 @@
 //   the plugins' indicators (supervisor/src/plugins; see
 //   modules/plugins.scn): text plugins.bar, text plugins.open
 //   and, for whoever records the screen, `capture.active` (a hook: nothing
-//   sets it yet).
+//   sets it yet); the screen-sampling item (supervisor/src/plugins/
+//   sampling.rs; see modules/capture.scn): fact sampling.on, text
+//   sampling.who, text sampling.glyph
 //
 // What the bar asks for goes back the same way: the logic writes a request
 // into `text shell.req` ("SEQ TARGET WORDS…"), which the supervisor follows
@@ -161,6 +163,11 @@ scene Bar {
     fact notif.count = 0
     fact notif.dnd = false
     fact capture.active = false
+    // The screen-sampling item (modules/capture.scn): a plugin with live
+    // window thumbnails, named (supervisor/src/plugins/sampling.rs).
+    fact sampling.on = false
+    text sampling.who = ""
+    text sampling.glyph = ""
 
     // What the bar asks of the shell: "SEQ TARGET WORDS…" (see bar.luau).
     text shell.req = ""
@@ -244,7 +251,7 @@ scene Bar {
     has[5] = net_ok
     has[6] = audio_ok
     has[7] = notif.enabled
-    has[8] = capture.active
+    has[8] = capture.active or sampling.on
     has[9] = session.button
     has[10] = kbd.many or kbd.caps
     has[11] = nl.ok

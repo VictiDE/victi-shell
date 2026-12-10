@@ -1687,7 +1687,19 @@ impl Shell {
                     self.applied_look_options(),
                 );
                 s.set_keys_dropped(self.plugins.keys_dropped());
+                s.set_sampling_stopped(self.plugins.sampling_stopped().into_iter().collect());
                 let out = s.answer(words)?;
+                // A plugin's screen sampling turned on (or off) for the
+                // session: nothing is written, the shell does it.
+                if let ["set" | "reset", id, value @ ..] = words
+                    && let Some(plugin) = id.strip_prefix("psample:")
+                {
+                    if words[0] == "reset" || matches!(value, ["on" | "true" | "yes" | "1"]) {
+                        self.plugins.sampling_resume(plugin);
+                    } else {
+                        self.plugins.sampling_stop(plugin);
+                    }
+                }
                 // A plugin's keys turned on: on for the session too, after
                 // the panic combination.
                 if let ["set" | "reset", id, value @ ..] = words
@@ -3288,6 +3300,10 @@ impl Shell {
                     self.plugins.bar.clone(),
                     self.plugins.bar_open.clone(),
                 ];
+                // The screen-sampling item: a bar that draws it.
+                if scenefile::declares(scene, "fact", "sampling.on") {
+                    feeds.push(self.plugins.sampling_feed.clone());
+                }
                 // A look's panel with task buttons: its output's windows,
                 // and [dock]'s settings for what is kept in it.
                 if scenefile::declares(scene, "text", "wm.windows") {
@@ -3314,6 +3330,10 @@ impl Shell {
                     self.plugins.bar.clone(),
                     self.plugins.bar_open.clone(),
                 ];
+                // The screen-sampling item: a bar that draws it.
+                if scenefile::declares(scene, "fact", "sampling.on") {
+                    feeds.push(self.plugins.sampling_feed.clone());
+                }
                 if scenefile::declares(scene, "text", "notif.list") {
                     feeds.push(self.notif_list.clone());
                 }

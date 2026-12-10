@@ -99,6 +99,12 @@ impl Settings {
         self.ctx.lock().unwrap().keys_dropped = dropped;
     }
 
+    /// The plugins whose screen sampling was stopped from the bar for the
+    /// session (their `psample:ID` rows show them off).
+    pub fn set_sampling_stopped(&self, stopped: std::collections::BTreeSet<String>) {
+        self.ctx.lock().unwrap().sampling_stopped = stopped;
+    }
+
     fn ctx(&self) -> Context {
         self.ctx.lock().unwrap().clone()
     }

@@ -114,6 +114,13 @@ scene Planum {
     text upd.list = "[]"
     text upd.note = ""
     fact capture.active = false
+    // The screen-sampling item: a plugin with live window thumbnails, named
+    // (supervisor/src/plugins/sampling.rs); a press opens the shell's list
+    // under the panel's edge (`samp_y`).
+    fact sampling.on = false
+    text sampling.who = ""
+    text sampling.glyph = ""
+    fact samp_y = 0
     fact wm.present = false
     text wm.state = ""
     fact kbd.many = false

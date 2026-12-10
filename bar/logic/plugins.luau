@@ -64,6 +64,12 @@ return function(shell)
         end
     end)
 
+    -- The screen-sampling item (modules/capture.scn): the shell's list of
+    -- the plugins that can see the screen, under it.
+    on("samp_pop", function()
+        shell.request("plugin", "popup", "screen_sampling", math.round(fact.plg_cx or 0), math.round(fact.plg_py or 0))
+    end)
+
     local BUTTONS = { [0] = "left", [1] = "middle", [2] = "right" }
     on("plg_press", function(n)
         local it = items[n // 4 + 1]

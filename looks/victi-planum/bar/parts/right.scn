@@ -173,9 +173,11 @@ part Right {
                 group { move: gx, gy; show: own and i.kind == 10; IconUpdates(ic_s, fg) }
                 group { move: gx, gy; show: own and i.kind == 11; IconNightLight(ic_s, fg, i.on) }
                 group { move: gx, gy; show: i.kind == 12; IconRecord(ic_s, tone_danger) }
+                // 14: the screen-sampling item (a plugin sees the screen), its eye.
+                group { move: gx, gy; show: i.kind == 14; PhGlyph(i.label, ic_s, tone_warning) }
                 group { move: gx, gy; show: own and i.kind == 13; IconProfile(ic_s, fg, i.level) }
                 zone box ind_hit { from: 0, 0; size: iw, item_h; corner: pl_radius_sm; cursor: pointer; role: button; label: i.tip }
-                on press ind_hit { pop_from = pointer.x; emit tip_off; emit ind_press(i.index) }
+                on press ind_hit { pop_from = pointer.x; samp_y = if(top_edge, py + P, py); emit tip_off; emit ind_press(i.index) }
                 on press middle ind_hit { emit ind_middle(i.index) }
                 on scroll ind_hit { emit ind_scroll(i.index * 10 + if(wheel > 0, 1, -1)) }
                 on hover ind_hit for 700ms while not open { tip_x = pointer.x; emit tip_for(100 + i.index) }

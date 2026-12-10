@@ -45,6 +45,18 @@ return function(shell)
     -- ── the list ─────────────────────────────────────────────────
     local function build()
         local out = {}
+        -- A plugin sees the screen (its live window thumbnails): the
+        -- shell's list of them, each with Stop, under the panel's edge.
+        -- First, so that the list's cap never leaves it out.
+        if fact["sampling.on"] then
+            out[#out + 1] = {
+                key = "sampling", kind = 14, label = text["sampling.glyph"] or "",
+                tip = "Seeing your screen: " .. (text["sampling.who"] or ""),
+                press = function()
+                    shell.request("plugin", "popup", "screen_sampling", math.round(fact.pop_from or 0), math.round(fact.samp_y or 0))
+                end,
+            }
+        end
         if fact["kbd.many"] then
             local label = text["kbd.label"] or ""
             out[#out + 1] = { key = "kbd", kind = 1, label = label ~= "" and string.upper(string.sub(label, 1, 3)) or "?",
@@ -196,7 +208,8 @@ return function(shell)
         build()
     end)
 
-    for _, name in ipairs({ "kbd.many", "kbd.caps", "capture.active", "upd.shown", "upd.count", "nl.ok", "nl.on", "notif.enabled", "notif.count", "notif.dnd" }) do
+    on("text:sampling.who", build)
+    for _, name in ipairs({ "kbd.many", "kbd.caps", "capture.active", "sampling.on", "upd.shown", "upd.count", "nl.ok", "nl.on", "notif.enabled", "notif.count", "notif.dnd" }) do
         on("fact:" .. name, function()
             build()
             shell.refresh_card("kbd")
