@@ -151,15 +151,16 @@ else
     status=1
 fi
 
-# A look's part hears in its logic only the events its scenes declare with
-# `->` (scaena: the others stay in the scene): every `on("NAME", …)` of a
-# part's logic needs `event NAME ->` in that part's scenes.
-for part in looks/*/*/; do
-    ls "$part"*.luau >/dev/null 2>&1 || continue
+# A part hears in its logic only the events its scenes declare with `->`
+# (scaena: the others stay in the scene): every `on("NAME", …)` of a part's
+# logic needs `event NAME ->` in that part's scenes; a look's parts, and
+# VictiDE's own (`frame` and `key` are scaena's own, not declared).
+for part in looks/*/*/ bar/ clipboard/ dock/ launcher/ netagent/ notifications/ osd/ player/ plugpop/ polkit/ screenshot/ session/ wallpaper/ widgets/; do
+    [ -n "$(find "$part" -maxdepth 2 -name '*.luau' 2>/dev/null | head -n 1)" ] || continue
     names=$(grep -rhoE 'on\("[a-z_0-9]+"' --include='*.luau' "$part" | sed 's/on("//; s/"//' | sort -u)
     missing=""
     for n in $names; do
-        [ "$n" = frame ] && continue
+        case "$n" in frame | key) continue ;; esac
         grep -rqE "^[[:space:]]*event $n([[:space:]]*\(.*\))?[[:space:]]*->" --include='*.scn' "$part" || missing="$missing $n"
     done
     if [ -z "$missing" ]; then
