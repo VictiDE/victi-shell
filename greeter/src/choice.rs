@@ -160,6 +160,10 @@ mod tests {
     const FACE: &str = "language 0.9\nscene F {\n    surface { size: full, full }\n    fact ow = 0\n    fact oh = 0\n    box { from: 0, 0; size: ow, oh; color: #102030 }\n}\n";
 
     #[test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "VICTI_TEST_LOOKS_OWNER is a debug build's: a release build wants root's files"
+    )]
     fn only_a_system_look_that_passes_is_chosen() {
         let t = tempfile::tempdir().unwrap();
         let sys = t.path().join("sys");
