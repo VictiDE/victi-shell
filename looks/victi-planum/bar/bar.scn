@@ -152,7 +152,7 @@ scene Planum {
     // Its place while shown (first of the indicators), told to the shell
     // ("SEQ plugin sampling-at X Y W H"): a plugin's popup covers the
     // panel, and presses on the item reach the list through it.
-    event samp_at
+    event samp_at ->
     fact samp_x = 0
     fact samp_iy = 0
     fact samp_w = 0

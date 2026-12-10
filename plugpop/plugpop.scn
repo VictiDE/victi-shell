@@ -243,7 +243,7 @@ scene PluginPopup {
 
     // The bar's screen-sampling item is under it: a press there opens the
     // list of the plugins that can see the screen in its place.
-    event pop_samp
+    event pop_samp ->
     zone box pop_samp_hit { from: pop.sx, pop.sy; size: pop.sw, pop.sh; cursor: pointer; role: button
                             label: "Seeing your screen"; active: shown and pop.sw > 0 }
     on press pop_samp_hit { emit pop_samp }

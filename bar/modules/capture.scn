@@ -17,8 +17,8 @@
 // list through it.
 
 part Capture {
-    event samp_pop                  // the list opened (or closed) at plg_cx, plg_py
-    event samp_at                   // the item's place: samp_x, samp_y, samp_w, samp_h
+    event samp_pop ->               // the list opened (or closed) at plg_cx, plg_py
+    event samp_at ->                // the item's place: samp_x, samp_y, samp_w, samp_h
     fact samp_x = 0
     fact samp_y = 0
     fact samp_w = 0
