@@ -438,6 +438,7 @@ scene PluginPopup {
         group {
             move: round((keymode.width - km_w) / 2), keymode.height - km_h - round(120 * ui)
             body {
+                show: not flat
                 color: mix(if(ls_glass == 0, surface_0, if(ls_tint >= 0, ls_c_tint, glass_tint)), solid_plate, contrast_on)
                 glass: if(ls_glass == 0, 0%, 100%) - if(ls_glass == 0, 0%, 100%) * contrast_on
                 frost: frost_glass * if(ls_glass >= 0, ls_frost, 1)
@@ -450,6 +451,17 @@ scene PluginPopup {
                 shadow: 0, 6, 12, 28% - 28% * contrast_on
                 border: border_w, edge_line
                 box { from: 0, 0; size: km_w, km_h; corner: kit_r_panel }
+            }
+            // A look's own flat frame (`popup_flat`), as the popup's above.
+            group {
+                show: flat
+                body {
+                    color: if(contrast_on, solid_plate, surface_1)
+                    shadow: 0, 4, 16, 45% - 45% * contrast_on
+                    box { from: 0, 0; size: km_w, km_h; corner: kit_r_panel }
+                }
+                box { from: 0.5, 0.5; size: km_w - 1, km_h - 1; corner: kit_r_panel; stroke: border_w; color: fg; opacity: if(contrast_on, 100%, 20%) }
+                box { from: 0, pad + km_head - border_w; size: km_w, border_w; color: fg; opacity: if(contrast_on, 100%, 20%) }
             }
             zone box km_box { from: 0, 0; size: km_w, km_h; corner: kit_r_panel; role: region; label: km.title; active: km_on }
             group {
