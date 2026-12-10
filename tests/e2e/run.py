@@ -9451,14 +9451,16 @@ def settings_page_shot(s, page, name):
     settings_bin = os.environ.get("VICTI_SETTINGS") or os.path.join(ROOT, "victi-settings", "target", "release", "victi-settings")
     if not os.path.exists(settings_bin):
         return
-    sp = s.spawn(f"victi-settings-{page}", [settings_bin, "--config-dir", s.config, "--page", page],
+    sp = s.spawn(f"victi-settings-{page}", [settings_bin, "--page", page, "--new-window", "--config-dir", s.config,
+                                            "--scene", os.path.join(ROOT, "victi-settings", "scenes", "settings", "settings.scn")],
                  env=dict(s.env, VICTI_SHELL_BIN=s.shell))
-    s.until(lambda: any(w["app_id"] == "victi-settings" and w["focused"] for w in s.windows()), "Settings focused", timeout=60)
-    time.sleep(2)
+    s.until(lambda: windows_of(s, "victi-settings"), "the Settings window", timeout=60)
+    time.sleep(2.5)
     s.settle()
     s.shot(name)
     sp.terminate()
-    s.until(lambda: not any(w["app_id"] == "victi-settings" for w in s.windows()), "Settings closed", timeout=20)
+    sp.wait(10)
+    s.until(lambda: not windows_of(s, "victi-settings"), "the Settings window closed", timeout=20)
 
 
 def pop_open(s, key=None):
@@ -9839,7 +9841,8 @@ def plugins_remap(s):
         s.settle()
         s.shot("plugins-remap-settings")
         sp.terminate()
-        s.until(lambda: not any(w["app_id"] == "victi-settings" for w in s.windows()), "Settings closed", timeout=20)
+        sp.wait(10)
+    s.until(lambda: not windows_of(s, "victi-settings"), "the Settings window closed", timeout=20)
         s.until(lambda: any(w["app_id"] == "rm-a" and w["focused"] for w in s.windows()), "rm-a with the focus again")
     s.msg("settings", "set", "pkeys:e2e-remap", "on")
     s.until(lambda: json.loads(s.msg("plugin", "keys-dropped")) == [], "on again from Settings", timeout=10)
