@@ -2596,7 +2596,7 @@ def dock_overlay_back(s):
     """The dock back after metator's overview closes, timed from metator
     saying it closed to the dock's strip taking the pointer again: at most
     600 ms on lavapipe, also after its output was given another size and
-    scale (where `dock.overlay` was seen true 5 s after the
+    scale (found in a soak run, where `dock.overlay` was seen true 5 s after the
     overview had closed: there the overview had not closed, an Escape pressed
     before its scene had the keyboard went to no one)."""
     s.write_config("shell.toml", SHELL_TOML + '[dock]\nhide = "never"\n')
@@ -2636,8 +2636,8 @@ def bar_copies(s):
     moment apart: no scene reads a copy that is gone. Before the supervisor's
     `copies`, each new height removed the copy the running bars read, and a
     soak walk's log had `reload · the scene stays as it was: … cannot read
-    …/scenes-40/bar/bar.scn: No such file or directory` fifteen times (found in a soak
-    run). Both bars end at the last height, the overlays at the last
+    …/scenes-40/bar/bar.scn: No such file or directory` fifteen times.
+    Both bars end at the last height, the overlays at the last
     tuning, each from a copy that is there."""
     BAR = "victi-bar-HEADLESS-1"
     shell_log = os.path.join(s.out, "shell.log")
@@ -6138,7 +6138,7 @@ def restart(s):
 
 
 def clipboard_race(s):
-    """A program that owned the clipboard quits and
+    """Found in a soak run: a program that owned the clipboard quits and
     another copies at once; the shell's restore of the first must never
     replace the second's copy. And copy, quit, paste gives what was copied
     (the quitting program's own entry, not the one before it)."""
@@ -6212,7 +6212,7 @@ def dnd_setting(s):
 
 
 def key_let_go_late(s):
-    """Clicks on the bar's clock, tray item or bell that
+    """Found in a soak run: clicks on the bar's clock, tray item or bell that
     did nothing. Found: Escape closes the calendar on its press; when the
     key is let go after the popup is gone (it often is under load), the
     release reaches no surface of the bar's, and scaena's key repeat went on
@@ -6250,7 +6250,7 @@ def key_let_go_late(s):
 
 
 def supervisor_killed(s):
-    """The supervisor killed (SIGKILL) at random moments,
+    """Found in a soak run: the supervisor killed (SIGKILL) at random moments,
     its hosts still busy leaving; the next one must bring the whole shell
     back every time: the bar, the notifications, two hosts of its own."""
     import random
