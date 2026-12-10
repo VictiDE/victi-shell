@@ -27,8 +27,10 @@ part Tray {
         for t in tray_items {
             group {
                 size: tray_slot, item_h
-                Plate(tray_slot, item_h, tray_hit.hover, tray_hit.pressed, if(menu_open and menu_slot == t.index, 1, 0))
-                image t.icon { at: (tray_slot - icon_s) / 2, (item_h - icon_s) / 2; size: icon_s, icon_s }
+                group {
+                    clip box { from: 0, 0; size: tray_slot, item_h }
+                    TrayItem(t, tray_slot, item_h, tray_hit.hover, tray_hit.pressed, if(menu_open and menu_slot == t.index, 1, 0))
+                }
                 FocusRing(tray_slot, item_h, radius_button, if(ring_at == 12 + t.index, 1, 0))
                 zone box tray_hit { from: 0, 0; size: tray_slot, item_h; corner: radius_button; cursor: pointer; role: button; label: t.title }
                 on press tray_hit { emit tray_activate(t.index) }

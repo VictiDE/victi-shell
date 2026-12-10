@@ -1,0 +1,20 @@
+// Extension point `tray_item`, version 1 (lib/places.toml): one item of the
+// bar's tray. A derived look may put its own file here (docs/looks.md, §11):
+// one library with this component and these parameters. The bar keeps its
+// zone, its presses, its menu and its focus ring; what is drawn past `w` ×
+// `h` is cut.
+//
+//   t        the item: t.icon (an image), t.title
+//   w, h     its room
+//   hover, press   0 to 1, under the pointer and pressed
+//   open     1 while its menu is open
+
+language 0.9
+
+library BarTrayItem {
+    component TrayItem(t: record, w: number, h: number, hover: number, press: number, open: number) {
+        size: w, h
+        Plate(w, h, hover, press, open)
+        image t.icon { at: (w - icon_s) / 2, (h - icon_s) / 2; size: icon_s, icon_s }
+    }
+}

@@ -1,0 +1,20 @@
+// Extension point `tray_item`, version 1 (places.toml): one item of the
+// tray. A derived look may put its own file here (docs/looks.md, §11): one
+// library with this component and these parameters. The panel keeps its
+// zone, its presses, its menu and its tooltip; what is drawn past `w` × `h`
+// is cut.
+//
+//   t        the item: t.icon (an image), t.title
+//   w, h     its room
+//   hover, press   0 to 1, under the pointer and pressed
+
+language 0.9
+
+library PlanumTrayItem {
+    component TrayItem(t: record, w: number, h: number, hover: number, press: number) {
+        size: w, h
+        let ic = ic_s
+        Veil(w, h, hover, press, 0, pl_radius_sm)
+        image t.icon { at: (w - ic) / 2, (h - ic) / 2; size: ic, ic }
+    }
+}

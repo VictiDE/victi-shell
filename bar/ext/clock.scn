@@ -1,0 +1,25 @@
+// Extension point `clock`, version 1 (lib/places.toml): the bar's clock, its
+// words. A derived look may put its own file here (docs/looks.md, §11): one
+// library with this component and these parameters. The bar keeps its plate,
+// its zone, the calendar and its label; the clock is as wide as it says
+// (`size:`), at most 240 px.
+//
+//   time     the time, in [bar.clock]'s format
+//   date     the date (shown when `two`)
+//   two      [bar.clock] show_date
+//   h        the bar's item height
+
+language 0.9
+
+library BarClockWords {
+    component BarClock(time: text, date: text, two: bool, h: number) {
+        size: min(words.width, 240), h
+        row words {
+            at: 0, h / 2
+            anchor: left middle
+            gap: space_2
+            text time { tabular: true; size: size_body; weight: weight_medium; color: fg; family: font }
+            text date { tabular: true; size: size_body; weight: weight_regular; color: fg_2; family: font; show: two }
+        }
+    }
+}

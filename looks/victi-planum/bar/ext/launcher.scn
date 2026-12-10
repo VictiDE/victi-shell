@@ -1,0 +1,24 @@
+// Extension point `launcher_button`, version 1 (places.toml): the face of
+// the button that opens the application menu. A derived look may put its own
+// file here (docs/looks.md, §11): one library with this component and these
+// parameters. The panel keeps the button's zone, its press and its label;
+// what is drawn past `w` × `h` is cut.
+//
+//   w, h     the button's room
+//   hover, press   0 to 1, under the pointer and pressed
+//   open     1 while the menu is open
+//   ink      the text colour
+
+language 0.9
+
+library PlanumLauncher {
+    component LauncherButton(w: number, h: number, hover: number, press: number, open: number, ink: color) {
+        size: w, h
+        let mk = round(min(pl_icon_m * ui, h - 6))
+        Veil(w, h, hover, press, open, pl_radius_sm)
+        group {
+            move: round((w - mk) / 2), round((h - mk) / 2)
+            LauncherMark(mk, ink)
+        }
+    }
+}

@@ -88,7 +88,7 @@ pub fn prepare(base: &Path, config_dir: Option<&Path>) -> Prepared {
     let follow = crate::lock_config(config_dir).follow_look;
     let mut out = Prepared::plain(base);
     out.look = id.clone();
-    let l = match look::find(&id) {
+    let l = match look::derived::find_effective(&id) {
         Ok(l) => l,
         Err(e) => {
             eprintln!("victi-lock: the look's style is not used: {e}; the lock's own scene instead");
@@ -300,7 +300,7 @@ impl Warm {
         dirs.extend(self.config_dir.clone());
         dirs.extend(look::user_dir());
         dirs.extend(look::system_dirs());
-        if let Ok(l) = look::find(&self.current.look)
+        if let Ok(l) = look::derived::find_effective(&self.current.look)
             && let Some(d) = &l.dir
         {
             dirs.push(d.clone());

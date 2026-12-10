@@ -4,20 +4,69 @@
 -- shows a menu (its submenus a row's `children`) whose choice goes to the
 -- function given.
 
+-- The items in the order the arrangement says (`text arrange.bar_tray`:
+-- `tray:ID`, ID the item's own id, and `tray:*` for those it does not name;
+-- `text arrange.hidden`: what is not shown); "*" while nothing is arranged.
+local function arranged(list)
+    local raw = text["arrange.bar_tray"] or "*"
+    if raw == "*" then
+        return list
+    end
+    local ok, order = pcall(json.decode, raw)
+    if not ok or type(order) ~= "table" then
+        return list
+    end
+    local named = {}
+    for _, n in ipairs(order) do
+        named[n] = true
+    end
+    local okh, hidden = pcall(json.decode, text["arrange.hidden"] or "[]")
+    if okh and type(hidden) == "table" then
+        for _, n in ipairs(hidden) do
+            named[n] = true
+        end
+    end
+    local by = {}
+    for _, it in ipairs(list) do
+        by["tray:" .. tostring(it.id or "")] = it
+    end
+    local out = {}
+    for _, n in ipairs(order) do
+        if n == "tray:*" then
+            for _, it in ipairs(list) do
+                if not named["tray:" .. tostring(it.id or "")] then
+                    out[#out + 1] = it
+                end
+            end
+        elseif by[n] ~= nil then
+            out[#out + 1] = by[n]
+        end
+    end
+    return out
+end
+
 return function(shell)
     local items = {}
+    local live = {}
     local owner = nil -- the item whose menu is open
     local chosen = nil -- or what to do with a choice, for a menu not the tray's
     local root, path = {}, {}
 
+    local function show_items()
+        items = arranged(live)
+        model.tray_items = items
+    end
+    on("text:arrange.bar_tray", show_items)
+    on("text:arrange.hidden", show_items)
+
     if not sys.watch("tray", function(list)
-        items = {}
+        live = {}
         for _, it in ipairs(list) do
             if it.status ~= "Passive" then
-                items[#items + 1] = it
+                live[#live + 1] = it
             end
         end
-        model.tray_items = items
+        show_items()
         -- The menu's owner went away: so does its menu.
         if owner then
             local still_there = false

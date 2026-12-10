@@ -306,6 +306,11 @@ pub fn declares(scene: &Path, kind: &str, name: &str) -> bool {
     fs::read_to_string(scene).is_ok_and(|t| declares_text(&t, kind, name))
 }
 
+/// Whether a scene's text declares that name (as [`declares`]).
+pub fn declares_in(text: &str, kind: &str, name: &str) -> bool {
+    declares_text(text, kind, name)
+}
+
 fn declares_text(text: &str, kind: &str, name: &str) -> bool {
     text.lines().any(|line| {
         let line = line.split("//").next().unwrap_or("").trim_start();

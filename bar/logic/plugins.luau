@@ -212,8 +212,35 @@ return function(shell)
         show_popup()
     end
 
-    on("text:plugins.bar", function(raw)
-        items = decode(raw, {})
+    -- The indicators in the order the arrangement says (`text
+    -- arrange.bar_plugins`: `plugin:ID` in order; one it leaves out is not
+    -- shown); "*" (the scene's own value) while nothing is arranged.
+    local function arranged(list)
+        local raw = text["arrange.bar_plugins"] or "*"
+        if raw == "*" then
+            return list
+        end
+        local order = decode(raw, nil)
+        if type(order) ~= "table" then
+            return list
+        end
+        local by = {}
+        for _, it in ipairs(list) do
+            by["plugin:" .. tostring(it.key or "")] = it
+        end
+        local out = {}
+        for _, name in ipairs(order) do
+            if by[name] ~= nil then
+                out[#out + 1] = by[name]
+                by[name] = nil
+            end
+        end
+        return out
+    end
+
+    local said = "[]"
+    local function show_indicators()
+        items = arranged(decode(said, {}))
         local rows = {}
         for i, it in ipairs(items) do
             if i > 8 then
@@ -238,7 +265,12 @@ return function(shell)
             fact.sheet = "none"
         end
         opened_now()
+    end
+    on("text:plugins.bar", function(raw)
+        said = raw
+        show_indicators()
     end)
+    on("text:arrange.bar_plugins", show_indicators)
 
     on("text:plugins.popups", function(raw)
         popups = decode(raw, {})

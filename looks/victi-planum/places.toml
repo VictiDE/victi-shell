@@ -1,0 +1,340 @@
+# Planum's places and items (victi-session's docs/looks.md, "Places and
+# items"): what a person (Settings, Appearance, "Arrange") and a plugin
+# granted "arrange the shell" may hide, move and add in Planum's panel, its
+# application menu and the desktop's menu. VictiDE's own places of the
+# parts Planum keeps (the session menu) stay as VictiDE declares them.
+#
+# The panel's pieces (`block`) go at its start or its end; the task manager
+# takes what is between. The indicators, the tray, the menu's foot and the
+# desktop's menu are lists the panel's logic reads (`text arrange.PLACE`).
+
+format = 1
+
+# ── the panel ────────────────────────────────────────────────────
+
+[[place]]
+id = "panel_start"
+part = "bar"
+group = "Panel"
+label = "Start"
+takes = ["block"]
+default = ["launcher", "pager"]
+max = 6
+facts = true
+
+[[place]]
+id = "panel_middle"
+part = "bar"
+group = "Panel"
+label = "Middle"
+takes = ["tasks"]
+default = ["tasks"]
+max = 1
+facts = true
+
+[[place]]
+id = "panel_end"
+part = "bar"
+group = "Panel"
+label = "End"
+takes = ["block"]
+default = ["tray", "status", "clock", "peek"]
+max = 6
+facts = true
+
+[[item]]
+id = "launcher"
+part = "bar"
+label = "Application menu"
+kind = "block"
+
+[[item]]
+id = "pager"
+part = "bar"
+label = "Workspaces"
+kind = "block"
+help = "Also the option Workspaces on the panel"
+
+[[item]]
+id = "tasks"
+part = "bar"
+label = "Task manager"
+kind = "tasks"
+
+[[item]]
+id = "tray"
+part = "bar"
+label = "Tray"
+kind = "block"
+
+[[item]]
+id = "status"
+part = "bar"
+label = "Indicators"
+kind = "block"
+
+[[item]]
+id = "clock"
+part = "bar"
+label = "Clock"
+kind = "block"
+
+[[item]]
+id = "peek"
+part = "bar"
+label = "Show the desktop"
+kind = "block"
+
+# ── the indicators ───────────────────────────────────────────────
+
+[[place]]
+id = "panel_status"
+part = "bar"
+group = "Indicators"
+label = "Indicators"
+takes = ["indicator"]
+default = ["keyboard", "plugin:*", "capture", "updates", "night_light", "bell", "bluetooth", "network", "volume", "battery"]
+max = 12
+
+[[item]]
+id = "keyboard"
+part = "bar"
+label = "Keyboard layout"
+kind = "indicator"
+
+# Shown while the screen is shared or recorded: VictiDE's to protect.
+[[item]]
+id = "capture"
+part = "bar"
+label = "Screen sharing"
+kind = "indicator"
+
+[[item]]
+id = "updates"
+part = "bar"
+label = "Updates"
+kind = "indicator"
+
+[[item]]
+id = "night_light"
+part = "bar"
+label = "Night light"
+kind = "indicator"
+
+[[item]]
+id = "bell"
+part = "bar"
+label = "Notifications"
+kind = "indicator"
+
+[[item]]
+id = "bluetooth"
+part = "bar"
+label = "Bluetooth"
+kind = "indicator"
+
+[[item]]
+id = "network"
+part = "bar"
+label = "Network"
+kind = "indicator"
+
+[[item]]
+id = "volume"
+part = "bar"
+label = "Volume"
+kind = "indicator"
+
+[[item]]
+id = "battery"
+part = "bar"
+label = "Battery and power"
+kind = "indicator"
+
+# ── the tray ─────────────────────────────────────────────────────
+# `tray:ID` (ID the item's own id); `tray:*` the items not named, those that
+# ask to stay passive behind the arrow, the others on the panel.
+
+[[place]]
+id = "panel_tray"
+part = "bar"
+group = "Tray"
+label = "On the panel"
+takes = ["tray"]
+default = ["tray:*"]
+max = 10
+
+[[place]]
+id = "panel_tray_more"
+part = "bar"
+group = "Tray"
+label = "Hidden icons"
+takes = ["tray"]
+default = ["tray:*"]
+max = 16
+
+# ── the application menu ─────────────────────────────────────────
+
+[[place]]
+id = "menu_footer"
+part = "bar"
+group = "Application menu"
+label = "Foot"
+takes = ["action", "indicator", "spacer"]
+default = ["menu_sleep", "menu_restart", "menu_shutdown"]
+max = 6
+
+[[place]]
+id = "menu_more"
+part = "bar"
+group = "Application menu"
+label = "More"
+takes = ["action"]
+default = ["menu_lock", "menu_logout"]
+max = 5
+
+# Lock: the person may hide or move it; no plugin may.
+[[item]]
+id = "menu_lock"
+part = "bar"
+label = "Lock"
+kind = "action"
+
+[[item]]
+id = "menu_logout"
+part = "bar"
+label = "Log out"
+kind = "action"
+
+[[item]]
+id = "menu_sleep"
+part = "bar"
+label = "Sleep"
+kind = "action"
+
+[[item]]
+id = "menu_restart"
+part = "bar"
+label = "Restart"
+kind = "action"
+
+[[item]]
+id = "menu_shutdown"
+part = "bar"
+label = "Shut down"
+kind = "action"
+
+# ── the desktop's menu ───────────────────────────────────────────
+
+[[place]]
+id = "desktop_menu"
+part = "bar"
+group = "Desktop menu"
+label = "Desktop menu"
+takes = ["desk", "separator"]
+default = ["desk_wallpaper", "desk_displays", "separator:1", "desk_settings"]
+max = 8
+
+[[item]]
+id = "desk_wallpaper"
+part = "bar"
+label = "Change wallpaper…"
+kind = "desk"
+
+[[item]]
+id = "desk_displays"
+part = "bar"
+label = "Arrange displays…"
+kind = "desk"
+
+[[item]]
+id = "desk_settings"
+part = "bar"
+label = "Desktop settings…"
+kind = "desk"
+
+[[item]]
+id = "desk_notifications"
+part = "bar"
+label = "Notifications…"
+kind = "desk"
+
+[[item]]
+id = "desk_leave"
+part = "bar"
+label = "Leave…"
+kind = "desk"
+
+# ── extension points ─────────────────────────────────────────────
+# The pieces a derived look may draw its own way (docs/looks.md, §11): each
+# a file of the look's tree that holds one component, alone, with its
+# parameters (`inputs`) and its room. A change to what a piece is handed
+# bumps its version, and a derived look written for another is refused.
+
+[[extension]]
+id = "panel_plate"
+part = "bar"
+label = "The panel's plate"
+file = "bar/ext/plate.scn"
+component = "PanelPlate"
+inputs = ["w: number", "h: number", "clear: number = 0", "top: bool = false", "float: number = 1"]
+version = 1
+width = 4096
+height = 96
+help = "Drawn under everything on the panel, in its whole room."
+
+[[extension]]
+id = "launcher_button"
+part = "bar"
+label = "The application menu's button"
+file = "bar/ext/launcher.scn"
+component = "LauncherButton"
+inputs = ["w: number", "h: number", "hover: number", "press: number", "open: number", "ink: color"]
+version = 1
+width = 64
+height = 64
+
+[[extension]]
+id = "clock"
+part = "bar"
+label = "The panel's clock"
+file = "bar/ext/clock.scn"
+component = "PanelClock"
+inputs = ["w: number", "h: number", "time: text", "date: text", "two: bool", "hover: number", "press: number", "open: number", "ink: color"]
+version = 1
+width = 240
+height = 64
+help = "Its room is as wide as Planum's own time and date."
+
+[[extension]]
+id = "task_item"
+part = "bar"
+label = "A task button"
+file = "bar/ext/task.scn"
+component = "TaskItem"
+inputs = ["t: record", "w: number", "h: number", "titled: bool", "edge: number", "hover: number", "press: number"]
+version = 1
+width = 240
+height = 64
+
+[[extension]]
+id = "tray_item"
+part = "bar"
+label = "A tray item"
+file = "bar/ext/tray_item.scn"
+component = "TrayItem"
+inputs = ["t: record", "w: number", "h: number", "hover: number", "press: number"]
+version = 1
+width = 64
+height = 64
+
+[[extension]]
+id = "menu_row"
+part = "bar"
+label = "A row of the application menu"
+file = "bar/ext/app_row.scn"
+component = "AppRow"
+inputs = ["r: record", "w: number", "h: number", "on: bool", "hover: number", "press: number"]
+version = 1
+width = 720
+height = 64

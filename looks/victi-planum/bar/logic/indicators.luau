@@ -108,6 +108,38 @@ return function(shell)
         elseif pp and pp.present then
             out[#out + 1] = { key = "pwr", kind = 13, level = pp.active or 1, tip = "Power mode: " .. (PROFILE_NAMES[(pp.active or 1) + 1] or "") }
         end
+        -- In the arrangement's order (logic/arrange.luau): the place
+        -- `panel_status` names each by its item (a plugin's `plugin:ID`);
+        -- what it leaves out is not shown. What another piece adds
+        -- (`shell.add_indicator`) comes first, as it did.
+        local NAMES = { kbd = "keyboard", capture = "capture", upd = "updates", night = "night_light", bell = "bell", bt = "bluetooth",
+                        net = "network", vol = "volume", pwr = "battery" }
+        local order = shell.place("panel_status", nil)
+        if order ~= nil then
+            local by = {}
+            local first = {}
+            for _, e in ipairs(out) do
+                local n = NAMES[e.key] or e.key
+                if string.sub(e.key, 1, 7) == "plugin:" or NAMES[e.key] ~= nil then
+                    by[n] = e
+                else
+                    first[#first + 1] = e
+                end
+            end
+            local arranged = first
+            for _, n in ipairs(order) do
+                if by[n] ~= nil then
+                    arranged[#arranged + 1] = by[n]
+                    by[n] = nil
+                end
+            end
+            -- The screen being shared is never left out (VictiDE keeps it
+            -- shown wherever an arrangement would put it).
+            if by.capture ~= nil then
+                table.insert(arranged, 1, by.capture)
+            end
+            out = arranged
+        end
         list = out
         -- The icon theme's symbolic icon for each (freedesktop names, which
         -- the common themes have), drawn in the text colour; the panel's own
@@ -157,6 +189,16 @@ return function(shell)
     shell.indicators = function()
         return list
     end
+    shell.on_arranged(build)
+    -- A plugin's indicator by its id (the menu's foot shows one too).
+    function shell.plugin_indicator(id)
+        for _, e in ipairs(plugged) do
+            if e.key == "plugin:" .. id then
+                return e
+            end
+        end
+        return nil
+    end
     function shell.add_indicator(e)
         extra[#extra + 1] = e
         build()
@@ -164,8 +206,14 @@ return function(shell)
 
     -- The plugins' indicators, as the supervisor says them (the same list
     -- VictiDE's bar shows): their text, or their name's first letters, and
-    -- a press, a middle press and the wheel told to the plugin. Their
-    -- applets and menus are VictiDE's bar's; here a press is the plugin's.
+    -- a press, a middle press and the wheel told to the plugin. A left
+    -- press opens the plugin's popup at the indicator (VictiDE's plugpop/,
+    -- in Planum's frame), or is the plugin's when it has none: the
+    -- supervisor says which, told where the press was (`ind_at`).
+    local pressed_x = -1
+    on("ind_at", function(x)
+        pressed_x = math.floor(tonumber(x) or -1)
+    end)
     on("text:plugins.bar", function(raw)
         local ok, items = pcall(json.decode, raw or "[]")
         plugged = {}
@@ -182,7 +230,7 @@ return function(shell)
                     label = if label ~= "" then string.sub(label, 1, 6) else string.upper(string.sub(name, 1, 2)),
                     tip = if (it.tip or "") ~= "" then tostring(it.tip) else name,
                     press = function()
-                        shell.request("plugin", "press", key, "left")
+                        shell.request("plugin", "pop", key, pressed_x)
                     end,
                     middle = function()
                         shell.request("plugin", "press", key, "middle")
@@ -194,6 +242,9 @@ return function(shell)
             end
         end
         build()
+        if shell.plugins_changed then
+            shell.plugins_changed()
+        end
     end)
 
     for _, name in ipairs({ "kbd.many", "kbd.caps", "capture.active", "upd.shown", "upd.count", "nl.ok", "nl.on", "notif.enabled", "notif.count", "notif.dnd" }) do

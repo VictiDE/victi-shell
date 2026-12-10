@@ -1,0 +1,15 @@
+// Extension point `panel_plate`, version 1 (lib/places.toml): one island of
+// the bar, the glass its modules sit on. A derived look may put its own
+// file here (docs/looks.md, §11): one library with this component and these
+// parameters. It is drawn under the island's modules, in the island's room.
+//
+//   w, h     the island's size
+
+language 0.9
+
+library BarIslandPlate {
+    component BarIsland(w: number, h: number) {
+        size: w, h
+        IslandGlass(w, h)
+    }
+}

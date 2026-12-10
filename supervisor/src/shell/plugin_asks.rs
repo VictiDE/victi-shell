@@ -72,6 +72,23 @@ impl Shell {
                 n.send(&m.plugin.name, title, body, "", None, &[], Box::new(|_| {}))?;
                 Ok(Value::Null)
             }
+            // Arranging the shell (victi.arrange): its whole arrangement,
+            // or the places as they are.
+            "arrange" => {
+                if !p.arrange {
+                    return Err(format!("{id} has no permission to arrange the shell"));
+                }
+                match name {
+                    "set" => {
+                        let ops: Vec<victi_config::arrange::Op> =
+                            serde_json::from_value(args.clone()).map_err(|e| format!("arrange: {e}"))?;
+                        self.plugins.set_arrange(id, ops)?;
+                        Ok(Value::Bool(true))
+                    }
+                    "places" => Ok(self.places.report()),
+                    other => Err(format!("arrange: no \"{other}\"")),
+                }
+            }
             other => Err(format!("no question \"{other}\"")),
         }
     }
@@ -193,6 +210,23 @@ impl Shell {
         }
     }
 
+    /// A plugin's indicator pressed on a look's own bar (Planum's panel) at
+    /// `x` of `output`: its popup at that point of the panel's edge (the
+    /// side of the usable area the panel reserves), or the plugin's press
+    /// when it has none (`Plugins::activated`).
+    pub(crate) fn plugin_pop(&self, output: Option<&str>, key: &str, x: &str) {
+        let x: f64 = x.parse().unwrap_or(-1.0);
+        let point = {
+            let wm = self.wm.lock().unwrap();
+            wm.state.as_ref().and_then(|st| {
+                let o = st.outputs.iter().find(|o| Some(o.name.as_str()) == output)?;
+                (x >= 0.0).then(|| edge_point(o.rect, o.usable_area.unwrap_or(o.rect), x))
+            })
+        };
+        let (px, py) = point.unwrap_or((-1.0, -1.0));
+        self.plugins.activated(key, px.round() as i32, py.round() as i32);
+    }
+
     /// Where a plugin's popup goes under a shell look: on the output that
     /// holds the point (global logical pixels; none given, the one the
     /// pointer is on, else the focused one, and the middle of the edge its
@@ -255,6 +289,20 @@ impl Shell {
         let v = self.relay_values.lock().unwrap();
         json!({ "count": v.0.parse::<u64>().unwrap_or(0), "dnd": v.1 == "true" })
     }
+}
+
+/// The point a look's own panel was pressed at, global: `x` from the
+/// output's left, on the edge of the usable area its panel reserves (the
+/// bottom one when it reserves as much at both, or nothing).
+fn edge_point(rect: [f64; 4], usable: [f64; 4], x: f64) -> (f64, f64) {
+    let below = (rect[1] + rect[3]) - (usable[1] + usable[3]);
+    let above = usable[1] - rect[1];
+    let y = if below >= above {
+        usable[1] + usable[3] - 1.0
+    } else {
+        usable[1]
+    };
+    (rect[0] + x.clamp(0.0, (rect[2] - 1.0).max(0.0)), y)
 }
 
 #[cfg(test)]
@@ -410,5 +458,21 @@ mod tests {
                 .unwrap_err();
             assert!(e.contains(why), "{what}: {e}");
         }
+    }
+
+    /// Planum's panel at the bottom (46 px reserved), then at the top, on
+    /// an output right of another: the point on the panel's inner edge.
+    #[test]
+    fn a_press_on_a_looks_own_panel_is_on_its_edge() {
+        let rect = [1280.0, 0.0, 1920.0, 1080.0];
+        assert_eq!(
+            super::edge_point(rect, [1280.0, 0.0, 1920.0, 1034.0], 1700.0),
+            (2980.0, 1033.0)
+        );
+        assert_eq!(
+            super::edge_point(rect, [1280.0, 46.0, 1920.0, 1034.0], 1700.0),
+            (2980.0, 46.0)
+        );
+        assert_eq!(super::edge_point(rect, rect, 5000.0), (3199.0, 1079.0));
     }
 }

@@ -53,6 +53,7 @@ end
 edge()
 on("fact:opt.position", edge)
 
+require("logic/arrange")(shell)
 require("logic/cards")(shell)
 require("logic/clock")(shell)
 require("logic/tasks")(shell)
@@ -69,24 +70,36 @@ end)
 
 -- The desktop's menu: a right press on the wallpaper of this output (its
 -- scene tells this one where), as a card at that point.
+-- Its rows are the place `desktop_menu` (places.toml), in its order.
+local DESK = {
+    desk_wallpaper = { label = "Change wallpaper…", req = { "settings", "appearance" } },
+    desk_displays = { label = "Arrange displays…", req = { "settings", "displays" } },
+    desk_settings = { label = "Desktop settings…", req = { "settings" } },
+    desk_notifications = { label = "Notifications…", req = { "notifications", "centre" } },
+    desk_leave = { label = "Leave…", req = { "session", "menu" } },
+}
+local DESK_DEFAULT = { "desk_wallpaper", "desk_displays", "separator:1", "desk_settings" }
 shell.card("desk", {
     width = 240,
     title = "Desktop",
     menu = true,
     rows = function()
-        return {
-            { kind = 7, label = "Change wallpaper…", act = "appearance" },
-            { kind = 7, label = "Arrange displays…", act = "displays" },
-            { kind = 4 },
-            { kind = 7, label = "Desktop settings…", act = "" },
-        }
+        local rows = {}
+        for _, n in ipairs(shell.place("desktop_menu", DESK_DEFAULT)) do
+            local d = DESK[n]
+            if d ~= nil then
+                rows[#rows + 1] = { kind = 7, label = d.label, act = n }
+            elseif string.sub(n, 1, 10) == "separator:" and #rows > 0 then
+                rows[#rows + 1] = { kind = 4 }
+            end
+        end
+        return rows
     end,
     press = function(r)
         shell.close_pop()
-        if r.act == "" then
-            shell.request("settings")
-        else
-            shell.request("settings", r.act)
+        local d = DESK[r.act or ""]
+        if d ~= nil then
+            shell.request(table.unpack(d.req))
         end
     end,
 })

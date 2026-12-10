@@ -5,6 +5,7 @@
 
 return function(shell)
     local items, hidden = {}, {}
+    local live = {}
     local owner = nil -- the item whose menu is open
     local root, path = {}, {}
 
@@ -22,17 +23,27 @@ return function(shell)
         return nil
     end
 
-    if not sys.watch("tray", function(list)
-        items, hidden = {}, {}
-        for _, it in ipairs(list or {}) do
-            if it.status == "Passive" then
-                hidden[#hidden + 1] = it
-            else
-                items[#items + 1] = it
-            end
-        end
+    -- The items in the arrangement's order (logic/arrange.luau): on the
+    -- panel, and behind the arrow; of those neither place names, the
+    -- passive ones behind the arrow.
+    local function show_items()
+        items = shell.tray_order("panel_tray", live, function(it)
+            return it.status ~= "Passive"
+        end)
+        hidden = shell.tray_order("panel_tray_more", live, function(it)
+            return it.status == "Passive"
+        end)
         model.tray_items = items
         model.tray_hidden = hidden
+    end
+    shell.on_arranged(function()
+        show_items()
+        shell.refresh_card("extra")
+    end)
+
+    if not sys.watch("tray", function(list)
+        live = list or {}
+        show_items()
         if owner and find(owner.key) == nil then
             owner = nil
             if shell.card_open() == "trayitem" then

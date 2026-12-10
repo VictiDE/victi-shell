@@ -494,6 +494,76 @@ return function(shell)
         end
     end)
 
+    -- ── the foot: the places `menu_footer` and `menu_more` ────────
+    -- Each a session's button (its number as `menu_session` takes it), a
+    -- plugin's indicator (pressed as on the panel) or a space.
+    local ACTIONS = {
+        menu_lock = { glyph = 0, label = "Lock" },
+        menu_logout = { glyph = 1, label = "Log out" },
+        menu_sleep = { glyph = 2, label = "Sleep" },
+        menu_restart = { glyph = 3, label = "Restart" },
+        menu_shutdown = { glyph = 4, label = "Shut down" },
+    }
+    local foot, more = {}, {}
+    local function show_foot()
+        foot, more = {}, {}
+        for _, n in ipairs(shell.place("menu_footer", { "menu_sleep", "menu_restart", "menu_shutdown" })) do
+            local a = ACTIONS[n]
+            if a ~= nil then
+                foot[#foot + 1] = { kind = 0, glyph = a.glyph, label = a.label, name = n }
+            elseif string.sub(n, 1, 7) == "plugin:" then
+                local e = shell.plugin_indicator and shell.plugin_indicator(string.sub(n, 8))
+                if e ~= nil then
+                    foot[#foot + 1] = { kind = 1, glyph = 0, label = e.label or "", name = n, entry = e }
+                end
+            elseif string.sub(n, 1, 7) == "spacer:" then
+                foot[#foot + 1] = { kind = 2, glyph = 0, label = "", name = n }
+            end
+            if #foot >= 6 then
+                break
+            end
+        end
+        for _, n in ipairs(shell.place("menu_more", { "menu_lock", "menu_logout" })) do
+            local a = ACTIONS[n]
+            if a ~= nil and #more < 5 then
+                more[#more + 1] = { glyph = a.glyph, label = a.label, name = n }
+            end
+        end
+        local rows = {}
+        for i, f in ipairs(foot) do
+            rows[i] = { kind = f.kind, glyph = f.glyph, label = f.label }
+        end
+        model.foot = rows
+        local mrows = {}
+        for i, m in ipairs(more) do
+            mrows[i] = { glyph = m.glyph, label = m.label }
+        end
+        model.fmore = mrows
+    end
+    show_foot()
+    shell.on_arranged(show_foot)
+    shell.plugins_changed = show_foot
+    on("foot_press", function(i)
+        local f = foot[(i or -1) + 1]
+        if f == nil then
+            return
+        end
+        if f.kind == 0 then
+            shell.close_pop()
+            shell.request("session", SESSION[f.glyph + 1])
+        elseif f.kind == 1 and f.entry and f.entry.press then
+            shell.close_pop()
+            f.entry.press()
+        end
+    end)
+    on("more_press", function(i)
+        local m = more[(i or -1) + 1]
+        if m ~= nil then
+            shell.close_pop()
+            shell.request("session", SESSION[m.glyph + 1])
+        end
+    end)
+
     -- The applications as they were before this piece was loaded.
     shell.apps_changed(shell.all_apps())
 

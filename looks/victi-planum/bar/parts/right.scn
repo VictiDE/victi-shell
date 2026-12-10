@@ -1,7 +1,8 @@
-// The panel's ends: at the left, after the launcher, the workspace pager;
-// at the right, from the right, the peek strip, the clock and the date,
-// the indicators and the tray with its arrow for the hidden items. The
-// task manager (parts/tasks.scn) takes what is between.
+// The panel's ends: by default at the left, after the launcher, the
+// workspace pager; at the right, from the right, the peek strip, the clock
+// and the date, the indicators and the tray with its arrow for the hidden
+// items; each where the arrangement puts it (places.toml). The task
+// manager (parts/tasks.scn) takes what is between.
 //
 // The indicators are the model `inds`, one entry each, written by the
 // logic (logic/indicators.luau): `kind` says which glyph the panel draws
@@ -31,6 +32,7 @@ part Right {
     event tray_scroll ->            // (10 k ± 1)
     event hidden_toggle ->
     event ind_press ->              // (i)
+    event ind_at ->                 // (x) where an indicator was pressed, before ind_press
     event ind_middle ->             // (i)
     event ind_scroll ->             // (10 i ± 1)
     event cal_toggle ->
@@ -41,30 +43,91 @@ part Right {
     event tip_off ->
 
     // ── where each piece goes ────────────────────────────────────
-    // From the right: the peek strip, the clock, the indicators, the tray
-    // with its arrow. From the left, after the launcher: the pager. The
-    // task manager (parts/tasks.scn) takes what is between.
-    let sliver_x = pr - pl_sliver
+    // The panel's pieces are where the arrangement puts them (places.toml:
+    // `fact arr.ITEM`, 100 × the place + its position, -1 not shown; the
+    // places panel_start, panel_middle and panel_end). By default from the
+    // left the launcher and the pager; from the right the peek strip, the
+    // clock, the indicators, the tray with its arrow. The task manager
+    // (parts/tasks.scn) takes what is between.
     measure clock_m
     measure date_m
     let clock_w = round(max(clock_m.width, if(pl_show_date, date_m.width, 0)) + 2 * pl_pad)
-    let clock_x = sliver_x - clock_w - pl_gap
     // The keyboard layout's entry is as wide as its two or three letters.
     let kbd_on = kbd.many
     let kbd_w = round(max(slot_w, 30 * ui + 8))
     let ind_w = inds.count * slot_w + if(kbd_on, kbd_w - slot_w, 0)
-    let ind_x = clock_x - pl_gap - ind_w
     let exp_on = tray_hidden.count > 0
     let exp_w = if(exp_on, slot_w, 0)
     let tray_w = tray_items.count * slot_w + exp_w
-    let tray_x = ind_x - tray_w
-    let right_x = tray_x - pl_pad
-    let pg_on = opt.pager and ws.count > 0
+    let pg_on = opt.pager and ws.count > 0 and arr.pager >= 0
     let pg_ch = item_h - 12
     let pg_cw = round(pg_ch * min(max(W / max(H, 1), 1.25), 1.9))
     let pg_w = if(pg_on, ws.count * (pg_cw + 2) - 2, 0)
-    let pg_x = px0 + P + pl_gap
-    let left_x = if(pg_on, pg_x + pg_w + pl_pad, pg_x)
+
+    // Each piece by number (0 the launcher, 1 the pager, 2 the tray, 3 the
+    // indicators, 4 the clock, 5 the peek strip): its place (0 the start,
+    // 2 the end, -1 none), its position there, its width and the room it
+    // keeps after it (at the start) or before its right neighbour (at the
+    // end): the tray sits against the indicators, the pager a pad from the
+    // tasks.
+    let b_at[6]
+    b_at[0] = arr.launcher
+    b_at[1] = arr.pager
+    b_at[2] = arr.tray
+    b_at[3] = arr.status
+    b_at[4] = arr.clock
+    b_at[5] = arr.peek
+    let b_side[6]
+    let b_pos[6]
+    repeat k in 0..6 {
+        b_side[k] = if(b_at[k] < 0, -1, floor(b_at[k] / 100))
+        b_pos[k] = mod(max(b_at[k], 0), 100)
+    }
+    let b_w[6]
+    b_w[0] = P
+    b_w[1] = pg_w
+    b_w[2] = tray_w
+    b_w[3] = ind_w
+    b_w[4] = clock_w
+    b_w[5] = pl_sliver
+    let b_g[6]
+    b_g[0] = pl_gap
+    b_g[1] = pl_pad
+    b_g[2] = 0
+    b_g[3] = pl_gap
+    b_g[4] = pl_gap
+    b_g[5] = 0
+    // Each one's x: at the start, after the ones before it; at the end,
+    // before the ones after it.
+    let b_x[6]
+    repeat k in 0..6 {
+        let before = 0
+        let after = 0
+        repeat j in 0..6 {
+            let on_j = (b_w[j] > 0) * (b_side[j] == b_side[k])
+            before += on_j * (b_pos[j] < b_pos[k]) * (b_w[j] + b_g[j])
+            after += on_j * (b_pos[j] > b_pos[k]) * (b_w[j] + b_g[j])
+        }
+        b_x[k] = if(b_side[k] == 2, pr - after - b_g[k] - b_w[k], px0 + before)
+    }
+    let start_w = ((b_side[0] == 0) * (b_w[0] + b_g[0]) + (b_side[1] == 0) * (b_w[1] > 0) * (b_w[1] + b_g[1])
+                   + (b_side[2] == 0) * (b_w[2] > 0) * (b_w[2] + b_g[2]) + (b_side[3] == 0) * (b_w[3] > 0) * (b_w[3] + b_g[3])
+                   + (b_side[4] == 0) * (b_w[4] + b_g[4]) + (b_side[5] == 0) * (b_w[5] + b_g[5]))
+    let end_w = ((b_side[0] == 2) * (b_w[0] + b_g[0]) + (b_side[1] == 2) * (b_w[1] > 0) * (b_w[1] + b_g[1])
+                 + (b_side[2] == 2) * (b_w[2] > 0) * (b_w[2] + b_g[2]) + (b_side[3] == 2) * (b_w[3] > 0) * (b_w[3] + b_g[3])
+                 + (b_side[4] == 2) * (b_w[4] + b_g[4]) + (b_side[5] == 2) * (b_w[5] + b_g[5]))
+    let lc_x = b_x[0]
+    let lc_on = b_side[0] >= 0
+    let pg_x = b_x[1]
+    let tray_x = b_x[2]
+    let ind_x = b_x[3]
+    let clock_x = b_x[4]
+    let clock_on = b_side[4] >= 0
+    let sliver_x = b_x[5]
+    let sliver_on = b_side[5] >= 0
+    let left_x = px0 + start_w
+    let right_x = pr - end_w - pl_pad
+    let tasks_on = arr.tasks >= 0
 
     // ── the pager ────────────────────────────────────────────────
     // Plain rectangles in the window colour with a hairline; the one shown
@@ -114,7 +177,7 @@ part Right {
     // an arrow pointing away from the edge.
     group {
         move: tray_x, item_y
-        show: tray_w > 0
+        show: tray_w > 0 and b_side[2] >= 0
         group {
             show: exp_on
             Veil(exp_w, item_h, exp_hit.hover, exp_hit.pressed, if(pop == card and pop_what == extra, 1, 0), pl_radius_sm)
@@ -129,8 +192,10 @@ part Right {
             for t in tray_items {
                 group {
                     size: slot_w, item_h
-                    Veil(slot_w, item_h, tray_hit.hover, tray_hit.pressed, 0, pl_radius_sm)
-                    image t.icon { at: (slot_w - ic_s) / 2, (item_h - ic_s) / 2; size: ic_s, ic_s }
+                    group {
+                        clip box { from: 0, 0; size: slot_w, item_h }
+                        TrayItem(t, slot_w, item_h, tray_hit.hover, tray_hit.pressed)
+                    }
                     zone box tray_hit { from: 0, 0; size: slot_w, item_h; corner: pl_radius_sm; cursor: pointer; role: button; label: t.title }
                     on press tray_hit { emit tip_off; emit tray_activate(t.index) }
                     on press middle tray_hit { emit tray_secondary(t.index) }
@@ -148,6 +213,7 @@ part Right {
     // logic's); the panel's own glyph only for an entry without one.
     row indicators {
         at: ind_x, item_y
+        show: b_side[3] >= 0
         for i in inds {
             group {
                 let iw = if(i.kind == 1, kbd_w, slot_w)
@@ -175,7 +241,7 @@ part Right {
                 group { move: gx, gy; show: i.kind == 12; IconRecord(ic_s, tone_danger) }
                 group { move: gx, gy; show: own and i.kind == 13; IconProfile(ic_s, fg, i.level) }
                 zone box ind_hit { from: 0, 0; size: iw, item_h; corner: pl_radius_sm; cursor: pointer; role: button; label: i.tip }
-                on press ind_hit { pop_from = pointer.x; emit tip_off; emit ind_press(i.index) }
+                on press ind_hit { pop_from = pointer.x; emit tip_off; emit ind_at(pointer.x); emit ind_press(i.index) }
                 on press middle ind_hit { emit ind_middle(i.index) }
                 on scroll ind_hit { emit ind_scroll(i.index * 10 + if(wheel > 0, 1, -1)) }
                 on hover ind_hit for 700ms while not open { tip_x = pointer.x; emit tip_for(100 + i.index) }
@@ -188,15 +254,23 @@ part Right {
     // The time over the date, centred, the regular weight.
     group {
         move: clock_x, item_y
-        Veil(clock_w, item_h, clock_hit.hover, clock_hit.pressed, if(pop == cal, 1, 0), pl_radius_sm)
+        show: clock_on
+        // The room: the time and the date as Planum writes them, measured
+        // and not drawn; the clock itself is the extension point's.
         column {
             at: clock_w / 2, item_h / 2
             anchor: center middle
             align: center
             gap: 0
-            text clock_text { size: if(pl_show_date, size_body, size_body * 1.1); weight: weight_regular; family: font; color: fg; tabular: true
+            // Laid out to be measured, in no colour (a text faded to
+            // nothing is not laid out, and its measure would be naught).
+            text clock_text { size: if(pl_show_date, size_body, size_body * 1.1); weight: weight_regular; family: font; color: #00000000; tabular: true
                               measure: clock_m }
-            text date_text { size: size_small; weight: weight_regular; family: font; color: fg; show: pl_show_date; measure: date_m }
+            text date_text { size: size_small; weight: weight_regular; family: font; color: #00000000; show: pl_show_date; measure: date_m }
+        }
+        group {
+            clip box { from: 0, 0; size: clock_w, item_h }
+            PanelClock(clock_w, item_h, clock_text, date_text, pl_show_date, clock_hit.hover, clock_hit.pressed, if(pop == cal, 1, 0), fg)
         }
         zone box clock_hit { from: 0, 0; size: clock_w, item_h; corner: pl_radius_sm; cursor: pointer; role: button
                              label: cal.today; expanded: if(pop == cal, 1, 0) }
@@ -207,6 +281,7 @@ part Right {
     // A narrow strip at the far end, seen only under the pointer.
     group {
         move: sliver_x, py
+        show: sliver_on
         box { from: 1, 4; size: pl_sliver - 2, P - 8; corner: pl_radius_sm; color: pl_hl
               opacity: pl_hover * sliver_hit.hover + (pl_press - pl_hover) * sliver_hit.pressed }
         zone box sliver_hit { from: 0, 0; size: pl_sliver, P; cursor: pointer; role: button; label: "Show the desktop" }

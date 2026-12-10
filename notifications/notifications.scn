@@ -38,6 +38,9 @@ import "../lib/materials.scn"
 import "../lib/glass.scn"
 import "../lib/controls.scn"
 import "../lib/icons.scn"
+// A card is an extension point a derived look may draw its own way
+// (lib/places.toml, docs/looks.md §11): its file holds it alone.
+import "ext/card.scn"
 
 scene Notifications {
     // The popups go to the primary output (told by the supervisor as
@@ -153,119 +156,7 @@ scene Notifications {
     let stack_y = if(bottom_side, surf_h - space_3 - stack.height, space_2)
 
     // ── a card ───────────────────────────────────────────────────
-    // `n` a record of `pops` or `all`; the events are that list's.
-    // `flat`: a plate instead of glass, for a card inside the centre's panel
-    // (no glass on glass). The keyboard's ring is drawn inside the card, so a
-    // list that clips its rows does not cut it.
-    component NoteCard(n: record, opened: event, closed: event, swiped: event, acted: event, hovered: event, w: number, focus: number = 0, away: number = 1, flat: bool = false) {
-        let pad = round(14 * ui)
-        let icon_s = round(icon_sm * ui)
-        let pic = round(44 * ui)
-        let text_w = w - 2 * pad - if(n.has_image, pic + space_3, 0)
-        let critical = n.urgency > 1.5
-        let low = n.urgency < 0.5
-        let card_h = body.height + 2 * pad
-        // The earlier design's card radius, and a card's inside a panel.
-        let cr = if(flat, radius_inner, radius_panel)
-        size: w, card_h
-
-        // Arriving: from the side of the corner, fading in, over the earlier design's
-        // emphasized time (380 ms). Leaving: the same way out, standard (240).
-        prop arrive = 1 ~dur_emph
-        prop gone = 0 ~dur_std
-        prop dx = 0 ~motion_base
-        on change n.fresh while n.fresh { arrive: 0 ~0ms; arrive: 1 after 30ms }
-        follow gone = if(n.leaving, 1, 0)
-        let a = if(still, 1, arrive)
-        let g = if(still, if(n.leaving, 1, 0), gone)
-        let lift = clamp(abs(dx) / 40, 0, 1)
-
-        group {
-            move: dx + away * (1 - a) * 48 + away * g * 40, 0
-            opacity: a * (1 - g) * clamp(1 - abs(dx) / (w * 0.9), 0, 1)
-
-            group {
-                show: not flat
-                NoteGlass(w, card_h, cr, lift)
-            }
-            box { from: 0, 0; size: w, card_h; corner: cr; color: fg; opacity: if(flat, if(contrast_on, 0%, 6%), 0%) }
-            box { from: 0, 0; size: w, card_h; corner: cr; stroke: border_w; color: edge; opacity: if(flat, edge_alpha, 0%) }
-            // The card itself, under its buttons: pressed, its default action;
-            // dragged, it follows.
-            zone box card_hit { from: 0, 0; size: w, card_h; corner: cr; cursor: pointer; role: item; label: "{n.app}: {n.title}. {n.body}" }
-            // Critical: a danger stripe inside the left edge, and the border in that colour.
-            box { from: 0, 0; size: w, card_h; corner: cr; stroke: border_w + 0.5; color: tone_danger; opacity: if(critical, 1, 0) }
-            box { from: 5, pad; size: 3, card_h - 2 * pad; corner: 1; color: tone_danger; opacity: if(critical, 1, 0) }
-
-            column body {
-                at: pad, pad
-                gap: round(6 * ui)
-                // Who and when.
-                row {
-                    gap: space_2
-                    align: center
-                    group {
-                        size: icon_s, icon_s
-                        show: n.has_icon
-                        image n.icon { at: 0, 0; size: icon_s, icon_s }
-                    }
-                    text n.app { size: size_caption; weight: weight_medium; color: fg_2; family: font; width: text_w - 90 * ui; tight: true; lines: 1 }
-                    text "·" { size: size_caption; color: fg_3; family: font }
-                    text n.ago { tabular: true; size: size_caption; color: fg_3; family: font }
-                }
-                // What.
-                row {
-                    gap: space_3
-                    column {
-                        gap: round(2 * ui)
-                        text n.title { size: size_body; weight: if(low, weight_medium, note_title_weight); color: if(low, fg_2, fg); family: font; width: text_w; lines: 2 }
-                        text n.body { size: size_small; color: fg_2; family: font; width: text_w; lines: 4; line_height: 1.3; show: n.has_body }
-                    }
-                    group {
-                        size: pic, pic
-                        show: n.has_image
-                        image n.image { at: 0, 0; size: pic, pic; fit: cover }
-                    }
-                }
-                // Its buttons.
-                row {
-                    gap: space_2
-                    show: n.actions.count > 0
-                    space 0
-                    for act in n.actions {
-                        Button(act.label, acted, n.index * 8 + act.index)
-                    }
-                }
-            }
-            box { from: 1, 1; size: w - 2, card_h - 2; corner: cr - 1; stroke: focus_ring_width; color: if(contrast_on, fg, accent); opacity: focus }
-            // A look's line of the time a popup has left (`note_timeout_line`):
-            // along its foot, shrinking until it goes (`n.life`, 1 to 0, said
-            // once a second, followed smoothly).
-            prop life_now = 1 ~1000ms
-            follow life_now = n.life
-            box { from: cr, card_h - 3; size: max((w - 2 * cr) * if(still, n.life, life_now), 0), 2; corner: 1; color: accent
-                  opacity: if(note_timeout_line > 0.5 and not flat and not n.sticky, if(contrast_on, 100%, 75%), 0) }
-
-            // The cross, always there and quiet, with its plate under the pointer
-            // (on glass, in the secondary text colour, and the text colour
-            // itself in the light scheme: its thin strokes in the tertiary one
-            // read under 3:1 on a light toast).
-            group {
-                move: w - pad - 20 * ui + 6, pad - 6
-                Plate(20 * ui, 20 * ui, close_hit.hover, close_hit.pressed)
-                group { move: 2 * ui, 2 * ui; IconClose(16 * ui, if(contrast_on or scheme == light and float_solid < 0.5, fg, if(float_solid > 0.5, fg_3, fg_2))) }
-            }
-            zone box close_hit { from: w - pad - 20 * ui + 6, pad - 6; size: 20 * ui, 20 * ui; corner: radius_button; cursor: pointer; role: button; label: "Dismiss: {n.title}" }
-        }
-        on enter card_hit { emit hovered(1) }
-        on leave card_hit { emit hovered(0) }
-        on press card_hit { dx: 0 ~0ms }
-        on drag card_hit { dx: drag.dx ~0ms }
-        on release card_hit while abs(dx) < 6 { emit opened(n.index) }
-        on release card_hit while abs(dx) >= 6 and abs(dx) < w * 0.33 { dx: 0 }
-        on release card_hit while abs(dx) >= w * 0.33 { dx: sign(dx) * w * 1.2; emit swiped(n.index) }
-        on press close_hit { emit closed(n.index) }
-    }
+    // NoteCard, an extension point (lib/places.toml): ext/card.scn.
 
     // ── the popups ───────────────────────────────────────────────
     column stack ~dur_std {

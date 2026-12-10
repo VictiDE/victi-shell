@@ -230,29 +230,8 @@ library Controls {
         on press hit { emit press(value) }
     }
 
-    // A row of a menu: a label, a check mark or a radio dot, an arrow (▸) for
-    // a submenu, or a separator. Records with `label`, `separator`, `enabled`,
-    // `checked` (-1: not a check · 0: off · 1: on) and `children` (how many).
-    component MenuRow(r: record, chosen: event, width: number = 240, focus: number = 0) {
-        let rh = if(r.separator, 9, 28 * ui + 2)
-        size: width, rh
-        Plate(width, rh, hit.hover * r.enabled * (1 - r.separator), hit.pressed) { }
-        box { from: space_2, 4; size: width - 2 * space_2, 1; color: edge; opacity: r.separator * edge_alpha }
-        text r.label { at: space_3 + 18 * ui, rh / 2; anchor: left center; size: size_small; width: width - space_3 * 2 - 36 * ui; lines: 1
-                       color: fg; family: font; opacity: (1 - r.separator) * if(r.enabled, 100%, opacity_disabled) }
-        // A check: a short tick when on.
-        path { at: space_3, rh / 2; stroke: 1.6 * ui; color: accent; opacity: if(r.checked > 0.5, 1, 0) * (1 - r.separator)
-               move 1 * ui, 0; line 4 * ui, 3 * ui; line 10 * ui, -4 * ui }
-        IconSubmenu(width - space_3 - 8 * ui, rh / 2, if(r.children > 0, 1, 0) * if(r.enabled, 100%, opacity_disabled)) { }
-        FocusRing(width, rh, radius_button, focus * (1 - r.separator)) { }
-        // In a `role: menu` zone: a menu item, a check item while `checked`
-        // is not negative, a separator (inactive, saying nothing); `selected`
-        // where the keys are. A submenu is entered in place: not expandable.
-        zone box hit { from: 0, 0; size: width, rh; corner: radius_button; cursor: pointer; role: item; label: pick(r.separator, r.label, "")
-                       checked: r.checked; expanded: -1; selected: focus > 0.5
-                       active: r.enabled and not r.separator }
-        on press hit { emit chosen(r.index) }
-    }
+    // A menu's row (MenuRow) is an extension point: lib/ext/menu_row.scn,
+    // imported by the scenes that draw menus.
 
     // A submenu's arrow centred at (x, y), for menu rows: a small solid
     // triangle, ▸ (`dir` -1: ◂, for a submenu that opens to the left).

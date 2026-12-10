@@ -1,0 +1,48 @@
+// Extension point `task_item`, version 1 (places.toml): one button of the
+// task manager. A derived look may put its own file here (docs/looks.md,
+// §11): one library with this component and these parameters. The panel
+// keeps its zone, its presses, its tooltip and its label; what is drawn
+// past `w` × `h` is cut.
+//
+//   t        the task: t.title, t.icon (an image), t.has_icon, t.running,
+//            t.active, t.minimized, t.urgent, t.n (its windows)
+//   w, h     its room (wide with the title, Planum's option "task_titles")
+//   titled   the title is shown
+//   edge     where the running line goes (0 at the top, else the bottom)
+//   hover, press   0 to 1, under the pointer and pressed
+
+language 0.9
+
+library PlanumTask {
+    component TaskItem(t: record, w: number, h: number, titled: bool, edge: number, hover: number, press: number) {
+        size: w, h
+        let ic = ic_t
+        let ix = if(titled, 8, round((w - ic) / 2))
+        let iy = round((h - ic) / 2)
+        // Attention: the neutral tone behind it until it takes the focus.
+        box { from: 0, 0; size: w, h; corner: pl_radius_sm; color: tone_warning
+              opacity: if(t.urgent and not t.active, 45%, 0%) }
+        // The active one: a faint fill of the highlight; hover and press on top.
+        Veil(w, h, hover, press, if(t.active, 0.6, 0), pl_radius_sm)
+        // Running: a line of the highlight along the panel's edge side.
+        box { from: 3, edge; size: w - 6, 2; corner: 0; color: pl_hl
+              opacity: if(t.running, if(t.active, 100%, 70%), 0%) }
+        group {
+            move: ix, iy
+            opacity: if(t.minimized and not t.active, 55%, 100%)
+            image t.icon { at: 0, 0; size: ic, ic; show: t.has_icon }
+            image generic_app { at: 0, 0; size: ic, ic; show: not t.has_icon }
+        }
+        // Several windows: how many, small, at the icon's corner.
+        group {
+            show: t.n > 1
+            box { from: ix + ic - 9, iy + ic - 10; size: 14, 13; corner: pl_radius_sm; color: pl_win }
+            box { from: ix + ic - 8.5, iy + ic - 9.5; size: 13, 12; corner: pl_radius_sm; stroke: 1; color: fg; opacity: 45% }
+            text "{t.n}" { at: ix + ic - 2, iy + ic - 3.5; anchor: center; size: 8.5; weight: weight_regular; family: font
+                           tabular: true; color: fg }
+        }
+        text t.title { at: ix + ic + 6, h / 2; anchor: left center; size: size_body; family: font; lines: 1
+                       width: max(w - ix - ic - 14, 0); color: fg; weight: weight_regular
+                       opacity: if(t.minimized and not t.active, 65%, 100%); show: titled }
+    }
+}
