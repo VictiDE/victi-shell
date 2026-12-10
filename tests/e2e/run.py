@@ -6710,7 +6710,7 @@ def keyring_prompter(s):
     or gcr's prompter."""
     prompter = next((p for p in ("/usr/lib/gcr-prompter", "/usr/libexec/gcr-prompter") if os.path.exists(p)), None)
     if not (shutil.which("gnome-keyring-daemon") and shutil.which("secret-tool") and prompter):
-        print("  SKIPPED the keyring's prompter: gnome-keyring, secret-tool or gcr-prompter is not installed", flush=True)
+        skipped("the keyring's prompter", "gnome-keyring, secret-tool or gcr-prompter is not installed")
         return
     # The bus starts the prompter with its own environment: tell it the display.
     subprocess.run(["dbus-update-activation-environment", "WAYLAND_DISPLAY=e2e", f"XDG_RUNTIME_DIR={s.rt}",
