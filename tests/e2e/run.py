@@ -3664,7 +3664,9 @@ def launch_output(s, look=False):
         s.pointer(*second_at)
         time.sleep(0.3)
         s.chord("LeftMeta", "d")
-        s.until(lambda: launcher_output() is not None, "the launcher from Super+D", timeout=20)
+        # Vitreus's launcher comes through metator's binding, victi-hypr and
+        # its own scene: on a busy machine (a load of 50) more than 20 s.
+        s.until(lambda: launcher_output() is not None, "the launcher from Super+D", timeout=60)
         time.sleep(1)
         return launcher_output()
 
