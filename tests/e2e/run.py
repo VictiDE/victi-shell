@@ -3668,7 +3668,15 @@ def launch_output(s, look=False):
         # its own scene: on a busy machine (a load of 50) more than 20 s.
         s.until(lambda: launcher_output() is not None, "the launcher from Super+D", timeout=60)
         time.sleep(1)
-        return launcher_output()
+        # Read again for a while: under load one reading of the look's
+        # facts came back without its output while the launcher was open
+        # there (the picture shows it).
+        deadline = time.time() + 10
+        got = launcher_output()
+        while got is None and time.time() < deadline:
+            time.sleep(0.5)
+            got = launcher_output()
+        return got
 
     def start(query):
         if look:
