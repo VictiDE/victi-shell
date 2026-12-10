@@ -144,6 +144,19 @@ show()
 }
 
 #[test]
+fn a_shortcut_is_heard_by_its_action_s_name() {
+    let mut h = Host::start(
+        "",
+        r#"
+victi.on("key", function(name, more) victi.indicator({ icon = "coffee", text = name .. ":" .. tostring(more) }) end)
+"#,
+    );
+    h.until_done(1);
+    let l = h.event("key", json!(["ping"]));
+    assert_eq!(Host::of(&l, "indicator")[0]["v"]["text"], "ping:nil", "{l:?}");
+}
+
+#[test]
 fn a_colour_or_a_font_in_a_tree_is_an_error_of_the_call() {
     let mut h = Host::start(
         "",

@@ -1,20 +1,43 @@
-// A plugin's popup under a shell look (a look that runs a shell of its own,
-// such as Vitreus): the look's tray shows the plugin's indicator as a
-// status-notifier item (supervisor/src/plugins/sni.rs), and a press on it
-// opens this, drawn by VictiDE with the kit (lib/kit.scn) in the look's
-// colours, corners and glass (`ls_*` of lib/theme.scn, from the style the
-// look told: supervisor/src/lookstyle.rs).
+// A plugin's popup, drawn by VictiDE with the kit (lib/kit.scn) in the
+// look's colours, corners and glass (`ls_*` of lib/theme.scn, from the
+// style the look told: supervisor/src/lookstyle.rs; VictiDE's own where
+// it told none). It opens from VictiDE's bar (a press of the plugin's
+// indicator, bar/modules/plugins.scn) or, under a look whose bar is not
+// VictiDE's (a shell look such as Vitreus), from the look's tray, which
+// shows the indicator as a status-notifier item (supervisor/src/plugins/
+// sni.rs).
 //
-// It runs only while a shell look is applied and a plugin is enabled. The
-// supervisor says where (supervisor/src/plugins/place.rs: against the
-// point the item was pressed at, on the side away from the look's bar,
-// inside the usable area less the look's room, clear of the corners):
+// It runs only while a plugin that has a popup is enabled, so with none the
+// shell holds nothing of the kit. The supervisor says where
+// (supervisor/src/plugins/place.rs: against the point the indicator was
+// pressed at, on the side away from the bar, inside the usable area less
+// the look's room, clear of the corners):
 //
 //   text pop.screen   the output it opens on ("" closed)
 //   text pop.key      whose popup it is
 //   text pop.name     its name, text pop.glyph its icon
 //   fact pop.x/y      its top left on that output, fact pop.w/h its size
+//   fact pop.ax/ay    the point its item was pressed at (global), if told
+//   fact pop.sx/sy/sw/sh  the bar's screen-sampling item under it, on its
+//                     output (sw 0: not shown): a press there opens the list
+//                     of the plugins that can see the screen ("SEQ sampling")
 //   text plugins.popups   every plugin's popup, laid out (as the bar's)
+//   text plugins.thumbs   the open popup's window thumbnails, in the order
+//                         of its thumbnail rows: {key, t: [{p, app, live}]},
+//                         `p` the file of the newest picture ("" none yet,
+//                         or a blank plate), `app` the app id whose icon a
+//                         blank plate shows (supervisor/src/plugins/thumbs.rs)
+//
+// A plugin's keyboard mode (supervisor/src/plugins/mode.rs) is shown here
+// too, on a surface of its own that never asks for the keyboard (metator
+// holds it while the mode lasts): the plugin's name and the mode's label,
+// each key it lists with what it does, and Escape. A press outside it ends
+// the mode ("SEQ keymode close").
+//
+//   text km.screen    the output it is on ("" none)
+//   text km.title     the plugin's name and the mode's label
+//   text km.glyph     the plugin's icon
+//   text km.rows      [{k, t}]: a key and what it does
 //
 // It also runs under a parts look whose bar is its own (Planum): opened
 // at the plugin's indicator on that panel, in the look's own popup frame
@@ -22,9 +45,9 @@
 // the name at the left over a rule, as the look's own popups.
 //
 // One at a time. It closes on a press outside it, on Escape, and when the
-// item is pressed again (the supervisor). The keyboard in it is the bar's
-// plugin sheet's (bar/modules/plgsheet.scn): Tab and the arrows go along
-// its controls, Enter and Space press, a field is written in. What it asks
+// item is pressed again (the supervisor). The keyboard is in it from the
+// start: Tab and the arrows go along its controls (a list's items one by
+// one), Enter and Space press, a field is written in. What it asks
 // goes into `pop.req` as "SEQ plugin act KEY popup N", "SEQ plugin field
 // KEY popup N HEX" or "SEQ close".
 
@@ -59,8 +82,22 @@ scene PluginPopup {
     fact pop.y = 0
     fact pop.w = 320
     fact pop.h = 200
+    fact pop.ax = 0                // the point it was opened at, global (0, 0: none told)
+    fact pop.ay = 0
+    fact pop.sx = 0                // the bar's screen-sampling item under it (sw 0: none)
+    fact pop.sy = 0
+    fact pop.sw = 0
+    fact pop.sh = 0
     text plugins.popups = "{}"
     text pop.req = ""
+    text km.screen = ""
+    text km.title = ""
+    text km.glyph = ""
+    text km.rows = "[]"
+    fact km_on = false
+    fact km_n = 0
+    model km_rows max 33 { k: text; t: text }
+    event km_close ->
 
     model plg_rows max 32 { k: number; c: number; st: number; y: number; g: number; h: number
                             t: text; sub: text; value: text; glyph: text; tone: number
@@ -101,6 +138,82 @@ scene PluginPopup {
     image plg_im1 = from plg_pic1, 0, 0
     image plg_im2 = from plg_pic2, 0, 0
     image plg_im3 = from plg_pic3, 0, 0
+    // A popup's window thumbnails (rows of kind 15, at most eight): the
+    // logic puts each one's picture (or, on a blank plate, its app's icon
+    // from the icon theme) and its row's place in a slot.
+    text plg_th0 = ""
+    text plg_tn0 = ""
+    fact plg_t0 = false
+    fact plg_tl0 = false
+    fact plg_t0y = 0
+    fact plg_t0h = 0
+    fact plg_t0c = false
+    image plg_ti0 = from plg_th0, 0, 0
+    image plg_tc0 = from plg_tn0, 48, 48
+    text plg_th1 = ""
+    text plg_tn1 = ""
+    fact plg_t1 = false
+    fact plg_tl1 = false
+    fact plg_t1y = 0
+    fact plg_t1h = 0
+    fact plg_t1c = false
+    image plg_ti1 = from plg_th1, 0, 0
+    image plg_tc1 = from plg_tn1, 48, 48
+    text plg_th2 = ""
+    text plg_tn2 = ""
+    fact plg_t2 = false
+    fact plg_tl2 = false
+    fact plg_t2y = 0
+    fact plg_t2h = 0
+    fact plg_t2c = false
+    image plg_ti2 = from plg_th2, 0, 0
+    image plg_tc2 = from plg_tn2, 48, 48
+    text plg_th3 = ""
+    text plg_tn3 = ""
+    fact plg_t3 = false
+    fact plg_tl3 = false
+    fact plg_t3y = 0
+    fact plg_t3h = 0
+    fact plg_t3c = false
+    image plg_ti3 = from plg_th3, 0, 0
+    image plg_tc3 = from plg_tn3, 48, 48
+    text plg_th4 = ""
+    text plg_tn4 = ""
+    fact plg_t4 = false
+    fact plg_tl4 = false
+    fact plg_t4y = 0
+    fact plg_t4h = 0
+    fact plg_t4c = false
+    image plg_ti4 = from plg_th4, 0, 0
+    image plg_tc4 = from plg_tn4, 48, 48
+    text plg_th5 = ""
+    text plg_tn5 = ""
+    fact plg_t5 = false
+    fact plg_tl5 = false
+    fact plg_t5y = 0
+    fact plg_t5h = 0
+    fact plg_t5c = false
+    image plg_ti5 = from plg_th5, 0, 0
+    image plg_tc5 = from plg_tn5, 48, 48
+    text plg_th6 = ""
+    text plg_tn6 = ""
+    fact plg_t6 = false
+    fact plg_tl6 = false
+    fact plg_t6y = 0
+    fact plg_t6h = 0
+    fact plg_t6c = false
+    image plg_ti6 = from plg_th6, 0, 0
+    image plg_tc6 = from plg_tn6, 48, 48
+    text plg_th7 = ""
+    text plg_tn7 = ""
+    fact plg_t7 = false
+    fact plg_tl7 = false
+    fact plg_t7y = 0
+    fact plg_t7h = 0
+    fact plg_t7c = false
+    image plg_ti7 = from plg_th7, 0, 0
+    image plg_tc7 = from plg_tn7, 48, 48
+    text plugins.thumbs = "{}"
     fact shown = false
     fact pk = -1
     fact pf = -1
@@ -127,6 +240,13 @@ scene PluginPopup {
     on press pop_away { emit pop_close }
     on press right pop_away { emit pop_close }
     on press middle pop_away { emit pop_close }
+
+    // The bar's screen-sampling item is under it: a press there opens the
+    // list of the plugins that can see the screen in its place.
+    event pop_samp
+    zone box pop_samp_hit { from: pop.sx, pop.sy; size: pop.sw, pop.sh; cursor: pointer; role: button
+                            label: "Seeing your screen"; active: shown and pop.sw > 0 }
+    on press pop_samp_hit { emit pop_samp }
 
     prop open_t = 0 ~motion_snappy
     on change shown while shown { open_t: 1 }
@@ -211,18 +331,79 @@ scene PluginPopup {
                 image plg_im3 { show: plg_p3; at: plg_p3x * (inner - 2 * space_3), plg_p3y * plg_ch * ui; size: plg_p3w * (inner - 2 * space_3), plg_p3h * plg_ch * ui; fit: contain }
             }
         }
+        // The thumbnails, each on its row's plate (lib/kit.scn, kind 15):
+        // the window's picture, or its app's icon on a blank plate.
+        group {
+            clip box { from: pad, pad + head; size: inner, view_h }
+            group {
+                show: plg_t0
+                move: pad + if(plg_t0c, space_3, space_1) + 4, pad + head + (plg_t0y + 4) * ui - pop_list.scroll + 4
+                image plg_ti0 { show: plg_tl0; at: 0, 0; size: inner - 2 * if(plg_t0c, space_3, space_1) - 8, (plg_t0h - 28) * ui - 8; fit: contain }
+                image plg_tc0 { show: not plg_tl0; at: (inner - 2 * if(plg_t0c, space_3, space_1) - 8 - round(40 * ui)) / 2, ((plg_t0h - 28) * ui - 8 - round(40 * ui)) / 2
+                                  size: round(40 * ui), round(40 * ui); opacity: 70% }
+            }
+            group {
+                show: plg_t1
+                move: pad + if(plg_t1c, space_3, space_1) + 4, pad + head + (plg_t1y + 4) * ui - pop_list.scroll + 4
+                image plg_ti1 { show: plg_tl1; at: 0, 0; size: inner - 2 * if(plg_t1c, space_3, space_1) - 8, (plg_t1h - 28) * ui - 8; fit: contain }
+                image plg_tc1 { show: not plg_tl1; at: (inner - 2 * if(plg_t1c, space_3, space_1) - 8 - round(40 * ui)) / 2, ((plg_t1h - 28) * ui - 8 - round(40 * ui)) / 2
+                                  size: round(40 * ui), round(40 * ui); opacity: 70% }
+            }
+            group {
+                show: plg_t2
+                move: pad + if(plg_t2c, space_3, space_1) + 4, pad + head + (plg_t2y + 4) * ui - pop_list.scroll + 4
+                image plg_ti2 { show: plg_tl2; at: 0, 0; size: inner - 2 * if(plg_t2c, space_3, space_1) - 8, (plg_t2h - 28) * ui - 8; fit: contain }
+                image plg_tc2 { show: not plg_tl2; at: (inner - 2 * if(plg_t2c, space_3, space_1) - 8 - round(40 * ui)) / 2, ((plg_t2h - 28) * ui - 8 - round(40 * ui)) / 2
+                                  size: round(40 * ui), round(40 * ui); opacity: 70% }
+            }
+            group {
+                show: plg_t3
+                move: pad + if(plg_t3c, space_3, space_1) + 4, pad + head + (plg_t3y + 4) * ui - pop_list.scroll + 4
+                image plg_ti3 { show: plg_tl3; at: 0, 0; size: inner - 2 * if(plg_t3c, space_3, space_1) - 8, (plg_t3h - 28) * ui - 8; fit: contain }
+                image plg_tc3 { show: not plg_tl3; at: (inner - 2 * if(plg_t3c, space_3, space_1) - 8 - round(40 * ui)) / 2, ((plg_t3h - 28) * ui - 8 - round(40 * ui)) / 2
+                                  size: round(40 * ui), round(40 * ui); opacity: 70% }
+            }
+            group {
+                show: plg_t4
+                move: pad + if(plg_t4c, space_3, space_1) + 4, pad + head + (plg_t4y + 4) * ui - pop_list.scroll + 4
+                image plg_ti4 { show: plg_tl4; at: 0, 0; size: inner - 2 * if(plg_t4c, space_3, space_1) - 8, (plg_t4h - 28) * ui - 8; fit: contain }
+                image plg_tc4 { show: not plg_tl4; at: (inner - 2 * if(plg_t4c, space_3, space_1) - 8 - round(40 * ui)) / 2, ((plg_t4h - 28) * ui - 8 - round(40 * ui)) / 2
+                                  size: round(40 * ui), round(40 * ui); opacity: 70% }
+            }
+            group {
+                show: plg_t5
+                move: pad + if(plg_t5c, space_3, space_1) + 4, pad + head + (plg_t5y + 4) * ui - pop_list.scroll + 4
+                image plg_ti5 { show: plg_tl5; at: 0, 0; size: inner - 2 * if(plg_t5c, space_3, space_1) - 8, (plg_t5h - 28) * ui - 8; fit: contain }
+                image plg_tc5 { show: not plg_tl5; at: (inner - 2 * if(plg_t5c, space_3, space_1) - 8 - round(40 * ui)) / 2, ((plg_t5h - 28) * ui - 8 - round(40 * ui)) / 2
+                                  size: round(40 * ui), round(40 * ui); opacity: 70% }
+            }
+            group {
+                show: plg_t6
+                move: pad + if(plg_t6c, space_3, space_1) + 4, pad + head + (plg_t6y + 4) * ui - pop_list.scroll + 4
+                image plg_ti6 { show: plg_tl6; at: 0, 0; size: inner - 2 * if(plg_t6c, space_3, space_1) - 8, (plg_t6h - 28) * ui - 8; fit: contain }
+                image plg_tc6 { show: not plg_tl6; at: (inner - 2 * if(plg_t6c, space_3, space_1) - 8 - round(40 * ui)) / 2, ((plg_t6h - 28) * ui - 8 - round(40 * ui)) / 2
+                                  size: round(40 * ui), round(40 * ui); opacity: 70% }
+            }
+            group {
+                show: plg_t7
+                move: pad + if(plg_t7c, space_3, space_1) + 4, pad + head + (plg_t7y + 4) * ui - pop_list.scroll + 4
+                image plg_ti7 { show: plg_tl7; at: 0, 0; size: inner - 2 * if(plg_t7c, space_3, space_1) - 8, (plg_t7h - 28) * ui - 8; fit: contain }
+                image plg_tc7 { show: not plg_tl7; at: (inner - 2 * if(plg_t7c, space_3, space_1) - 8 - round(40 * ui)) / 2, ((plg_t7h - 28) * ui - 8 - round(40 * ui)) / 2
+                                  size: round(40 * ui), round(40 * ui); opacity: 70% }
+            }
+        }
         box { from: pw - space_1 - 2, pad + head + view_h * pop_list.scroll / max(pop_list.content, 1)
               size: 2, view_h * view_h / max(pop_list.content, 1); corner: 1
               color: fg; opacity: if(pop_list.content > view_h + 1, 28%, 0) }
     }
 
-    on change shown { sk_on = false; pk = -1; pf = -1; pop_list.scroll: 0 }
+    // Opened, the logic puts the keyboard on the first control (plugpop.luau).
+    on change shown { pop_list.scroll: 0 }
+    on change shown while not shown { sk_on = false; pk = -1; pf = -1 }
     on key Down while shown { sk_on = true; emit plg_key(1) }
     on key Up while shown { sk_on = true; emit plg_key(-1) }
     on key Tab while shown { sk_on = true; emit plg_key(1) }
-    // Shift+Tab is ISO_Left_Tab under xkb: both said.
     on key Shift+Tab while shown { sk_on = true; emit plg_key(-1) }
-    on key Shift+ISO_Left_Tab while shown { sk_on = true; emit plg_key(-1) }
     on key Right while shown { sk_on = true; emit plg_key(2) }
     on key Left while shown { sk_on = true; emit plg_key(-2) }
     on key Return while shown and pk >= 0 { emit plg_key(0) }
@@ -233,4 +414,60 @@ scene PluginPopup {
     on change pf while pf >= 0 { focus plg_text }
     on change pf while pf < 0 { blur }
     on submit plg_text { emit plg_write }
+
+    // ── a plugin's keyboard mode ─────────────────────────────────
+    surface keymode {
+        size: full, full
+        anchor: center
+        level: overlay
+        reserve: -1
+        keyboard: none
+        open: km_on
+        screens: km.screen
+
+        let km_w = round(320 * max(ui, 1))
+        let km_rh = round(26 * ui)
+        let km_head = round(40 * ui)
+        let km_kw = round(72 * ui)
+        let km_h = km_head + km_n * km_rh + 2 * pad
+        let km_gs = round(icon_sm * ui)
+        // A press anywhere else ends the mode.
+        zone box km_away { from: 0, 0; size: keymode.width, keymode.height; role: button; label: "Leave {km.title}"; active: km_on }
+        on press km_away { emit km_close }
+        on press right km_away { emit km_close }
+        group {
+            move: round((keymode.width - km_w) / 2), keymode.height - km_h - round(120 * ui)
+            body {
+                color: mix(if(ls_glass == 0, surface_0, if(ls_tint >= 0, ls_c_tint, glass_tint)), solid_plate, contrast_on)
+                glass: if(ls_glass == 0, 0%, 100%) - if(ls_glass == 0, 0%, 100%) * contrast_on
+                frost: frost_glass * if(ls_glass >= 0, ls_frost, 1)
+                tint: if(ls_glass >= 0, 40% + 55% * ls_glass_opacity, tint_sheet)
+                dim: dim_sheet
+                lift: lift_sheet
+                refraction: 18%
+                dispersion: 0%
+                highlight: highlight_sheet * if(ls_glass >= 0, ls_rim, 1)
+                shadow: 0, 6, 12, 28% - 28% * contrast_on
+                border: border_w, edge_line
+                box { from: 0, 0; size: km_w, km_h; corner: kit_r_panel }
+            }
+            zone box km_box { from: 0, 0; size: km_w, km_h; corner: kit_r_panel; role: region; label: km.title; active: km_on }
+            group {
+                move: pad + space_1, pad + (km_head - km_gs) / 2
+                PhGlyph(km.glyph, km_gs, accent)
+            }
+            text km.title { at: pad + space_1 + km_gs + space_2, pad + km_head / 2; anchor: left center; size: size_body
+                            weight: weight_strong; color: fg; family: font; width: km_w - 2 * pad - km_gs - space_3; lines: 1 }
+            for r in km_rows {
+                group {
+                    move: pad, pad + km_head + r.index * km_rh
+                    Plate(km_kw, km_rh - space_1, 0, 0, 1, kit_r_control) { }
+                    text r.k { at: km_kw / 2, (km_rh - space_1) / 2; anchor: center center; size: size_body * 0.9
+                               weight: weight_strong; color: fg; family: font }
+                    text r.t { at: km_kw + space_3, (km_rh - space_1) / 2; anchor: left center; size: size_body
+                               color: fg_2; family: font; width: km_w - 2 * pad - km_kw - space_3; lines: 1 }
+                }
+            }
+        }
+    }
 }

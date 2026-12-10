@@ -134,10 +134,10 @@ impl Shell {
     /// victi.toml, now and whenever it changes.
     pub fn set_shared(&self, shared: SharedConfig) {
         // The plugins first: nothing runs for those that are off.
-        let had = self.plugins.any_enabled();
+        let had = self.plugins.any_applet();
         self.plugins.configure(&shared.plugins);
-        // Under a shell look, the popup's scene runs while one is enabled.
-        if had != self.plugins.any_enabled() && self.shell_run().is_some() {
+        // The popup's scene runs while a plugin that has one is enabled.
+        if had != self.plugins.any_applet() {
             self.wake();
         }
         let id = shared.look.id.clone();
@@ -1076,31 +1076,6 @@ impl Shell {
         })
     }
 
-    /// A plugin's popup under a look whose bar is its own (a parts look
-    /// that replaces `bar`, such as Planum): VictiDE's on-demand popup
-    /// scene (plugpop/), opened at the indicator its bar says was pressed
-    /// (`plugin pop KEY X`), drawn in the look's tree with its style
-    /// (Planum's `popup_flat`). Only while a plugin is enabled; a shell
-    /// look plans its own (`use_look_shell`).
-    pub(super) fn use_plugin_popup(&self, planned: &mut Vec<Planned>) {
-        if planned.iter().any(|p| p.kind == Kind::PluginPopup) || !self.plugins.any_enabled() {
-            return;
-        }
-        let own_bar = self.look.lock().unwrap().applied.as_ref().is_some_and(|a| {
-            a.look.manifest.look.kind == vlook::Kind::Parts && a.look.manifest.parts.contains_key("bar")
-        });
-        if own_bar {
-            planned.push(Planned {
-                key: "plugpop".into(),
-                kind: Kind::PluginPopup,
-                say_name: "victi-plugpop".into(),
-                scene: self.scenes().join("plugpop/plugpop.scn"),
-                host: None,
-                terminal: None,
-            });
-        }
-    }
-
     /// A shell look runs its own processes instead of the shell's
     /// replaceable parts (the lock and the dialogs always stay).
     pub(super) fn use_look_shell(&self, planned: &mut Vec<Planned>, outputs: Option<&[String]>) {
@@ -1154,18 +1129,6 @@ impl Shell {
             a.extend(["--no-hud".into(), "--stall".into(), "0".into()]);
             a
         };
-        // A plugin's popup, drawn by VictiDE in the look's style: while a
-        // plugin is enabled.
-        if self.plugins.any_enabled() {
-            planned.push(Planned {
-                key: "plugpop".into(),
-                kind: Kind::PluginPopup,
-                say_name: "victi-plugpop".into(),
-                scene: self.scenes().join("plugpop/plugpop.scn"),
-                host: None,
-                terminal: None,
-            });
-        }
         planned.push(proc(
             "look:hypr".into(),
             format!("{name}'s hyprctl"),

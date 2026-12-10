@@ -1,0 +1,18 @@
+// The window-thumbnail check of tests/e2e/run.py (`--plugins`): a window
+// whose content changes every frame (a bar sweeping across it), so its
+// thumbnail would be made again at the monitor's rate if nothing held it
+// to four a second. Not part of the shell.
+
+language 0.9
+
+scene ThumbsBusy {
+    surface {
+        size: 480, 300
+        kind: window
+        title: "Busy"
+        app_id: "e2e-thumbs-busy"
+    }
+
+    box { from: 0, 0; size: 480, 300; color: rgb(0.1, 0.3, 0.5) }
+    box { from: mod(time * 400, 480), 0; size: 40, 300; color: rgb(1, 0.8, 0.2) }
+}

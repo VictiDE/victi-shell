@@ -41,10 +41,25 @@ return function(shell)
     local plugged = {} -- the plugins' indicators (`text plugins.bar`)
     local list = {}
     local scanning = false
+    -- Where an indicator was last pressed (`ind_at`, before its press).
+    local pressed_x = -1
 
     -- ── the list ─────────────────────────────────────────────────
     local function build()
         local out = {}
+        -- A plugin sees the screen (its live window thumbnails): the
+        -- shell's list of them, each with Stop, at the panel's edge where
+        -- a plugin's popup opens (`ind_at`, below). First, so that the
+        -- list's cap never leaves it out.
+        if fact["sampling.on"] then
+            out[#out + 1] = {
+                key = "sampling", kind = 14, label = text["sampling.glyph"] or "",
+                tip = "Seeing your screen: " .. (text["sampling.who"] or ""),
+                press = function()
+                    shell.request("plugin", "pop", "screen_sampling", pressed_x)
+                end,
+            }
+        end
         if fact["kbd.many"] then
             local label = text["kbd.label"] or ""
             out[#out + 1] = { key = "kbd", kind = 1, label = label ~= "" and string.upper(string.sub(label, 1, 3)) or "?",
@@ -127,6 +142,7 @@ return function(shell)
                 end
             end
             local arranged = first
+            local lead = #first
             for _, n in ipairs(order) do
                 if by[n] ~= nil then
                     arranged[#arranged + 1] = by[n]
@@ -134,9 +150,10 @@ return function(shell)
                 end
             end
             -- The screen being shared is never left out (VictiDE keeps it
-            -- shown wherever an arrangement would put it).
+            -- shown wherever an arrangement would put it), after the
+            -- screen-sampling item, whose place the shell is told.
             if by.capture ~= nil then
-                table.insert(arranged, 1, by.capture)
+                table.insert(arranged, lead + 1, by.capture)
             end
             out = arranged
         end
@@ -210,7 +227,6 @@ return function(shell)
     -- press opens the plugin's popup at the indicator (VictiDE's plugpop/,
     -- in Planum's frame), or is the plugin's when it has none: the
     -- supervisor says which, told where the press was (`ind_at`).
-    local pressed_x = -1
     on("ind_at", function(x)
         pressed_x = math.floor(tonumber(x) or -1)
     end)
@@ -247,7 +263,14 @@ return function(shell)
         end
     end)
 
-    for _, name in ipairs({ "kbd.many", "kbd.caps", "capture.active", "upd.shown", "upd.count", "nl.ok", "nl.on", "notif.enabled", "notif.count", "notif.dnd" }) do
+    on("text:sampling.who", build)
+    -- Where the screen-sampling item is, for a plugin's popup over the
+    -- panel to pass presses on it to the list (plugpop).
+    on("samp_at", function()
+        shell.request("plugin", "sampling-at", math.round(fact.samp_x or 0), math.round(fact.samp_iy or 0),
+            math.round(fact.samp_w or 0), math.round(fact.samp_h or 0))
+    end)
+    for _, name in ipairs({ "kbd.many", "kbd.caps", "capture.active", "sampling.on", "upd.shown", "upd.count", "nl.ok", "nl.on", "notif.enabled", "notif.count", "notif.dnd" }) do
         on("fact:" .. name, function()
             build()
             shell.refresh_card("kbd")

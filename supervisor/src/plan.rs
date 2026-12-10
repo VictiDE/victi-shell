@@ -47,8 +47,8 @@ pub enum Kind {
     /// BlueZ's default pairing agent (netagent/).
     NetAgent,
     Component(String),
-    /// A plugin's popup under a shell look (plugpop/): only while a shell
-    /// look is applied and a plugin is enabled.
+    /// A plugin's popup (plugpop/), under every look: only while a plugin
+    /// that has one is enabled.
     PluginPopup,
     /// A `scaena host` that runs scenes (its role: `victi-host`; each start
     /// of it answers to a name of its own, `group::host_name`).

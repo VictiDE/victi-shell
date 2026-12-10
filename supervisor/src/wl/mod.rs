@@ -23,6 +23,7 @@ pub mod capture;
 pub mod gamma;
 pub mod selection;
 mod shm;
+pub mod thumbs;
 pub mod upright;
 pub mod watch;
 
@@ -136,6 +137,8 @@ pub(crate) struct Job {
     pub transform: Option<Transform>,
     pub ready: bool,
     pub failed: Option<String>,
+    /// The session was stopped (its window went).
+    pub stopped: bool,
 }
 
 /// The data offered with one selection: its types, as they are announced.
@@ -416,6 +419,7 @@ impl Dispatch<ext_image_copy_capture_session_v1::ExtImageCopyCaptureSessionV1, u
             } => j.formats.push(f),
             ext_image_copy_capture_session_v1::Event::Done => j.constraints = true,
             ext_image_copy_capture_session_v1::Event::Stopped => {
+                j.stopped = true;
                 j.failed
                     .get_or_insert_with(|| "the compositor stopped the capture".to_owned());
             }

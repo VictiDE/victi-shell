@@ -47,6 +47,21 @@ pub const MAX_ITEMS: usize = 50;
 pub const MAX_MENU: usize = 24;
 /// A tree handed over larger than this, as JSON, is refused.
 pub const MAX_JSON: usize = 64 * 1024;
+/// A thumbnail row's height, in units of `ui`: its picture's box and its
+/// label under it.
+pub const THUMB_ROW: f64 = 132.0;
+
+/// How many thumbnails a tree shows (cards' counted).
+pub fn thumbnails(blocks: &[Value]) -> usize {
+    blocks
+        .iter()
+        .map(|b| match b["type"].as_str() {
+            Some("thumbnail") => 1,
+            Some("card") => thumbnails(b["items"].as_array().map_or(&[][..], Vec::as_slice)),
+            _ => 0,
+        })
+        .sum()
+}
 
 fn obj(v: &Value, what: &str) -> Result<Map<String, Value>, String> {
     match v {
@@ -362,6 +377,24 @@ fn block(v: &Value, in_card: bool, count: &mut usize, canvases: &mut usize) -> R
             }
             json!({ "type": w, "items": out })
         }
+        // A live picture of a window, by its id as the `windows` read gives
+        // it: an opaque handle. The plugin never gets the pixels: the shell
+        // captures and draws it (`super::thumbs`), and only in a popup.
+        "thumbnail" => {
+            only(&m, &["type", "window", "label", "id"], w)?;
+            let window = m
+                .get("window")
+                .and_then(|v| {
+                    v.as_str()
+                        .map(str::to_owned)
+                        .or_else(|| v.as_u64().map(|n| n.to_string()))
+                })
+                .ok_or("thumbnail: window, a window's id as the windows read gives it")?;
+            if window.is_empty() || window.len() > 64 || window.chars().any(|c| c.is_control() || c.is_whitespace()) {
+                return Err("thumbnail: window, a window's id as the windows read gives it".into());
+            }
+            json!({ "type": w, "window": window, "label": text(&m, "label", w, 120)?, "id": id(&m, w, false)? })
+        }
         "canvas" => {
             only(&m, &["type", "height", "items"], w)?;
             *canvases += 1;
@@ -600,6 +633,12 @@ fn flatten_one(b: &Value, out: &mut Vec<Value>) {
         "canvas" => {
             r["height"] = b["height"].clone();
         }
+        // The window's id goes in `item`: what a press of it says.
+        "thumbnail" => {
+            r["id"] = json!(s("id"));
+            r["item"] = json!(s("window"));
+            r["text"] = json!(s("label"));
+        }
         _ => return,
     }
     out.push(r);
@@ -652,7 +691,7 @@ pub fn canvas_lines(blocks: &[Value]) -> (Vec<Value>, Vec<Value>) {
 }
 
 /// The kinds of row as lib/kit.scn numbers them.
-const KINDS: [&str; 14] = [
+const KINDS: [&str; 15] = [
     "heading",
     "text",
     "stat",
@@ -667,6 +706,7 @@ const KINDS: [&str; 14] = [
     "icon",
     "separator",
     "canvas",
+    "thumbnail",
 ];
 
 /// A row's height in units of the scene's `ui` (1 at the default font
@@ -709,6 +749,7 @@ fn height(r: &Value) -> f64 {
         "icon" => 76.0,
         "separator" => 13.0,
         "canvas" => r["height"].as_f64().unwrap_or(64.0),
+        "thumbnail" => THUMB_ROW,
         _ => 0.0,
     }
 }
@@ -827,6 +868,34 @@ pub fn scene_canvas(series: &[Value], shapes: &[Value]) -> (Vec<Value>, Vec<Valu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_thumbnail_is_a_handle_drawn_by_the_shell_and_a_popup_s_only() {
+        let ok = json!([
+            { "type": "thumbnail", "window": "limen-window-4", "label": "Terminal", "id": "pick" },
+            { "type": "card", "items": [ { "type": "thumbnail", "window": "limen-window-5" } ] },
+        ]);
+        let b = blocks(&ok, MAX_POPUP).unwrap();
+        assert_eq!(thumbnails(&b), 2);
+        let rows = flatten(&b);
+        assert_eq!(rows[0]["kind"], "thumbnail");
+        assert_eq!(rows[0]["item"], "limen-window-4");
+        assert_eq!(rows[0]["id"], "pick");
+        let (scene, _) = scene_rows(&rows);
+        assert_eq!(scene[0]["k"], 15);
+        assert_eq!(scene[0]["h"], THUMB_ROW);
+        // Pixels, a path or a picture cannot be given in place of a window.
+        for bad in [
+            json!([{ "type": "thumbnail" }]),
+            json!([{ "type": "thumbnail", "window": "" }]),
+            json!([{ "type": "thumbnail", "window": "a b" }]),
+            json!([{ "type": "thumbnail", "window": "w", "src": "pic:x" }]),
+            json!([{ "type": "thumbnail", "window": "w", "pixels": [1, 2, 3] }]),
+            json!([{ "type": "thumbnail", "window": { "path": "/run/x.png" } }]),
+        ] {
+            assert!(blocks(&bad, MAX_POPUP).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn blocks_take_only_the_kits_fields_and_the_looks_tones() {

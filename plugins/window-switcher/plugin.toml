@@ -1,0 +1,28 @@
+[plugin]
+id = "window-switcher"
+name = "Window switcher"
+version = "1.0.0"
+author = "VictiDE"
+licence = "GPL-3.0-or-later"
+description = "The open windows as small live pictures in a popup from the bar; choosing one goes to it."
+kind = "shell"
+icon = "squares-four"
+
+[requires]
+api = 1
+victide = ">=0.3.0"
+
+[shell]
+main = "main.luau"
+provides = ["indicator", "applet"]
+
+[permissions]
+read = ["windows"]
+control = ["windows"]
+window_thumbnails = true
+
+[permissions.why]
+read = "To list the open windows."
+control = "To go to the window you choose."
+window_thumbnails = "To show each window as a small picture in its popup, only while the popup is open."
+

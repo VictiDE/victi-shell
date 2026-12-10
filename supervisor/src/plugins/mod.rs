@@ -19,12 +19,17 @@
 mod dev;
 mod filewatch;
 pub mod host;
+pub mod keys;
 pub mod kit;
+pub mod mode;
 pub mod picture;
 pub mod place;
 pub mod popup;
+pub mod remaps;
+pub mod sampling;
 pub mod sni;
 pub mod system;
+pub mod thumbs;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -113,6 +118,10 @@ struct Entry {
     /// Run from a folder by `victi-plugin run DIR` for as long as that
     /// runs ([`dev`]): not approved, started again when its files change.
     dev: bool,
+    /// Its files are the ones approved (its manifest is the approved
+    /// one): its key remaps may apply ([`remaps`]), even while its host
+    /// does not run.
+    approved: bool,
     /// That command's connection, told what happens to it.
     dev_say: Option<std::os::unix::net::UnixStream>,
     /// Its canvas's pictures kept in the runtime folder, oldest first.
@@ -157,6 +166,7 @@ impl Entry {
             options: json!({}),
             watching: Vec::new(),
             dev: false,
+            approved: false,
             dev_say: None,
             run: 0,
             pictures: Pictures::default(),
@@ -185,6 +195,11 @@ struct Inner {
     /// The enabled ids, in the order they were enabled.
     enabled: Vec<String>,
     options: BTreeMap<String, toml::Table>,
+    /// The person's keys for the plugins' shortcuts (`[plugins.keys]`).
+    keys: victi_config::plugin::keys::Overrides,
+    /// The plugins whose remaps and keyboard mode are off
+    /// (`[plugins] keys_off`).
+    keys_off: Vec<String>,
     entries: BTreeMap<String, Entry>,
     /// Something was published: from then on the feeds always say all.
     published: bool,
@@ -199,6 +214,9 @@ pub struct Plugins {
     inner: Mutex<Inner>,
     /// The bars': `text plugins.bar`, `text plugins.popups`.
     pub bar: Arc<Feed>,
+    /// The bars' too: `text plugins.open`, whose popup is open (its
+    /// indicator is drawn lit).
+    pub bar_open: Arc<Feed>,
     /// The desktop widgets': `text plugins.widgets`.
     pub widgets: Arc<Feed>,
     /// The launcher's: `fact plugins.search`, `text plugins.hits`.
@@ -222,11 +240,31 @@ pub struct Plugins {
     pub popup_feed: Arc<Feed>,
     placer: Mutex<Option<popup::Placer>>,
     popup_open: Mutex<Option<popup::Open>>,
+    /// Where each output's bar shows the screen-sampling item (x, y, w, h
+    /// on the output, then the output's origin), told by the bar.
+    sampling_at: Mutex<std::collections::BTreeMap<String, [f64; 6]>>,
     /// The running plugins' folders, watched ([`filewatch`]).
     files: Mutex<filewatch::Watch>,
     /// Told after each publish: the plugins' arrangements and indicators
     /// may have changed (the shell works the places out again).
     arranged: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// The last `plugin-keys` request sent to metator ([`keys`]).
+    keys_sent: Mutex<Option<String>>,
+    /// The last `plugin-remaps` request sent to metator ([`remaps`]).
+    remaps_sent: Mutex<Option<String>>,
+    /// The plugins whose keys the panic combination turned off for the
+    /// session ([`remaps`]).
+    keys_dropped: Mutex<std::collections::BTreeSet<String>>,
+    /// A plugin's keyboard mode ([`mode`]), and its panel's lines for the
+    /// popup's scene.
+    mode: Mutex<mode::ModeState>,
+    pub mode_feed: Arc<Feed>,
+    /// Window thumbnails in the popup open ([`thumbs`]), and their lines
+    /// for the popup's scene (`text plugins.thumbs`).
+    thumbs: Mutex<thumbs::Thumbs>,
+    pub thumbs_feed: Arc<Feed>,
+    /// The bars': `fact sampling.on`, `text sampling.who` ([`sampling`]).
+    pub sampling_feed: Arc<Feed>,
 }
 
 /// The data folder of a plugin.
@@ -244,6 +282,7 @@ impl Plugins {
             me: me.clone(),
             inner: Mutex::new(Inner::default()),
             bar: Arc::new(Feed::default()),
+            bar_open: Arc::new(Feed::default()),
             widgets: Arc::new(Feed::default()),
             launcher: Arc::new(Feed::default()),
             asker: Mutex::new(None),
@@ -255,8 +294,21 @@ impl Plugins {
             popup_feed: Arc::new(Feed::default()),
             placer: Mutex::new(None),
             popup_open: Mutex::new(None),
+            sampling_at: Mutex::new(std::collections::BTreeMap::new()),
             files: Mutex::new(filewatch::Watch::default()),
             arranged: Mutex::new(None),
+            keys_sent: Mutex::new(None),
+            remaps_sent: Mutex::new(None),
+            keys_dropped: Mutex::new(std::collections::BTreeSet::new()),
+            mode: Mutex::new(mode::ModeState::default()),
+            mode_feed: Arc::new(Feed::new(vec!["text km.screen ".to_owned()])),
+            thumbs: Mutex::new(thumbs::Thumbs::default()),
+            thumbs_feed: Arc::new(Feed::new(vec!["text plugins.thumbs {}".to_owned()])),
+            sampling_feed: Arc::new(Feed::new(vec![
+                "fact sampling.on false".to_owned(),
+                "text sampling.who ".to_owned(),
+                format!("text sampling.glyph {}", kit::glyph("eye")),
+            ])),
         })
     }
 
@@ -354,6 +406,15 @@ impl Plugins {
     /// was disabled, gives the running ones their options when they changed.
     pub fn configure(&self, cfg: &PluginsConfig) {
         let mut inner = self.inner.lock().unwrap();
+        if inner.keys != cfg.keys || inner.keys_off != cfg.keys_off {
+            inner.keys = cfg.keys.clone();
+            inner.keys_off = cfg.keys_off.clone();
+            if inner.enabled == cfg.enabled && inner.options == cfg.options {
+                drop(inner);
+                self.send_shortcuts();
+                return;
+            }
+        }
         if inner.enabled == cfg.enabled && inner.options == cfg.options && !inner.enabled.is_empty() {
             return;
         }
@@ -402,6 +463,7 @@ impl Plugins {
         self.sources_check();
         self.files_check();
         self.publish();
+        self.send_shortcuts();
     }
 
     fn option_values(&self, inner: &Inner, id: &str) -> Value {
@@ -431,7 +493,7 @@ impl Plugins {
         let mut e = Entry::new(p);
         e.options = options;
         match plugin::readiness(&e.plugin, approvals) {
-            Readiness::Runs { .. } => {}
+            Readiness::Runs { .. } => e.approved = true,
             other => {
                 e.state = match &other {
                     Readiness::NeedsApproval { .. } => "needs-approval",
@@ -616,6 +678,8 @@ impl Plugins {
             let manifest = self.with(id, |e| e.plugin.manifest.clone());
             let asker = self.asker.lock().unwrap().clone();
             let r = match (manifest, asker) {
+                // The keyboard mode is the plugins' own business ([`mode`]).
+                (Some(m), _) if what == "mode" => self.mode_ask(id, &m, &name),
                 (Some(m), Some(a)) => a(id, &m, &what, &name, &args),
                 _ => Err("the shell cannot answer that now".into()),
             };
@@ -661,6 +725,16 @@ impl Plugins {
 
     /// The registry, said to the scenes, to `plugin watch` and to the tray.
     pub fn publish(&self) {
+        // A mode whose plugin no longer runs ends.
+        self.mode_check();
+        // Tables follow what is enabled and approved (only a change is sent).
+        self.send_remaps();
+        // The shell's list of the plugins that may see the screen, and its
+        // tray item under a shell look (worked out before the registry is
+        // locked: they read it).
+        let sampling = (!self.sampling_may().is_empty()).then(|| drawn(sampling::KEY, &self.sampling_blocks()));
+        let sampling_item = self.sampling_entry();
+        self.sampling_feed.set(self.sampling_lines());
         let mut inner = self.inner.lock().unwrap();
         if inner.entries.is_empty() && !inner.published {
             return;
@@ -695,6 +769,9 @@ impl Plugins {
             }
             search |= e.search;
         }
+        if let Some(s) = sampling {
+            popups.insert(sampling::KEY.to_owned(), s);
+        }
         self.bar.set(vec![
             format!("text plugins.bar {}", Value::Array(bar)),
             format!("text plugins.popups {}", Value::Object(popups.clone())),
@@ -715,6 +792,10 @@ impl Plugins {
         w.retain_mut(|s| writeln!(s, "{line}").is_ok());
         drop(w);
         if let Some(x) = self.export.lock().unwrap().as_mut() {
+            let mut list = list;
+            if let (Some(item), Some(l)) = (sampling_item, list.as_array_mut()) {
+                l.push(item);
+            }
             x.update(&list);
         }
         let arranged = self.arranged.lock().unwrap().clone();
@@ -922,6 +1003,9 @@ impl Plugins {
     /// element's id and value are worked out here, from what the plugin
     /// last drew, so a scene never handles them.
     pub fn act(&self, id: &str, place: &str, n: u64) -> Result<(), String> {
+        if id == sampling::KEY && place == "popup" {
+            return self.sampling_act(n);
+        }
         let blocks = self
             .with(id, |e| {
                 if place == "widget" {
@@ -939,7 +1023,7 @@ impl Plugins {
         let (element, value) = match (s("kind").as_str(), what) {
             ("button", 0) => (s("id"), Value::Null),
             ("toggle", 0) => (s("id"), json!(!r["on"].as_bool().unwrap_or(false))),
-            ("item", 0) => (s("id"), r["item"].clone()),
+            ("item" | "thumbnail", 0) => (s("id"), r["item"].clone()),
             ("buttons", 1..=4) => (s(&format!("bi{}", what - 1)), Value::Null),
             ("slider", 5 | 6) => {
                 let step = if num("step") > 0.0 {
@@ -998,10 +1082,16 @@ impl Plugins {
         }
     }
 
-    /// Whether any plugin is enabled (the popup's scene runs under a shell
-    /// look only then).
-    pub fn any_enabled(&self) -> bool {
-        !self.inner.lock().unwrap().enabled.is_empty()
+    /// Whether an enabled plugin provides an applet or has a keyboard
+    /// mode: the plugins' popup scene (plugpop/), which draws both, runs
+    /// only then, under any look.
+    pub fn any_applet(&self) -> bool {
+        let inner = self.inner.lock().unwrap();
+        inner.enabled.iter().filter_map(|id| inner.entries.get(id)).any(|e| {
+            let m = &e.plugin.manifest;
+            m.shell.as_ref().is_some_and(|s| s.provides(Provide::Applet))
+                || (m.permissions.keyboard_mode && m.keys.mode.is_some())
+        })
     }
 
     /// The enabled plugins that draw a desktop widget: id and name, for the
@@ -1128,6 +1218,43 @@ impl Plugins {
                 let hits = self.search(&q);
                 Ok(json!({ "q": q, "hits": hits }).to_string())
             }
+            // The enabled plugins' shortcuts, as they stand (Settings'
+            // list); `keys reload` sends them to metator again.
+            ["keys"] => Ok(self.shortcuts_json().to_string()),
+            // Plugins' keys turned off by the panic combination for the
+            // session; `keys-on ID` turns one's back on (Settings).
+            ["keys-dropped"] => Ok(self.keys_dropped_json().to_string()),
+            ["keys-on", id] => Ok(json!({ "on": self.keys_on(id) }).to_string()),
+            // What metator is told of the remaps (tests).
+            ["remaps"] => Ok(json!(self.remaps_request()).to_string()),
+            // What the open popup's thumbnails show, and how many pictures
+            // were made (tests, `victi-plugin`).
+            ["thumbs"] => Ok(self.thumbs_status().to_string()),
+            // The bar's "stop" for a plugin's thumbnails and screen colours,
+            // for the session; `sampling-on ID` lets it again (Settings).
+            ["sampling-stop", id] => {
+                if !self.inner.lock().unwrap().entries.contains_key(*id) {
+                    return Err(format!("{id} is not enabled"));
+                }
+                self.sampling_stop(id);
+                Ok(String::new())
+            }
+            ["sampling-on", id] => {
+                self.sampling_resume(id);
+                Ok(String::new())
+            }
+            ["sampling-stopped"] => Ok(json!(self.sampling_stopped()).to_string()),
+            ["keys", "reload"] => {
+                self.metator_back();
+                Ok(self.shortcuts_json().to_string())
+            }
+            // metator's `plugin-key` (tests send it by hand).
+            ["key", id, action] => {
+                self.shortcut_pressed(id, action)?;
+                Ok(String::new())
+            }
+            // The keyboard mode on now: its plugin's id, or null.
+            ["mode"] => Ok(json!(self.mode_on()).to_string()),
             ["show", id] => {
                 let inner = self.inner.lock().unwrap();
                 let e = inner.entries.get(*id).ok_or_else(|| format!("{id} is not enabled"))?;
@@ -1156,7 +1283,7 @@ impl Plugins {
                 self.scene_request(&w);
                 Ok(String::new())
             }
-            _ => Err("plugin: list, status ID, enable ID, disable ID, restart ID, search WORDS, show ID, press|scroll|menu|open|close|action|result ID …, watch".into()),
+            _ => Err("plugin: list, status ID, enable ID, disable ID, restart ID, search WORDS, show ID, mode, keys [reload], key ID ACTION, press|scroll|menu|open|close|action|result ID …, watch".into()),
         }
     }
 }

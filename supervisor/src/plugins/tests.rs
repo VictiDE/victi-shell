@@ -57,7 +57,7 @@ fn install(e: &Env, id: &str, main: &str, approve: bool) {
 fn cfg(ids: &[&str]) -> PluginsConfig {
     PluginsConfig {
         enabled: ids.iter().map(|s| (*s).to_owned()).collect(),
-        options: Default::default(),
+        ..Default::default()
     }
 }
 
@@ -504,5 +504,123 @@ fn a_picture_among_other_blocks_reaches_the_popup() {
             .as_array()
             .is_some_and(|m| m.iter().any(|m| m["k"] == 4))
     });
+    p.stop();
+}
+
+/// Window thumbnails are live only while the granted plugin's popup is
+/// open and it runs: none with the popup closed, while locked, once
+/// stopped from the bar, once its host is gone (as a hung one is
+/// stopped) or once it is turned off; the bar's item follows.
+#[test]
+fn thumbnails_are_live_only_while_the_popup_is_open_and_the_plugin_runs() {
+    let Some(exe) = host_exe() else { return };
+    let e = env();
+    let d = e.t.path().join("data/victi/plugins").join("peek");
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(
+        d.join("plugin.toml"),
+        "[plugin]\nid = \"peek\"\nname = \"Peek\"\nversion = \"1.0.0\"\nkind = \"shell\"\n[requires]\napi = 1\n\
+         [shell]\nmain = \"main.luau\"\nprovides = [\"indicator\", \"applet\"]\n\
+         [permissions]\nread = [\"windows\"]\nwindow_thumbnails = true\n",
+    )
+    .unwrap();
+    std::fs::write(
+        d.join("main.luau"),
+        "victi.indicator({ icon = 'note' })\nvicti.popup({ victi.kit.thumbnail({ window = 'w1' }) })\n",
+    )
+    .unwrap();
+    plugin::approve(&plugin::find("peek").unwrap()).unwrap();
+    let p = Plugins::new();
+    p.set_exe(exe);
+    p.set_placer(std::sync::Arc::new(|x, y, _| {
+        Some(super::popup::Placed {
+            output: "DP-1".into(),
+            x,
+            y,
+            w: 320.0,
+            h: 200.0,
+        })
+    }));
+    p.configure(&cfg(&["peek"]));
+    wait_for("running", || state(&p, "peek") == "running");
+    p.thumbs_windows(vec![thumbs::Win {
+        id: "w1".into(),
+        app_id: "foot".into(),
+        capture: "c1".into(),
+        secret: false,
+    }]);
+    let live = || p.thumbs_status()["live"].as_u64().unwrap_or(0);
+    let item = || p.sampling_feed.snapshot().1.join("\n");
+    assert_eq!(live(), 0, "its popup closed");
+    p.activated("peek", 100, 20);
+    wait_for("live", || live() == 1);
+    assert_eq!(p.sampling_now(), vec![("peek".to_owned(), "Peek".to_owned())]);
+    assert!(
+        item().contains("fact sampling.on true") && item().contains("text sampling.who Peek"),
+        "{}",
+        item()
+    );
+    // The bar's item, under the popup: told to the popup's scene, and a
+    // press on it there opens the list in the popup's place.
+    let feed = || p.popup_feed.snapshot().1.join("\n");
+    assert!(feed().contains("fact pop.sw 0"), "{}", feed());
+    p.sampling_at("DP-1", [900.0, 4.0, 90.0, 30.0, 0.0, 0.0]);
+    assert!(
+        feed().contains("fact pop.sx 900") && feed().contains("fact pop.sw 90"),
+        "{}",
+        feed()
+    );
+    p.popup_request("7 sampling");
+    assert_eq!(p.popup_shown().map(|o| o.key), Some(sampling::KEY.to_owned()));
+    assert!(feed().contains("fact pop.sw 0"), "not over the list: {}", feed());
+    wait_for("not live with its popup closed", || live() == 0);
+    p.popup_close();
+    p.activated("peek", 100, 20);
+    wait_for("live", || live() == 1);
+    // The bar's list names it, with Stop; its Stop stops it for the session.
+    assert_eq!(p.sampling_may(), vec![("peek".to_owned(), "Peek".to_owned())]);
+    p.sampling_stop("peek");
+    assert_eq!(live(), 0, "stopped");
+    assert!(item().contains("fact sampling.on false"), "{}", item());
+    assert!(p.sampling_may().is_empty(), "a stopped plugin is not listed");
+    assert_eq!(p.sampling_stopped(), vec!["peek".to_owned()]);
+    p.sampling_resume("peek");
+    assert_eq!(live(), 1, "on again");
+    p.set_locked(true);
+    assert_eq!(live(), 0, "locked");
+    p.set_locked(false);
+    assert_eq!(live(), 1);
+    // A secret window: a blank plate at once.
+    p.thumbs_windows(vec![thumbs::Win {
+        id: "w1".into(),
+        app_id: "foot".into(),
+        capture: "c1".into(),
+        secret: true,
+    }]);
+    assert_eq!(live(), 0, "secret");
+    p.thumbs_windows(vec![thumbs::Win {
+        id: "w1".into(),
+        app_id: "foot".into(),
+        capture: "c1".into(),
+        secret: false,
+    }]);
+    assert_eq!(live(), 1);
+    // Its host gone, as a hung one is stopped: nothing live.
+    let pid = p.with("peek", |e| e.pid).unwrap();
+    // SAFETY: the host is this test's child.
+    unsafe {
+        libc::kill(pid as i32, libc::SIGKILL);
+    }
+    wait_for("not live once its host is gone", || live() == 0);
+    wait_for("running again", || state(&p, "peek") == "running");
+    p.activated("peek", 100, 20);
+    if p.popup_shown().is_none() {
+        p.activated("peek", 100, 20);
+    }
+    wait_for("live again", || live() == 1);
+    // Turned off: its popup closes, nothing live, no item.
+    p.configure(&cfg(&[]));
+    assert_eq!(live(), 0, "turned off");
+    assert!(item().contains("fact sampling.on false"), "{}", item());
     p.stop();
 }

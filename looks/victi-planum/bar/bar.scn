@@ -143,6 +143,20 @@ scene Planum {
     text arrange.menu_more = "*"
     text arrange.desktop_menu = "*"
     text arrange.hidden = "[]"
+    // The screen-sampling item: a plugin with live window thumbnails, named
+    // (supervisor/src/plugins/sampling.rs); a press opens the shell's list
+    // at the panel's edge, where a plugin's popup opens (`plugin pop`).
+    fact sampling.on = false
+    text sampling.who = ""
+    text sampling.glyph = ""
+    // Its place while shown (first of the indicators), told to the shell
+    // ("SEQ plugin sampling-at X Y W H"): a plugin's popup covers the
+    // panel, and presses on the item reach the list through it.
+    event samp_at
+    fact samp_x = 0
+    fact samp_iy = 0
+    fact samp_w = 0
+    fact samp_h = 0
     fact wm.present = false
     text wm.state = ""
     fact kbd.many = false

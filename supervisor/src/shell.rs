@@ -534,6 +534,7 @@ impl Listener for Heard {
 impl Shell {
     pub fn new(paths: Paths, stop: Arc<Stop>, say: Arc<dyn Say>, timing: Timing) -> Arc<Shell> {
         let shots_dir = paths.own.join("screenshot");
+        let thumbs_dir = paths.own.join("thumbnails");
         // Without a home, the scaled wallpapers go in the supervisor's own
         // folder, and the choice is not kept.
         let wall_cache = user_dir("XDG_CACHE_HOME", ".cache")
@@ -670,6 +671,8 @@ impl Shell {
             let shell = me.upgrade()?;
             shell.place_popup(x, y, body)
         }));
+        // Window thumbnails are written in the shell's own runtime folder.
+        shell.plugins.set_thumbs_dir(thumbs_dir);
         shell
     }
 
@@ -1140,6 +1143,13 @@ impl Shell {
     pub fn set_wm(&self, state: Option<&State>) {
         self.set_wm_state(state);
         self.tell_plugins_wm();
+        // Thumbnails follow the windows (gone, made secret, captured by
+        // another identifier): none without metator.
+        self.plugins.thumbs_windows(
+            state
+                .map(|s| s.windows.iter().map(crate::plugins::thumbs::Win::of).collect())
+                .unwrap_or_default(),
+        );
     }
 
     /// What plugins watch of the window manager's state, when it changed.
@@ -1360,6 +1370,43 @@ impl Shell {
             // A look's own bar (Planum): a plugin's indicator pressed at x:
             // its popup there (plugpop/), or the plugin's press.
             ("plugin", ["pop", key, x]) => self.plugin_pop(output, key, x),
+            // An indicator's popup, at a point of this bar's output: the
+            // point made global (plugins/popup.rs).
+            ("plugin", ["popup", key, x, y]) => {
+                let (Ok(x), Ok(y)) = (x.parse::<f64>(), y.parse::<f64>()) else {
+                    return;
+                };
+                let origin = output.and_then(|name| {
+                    let wm = self.wm.lock().unwrap();
+                    let st = wm.state.as_ref()?;
+                    st.outputs
+                        .iter()
+                        .find(|o| o.name == name)
+                        .map(|o| (o.rect[0], o.rect[1]))
+                });
+                let (ox, oy) = origin.unwrap_or((0.0, 0.0));
+                self.plugins
+                    .activated(key, (ox + x).round() as i32, (oy + y).round() as i32);
+            }
+            // Where a bar's screen-sampling item is on its output
+            // (plugins/popup.rs: a popup over it passes presses on it).
+            ("plugin", ["sampling-at", x, y, w, h]) => {
+                let n = [x, y, w, h].map(|v| v.parse::<f64>().unwrap_or(0.0));
+                let Some(name) = output else {
+                    return;
+                };
+                let origin = {
+                    let wm = self.wm.lock().unwrap();
+                    wm.state.as_ref().and_then(|st| {
+                        st.outputs
+                            .iter()
+                            .find(|o| o.name == name)
+                            .map(|o| (o.rect[0], o.rect[1]))
+                    })
+                };
+                let (ox, oy) = origin.unwrap_or((0.0, 0.0));
+                self.plugins.sampling_at(name, [n[0], n[1], n[2], n[3], ox, oy]);
+            }
             // A plugin's indicator, popup or menu (plugins/mod.rs).
             ("plugin", rest) => self.plugins.scene_request(rest),
             ("night", ["toggle"]) => {
@@ -1707,7 +1754,28 @@ impl Shell {
                     self.applied_look_options(),
                     self.places.context(),
                 );
+                s.set_keys_dropped(self.plugins.keys_dropped());
+                s.set_sampling_stopped(self.plugins.sampling_stopped().into_iter().collect());
                 let out = s.answer(words)?;
+                // A plugin's screen sampling turned on (or off) for the
+                // session: nothing is written, the shell does it.
+                if let ["set" | "reset", id, value @ ..] = words
+                    && let Some(plugin) = id.strip_prefix("psample:")
+                {
+                    if words[0] == "reset" || matches!(value, ["on" | "true" | "yes" | "1"]) {
+                        self.plugins.sampling_resume(plugin);
+                    } else {
+                        self.plugins.sampling_stop(plugin);
+                    }
+                }
+                // A plugin's keys turned on: on for the session too, after
+                // the panic combination.
+                if let ["set" | "reset", id, value @ ..] = words
+                    && let Some(plugin) = id.strip_prefix("pkeys:")
+                    && (words[0] == "reset" || matches!(value, ["on" | "true" | "yes" | "1"]))
+                {
+                    self.plugins.keys_on(plugin);
+                }
                 // Appearance starts with the look.
                 if let ["rows", page] = words
                     && victi_config::settings::catalog::Page::from_id(page)
@@ -2289,6 +2357,8 @@ impl Shell {
             crate::debug!("the session is {}", if locked { "locked" } else { "unlocked" });
         }
         self.lock_feed.set(crate::polkit::lock_lines(locked));
+        // Nothing of the screen reaches a plugin while locked.
+        self.plugins.set_locked(locked);
     }
 
     /// At start: logind's word on whether the session is locked (a shell
@@ -3309,7 +3379,12 @@ impl Shell {
                     self.night_feed.clone(),
                     self.updates_feed.clone(),
                     self.plugins.bar.clone(),
+                    self.plugins.bar_open.clone(),
                 ];
+                // The screen-sampling item: a bar that draws it.
+                if scenefile::declares(scene, "fact", "sampling.on") {
+                    feeds.push(self.plugins.sampling_feed.clone());
+                }
                 // A look's panel with task buttons: its output's windows,
                 // and [dock]'s settings for what is kept in it.
                 if scenefile::declares(scene, "text", "wm.windows") {
@@ -3335,7 +3410,12 @@ impl Shell {
                     self.night_feed.clone(),
                     self.updates_feed.clone(),
                     self.plugins.bar.clone(),
+                    self.plugins.bar_open.clone(),
                 ];
+                // The screen-sampling item: a bar that draws it.
+                if scenefile::declares(scene, "fact", "sampling.on") {
+                    feeds.push(self.plugins.sampling_feed.clone());
+                }
                 if scenefile::declares(scene, "text", "notif.list") {
                     feeds.push(self.notif_list.clone());
                 }
@@ -3405,7 +3485,12 @@ impl Shell {
             ],
             Kind::NetAgent => vec![self.theme.clone(), self.current_output.clone(), self.lock_feed.clone()],
             Kind::Component(_) => vec![self.theme.clone()],
-            Kind::PluginPopup => vec![self.look_style_feed.clone(), self.plugins.popup_feed.clone()],
+            Kind::PluginPopup => vec![
+                self.look_style_feed.clone(),
+                self.plugins.popup_feed.clone(),
+                self.plugins.mode_feed.clone(),
+                self.plugins.thumbs_feed.clone(),
+            ],
             Kind::Host(_) | Kind::Look(_) => Vec::new(),
         }
     }
@@ -3729,7 +3814,21 @@ impl Shell {
         self.use_tuned_scenes(&config, &mut planned);
         self.use_netagent_scene(&config, &mut planned);
         self.use_look_shell(&mut planned, outputs.as_deref());
-        self.use_plugin_popup(&mut planned);
+        // A plugin's popup and a keyboard mode's panel (plugpop/), under
+        // every look, drawn in the look's tree with its style (Planum's
+        // `popup_flat`): only while a plugin that has one is enabled, so the
+        // bar holds none of it. VictiDE's bar opens it with `plugin popup
+        // KEY X Y`, a look's own bar (Planum's panel) with `plugin pop KEY X`.
+        if self.plugins.any_applet() {
+            planned.push(Planned {
+                key: "plugpop".into(),
+                kind: Kind::PluginPopup,
+                say_name: "victi-plugpop".into(),
+                scene: self.scenes().join("plugpop/plugpop.scn"),
+                host: None,
+                terminal: None,
+            });
+        }
         self.copies.planned(planned.iter().map(|p| p.scene.as_path()));
         let hosting = plan::hosting(&config, std::env::var("VICTI_SHELL_HOST").ok().as_deref());
         let planned = plan::with_hosts(planned, hosting);

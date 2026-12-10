@@ -21,8 +21,7 @@
 // The sheets that hang from the bar are on this same surface, not popups:
 // the calendar, a tray item's menu, the tooltip, the network's, Bluetooth's,
 // the power's and the updates' sheets (modules/netsheet.scn, btsheet.scn,
-// powersheet.scn, updsheet.scn), a plugin's applet (plgsheet.scn, drawn
-// with lib/kit.scn), and the on-screen display
+// powersheet.scn, updsheet.scn), and the on-screen display
 // when it drops out of the centre island (osd/osd.luau decides; it tells
 // this bar `text osd.line`). The earlier design's drop: out of its island grows a neck,
 // then the sheet widens from the island's width to its own and swells,
@@ -69,10 +68,12 @@
 //     player.ok
 //   pending updates (supervisor/src/updates.rs; see modules/updates.scn)
 //     upd.count, upd.shown, upd.more, text upd.list, text upd.note
-//   the plugins' indicators and applets (supervisor/src/plugins; see
-//   modules/plugins.scn): text plugins.bar, text plugins.popups
+//   the plugins' indicators (supervisor/src/plugins; see
+//   modules/plugins.scn): text plugins.bar, text plugins.open
 //   and, for whoever records the screen, `capture.active` (a hook: nothing
-//   sets it yet).
+//   sets it yet); the screen-sampling item (supervisor/src/plugins/
+//   sampling.rs; see modules/capture.scn): fact sampling.on, text
+//   sampling.who, text sampling.glyph
 //
 // What the bar asks for goes back the same way: the logic writes a request
 // into `text shell.req` ("SEQ TARGET WORDS…"), which the supervisor follows
@@ -115,7 +116,6 @@ import "../lib/glass.scn"
 import "../lib/controls.scn"
 import "../lib/icons.scn"
 import "../lib/glyphs.scn"
-import "../lib/kit.scn"
 // The extension points a derived look may draw its own way (lib/places.toml,
 // docs/looks.md §11): each file holds one component, alone.
 import "../lib/ext/menu_row.scn"
@@ -200,6 +200,11 @@ scene Bar {
     text arrange.bar_plugins = "*"
     text arrange.bar_tray = "*"
     text arrange.hidden = "[]"
+    // The screen-sampling item (modules/capture.scn): a plugin with live
+    // window thumbnails, named (supervisor/src/plugins/sampling.rs).
+    fact sampling.on = false
+    text sampling.who = ""
+    text sampling.glyph = ""
 
     // What the bar asks of the shell: "SEQ TARGET WORDS…" (see bar.luau).
     text shell.req = ""
@@ -283,7 +288,7 @@ scene Bar {
     has[5] = net_ok
     has[6] = audio_ok
     has[7] = notif.enabled
-    has[8] = capture.active
+    has[8] = capture.active or sampling.on
     has[9] = session.button
     has[10] = kbd.many or kbd.caps
     has[11] = nl.ok
@@ -484,8 +489,8 @@ scene Bar {
     // status sheet (`sheet`: the network's, Bluetooth's, the power's, the
     // updates'), one at a time. `dk` is whose sheet it holds, kept while it
     // closes.
-    fact dk: none | cal | menu | tip | net | bt | pwr | upd | plg = none
-    fact sheet: none | net | bt | pwr | upd | plg = none
+    fact dk: none | cal | menu | tip | net | bt | pwr | upd = none
+    fact sheet: none | net | bt | pwr | upd = none
     let sheet_on = sheet != none
     let panel_on = cal_open or menu_open or tip_open or sheet_on
     on change cal_open while cal_open { dk = cal; menu_open = false; tip_open = false; sheet = none }
@@ -495,7 +500,6 @@ scene Bar {
     on change sheet while sheet == bt { dk = bt }
     on change sheet while sheet == pwr { dk = pwr }
     on change sheet while sheet == upd { dk = upd }
-    on change sheet while sheet == plg { dk = plg }
     on change tip_open while tip_open and not cal_open and not menu_open and not sheet_on { dk = tip }
     on change tip_open while tip_open and (cal_open or menu_open or sheet_on) { tip_open = false }
     // The earlier design's times: out over its emphasized time × 1.25 (475 ms), back
@@ -559,15 +563,14 @@ scene Bar {
     let pw_note_h = round(36 * ui)
     let pwr_h = 2 * ss_pad + if(battery.present, ss_row, 0) + if(pp.present, ss_head + pw_seg_h + space_2 + pw.notes * pw_note_h, 0) + ss_sep + ss_link
     let upd_h = 2 * ss_pad + ss_head + upd_rows.count * ss_small + if(upd.more > 0, ss_small, 0) + space_3 + ss_btn
-    let plg_h = 2 * ss_pad + ss_head + plg_body * ui
 
-    let host = pick(dk, -1, slot[2], if(menu_plg, slot[15], slot[3]), tip_q, slot[5], slot[13], slot[4], slot[14], slot[15])
+    let host = pick(dk, -1, slot[2], if(menu_plg, slot[15], slot[3]), tip_q, slot[5], slot[13], slot[4], slot[14])
     let hx0 = isl_x0[host]
     let hx1 = isl_x1[host]
-    let tw = pick(dk, 0, cal_w, menu_w, tip_w, ss_w, ss_w, ss_w, ss_w, ss_w)
-    let th = min(pick(dk, 0, cal_h, menu_h, tip_h, net_h, bt_h, pwr_h, upd_h, plg_h), sheet_room)
+    let tw = pick(dk, 0, cal_w, menu_w, tip_w, ss_w, ss_w, ss_w, ss_w)
+    let th = min(pick(dk, 0, cal_h, menu_h, tip_h, net_h, bt_h, pwr_h, upd_h), sheet_room)
     let t_cx = pick(dk, 0, mx[2] + m_clock.width / 2, if(menu_plg, plg_cx, mx[3] + menu_slot * tray_slot + tray_slot / 2), tip_x,
-                    mx[5] + wid[5] / 2, mx[13] + wid[13] / 2, mx[4] + wid[4] / 2, mx[14] + wid[14] / 2, plg_cx)
+                    mx[5] + wid[5] / 2, mx[13] + wid[13] / 2, mx[4] + wid[4] / 2, mx[14] + wid[14] / 2)
     let tx = clamp(t_cx - tw / 2, island_gap, W - tw - island_gap)
 
     // The earlier design's drop (its lib/drop.js), in this bar's frame: the neck grows
@@ -726,7 +729,6 @@ scene Bar {
     include "modules/btsheet.scn"
     include "modules/powersheet.scn"
     include "modules/updsheet.scn"
-    include "modules/plgsheet.scn"
 
     // ── the tooltip ──────────────────────────────────────────────
     // One for the whole bar: a module that has something to say on hover sets
@@ -805,7 +807,6 @@ scene Bar {
     on key Escape while kb and not cal_open and not menu_open and not sheet_on { kb = false }
     on key Escape while cal_open { cal_open = false }
     on key Escape while menu_open { menu_open = false }
-    // Escape in a plugin popup's field leaves the field (plgsheet); the next closes it.
-    on key Escape while sheet_on and not (sheet == plg and pf >= 0) { sheet = none }
+    on key Escape while sheet_on { sheet = none }
     on activate(v) while v == 11 { toggle cal_open }
 }

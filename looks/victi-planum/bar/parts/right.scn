@@ -239,6 +239,8 @@ part Right {
                 group { move: gx, gy; show: own and i.kind == 10; IconUpdates(ic_s, fg) }
                 group { move: gx, gy; show: own and i.kind == 11; IconNightLight(ic_s, fg, i.on) }
                 group { move: gx, gy; show: i.kind == 12; IconRecord(ic_s, tone_danger) }
+                // 14: the screen-sampling item (a plugin sees the screen), its eye.
+                group { move: gx, gy; show: i.kind == 14; PhGlyph(i.label, ic_s, tone_warning) }
                 group { move: gx, gy; show: own and i.kind == 13; IconProfile(ic_s, fg, i.level) }
                 zone box ind_hit { from: 0, 0; size: iw, item_h; corner: pl_radius_sm; cursor: pointer; role: button; label: i.tip }
                 on press ind_hit { pop_from = pointer.x; emit tip_off; emit ind_at(pointer.x); emit ind_press(i.index) }
@@ -249,6 +251,9 @@ part Right {
             }
         }
     }
+
+    on change sampling.on while sampling.on { samp_x = ind_x; samp_iy = item_y; samp_w = slot_w; samp_h = item_h; emit samp_at }
+    on change ind_x while sampling.on { samp_x = ind_x; samp_iy = item_y; samp_w = slot_w; samp_h = item_h; emit samp_at }
 
     // ── the clock ────────────────────────────────────────────────
     // The time over the date, centred, the regular weight.

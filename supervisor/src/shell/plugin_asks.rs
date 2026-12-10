@@ -93,6 +93,41 @@ impl Shell {
         }
     }
 
+    /// The panic combination, Ctrl+Alt+Shift+Escape (metator's
+    /// `plugin-keys-panic`): plugins' remaps and keyboard mode off for the
+    /// session, said once in a notification naming them.
+    pub(crate) fn plugin_keys_panic(&self) {
+        let ids = self.plugins.keys_panic();
+        if ids.is_empty() {
+            return;
+        }
+        let names: Vec<String> = ids
+            .iter()
+            .map(|id| {
+                victi_config::plugin::find(id)
+                    .map(|p| p.manifest.plugin.name.clone())
+                    .unwrap_or_else(|_| id.clone())
+            })
+            .collect();
+        let body = format!(
+            "Key remaps and keyboard modes of {} are off until you turn them on in Settings, Keyboard.",
+            names.join(", ")
+        );
+        if let Some(n) = self.notifier()
+            && let Err(e) = n.send(
+                "Settings",
+                "Plugins' keys turned off",
+                &body,
+                "input-keyboard",
+                None,
+                &[],
+                Box::new(|_| {}),
+            )
+        {
+            eprintln!("victi-shell: {e}");
+        }
+    }
+
     /// The history as a plugin with the grant reads it: text entries only,
     /// never while the session is locked or the history is off.
     fn history_for_plugin(&self) -> Result<Value, String> {

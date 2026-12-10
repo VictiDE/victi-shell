@@ -308,6 +308,9 @@ struct Registry {
     log_since: Option<Instant>,
     log_count: usize,
     log_dropped: usize,
+    /// Inside the handler of the shortcut that starts the keyboard mode
+    /// (`on("key", mode.action)`): `victi.keys.mode()` may be called, once.
+    mode_may_start: bool,
 }
 
 /// The lines a plugin may log in a minute.
@@ -846,7 +849,7 @@ local function block(t)
         return o
     end
 end
-for _, t in { "heading", "text", "stat", "row", "toggle", "slider", "button", "list", "field", "progress", "icon", "separator", "canvas" } do
+for _, t in { "heading", "text", "stat", "row", "toggle", "slider", "button", "list", "field", "progress", "icon", "separator", "canvas", "thumbnail" } do
     kit[t] = block(t)
 end
 function kit.card(items) return { type = "card", items = items } end
@@ -912,8 +915,9 @@ fn install(lua: &Lua) -> mlua::Result<()> {
     v.set(
         "on",
         lua.create_function(|lua, (event, f): (String, Function)| {
-            const EVENTS: [&str; 9] = [
-                "open", "close", "action", "press", "scroll", "menu", "result", "options", "system",
+            const EVENTS: [&str; 12] = [
+                "open", "close", "action", "press", "scroll", "menu", "result", "options", "system", "key", "mode",
+                "mode-end",
             ];
             if !EVENTS.contains(&event.as_str()) {
                 return Err(rt(format!("no event \"{event}\" ({})", EVENTS.join(", "))));
@@ -957,7 +961,26 @@ fn install(lua: &Lua) -> mlua::Result<()> {
                         provide.name()
                     )));
                 }
-                let mut b = Value::Array(kit::blocks(&from_lua(&t).map_err(rt)?, max).map_err(rt)?);
+                let blocks = kit::blocks(&from_lua(&t).map_err(rt)?, max).map_err(rt)?;
+                let thumbs = kit::thumbnails(&blocks);
+                if thumbs > 0 {
+                    if name == "widget" {
+                        return Err(rt("thumbnails are shown in a popup only"));
+                    }
+                    if !ctx(lua).manifest.permissions.window_thumbnails {
+                        return Err(rt(format!(
+                            "{} has no permission to show window thumbnails (window_thumbnails)",
+                            ctx(lua).id
+                        )));
+                    }
+                    if thumbs > victi_config::plugin::manifest::MAX_THUMBNAILS {
+                        return Err(rt(format!(
+                            "at most {} thumbnails a popup",
+                            victi_config::plugin::manifest::MAX_THUMBNAILS
+                        )));
+                    }
+                }
+                let mut b = Value::Array(blocks);
                 resolve_pictures(lua, &mut b)?;
                 let Value::Array(b) = b else { unreachable!() };
                 let mut o = outbox(lua);
@@ -1343,6 +1366,40 @@ fn install(lua: &Lua) -> mlua::Result<()> {
     clip.set_readonly(true);
     v.set("clipboard", clip)?;
 
+    // `victi.keys`: the keyboard mode (grant `keyboard_mode`), started
+    // only from the handler of its own shortcut's action, and left.
+    let keys_t = lua.create_table()?;
+    keys_t.set(
+        "mode",
+        lua.create_function(|lua, f: Option<Function>| {
+            {
+                let c = ctx(lua);
+                if !c.manifest.permissions.keyboard_mode || c.manifest.keys.mode.is_none() {
+                    return Err(rt("no permission to take the keyboard"));
+                }
+            }
+            let mut r = reg(lua);
+            if !std::mem::take(&mut r.mode_may_start) {
+                return Err(rt(
+                    "the keyboard mode starts only from the handler of its own shortcut (on(\"key\", …)), once a press",
+                ));
+            }
+            drop(r);
+            ask(lua, "mode", "enter", Value::Null, f)
+        })?,
+    )?;
+    keys_t.set(
+        "leave",
+        lua.create_function(|lua, ()| {
+            if !ctx(lua).manifest.permissions.keyboard_mode {
+                return Err(rt("no permission to take the keyboard"));
+            }
+            ask(lua, "mode", "leave", Value::Null, None)
+        })?,
+    )?;
+    keys_t.set_readonly(true);
+    v.set("keys", keys_t)?;
+
     v.set(
         "notify",
         lua.create_function(|lua, t: LuaValue| {
@@ -1658,6 +1715,16 @@ impl Host {
 
     fn event(&mut self, name: &str, args: &[Value]) {
         let fs = self.handlers(name);
+        // The press of the shortcut that starts its keyboard mode: only
+        // its handler may start it, once.
+        let starts_mode = name == "key"
+            && ctx(&self.lua)
+                .manifest
+                .keys
+                .mode
+                .as_ref()
+                .is_some_and(|m| args.first().and_then(Value::as_str) == Some(m.action.as_str()));
+        reg(&self.lua).mode_may_start = starts_mode;
         for f in fs {
             let a: Vec<LuaValue> = args
                 .iter()
@@ -1665,6 +1732,7 @@ impl Host {
                 .collect();
             let _ = self.call(&f, a, CALL_STEPS, CALL_TIME);
         }
+        reg(&self.lua).mode_may_start = false;
     }
 
     /// A query for the search provider, the message's `n` its tag. A

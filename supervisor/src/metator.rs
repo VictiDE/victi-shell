@@ -143,6 +143,16 @@ pub struct WindowGeom {
     /// is more recent, 0 never (a metator from before it was said: 0 for all).
     #[serde(deserialize_with = "field::focused_at")]
     pub focused_at: u64,
+    /// Plugins must never see its content (a window rule's `secret`, or a
+    /// password, polkit or secret prompt or a portal picker): a thumbnail of
+    /// it is a blank plate. Never given to a plugin.
+    #[serde(deserialize_with = "field::secret")]
+    pub secret: bool,
+    /// Its identifier in the compositor's capture protocols (`capture`,
+    /// from limen's `capture_identifier`), which thumbnails capture it by.
+    /// Never given to a plugin.
+    #[serde(deserialize_with = "field::capture")]
+    pub capture: String,
     /// Its place from the bottom of the stack, as metator stacks the
     /// windows (`stack`). Worked out, not said.
     #[serde(skip)]
@@ -168,6 +178,8 @@ impl Default for WindowGeom {
             workspace_id: None,
             pid: None,
             focused_at: 0,
+            secret: false,
+            capture: String::new(),
             stack: 0,
         }
     }
@@ -468,9 +480,10 @@ mod field {
         )*};
     }
     lenient!(
-        active always_on_top app_id caps_lock content floating focus focused focused_at fullscreen id index keyboard
-        layout layouts maximized menu minimized mode name num_lock occupied open output outputs overlays overview pid
-        pointer primary rect switcher title urgent usable_area visible window windows workspace workspace_id workspaces
+        active always_on_top app_id capture caps_lock content floating focus focused focused_at fullscreen id index
+        keyboard layout layouts maximized menu minimized mode name num_lock occupied open output outputs overlays
+        overview pid pointer primary rect secret switcher title urgent usable_area visible window windows workspace
+        workspace_id workspaces
     );
 }
 
@@ -836,7 +849,12 @@ pub fn ask_state(path: &Path, timeout: Duration) -> io::Result<State> {
 /// every event, and with `None` whenever metator is not there. Returns when
 /// `keep_going` turns false, looked at whenever metator says something or
 /// goes (the supervisor's exit ends a thread that waits on it).
-pub fn run_client(keep_going: &dyn Fn() -> bool, wait: &dyn Fn(Duration) -> bool, changed: &dyn Fn(Option<&State>)) {
+pub fn run_client(
+    keep_going: &dyn Fn() -> bool,
+    wait: &dyn Fn(Duration) -> bool,
+    changed: &dyn Fn(Option<&State>),
+    plugin_event: &dyn Fn(&Value),
+) {
     let mut told_absent = false;
     while keep_going() {
         let connected = socket_path().and_then(|p| crate::sockpath::connect(&p).ok());
@@ -866,6 +884,25 @@ pub fn run_client(keep_going: &dyn Fn() -> bool, wait: &dyn Fn(Duration) -> bool
             match reader.read_line(&mut line) {
                 Ok(0) => break,
                 Ok(_) => {
+                    // A plugin's shortcut or keyboard mode: its action's
+                    // name only, or the mode's start and end.
+                    if line.contains("\"plugin-")
+                        && let Ok(v) = serde_json::from_str::<Value>(line.trim_end())
+                        && matches!(
+                            v["event"].as_str(),
+                            Some(
+                                "plugin-key"
+                                    | "plugin-mode"
+                                    | "plugin-mode-start"
+                                    | "plugin-mode-end"
+                                    | "plugin-keys-panic"
+                            )
+                        )
+                    {
+                        plugin_event(&v);
+                        line.clear();
+                        continue;
+                    }
                     if state.apply(line.trim_end()) {
                         live = true;
                         told_absent = false;

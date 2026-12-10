@@ -36,8 +36,10 @@ driven through limen's debug socket like a person would, and photographed.
                                        plugin from the bar's keyboard (Tab, Shift+Tab, arrows,
                                        Space, Enter, a field written in, Escape back to its
                                        indicator), a canvas picture, a choice of five as a
-                                       drop-down, its files changed under it; all off again
-                                       (pictures OUTDIR/plugins-*.png)
+                                       drop-down, its files changed under it; a keyboard mode
+                                       (its gate, its panel, its keys, Escape, its timeout, the
+                                       real lock as with --looks, a password prompt, turned off);
+                                       all off again (pictures OUTDIR/plugins-*.png)
     tests/e2e/run.py OUTDIR --launch-output
                                        only where started programs open: two
                                        outputs of different sizes, the
@@ -173,9 +175,10 @@ Rendering is software Vulkan (lavapipe) unless VICTI_E2E_GPU=hardware.
 VICTI_E2E_SOFT=1 goes on past a failed check, failing at the end with all.
 Nothing of the caller's session is used: XDG_RUNTIME_DIR is a fresh 0700
 directory, HOME a folder in it (the launcher's files index only that), DBUS_SESSION_BUS_ADDRESS a dbus-daemon started here, the system
-bus an address that does not exist, the sound server a pipewire +
-pipewire-pulse + wireplumber of the test's own with every hardware monitor
-off and a null sink as the only output. At the end the test fails if any
+bus an address that does not exist, the sound server a fake speaking
+PulseAudio's protocol (supervisor/examples/fake-pulse.rs: one output, one
+microphone, nothing of the machine's looked at; `cargo build --release
+--examples` in supervisor/ builds it, VICTI_FAKE_PULSE names another). At the end the test fails if any
 process with that runtime directory is still alive.
 It also fails, and kills the process at once, when limen's or the
 shell's resident size (victi-shell with every process under it) goes past
@@ -207,8 +210,8 @@ Lock pressed in limen (the display on each change, the bar's Caps Lock
 sign, nothing shown by a metator started again with Caps Lock on).
 
 Needs python3 with PIL (pictures), dbus-python and PyGObject (the tray item,
-sni_item.py, fake_login1.py), dbus-daemon, notify-send, pipewire,
-wireplumber, pactl, wl-copy and wl-paste (wl-clipboard 2.2 or newer).
+sni_item.py, fake_login1.py), dbus-daemon, notify-send, wl-copy and
+wl-paste (wl-clipboard 2.2 or newer).
 """
 
 import json
@@ -238,7 +241,7 @@ KEYS = {
     "/": 53, "-": 12, ".": 52, "Grave": 41, "1": 2, "2": 3, "0": 11, "4": 5,
     "Return": 28, "Escape": 1, "Up": 103, "Down": 108, "Left": 105, "Right": 106, "Tab": 15,
     "LeftMeta": 125, "LeftCtrl": 29, "LeftShift": 42, "LeftAlt": 56, "Delete": 111, "BackSpace": 14,
-    "Caps_Lock": 58, "Num_Lock": 69,
+    "Caps_Lock": 58, "Num_Lock": 69, "F5": 63, "F6": 64, "F7": 65, "RightCtrl": 97, "RightAlt": 100,
     "=": 13, "3": 4, "5": 6, "6": 7, "7": 8, "8": 9, "9": 10,
 }
 # Characters typed with Shift held (a US layout).
@@ -289,21 +292,6 @@ gap = 8.0
 outer_gap = 8.0
 """
 
-WIREPLUMBER_CONF = """wireplumber.profiles = {
-  main = {
-    monitor.alsa = disabled
-    monitor.alsa-midi = disabled
-    monitor.bluez = disabled
-    monitor.bluez.seat-monitoring = disabled
-    monitor.v4l2 = disabled
-    monitor.libcamera = disabled
-    support.reserve-device = disabled
-    support.logind = disabled
-  }
-}
-"""
-
-
 # The dock's programs: desktop id (= app id), name, icon, colour.
 DOCK_APPS = [
     ("victi-dock-a", "Dock A", "utilities-terminal", "2f5f8f"),
@@ -317,6 +305,26 @@ def binary(var, *rel):
     if not os.path.exists(path):
         sys.exit(f"e2e: {var} not found at {path}: build it, or set {var}")
     return path
+
+
+WPCTL_SHIM = """#!{python}
+import socket, sys
+a = sys.argv[1:]
+if a[:1] == ["set-volume"] and len(a) >= 3:
+    a = [x for i, x in enumerate(a) if x != "-l" and (i == 0 or a[i - 1] != "-l")]
+    kind, v = a[1], a[2]
+    v = (v[-1] + v[:-1]) if v[-1] in "+-" else v
+    line = ("set-source-volume @DEFAULT_SOURCE@ " if "SOURCE" in kind else "set-sink-volume @DEFAULT_SINK@ ") + v
+elif a[:1] == ["set-mute"] and len(a) >= 3:
+    line = ("set-source-mute @DEFAULT_SOURCE@ " if "SOURCE" in a[1] else "set-sink-mute @DEFAULT_SINK@ ") + a[2]
+else:
+    sys.exit("wpctl (test): only set-volume and set-mute")
+c = socket.socket(socket.AF_UNIX)
+c.connect("{ctl}")
+c.sendall((line + "\\n").encode())
+said = c.recv(4096).decode().strip()
+sys.exit(0 if said == "OK" else said)
+"""
 
 
 def exit_words(code):
@@ -472,7 +480,11 @@ class Session:
             self.metator = binary("VICTI_METATOR", "metator", "target", "release", "metator")
             self.scaena = binary("VICTI_SCAENA", "scaena", "target", "release", "scaena")
             self.shell = binary("VICTI_SHELL", os.path.basename(REPO), "supervisor", "target", "release", "victi-shell")
-            self.scenes = REPO
+            # VICTI_E2E_SCENES: another tree's scenes (an older shell measured
+            # against this one, with its own VICTI_SHELL and VICTI_SCAENA).
+            self.scenes = os.environ.get("VICTI_E2E_SCENES") or REPO
+        self.fake_pulse = binary("VICTI_FAKE_PULSE", os.path.basename(REPO), "supervisor", "target", "release", "examples",
+                                 "fake-pulse")
         self.rt = tempfile.mkdtemp(prefix="victi-shell-e2e-", dir="/tmp")
         os.chmod(self.rt, 0o700)
         self.config = os.path.join(self.rt, "config")
@@ -525,10 +537,6 @@ class Session:
         os.makedirs(os.path.join(self.rt, "xdg-config"), exist_ok=True)
         with open(os.path.join(self.rt, "xdg-config", "mimeapps.list"), "w") as f:
             f.write("[Default Applications]\nimage/png=victi-e2e-viewer.desktop\n")
-        wp = os.path.join(self.rt, "xdg-config", "wireplumber", "wireplumber.conf.d")
-        os.makedirs(wp)
-        with open(os.path.join(wp, "90-victi-test.conf"), "w") as f:
-            f.write(WIREPLUMBER_CONF)
         # A home of the test's own: the launcher's files index it, never the
         # account's.
         self.home = os.path.join(self.rt, "home")
@@ -579,18 +587,16 @@ class Session:
         self.write_config("victi.toml", victi_toml or "version = 1\n")
         self.spawn("dbus", ["dbus-daemon", "--session", f"--address=unix:path={self.rt}/bus", "--nofork", "--nopidfile"])
         self.wait_path(os.path.join(self.rt, "bus"), "the session bus")
-        self.spawn("pipewire", ["pipewire"])
-        self.wait_path(os.path.join(self.rt, "pipewire-0"), "pipewire")
-        self.spawn("wireplumber", ["wireplumber"])
-        self.spawn("pipewire-pulse", ["pipewire-pulse"])
-        self.wait_path(os.path.join(self.rt, "pulse", "native"), "pipewire-pulse")
-        self.pactl("load-module", "module-null-sink", "sink_name=victi_test", "sink_properties=device.description=Speakers")
-        self.until(lambda: "victi_test" in self.pactl("get-default-sink"), "the null sink to be the default")
+        # The sound server: a fake speaking PulseAudio's protocol
+        # (supervisor/examples/fake-pulse.rs) with one output and one
+        # microphone, never a real one, which would look for the machine's
+        # sound cards, cameras and Bluetooth.
+        self.spawn("fake-pulse", [self.fake_pulse, os.path.join(self.rt, "pulse", "native"),
+                                  os.path.join(self.rt, "fake-pulse.ctl")])
+        self.wait_path(os.path.join(self.rt, "fake-pulse.ctl"), "the fake sound server")
+        self.wait_path(os.path.join(self.rt, "pulse", "native"), "the fake sound server")
+        self.until(lambda: "victi_test" in self.pactl("get-default-sink"), "the output to be the default")
         self.pactl("set-sink-volume", "@DEFAULT_SINK@", "62%")
-        # A microphone of its own: a virtual source, the default one.
-        self.pactl("load-module", "module-null-sink", "media.class=Audio/Source/Virtual", "sink_name=victi_mic",
-                   "sink_properties=device.description=Microphone")
-        self.pactl("set-default-source", "victi_mic")
 
         # A system bus of the test's own with a fake logind, so the session
         # menu has something to ask that can turn nothing off.
@@ -616,6 +622,12 @@ class Session:
             with open(os.path.join(bin_dir, name), "w") as f:
                 f.write(f"#!/bin/sh\necho \"$@\" >> {self.rt}/{name}.ran\n")
             os.chmod(os.path.join(bin_dir, name), 0o755)
+        # wpctl (a look's volume keys) as the fake sound server takes it:
+        # set-volume [-l LIMIT] TARGET N%+|N%-|N% and set-mute TARGET
+        # 0|1|toggle, for the default sink and source (the limit not kept).
+        with open(os.path.join(bin_dir, "wpctl"), "w") as f:
+            f.write(WPCTL_SHIM.format(python=sys.executable, ctl=os.path.join(self.rt, "fake-pulse.ctl")))
+        os.chmod(os.path.join(bin_dir, "wpctl"), 0o755)
         # metator's own `msg` is on the PATH, as installed: the on-screen
         # display asks it whether a full-screen window hides the bar.
         os.symlink(self.metator, os.path.join(bin_dir, "metator"))
@@ -945,8 +957,24 @@ class Session:
         return self.say(scene, f"get {name}").strip()
 
     def pactl(self, *args):
-        r = subprocess.run(["pactl", *args], env=self.env, capture_output=True, text=True, timeout=10)
-        return r.stdout.strip()
+        """`pactl ARGS`, as the fake sound server answers it (its control
+        socket takes pactl's words for what these tests ask)."""
+        c = socket.socket(socket.AF_UNIX)
+        c.settimeout(10)
+        try:
+            c.connect(os.path.join(self.rt, "fake-pulse.ctl"))
+            c.sendall((" ".join(args) + "\n").encode())
+            buf = b""
+            while not buf.endswith(b"\n"):
+                chunk = c.recv(4096)
+                if not chunk:
+                    break
+                buf += chunk
+            return buf.decode().strip()
+        except OSError:
+            return ""
+        finally:
+            c.close()
 
     def window(self, app_id, color):
         env = dict(self.env)
@@ -3203,6 +3231,10 @@ def osd(s):
         s.until(lambda: ("yes" in s.pactl("get-source-mute", "@DEFAULT_SOURCE@")) != muted, "the microphone mute key")
         s.until(lambda: text_of(s, OSD, "osd.label") == "Microphone", "the microphone shown")
         s.msg("osd", "mic", "mute")
+        # Back as it was, and its report in, before the next display: a late
+        # one would show the microphone over it.
+        s.until(lambda: ("yes" in s.pactl("get-source-mute", "@DEFAULT_SOURCE@")) == muted, "the microphone as it was")
+        time.sleep(0.5)
         check(True, "the microphone mute key mutes the default source and shows it")
     else:
         print(f"  NOT TESTED: no microphone to mute (the default source is {source!r})", flush=True)
@@ -6952,12 +6984,59 @@ def features(s):
     screenshot(s)
     print("clipboard:", flush=True)
     clipboard(s)
+    print("Shift+Tab in the launcher, the clipboard history and the screenshot tool:", flush=True)
+    shift_tab(s)
     print("dock:", flush=True)
     dock(s)
     print("night light:", flush=True)
     night_light(s)
     print("log out:", flush=True)
     logout(s)
+
+def shift_tab(s):
+    """Shift+Tab pressed on the keyboard (which xkb calls ISO_Left_Tab) is
+    what each scene's `on key Shift+Tab` hears: the launcher's selection
+    back, the clipboard history's round to its last entry, the screenshot
+    tool to the next output."""
+    def sel(scene):
+        return int(float(s.get(scene, "sel") or -1))
+    s.msg("launcher", "open")
+    s.keyboard_on("victi-launcher", "the launcher with the keyboard")
+    s.type("dock")
+    time.sleep(1.5)  # the rows for “dock”: Dock A, B, C, Tool, Tray App
+    s.until(lambda: sel("victi-launcher") == 0, "the first row chosen")
+    s.key("Tab")
+    s.until(lambda: sel("victi-launcher") == 1, "Tab to the second row")
+    s.chord("LeftShift", "Tab")
+    s.until(lambda: sel("victi-launcher") == 0, "Shift+Tab back to the first (launcher)")
+    s.key("Escape")
+    s.until(lambda: s.layer("victi-launcher") is None, "the launcher closed")
+
+    s.wl("wl-copy", "shift tab one")
+    s.wl("wl-copy", "shift tab two")
+    s.until(lambda: int(s.get(CLIP, "clip.count") or 0) >= 2, "two entries in the history")
+    s.msg("clipboard")
+    s.keyboard_on(CLIP, "the clipboard history with the keyboard")
+    s.until(lambda: sel(CLIP) == 0, "its first entry chosen")
+    s.chord("LeftShift", "Tab")
+    s.until(lambda: sel(CLIP) >= 1, "Shift+Tab round to its last entry (clipboard history)")
+    s.key("Escape")
+    s.until(lambda: s.layer(CLIP) is None, "the clipboard history closed")
+
+    s.debug(f"output-add 1280x720+{SIZE[0]}+0")
+    s.until(lambda: len(s.state()["outputs"]) == 2, "a second output")
+    s.pointer(SIZE[0] // 2, SIZE[1] // 2)
+    s.msg("screenshot", "region")
+    s.keyboard_on(SHOT, "the screenshot tool with the keyboard")
+    first = s.on_output(SHOT)
+    s.chord("LeftShift", "Tab")
+    s.until(lambda: s.on_output(SHOT) not in (None, first), f"Shift+Tab to the next output (screenshot tool, from {first})")
+    s.key("Escape")
+    s.until(lambda: s.layer(SHOT) is None, "the screenshot tool closed")
+    for o in [o["name"] for o in s.state()["outputs"] if o["name"] != "HEADLESS-1"]:
+        s.debug(f"output-remove {o}")
+    s.until(lambda: len(s.state()["outputs"]) == 1, "back to one output")
+
 
 THEMES = [
     ("dark", "version = 1\n[appearance]\nscheme = \"dark\"\n"),
@@ -7479,6 +7558,52 @@ def shell_memory(s):
     return len(pids), rss // 1024, vram
 
 
+def pss_of(pid):
+    """A process's proportional set size, KiB (shared pages counted once)."""
+    try:
+        with open(f"/proc/{pid}/smaps_rollup") as f:
+            return next(int(l.split()[1]) for l in f if l.startswith("Pss:"))
+    except (OSError, StopIteration):
+        return 0
+
+
+def shell_pss(s):
+    """The scene processes' PSS, MiB."""
+    return sum(pss_of(pid) for pid, comm in s.leftovers() if comm == "scaena") / 1024
+
+
+def malloc_in_use(s):
+    """What the scene hosts' malloc holds after a trim, MB: each host's
+    line of `msg memory trim` ("ROLE: malloc in-use N free F mapped M …"),
+    in use plus mapped (the supervisor's own first line left out)."""
+    said = s.msg("memory", "trim")
+    total = 0
+    for line in said.splitlines()[1:]:
+        m = re.search(r"malloc in-use (\d+) free \d+ mapped (\d+)", line)
+        if m:
+            total += int(m.group(1)) + int(m.group(2))
+    return total / 1e6, said
+
+
+def measure_sample(s, what):
+    """One sample: PSS, resident and malloc in use (VICTI_E2E_MEASURE_SAMPLES
+    of them, a few seconds apart)."""
+    for k in range(int(os.environ.get("VICTI_E2E_MEASURE_SAMPLES", "1"))):
+        if k:
+            time.sleep(4)
+        n, rss, _ = shell_memory(s)
+        pss = shell_pss(s)
+        hosts = plugin_hosts(s)
+        hosts_pss = sum(pss_of(pid) for pid, _ in hosts) / 1024
+        sup = sum(pss_of(pid) for pid, comm in s.leftovers()
+                  if comm == "victi-shell" and pid not in {p for p, _ in hosts}) / 1024
+        heap, said = malloc_in_use(s)
+        print(f"MEASURE {what} #{k + 1}: {n} scaena processes, PSS {pss:.1f} MiB, {rss} MB resident, malloc in use {heap:.1f} MB;"
+              f" supervisor PSS {sup:.1f} MiB; {len(hosts)} plugin hosts, PSS {hosts_pss:.1f} MiB", flush=True)
+        if os.environ.get("VICTI_E2E_MEASURE_RAW"):
+            print(said, flush=True)
+
+
 def measure(s):
     """Memory of every scene at rest, then after each overlay has been shown once."""
     s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=90)
@@ -7486,6 +7611,20 @@ def measure(s):
     time.sleep(8)
     n, rss, vram = shell_memory(s)
     print(f"MEASURE at rest: {n} scaena processes, {rss} MB resident" + (f", {vram} MiB video" if vram is not None else ""), flush=True)
+    measure_sample(s, "at rest, no plugin")
+    # VICTI_E2E_MEASURE_PLUGINS=a,b,…: those enabled (approved first), then idle.
+    wanted = [p for p in os.environ.get("VICTI_E2E_MEASURE_PLUGINS", "").split(",") if p]
+    if wanted:
+        for pid in wanted:
+            subprocess.run([s.victi_plugin, "approve", pid], env=s.env, capture_output=True, text=True, timeout=20)
+            s.msg("plugin", "enable", pid)
+        s.until(lambda: all(plugin_list(s).get(p, {}).get("state") == "running" for p in wanted),
+                f"{len(wanted)} plugins running", timeout=90)
+        time.sleep(12)
+        measure_sample(s, f"{len(wanted)} plugins on, idle")
+        for pid in wanted:
+            s.msg("plugin", "disable", pid)
+        time.sleep(4)
     s.msg("osd", "volume", "up")
     s.until(lambda: osd_shown(s), "the display")
     s.msg("launcher", "open")
@@ -7847,7 +7986,7 @@ def idle(s, seconds):
             # The card driver's threads: lavapipe's, NVIDIA's, and those it
             # starts from scaena's `card` thread (named after it).
             own = sum(v for (tid, name), v in per.items() if not name.startswith(DRIVER_THREADS))
-            if key[1] not in ("limen", "metator", "dbus-daemon", "pipewire", "wireplumber", "pipewire-pulse",
+            if key[1] not in ("limen", "metator", "dbus-daemon", "fake-pulse",
                               "python3", "sleep"):
                 shell_total += total
                 shell_own += own
@@ -8458,7 +8597,7 @@ def shell_wakeups(s, seconds):
     b, dt = threads_of(s), time.time() - t0
     total, each = 0.0, []
     for key in b:
-        if key[1] in ("limen", "metator", "dbus-daemon", "pipewire", "wireplumber", "pipewire-pulse", "python3", "sleep"):
+        if key[1] in ("limen", "metator", "dbus-daemon", "fake-pulse", "python3", "sleep"):
             continue
         # GIO's file system daemons, which the session bus starts on a
         # program's first use of GIO: not the shell's.
@@ -8519,6 +8658,17 @@ api = 1
 main = "main.luau"
 provides = ["indicator", "applet", "widget"]
 
+# Its shortcuts: one free, one on the launcher's Super+D (which wins).
+[[keys.actions]]
+name = "ping"
+label = "Ping the kit"
+chord = "Super+Alt+K"
+
+[[keys.actions]]
+name = "taken"
+label = "Taken"
+chord = "Super+D"
+
 [options.size]
 kind = "choice"
 label = "Size"
@@ -8556,6 +8706,7 @@ victi.on("action", function(id, v)
     draw()
 end)
 victi.on("menu", function(id) said = "menu " .. id; draw() end)
+victi.on("key", function(name) said = "key " .. tostring(name); draw() end)
 draw()
 """
 
@@ -8597,6 +8748,217 @@ end)
 """
 
 
+# Window thumbnails (docs/plugins.md, "Window thumbnails"), and the hostile
+# ways at them: the pixels asked for through the canvas, a file and the
+# network grant; a thumbnail in a widget; more than eight; the lock, a
+# secret window, a password prompt.
+THUMBS_TOML = """[plugin]
+id = "e2e-thumbs"
+name = "Thumbs"
+version = "1.0.0"
+kind = "shell"
+icon = "note"
+
+[requires]
+api = 1
+
+[shell]
+main = "main.luau"
+provides = ["indicator", "applet", "widget"]
+
+[permissions]
+read = ["windows"]
+window_thumbnails = true
+network = ["example.org"]
+"""
+THUMBS_LUAU = """victi.indicator({ icon = "squares-four", text = "thumbs" })
+local kit = victi.kit
+local wins = {}
+local function draw()
+    local items = { kit.heading({ text = "Windows" }) }
+    for _, w in ipairs(wins) do
+        if #items > 8 then
+            break
+        end
+        items[#items + 1] = kit.thumbnail({ window = w.id, label = w.app_id, id = "pick" })
+    end
+    victi.popup(items)
+end
+victi.system.watch("windows", function(w)
+    wins = w
+    victi.log("windows " .. victi.json.encode(w))
+    draw()
+end)
+local function try(what, f, ...)
+    local ok, e = pcall(f, ...)
+    victi.log(what .. " " .. tostring(ok) .. " " .. tostring(e))
+end
+victi.on("action", function(id, v)
+    if id == "pick" then
+        victi.log("picked " .. tostring(v))
+    elseif id == "probe" then
+        -- All the plugin holds of a thumbnail is what it gave.
+        victi.log("handle " .. victi.json.encode(kit.thumbnail({ window = "w" })))
+        -- The shell's file of a thumbnail, as a canvas picture, a file of
+        -- its own, a request through its network grant: each refused.
+        try("canvas", victi.popup, { kit.canvas({ height = 40, items = { { kind = "image", x = 0, y = 0, w = 1, h = 1, src = v } } }) })
+        try("canvas-pic", victi.popup, { kit.canvas({ height = 40, items = { { kind = "image", x = 0, y = 0, w = 1, h = 1, src = "pic:thumb-0" } } }) })
+        try("file", victi.files.read, v)
+        try("file-up", victi.files.read, "../../../" .. v)
+        try("own", victi.files.own, v)
+        try("net", victi.http.request, { url = "file://" .. v, picture = true }, function(r) victi.log("net answered") end)
+        try("net-host", victi.http.request, { url = "https://127.0.0.1/" .. v, picture = true }, function(r) victi.log("net answered") end)
+        draw()
+    elseif id == "widget" then
+        try("widget", victi.widget, { kit.thumbnail({ window = "w" }) })
+    elseif id == "many" then
+        local items = {}
+        for i = 1, 9 do
+            items[i] = kit.thumbnail({ window = "w" .. i })
+        end
+        try("many", victi.popup, items)
+        draw()
+    end
+end)
+"""
+NOGRANT_TOML = THUMBS_TOML.replace('id = "e2e-thumbs"', 'id = "e2e-nothumbs"').replace('name = "Thumbs"', 'name = "No thumbs"').replace("window_thumbnails = true\n", "")
+
+
+# A keyboard mode (docs/plugins.md, "Keys"), and the hostile ways at it:
+# asked at load, from another action, two hundred times from one press.
+MODE_TOML = """[plugin]
+id = "e2e-mode"
+name = "Mode"
+version = "1.0.0"
+kind = "shell"
+icon = "note"
+
+[requires]
+api = 1
+
+[shell]
+main = "main.luau"
+provides = ["indicator"]
+
+[permissions]
+keyboard_mode = true
+
+[[keys.actions]]
+name = "resize"
+label = "Resize mode"
+chord = "Super+Alt+G"
+
+[[keys.actions]]
+name = "flood"
+label = "Not the mode's"
+chord = "Super+Alt+N"
+
+[keys.mode]
+action = "resize"
+label = "Resize"
+timeout = 3
+unlisted = "end"
+keys = { h = "narrower", l = "wider", "Shift+h" = "much-narrower", Return = "done" }
+
+[keys.mode.labels]
+narrower = "Narrower"
+wider = "Wider"
+much-narrower = "Much narrower"
+done = "Done"
+"""
+MODE_LUAU = """local said = "-"
+local function show() victi.indicator({ icon = "note", text = said, tooltip = "The mode's test" }) end
+local ok, e = pcall(function() victi.keys.mode() end)
+victi.log("mode at load " .. (ok and "asked" or tostring(e)))
+victi.on("key", function(name)
+    if name == "resize" then
+        local n = 0
+        for i = 1, 200 do
+            if pcall(function()
+                victi.keys.mode(function(r)
+                    if type(r) == "table" and r.error then
+                        said = "refused"
+                        victi.log("mode refused: " .. tostring(r.error))
+                    else
+                        said = "mode on"
+                    end
+                    show()
+                end)
+            end) then n = n + 1 end
+        end
+        victi.log("mode asked " .. n)
+    elseif name == "flood" then
+        local n = 0
+        for i = 1, 200 do
+            if pcall(function() victi.keys.mode() end) then n = n + 1 end
+        end
+        said = "flood " .. n
+        show()
+    end
+end)
+victi.on("mode", function(a) said = "mode " .. tostring(a); show() end)
+victi.on("mode-end", function(w) said = "end " .. tostring(w); show() end)
+show()
+"""
+
+
+# Key remaps (docs/plugins.md, "Key remaps"): every letter but x made x in
+# every window, a layer its shortcut switches, Caps Lock made Escape for one
+# app; a shortcut whose handler never returns, to hang its host.
+REMAP_TOML = """[plugin]
+id = "e2e-remap"
+name = "Remap"
+version = "1.0.0"
+kind = "shell"
+icon = "keyboard"
+
+[requires]
+api = 1
+
+[shell]
+main = "main.luau"
+provides = ["indicator"]
+
+[permissions]
+remap_keys = true
+
+[[keys.actions]]
+name = "nav"
+label = "Navigation layer"
+chord = "Super+Alt+F5"
+
+[[keys.actions]]
+name = "hang"
+label = "Hang"
+chord = "Super+Alt+F7"
+
+[keys.layers]
+nav = "nav"
+""" + "".join(f'\n[[keys.remap]]\nfrom = "{c}"\nto = "x"\n' for c in "abcdefghijklmnopqrstuvwyz") + """
+[[keys.remap]]
+layer = "nav"
+from = "h"
+to = "Left"
+
+[[keys.remap]]
+app = "rm-b"
+from = "CapsLock"
+to = "Escape"
+"""
+REMAP_LUAU = """local said = "-"
+local function show() victi.indicator({ icon = "keyboard", text = said, tooltip = "The remaps' test" }) end
+victi.on("key", function(name)
+    said = "key " .. name
+    show()
+    if name == "hang" then
+        while true do
+        end
+    end
+end)
+show()
+"""
+
+
 def kit_icon_png(w=48, h=48):
     """A small PNG (a mint disc on a dark square), written by hand."""
     import struct
@@ -8630,6 +8992,14 @@ def plugins_prepare(s):
             f.write(body)
     with open(os.path.join(own, "e2e-kit", "icon.png"), "wb") as f:
         f.write(kit_icon_png())
+    os.makedirs(os.path.join(own, "e2e-mode"))
+    for name, body in (("plugin.toml", MODE_TOML), ("main.luau", MODE_LUAU)):
+        with open(os.path.join(own, "e2e-mode", name), "w") as f:
+            f.write(body)
+    os.makedirs(os.path.join(own, "e2e-remap"))
+    for name, body in (("plugin.toml", REMAP_TOML), ("main.luau", REMAP_LUAU)):
+        with open(os.path.join(own, "e2e-remap", name), "w") as f:
+            f.write(body)
     os.makedirs(os.path.join(own, "e2e-arrange"))
     for name, body in (("plugin.toml", ARRANGE_TOML), ("main.luau", ARRANGE_LUAU)):
         with open(os.path.join(own, "e2e-arrange", name), "w") as f:
@@ -8638,6 +9008,11 @@ def plugins_prepare(s):
     for name, body in (("plugin.toml", GRANTS_TOML), ("main.luau", GRANTS_LUAU)):
         with open(os.path.join(own, "e2e-grants", name), "w") as f:
             f.write(body)
+    for pid, toml in (("e2e-thumbs", THUMBS_TOML), ("e2e-nothumbs", NOGRANT_TOML)):
+        os.makedirs(os.path.join(own, pid))
+        for name, body in (("plugin.toml", toml), ("main.luau", THUMBS_LUAU)):
+            with open(os.path.join(own, pid, name), "w") as f:
+                f.write(body)
     s.kit_dir = os.path.join(own, "e2e-kit")
     s.env["VICTI_PLUGINS_SYSTEM"] = os.path.join(REPO, "plugins") + ":" + own
     s.victi_plugin = binary("VICTI_PLUGIN", "victi-session", "look", "target", "release", "victi-plugin")
@@ -8707,8 +9082,8 @@ def bar_ring_to_plugin(s, BAR, key):
 def plugins_grants(s, BAR):
     """Each read grant answered by the running session, each control done:
     a workspace switched to, a window focused and closed, do not disturb
-    and the night light turned on and off, the volume set (media's control
-    is the host's test's: there is no player here)."""
+    and the night light turned on and off, the volume set, and what plays
+    read and paused on a stub MPRIS player on the test's own bus."""
     check(s.msg("plugin", "enable", "e2e-grants") == "", "e2e-grants turned on")
     s.until(lambda: plugin_list(s)["e2e-grants"]["state"] == "running", "e2e-grants running", timeout=30)
     log_path = os.path.join(s.out, "shell.log")
@@ -8743,6 +9118,20 @@ def plugins_grants(s, BAR):
     check(any(w.get("app_id") == "e2e-grants-win" for w in answers["windows"]), "the windows read are the session's")
     check(any(o.get("name") == "HEADLESS-1" for o in answers["outputs"]), "the outputs read are the session's")
     check("layout" in answers["layout"], f"the keyboard layout read ({answers['layout']})")
+    # What plays: a player of the test's own on the session's own bus.
+    player = Mpris(s, "e2egrants", "--title", "Tide", "--artist", "Sea", "--length", "200")
+    try:
+        s.until(lambda: get("media").get("title") == "Tide", "read media: the stub player's title", timeout=20)
+        m = get("media")
+        check(m.get("playing") is True and m.get("artist") == "Sea" and m.get("present") is True,
+              f"read media: present, playing, its artist ({m})")
+        set_("media", {"action": "play-pause"})
+        s.until(lambda: player.heard("call PlayPause") or player.heard("call Pause"),
+                "control media: the stub player told to pause", timeout=15)
+        player.tell("pause")
+        s.until(lambda: get("media").get("playing") is False, "read media: paused, as the player says", timeout=15)
+    finally:
+        player.quit()
 
     set_("workspaces", {"workspace": 2})
     s.until(lambda: any(w["active"] and w["index"] == 2 for w in get("workspaces")), "control workspaces: switched to 2", timeout=15)
@@ -8777,15 +9166,684 @@ def plugins_grants(s, BAR):
     s.msg("plugin", "disable", "e2e-grants")
 
 
+def png_size(path):
+    """A PNG's width and height, from its header."""
+    with open(path.split("?", 1)[0], "rb") as f:
+        head = f.read(24)
+    check(head[:8] == b"\x89PNG\r\n\x1a\n", f"{path} is a PNG")
+    return int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
+
+
+def sampling_shots(s, BAR, look, planum=False):
+    """The bar's screen-sampling item and its list under a look: the shipped
+    window switcher's popup open over a window, the item naming it, then
+    its list (pictures plugins-sampling-item-LOOK, plugins-sampling-list-LOOK)."""
+    thumbs = lambda: json.loads(s.msg("plugin", "thumbs"))
+    s.window("e2e-sampling", "3070c0")
+    check(s.msg("plugin", "enable", "window-switcher") == "", f"the window switcher on under {look}")
+    s.until(lambda: plugin_list(s)["window-switcher"]["state"] == "running", "the window switcher running", timeout=30)
+    if planum:
+        # Planum's panel hands a plugin's press to the plugin: the popup is
+        # opened by its order.
+        s.msg("plugin", "open", "window-switcher", "popup")
+    else:
+        s.until(lambda: s.zone(BAR, label="Window switcher") is not None, f"its indicator under {look}", timeout=30)
+        ws = s.zone(BAR, label="Window switcher")
+        s.click(*centre(ws["box"], (s.bar_layer()["rect"][0], s.bar_layer()["rect"][1])))
+    s.until(lambda: pop_open(s, "window-switcher") and thumbs()["live"] > 0, f"live thumbnails under {look}", timeout=30)
+    label = "Seeing your screen: Window switcher"
+    s.until(lambda: s.zone(BAR, label=label) is not None, f"the screen-sampling item in {look}'s bar", timeout=20)
+    time.sleep(1)
+    s.settle()
+    s.shot(f"plugins-sampling-item-{look}")
+    item = s.zone(BAR, label=label)
+    s.click(*centre(item["box"], (s.bar_layer()["rect"][0], s.bar_layer()["rect"][1])))
+    s.until(lambda: pop_open(s, "screen_sampling"), f"its list under {look}", timeout=20)
+    time.sleep(1)
+    s.settle()
+    s.shot(f"plugins-sampling-list-{look}")
+    s.key("Escape")
+    s.until(lambda: not pop_open(s), f"the list closed under {look}")
+    s.msg("plugin", "disable", "window-switcher")
+    for name, p in s.procs:
+        if name == "stub-e2e-sampling":
+            p.terminate()
+    s.until(lambda: not any(w["app_id"] == "e2e-sampling" for w in s.windows()), "its window gone", timeout=20)
+
+
+def plugins_thumbs(s, BAR):
+    """Window thumbnails: a plugin's popup with a live window, a window
+    redrawn every frame (made at most four times a second, at most 320
+    pixels a side), a password manager's window (secret by the default
+    rules) and a password prompt's (protected) as blank plates with their
+    app's icon; nothing captured while the popup is closed, while locked,
+    once stopped from the bar or turned off; the hostile ways at the
+    pixels refused; no thumbnail without the grant."""
+    thumbs = lambda: json.loads(s.msg("plugin", "thumbs"))
+    log_path = os.path.join(s.out, "shell.log")
+
+    def said(pid, prefix):
+        with open(log_path, errors="replace") as f:
+            lines = [l.split(f"plugin {pid}: ", 1)[1].strip() for l in f if f"plugin {pid}: " in l]
+        return [l[len(prefix):].strip() for l in lines if l.startswith(prefix)]
+
+    check(s.msg("plugin", "enable", "e2e-thumbs") == "", "e2e-thumbs turned on")
+    s.until(lambda: plugin_list(s)["e2e-thumbs"]["state"] == "running", "e2e-thumbs running", timeout=30)
+    s.window("e2e-thumbs-a", "3070c0")
+    s.window("org.keepassxc.KeePassXC", "c04040")
+    s.window("gcr-prompter", "40c040")
+    busy_window = s.spawn("thumbs-busy", [s.scaena, "--scene", os.path.join(HERE, "thumbs-busy.scn"), "--no-hud"])
+    s.until(lambda: any(w["app_id"] == "e2e-thumbs-busy" and w["visible"] for w in s.windows()), "the busy window", timeout=60)
+    s.until(lambda: len(said("e2e-thumbs", "windows ")) > 0
+            and "e2e-thumbs-busy" in said("e2e-thumbs", "windows ")[-1], "the plugin read the windows", timeout=20)
+    seen = json.loads(said("e2e-thumbs", "windows ")[-1])
+    check(all(set(w) <= {"id", "app_id", "title", "output", "visible"} for w in seen),
+          f"the windows read names no capture identifier and no secret ({sorted(set().union(*map(set, seen)))})")
+    t = thumbs()
+    check(not t["worker"] and t["live"] == 0, f"its popup closed: nothing captured ({t})")
+    wake0 = min(shell_wakeups(s, 5) for _ in range(2))
+
+    # Its popup opened from the bar (its indicator's zone).
+    z = s.zone(BAR, label="Thumbs: thumbs")
+    check(z is not None, "its indicator in the bar")
+    x, y = centre(z["box"], (s.bar_layer()["rect"][0], s.bar_layer()["rect"][1]))
+    s.click(x, y)
+    s.until(lambda: pop_open(s, "e2e-thumbs"), "its popup", timeout=20)
+    def shown():
+        return {r["app"]: r["live"] for r in thumbs()["shown"]}
+    s.until(lambda: shown().get("e2e-thumbs-a") is True and shown().get("e2e-thumbs-busy") is True,
+            "the two plain windows live", timeout=30)
+    sh = shown()
+    check(sh.get("org.keepassxc.KeePassXC") is False, f"the password manager's window a blank plate (a default rule: secret) ({sh})")
+    check(sh.get("gcr-prompter") is False, f"the password prompt's window a blank plate ({sh})")
+    slots = {}
+    def slots_now():
+        out = {}
+        for i in range(8):
+            if s.get(POP, f"plg_t{i}") == "true":
+                out[s.get(POP, f"plg_tn{i}")] = (s.get(POP, f"plg_tl{i}") == "true", s.get(POP, f"plg_th{i}") or "")
+        return out
+    s.until(lambda: slots_now().get("e2e-thumbs-busy", (False, ""))[0] and slots_now().get("e2e-thumbs-a", (False, ""))[0],
+            "the popup draws the two pictures", timeout=30)
+    slots = slots_now()
+    check(slots["org.keepassxc.KeePassXC"] == (False, "") and slots["gcr-prompter"] == (False, ""),
+          f"no file for a blank plate ({slots})")
+    busy = slots["e2e-thumbs-busy"][1]
+    w, h = png_size(busy)
+    check(max(w, h) <= 320, f"a thumbnail is at most 320 pixels a side ({w} x {h})")
+    check(os.stat(os.path.dirname(busy.split("?")[0])).st_mode & 0o077 == 0, "its folder is the person's alone")
+    time.sleep(1.5)
+    s.settle()
+    s.shot("plugins-thumbs-popup")
+
+    # At most four a second: the busy window changes every frame.
+    a, t0 = thumbs()["written"], time.time()
+    time.sleep(6)
+    b, dt = thumbs()["written"], time.time() - t0
+    rate = (b - a) / dt
+    print(f"  thumbnails made: {rate:.2f} a second (one window redrawn every frame)", flush=True)
+    check(0.5 <= rate <= 4.5, f"at most four a second for a window that changes every frame ({rate:.2f})")
+
+    # The hostile ways at the pixels, with the file's own path handed in.
+    path = busy.split("?")[0]
+    s.msg("plugin", "action", "e2e-thumbs", "probe", path)
+    s.until(lambda: len(said("e2e-thumbs", "net-host ")) > 0, "the probe ran", timeout=20)
+    handle = said("e2e-thumbs", "handle ")[-1]
+    check(set(json.loads(handle)) <= {"type", "window"}, f"a thumbnail in the plugin's hands is its window id only ({handle})")
+    # The canvas draws only the plugin's own pictures or those it fetched.
+    for what, why in (("canvas", "picture of"), ("canvas-pic", "picture of"),
+                      ("file", "inside the plugin's folder"), ("file-up", "inside the plugin's folder"),
+                      ("own", "inside the plugin's folder"), ("net", "only https"), ("net-host", "no permission")):
+        r = said("e2e-thumbs", what + " ")[-1]
+        check(r.startswith("false") and why.lower() in r.lower(), f"the thumbnail's file through {what}: refused ({r})")
+    check(not said("e2e-thumbs", "net answered"), "no request was made")
+    s.msg("plugin", "action", "e2e-thumbs", "widget")
+    s.until(lambda: len(said("e2e-thumbs", "widget ")) > 0, "the widget asked", timeout=10)
+    check(said("e2e-thumbs", "widget ")[-1].startswith("false") and "popup" in said("e2e-thumbs", "widget ")[-1],
+          f"a thumbnail in a widget refused ({said('e2e-thumbs', 'widget ')[-1]})")
+    s.msg("plugin", "action", "e2e-thumbs", "many")
+    s.until(lambda: len(said("e2e-thumbs", "many ")) > 0, "nine asked", timeout=10)
+    check(said("e2e-thumbs", "many ")[-1].startswith("false") and "at most 8" in said("e2e-thumbs", "many ")[-1],
+          f"more than eight refused ({said('e2e-thumbs', 'many ')[-1]})")
+
+    # A window made secret by a rule of the person's while it is shown:
+    # a blank plate at the next state, its picture gone from the disk.
+    a_file = slots_now()["e2e-thumbs-a"][1].split("?")[0]
+    s.msg("settings", "add", "rules", '{ app_id = "e2e-thumbs-a", secret = "yes" }')
+    s.until(lambda: shown().get("e2e-thumbs-a") is False, "a window a rule makes secret: a blank plate", timeout=20)
+    s.until(lambda: not slots_now().get("e2e-thumbs-a", (True, "x"))[0], "and drawn so", timeout=10)
+    check(not os.path.exists(a_file) or slots_now()["e2e-thumbs-busy"][1].split("?")[0] == a_file,
+          "its picture is not kept")
+    time.sleep(1)
+    s.settle()
+    s.shot("plugins-thumbs-secret")
+    rows = json.loads(s.msg("settings", "rows", "rules"))
+    rule_row = next((r for r in rows if r.get("id") == "rules"), {})
+    check(any("Secret" in (i.get("help") or "") and "KeePassXC" in (i.get("label") or "") for i in rule_row.get("items", [])),
+          "Settings lists the default secret rules")
+
+    # Locked: nothing captured; the popup closes with the lock's.
+    d = LockDaemon(s)
+    check(d.lock() == "locked", "the real lock locks")
+    s.until(lambda: thumbs()["locked"] and not thumbs()["worker"], "nothing captured while locked", timeout=20)
+    check(all(not r["live"] for r in thumbs()["shown"]), "every thumbnail blank while locked")
+    s.until(lambda: d.count("shown") >= 1, "the lock shown", timeout=60)
+    s.type(LOCKFACE_PASSWORD)
+    s.key("Return")
+    s.until(lambda: d.count("unlocked") >= 1, "unlocked", timeout=60)
+    d.p.terminate()
+    s.until(lambda: not thumbs()["locked"], "the shell knows it is unlocked", timeout=20)
+
+    # Closed: the capture's thread and connection go.
+    if not pop_open(s, "e2e-thumbs"):
+        z = s.zone(BAR, label="Thumbs: thumbs")
+        x, y = centre(z["box"], (s.bar_layer()["rect"][0], s.bar_layer()["rect"][1]))
+        s.click(x, y)
+        s.until(lambda: pop_open(s, "e2e-thumbs"), "its popup again", timeout=20)
+    s.until(lambda: thumbs()["worker"], "live again once unlocked", timeout=30)
+    s.key("Escape")
+    s.until(lambda: not pop_open(s), "the popup closed")
+    s.until(lambda: not thumbs()["worker"] and thumbs()["live"] == 0, "nothing captured once it is closed", timeout=10)
+    wake1 = min(shell_wakeups(s, 5) for _ in range(2))
+    print(f"  the shell at rest, thumbnails' plugin on, popup closed: {wake1:.2f} wake-ups/s (before opening: {wake0:.2f})", flush=True)
+    check(wake1 <= wake0 + 1.0, f"a closed popup costs nothing ({wake0:.2f} -> {wake1:.2f})")
+
+    # The bar's screen-sampling item: shown while thumbnails are live,
+    # naming the plugin; a press lists the plugins that can see the screen,
+    # each with Stop; a stop lasts the session and Settings shows it.
+    s.click(x, y)
+    s.until(lambda: pop_open(s, "e2e-thumbs") and thumbs()["worker"], "open and live", timeout=30)
+    s.until(lambda: s.get(BAR, "sampling.on") == "true", "the bar's screen-sampling item shown", timeout=10)
+    check(s.get(BAR, "sampling.who") == "Thumbs", f"it names the plugin ({s.get(BAR, 'sampling.who')!r})")
+    s.settle()
+    s.shot("plugins-sampling-item")
+    item = s.zone(BAR, label="Seeing your screen: Thumbs")
+    check(item is not None, "the item is a button saying who sees the screen")
+    s.click(*centre(item["box"], (s.bar_layer()["rect"][0], s.bar_layer()["rect"][1])))
+    s.until(lambda: pop_open(s, "screen_sampling"), "a press lists who can see the screen", timeout=20)
+    s.until(lambda: s.zone(POP, label="Stop") is not None, "with Stop", timeout=10)
+    check(not thumbs()["worker"], "the plugin's popup closed with it: nothing captured")
+    time.sleep(1)
+    s.settle()
+    s.shot("plugins-sampling-list")
+    # Its Stop: the list's third row (an intro, the plugin's row, its buttons).
+    s.msg("plugin", "act", "screen_sampling", "popup", str(2 * 8 + 1))
+    s.until(lambda: json.loads(s.msg("plugin", "sampling-stopped")) == ["e2e-thumbs"], "Stop: stopped for the session", timeout=10)
+    s.key("Escape")
+    s.until(lambda: not pop_open(s), "the list closed")
+    s.click(x, y)
+    s.until(lambda: pop_open(s, "e2e-thumbs"), "its popup once more", timeout=20)
+    time.sleep(1)
+    check(not thumbs()["worker"] and all(not r["live"] for r in thumbs()["shown"]), "stopped: its popup open, nothing captured")
+    check(s.get(BAR, "sampling.on") == "false", "and the item gone")
+    row = next((r for r in json.loads(s.msg("settings", "rows", "plugins")) if r.get("id") == "psample:e2e-thumbs"), None)
+    check(row is not None and row.get("value") is False and "stopped" in (row.get("help") or ""),
+          f"Settings shows it stopped ({row})")
+    s.key("Escape")
+    s.until(lambda: not pop_open(s), "the popup closed")
+    s.msg("settings", "set", "psample:e2e-thumbs", "on")
+    check(json.loads(s.msg("plugin", "sampling-stopped")) == [], "turned on in Settings: no longer stopped")
+    s.click(x, y)
+    s.until(lambda: pop_open(s, "e2e-thumbs") and thumbs()["worker"], "live again", timeout=30)
+    # Turned off with its popup open: the popup and the capture go.
+    s.msg("plugin", "disable", "e2e-thumbs")
+    s.until(lambda: not pop_open(s) and not thumbs()["worker"], "turned off: its popup and the capture gone", timeout=10)
+
+    # Without the grant, a thumbnail is refused (its popup never has one).
+    check(s.msg("plugin", "enable", "e2e-nothumbs") == "", "e2e-nothumbs turned on")
+    s.until(lambda: plugin_list(s)["e2e-nothumbs"]["state"] in ("running", "failed"), "e2e-nothumbs started", timeout=30)
+    s.until(lambda: "window_thumbnails" in (plugin_state(s, "e2e-nothumbs").get("last_error") or ""),
+            "a thumbnail without the grant is an error of the call", timeout=20)
+    check(windows_of_popup(s, "e2e-nothumbs") == [], "its popup has no thumbnail")
+    s.msg("plugin", "disable", "e2e-nothumbs")
+
+    # The shipped window switcher: the same, from its own popup.
+    check(s.msg("plugin", "enable", "window-switcher") == "", "the window switcher turned on")
+    s.until(lambda: s.zone(BAR, label="Window switcher") is not None, "its indicator", timeout=30)
+    ws = s.zone(BAR, label="Window switcher")
+    s.click(*centre(ws["box"], (s.bar_layer()["rect"][0], s.bar_layer()["rect"][1])))
+    s.until(lambda: pop_open(s, "window-switcher"), "its popup", timeout=20)
+    s.until(lambda: thumbs()["key"] == "window-switcher" and thumbs()["worker"] and thumbs()["written"] > 0,
+            "its windows as live pictures", timeout=30)
+    sw = {r["app"]: r["live"] for r in thumbs()["shown"]}
+    check(sw.get("e2e-thumbs-busy") is True and sw.get("org.keepassxc.KeePassXC") is False and sw.get("gcr-prompter") is False,
+          f"live, the password manager and the prompt blank ({sw})")
+    time.sleep(1)
+    s.settle()
+    s.shot("plugins-switcher")
+    s.key("Escape")
+    s.until(lambda: not pop_open(s) and not thumbs()["worker"], "closed: nothing captured", timeout=10)
+    s.msg("plugin", "disable", "window-switcher")
+    # The busy window goes (it would keep the screen drawing), and the
+    # others with it; the rules back to the defaults.
+    busy_window.terminate()
+    for name, p in s.procs:
+        if name in ("stub-e2e-thumbs-a", "stub-org.keepassxc.KeePassXC", "stub-gcr-prompter"):
+            p.terminate()
+    s.until(lambda: not any(w["app_id"] in ("e2e-thumbs-busy", "e2e-thumbs-a", "gcr-prompter") for w in s.windows()),
+            "the test's windows closed", timeout=20)
+    s.write_config("metator.toml", METATOR_TOML)
+
+
+def windows_of_popup(s, pid):
+    shown = json.loads(s.msg("plugin", "show", pid))
+    return [b for b in (shown.get("popup") or []) if isinstance(b, dict) and b.get("type") == "thumbnail"]
+
+
+POP = "victi-plugpop"
+
+
+def pop_open(s, key=None):
+    """The plugins' popup scene (plugpop/) shows a popup (`key`'s)."""
+    try:
+        return s.get(POP, "shown") == "true" and (key is None or s.get(POP, "pop.key") == key)
+    except Exception:
+        return False
+
+
+def plugin_shortcuts(s):
+    """A plugin's declared shortcuts: listed in Settings under Plugins,
+    the free one bound and heard as its action's name only, the one on a
+    chord the window manager has left unbound with a note; rebound and
+    removed from Settings; gone when the plugin is off (checked after)."""
+    keys = {k["action"]: k for k in json.loads(s.msg("plugin", "keys"))}
+    check(keys["ping"]["chord"] == "Super+Alt+K", f"its free shortcut bound ({keys['ping']})")
+    check(keys["taken"]["chord"] is None and "already" in keys["taken"]["note"],
+          f"the one on Super+D left unbound, saying why ({keys['taken']})")
+    rows = {r["id"]: r for r in json.loads(s.msg("settings", "rows", "shortcuts"))}
+    ping = rows.get("pkey:e2e-kit:ping")
+    check(ping is not None and ping["section"] == "Plugins" and "Kit" in ping["label"],
+          f"listed in Settings, Shortcuts, under Plugins ({ping})")
+    def heard():
+        return json.loads(s.msg("plugin", "show", "e2e-kit"))["indicator"].get("text")
+    time.sleep(1)  # metator registers them in its next update
+    s.chord("LeftMeta", "LeftAlt", "k")
+    s.until(lambda: heard() == "key ping", "Super+Alt+K heard as its action's name", timeout=10)
+    # Rebound in Settings: the old chord does nothing, the new one works.
+    s.msg("settings", "set", "pkey:e2e-kit:ping", "Super+Alt+J")
+    s.until(lambda: {k["action"]: k for k in json.loads(s.msg("plugin", "keys"))}["ping"]["chord"] == "Super+Alt+J",
+            "rebound from Settings", timeout=10)
+    s.msg("plugin", "key", "e2e-kit", "taken")  # back to a known word
+    s.until(lambda: heard() == "key taken", "a word to compare with")
+    time.sleep(1)
+    s.chord("LeftMeta", "LeftAlt", "k")
+    time.sleep(1)
+    check(heard() == "key taken", "the old chord no longer reaches it")
+    s.chord("LeftMeta", "LeftAlt", "j")
+    s.until(lambda: heard() == "key ping", "the new chord does", timeout=10)
+    # Removed: unbound, said so; then back to what it proposes.
+    s.msg("settings", "set", "pkey:e2e-kit:ping", "")
+    s.until(lambda: {k["action"]: k for k in json.loads(s.msg("plugin", "keys"))}["ping"]["note"] == "removed in Settings",
+            "removed from Settings", timeout=10)
+    s.msg("settings", "reset", "pkey:e2e-kit:ping")
+    # A hostile request: an action it does not declare is refused.
+    r = subprocess.run([s.shell, "msg", "plugin", "key", "e2e-kit", "nothing"], env=s.env, capture_output=True, text=True, timeout=10)
+    check(r.returncode != 0 and "no shortcut" in r.stderr, f"an undeclared action is refused ({r.stderr.strip()!r})")
+
+
+def plugins_mode(s):
+    """A plugin's keyboard mode: started by its own shortcut only (not at
+    load, not from another action, once for two hundred asks), the panel
+    drawn by the shell on the focused output listing its keys and Escape;
+    listed keys heard as their actions' names, Escape always leaving, an
+    unlisted key ending it, the timeout ending it; the normal bindings off
+    while it lasts and back after; never at the lock, and the lock ends it;
+    a password prompt's window ends it; turning the plugin off ends it."""
+    check(s.msg("plugin", "enable", "e2e-mode") == "", "e2e-mode turned on")
+    s.until(lambda: plugin_list(s)["e2e-mode"]["state"] == "running", "e2e-mode running", timeout=30)
+    said = lambda: json.loads(s.msg("plugin", "show", "e2e-mode"))["indicator"].get("text")
+    s.until(lambda: said() == "-", "its indicator")
+    def log():
+        with open(os.path.join(s.out, "shell.log"), errors="replace") as f:
+            return "\n".join(l for l in f if "e2e-mode" in l)
+    s.until(lambda: "mode at load" in log(), "its load said")
+    check("only from the handler" in log(), "a mode asked at load is refused by its host")
+    keys = {k["action"]: k for k in json.loads(s.msg("plugin", "keys")) if k["plugin"] == "e2e-mode"}
+    check(keys["resize"]["chord"] == "Super+Alt+G", f"its mode's shortcut bound ({keys['resize']})")
+    mode_on = lambda: json.loads(s.msg("plugin", "mode") or "null")
+    panel = lambda: (s.get(POP, "km.screen") or "") != ""
+    time.sleep(1)  # metator registers the shortcuts in its next update
+    # Another of its actions cannot start it, however often it asks.
+    s.chord("LeftMeta", "LeftAlt", "n")
+    s.until(lambda: said() == "flood 0", "two hundred asks from another action: none taken", timeout=10)
+    check(mode_on() is None, "no mode from another action")
+    # Its own shortcut: one mode, whatever the handler asks after.
+    s.window("km-a", "2f5f8f")
+    s.until(lambda: any(w["app_id"] == "km-a" and w["focused"] for w in s.windows()), "a window with the focus")
+    s.chord("LeftMeta", "LeftAlt", "g")
+    s.until(lambda: said() == "mode on", "the mode on from its own shortcut", timeout=10)
+    s.until(lambda: "mode asked 1" in log(), "one ask of two hundred taken by its host")
+    s.until(panel, "the panel shown", timeout=10)
+    check(s.get(POP, "km.screen") == "HEADLESS-1" and "Resize" in (s.get(POP, "km.title") or ""),
+          f"on the focused output, named ({s.get(POP, 'km.screen')}, {s.get(POP, 'km.title')})")
+    rows = json.loads(s.get(POP, "km.rows") or "[]")
+    check({"k": "Esc", "t": "Leave"} in rows and {"k": "H", "t": "Narrower"} in rows and len(rows) == 5,
+          f"its keys and Escape listed ({rows})")
+    s.settle()
+    s.shot("plugins-mode-panel")
+    # A listed key is its action's name; Shift+h another.
+    s.key("h")
+    s.until(lambda: said() == "mode narrower", "h heard as narrower")
+    s.chord("LeftShift", "h")
+    s.until(lambda: said() == "mode much-narrower", "Shift+h heard as much-narrower")
+    # The normal bindings are off: Super+D (the launcher) does nothing.
+    s.chord("LeftMeta", "d")
+    time.sleep(0.5)
+    check(s.layer("victi-launcher") is None, "the launcher's shortcut does nothing during the mode")
+    # Super+D is not listed: it ended the mode.
+    s.until(lambda: said() == "end unlisted", "an unlisted key ends the mode", timeout=10)
+    s.until(lambda: not panel(), "the panel gone")
+    # Escape always leaves.
+    s.chord("LeftMeta", "LeftAlt", "g")
+    s.until(lambda: said() == "mode on", "the mode on again", timeout=10)
+    s.until(panel, "the panel again", timeout=10)
+    s.key("Escape")
+    s.until(lambda: said() == "end escape", "Escape leaves")
+    s.until(lambda: any(w["app_id"] == "km-a" and w["focused"] for w in s.windows()), "the focus back on the window")
+    # The bindings are back.
+    s.chord("LeftMeta", "d")
+    s.until(lambda: s.layer("victi-launcher") is not None, "the launcher's shortcut works after the mode")
+    s.msg("launcher", "close")
+    s.until(lambda: s.layer("victi-launcher") is None, "the launcher closed")
+    # Without a key for its timeout (3 s), it ends.
+    s.chord("LeftMeta", "LeftAlt", "g")
+    s.until(lambda: said() == "mode on", "the mode on again", timeout=10)
+    s.until(lambda: said() == "end timeout", "its timeout ends it", timeout=10)
+    # The lock ends it, and it never starts at the lock.
+    s.chord("LeftMeta", "LeftAlt", "g")
+    s.until(lambda: said() == "mode on", "the mode on again", timeout=10)
+    s.until(panel, "the panel again", timeout=10)
+    d = LockDaemon(s)
+    check(d.lock() == "locked", "the real lock locks")
+    s.until(lambda: said() == "end lock", "the lock ends the mode", timeout=10)
+    s.until(lambda: not panel(), "no panel at the lock")
+    s.until(lambda: d.count("shown") == 1, "the lock shown", timeout=60)
+    # Its shortcut does nothing at the lock (not a `when_locked` binding),
+    # and a mode asked for there is refused by metator.
+    s.chord("LeftMeta", "LeftAlt", "g")
+    time.sleep(1.5)
+    check(said() == "end lock" and mode_on() is None, f"no mode while locked ({said()})")
+    r = subprocess.run([s.metator, "msg", "plugin-mode", "e2e-mode", "3000", "end", "h", "narrower"],
+                       env=dict(s.env, WAYLAND_DISPLAY="e2e"), capture_output=True, text=True, timeout=10)
+    check(r.returncode != 0 and "locked" in (r.stdout + r.stderr), f"metator refuses a mode at the lock ({(r.stdout + r.stderr).strip()!r})")
+    s.shot("plugins-mode-locked")
+    # The password reaches the lock, not the plugin.
+    s.type(LOCKFACE_PASSWORD)
+    s.key("Return")
+    s.until(lambda: d.count("unlocked") == 1, "unlocked", timeout=60)
+    check(said() == "end lock", "nothing typed at the lock reached the plugin")
+    d.p.terminate()
+    # A password prompt's window ends it, and none starts while it is shown.
+    s.chord("LeftMeta", "LeftAlt", "g")
+    s.until(lambda: said() == "mode on", "the mode on again", timeout=10)
+    s.window("gcr-prompter", "5f2f2f")
+    s.until(lambda: said() == "end protected", "a password prompt ends the mode", timeout=10)
+    s.chord("LeftMeta", "LeftAlt", "g")
+    s.until(lambda: said() == "refused" and "mode refused: a password or authorization prompt" in log(),
+            "no mode while a password prompt is shown", timeout=10)
+    for w in [w for w in s.metator_state()["windows"] if w["app_id"] == "gcr-prompter"]:
+        s.wm_action("close-window", w["id"])
+    s.until(lambda: not any(w["app_id"] == "gcr-prompter" for w in s.windows()), "the prompt gone")
+    # Turning the plugin off ends its mode.
+    s.chord("LeftMeta", "LeftAlt", "g")
+    s.until(lambda: said() == "mode on", "the mode on again", timeout=10)
+    s.until(panel, "the panel again", timeout=10)
+    s.msg("plugin", "disable", "e2e-mode")
+    s.until(lambda: mode_on() is None and not panel(), "turning it off ends its mode", timeout=10)
+    s.until(lambda: any(w["app_id"] == "km-a" and w["focused"] for w in s.windows()), "the focus back on the window")
+    for w in [w for w in s.metator_state()["windows"] if w["app_id"] == "km-a"]:
+        s.wm_action("close-window", w["id"])
+
+
+def mode_panel_under_look(s, look):
+    """A plugin's keyboard mode under a look: the panel drawn by the shell
+    in the look's style (plugpop's `keymode` surface), its keys listed;
+    Escape leaves. Picture `LOOK-mode-panel`."""
+    r = subprocess.run([s.victi_plugin, "approve", "e2e-mode"], env=s.env, capture_output=True, text=True, timeout=20)
+    check(r.returncode == 0, f"victi-plugin approve e2e-mode ({r.stderr.strip()})")
+    check(s.msg("plugin", "enable", "e2e-mode") == "", f"e2e-mode turned on under {look}")
+    s.until(lambda: plugin_list(s)["e2e-mode"]["state"] == "running", "e2e-mode running", timeout=30)
+    said = lambda: json.loads(s.msg("plugin", "show", "e2e-mode"))["indicator"].get("text")
+    panel = lambda: (s.get(POP, "km.screen") or "") != ""
+    s.window("km-look", "2f5f8f")
+    s.until(lambda: any(w["app_id"] == "km-look" and w["focused"] for w in s.windows()), "a window with the focus")
+    time.sleep(1)
+    s.chord("LeftMeta", "LeftAlt", "g")
+    s.until(lambda: said() == "mode on", f"the mode on under {look}", timeout=10)
+    s.until(panel, f"the panel shown under {look}", timeout=10)
+    rows = json.loads(s.get(POP, "km.rows") or "[]")
+    check({"k": "Esc", "t": "Leave"} in rows and len(rows) == 5, f"its keys and Escape listed under {look} ({rows})")
+    time.sleep(0.5)
+    s.settle()
+    s.shot(f"{look}-mode-panel")
+    s.key("Escape")
+    s.until(lambda: said() == "end escape", f"Escape leaves under {look}")
+    s.msg("plugin", "disable", "e2e-mode")
+    for w in [w for w in s.metator_state()["windows"] if w["app_id"] == "km-look"]:
+        s.wm_action("close-window", w["id"])
+
+
+class KeyWindow:
+    """A stub window whose keys are read: the codes it gets, pressed and
+    released, as the client was sent them."""
+
+    def __init__(self, s, app_id, colour):
+        import threading
+        self.app_id = app_id
+        self.lines = []
+        p = s.spawn(f"stub-{app_id}", [s.stub, "--window", f"{app_id}={colour}"], keep_stdout=True)
+        threading.Thread(target=lambda: [self.lines.append(l.split()) for l in p.stdout], daemon=True).start()
+        s.until(lambda: any(w["app_id"] == app_id and w["visible"] for w in s.windows()), f"window {app_id}")
+
+    def keys(self):
+        return [(int(l[2]), l[3]) for l in list(self.lines) if len(l) == 4 and l[0] == "key" and l[1] == self.app_id]
+
+    def mark(self):
+        return len(self.keys())
+
+    def since(self, mark):
+        return self.keys()[mark:]
+
+    def pressed_since(self, mark):
+        return [c for c, st in self.since(mark) if st == "pressed"]
+
+
+def plugins_remap(s):
+    """A plugin's key remaps (`remap_keys`): the consent in capitals; every
+    letter made x in a window, a key's release following its press; a
+    layer switched by its shortcut, a rule for one app only; never for a
+    password prompt's window, at the real lock (the password typed through
+    a table that makes every letter x unlocks), or in the polkit dialog
+    (its password accepted); kept while the plugin's host hangs; Settings'
+    switch turns them off and on; the panic combination drops them for the
+    session with one notification, Settings showing them off until they
+    are turned on; a key held while the table goes is released as it was
+    pressed (no stuck key)."""
+    X, A, H, LEFT, CAPS, ESC = 45, 30, 35, 105, 58, 1
+    info = json.loads(subprocess.run([s.victi_plugin, "info", "e2e-remap", "--json"], env=s.env,
+                                     capture_output=True, text=True, timeout=20).stdout)
+    check(any("CHANGES WHAT KEYS DO" in p["what"] for p in info["permissions"]),
+          f"the remaps said in capitals in the consent ({[p['what'] for p in info['permissions']]})")
+    check(s.msg("plugin", "enable", "e2e-remap") == "", "e2e-remap turned on")
+    s.until(lambda: plugin_list(s)["e2e-remap"]["state"] == "running", "e2e-remap running", timeout=30)
+    sent = json.loads(s.msg("plugin", "remaps"))
+    check(sent.startswith("plugin-remaps e2e-remap * base a>x,") and "nav@nav h>Left" in sent and "rm-b base CapsLock>Escape" in sent,
+          f"its approved tables, as metator is told them ({sent[:120]}…)")
+    said = lambda: json.loads(s.msg("plugin", "show", "e2e-remap"))["indicator"].get("text")
+    a = KeyWindow(s, "rm-a", "2f5f8f")
+    s.until(lambda: any(w["app_id"] == "rm-a" and w["focused"] for w in s.windows()), "rm-a with the focus")
+    time.sleep(1)  # the tables reach limen in metator's next update
+    m = a.mark()
+    s.type("abc")
+    s.until(lambda: a.pressed_since(m) == [X, X, X], f"a, b, c reach the window as x ({a.since(m)})", timeout=10)
+    check(a.since(m) == [(X, "pressed"), (X, "released")] * 3, f"each release follows its press ({a.since(m)})")
+    m = a.mark()
+    s.type("x")
+    s.key("Caps_Lock")
+    s.until(lambda: a.pressed_since(m) == [X, CAPS], f"x stays x, Caps Lock stays Caps Lock in rm-a ({a.since(m)})", timeout=10)
+    s.key("Caps_Lock")
+    # The layer: its shortcut switches it, h is Left while it is on.
+    s.chord("LeftMeta", "LeftAlt", "F5")
+    s.until(lambda: said() == "key nav", "the layer's shortcut heard", timeout=10)
+    time.sleep(0.5)
+    m = a.mark()
+    s.key("h")
+    s.until(lambda: a.pressed_since(m) == [LEFT], f"h is Left with the layer on ({a.since(m)})", timeout=10)
+    s.chord("LeftMeta", "LeftAlt", "F5")
+    time.sleep(0.5)
+    m = a.mark()
+    s.key("h")
+    s.until(lambda: a.pressed_since(m) == [X], f"h is x again with the layer off ({a.since(m)})", timeout=10)
+    # A rule for one app: Caps Lock is Escape in rm-b only.
+    b = KeyWindow(s, "rm-b", "8f5f2f")
+    s.until(lambda: any(w["app_id"] == "rm-b" and w["focused"] for w in s.windows()), "rm-b with the focus")
+    time.sleep(0.5)
+    m = b.mark()
+    s.key("Caps_Lock")
+    s.key("a")
+    s.until(lambda: b.pressed_since(m) == [ESC, X], f"Caps Lock is Escape in rm-b, a still x ({b.since(m)})", timeout=10)
+    # A password prompt's window: no remap.
+    g = KeyWindow(s, "gcr-prompter", "5f2f2f")
+    s.until(lambda: any(w["app_id"] == "gcr-prompter" and w["focused"] for w in s.windows()), "the prompt with the focus")
+    time.sleep(0.5)
+    m = g.mark()
+    s.type("ab")
+    s.until(lambda: g.pressed_since(m) == [A, 48], f"the prompt gets the keys as typed ({g.since(m)})", timeout=10)
+    for w in [w for w in s.metator_state()["windows"] if w["app_id"] in ("gcr-prompter", "rm-b")]:
+        s.wm_action("close-window", w["id"])
+    s.until(lambda: not any(w["app_id"] in ("gcr-prompter", "rm-b") for w in s.windows()), "the prompt and rm-b gone")
+    s.until(lambda: any(w["app_id"] == "rm-a" and w["focused"] for w in s.windows()), "rm-a with the focus again")
+    # The real lock: the password, typed through a table that makes every
+    # letter x, unlocks. (The socket of an earlier daemon of this run goes
+    # first, so the wait is for this one's.)
+    stale = os.path.join(s.rt, "victi-lock-e2e-face.sock")
+    if os.path.exists(stale):
+        os.remove(stale)
+    d = LockDaemon(s)
+    check(d.lock() == "locked", "the real lock locks")
+    s.until(lambda: d.count("shown") == 1, "the lock shown", timeout=60)
+    s.type(LOCKFACE_PASSWORD)
+    s.key("Return")
+    s.until(lambda: d.count("unlocked") == 1, "the password typed with every letter remapped unlocks", timeout=60)
+    d.p.terminate()
+    time.sleep(0.5)
+    m = a.mark()
+    s.key("a")
+    s.until(lambda: a.pressed_since(m) == [X], f"the remaps back after the unlock ({a.since(m)})", timeout=10)
+    # The polkit dialog: its password, all letters, accepted.
+    uid = os.getuid()
+    s.until(lambda: any(l.split()[2] == "e2e" for l in registrations(s)), "the shell registered as the polkit agent", timeout=60)
+    s.polkit_order(f"begin rm1 {uid} org.victi.test.mount Authentication is needed to test remaps")
+    s.keyboard_on(POLKIT, "the polkit dialog, with the keyboard")
+    s.until(lambda: s.says(POLKIT, "Password:"), "PAM's prompt")
+    s.type(s.polkit_password)
+    s.key("Return")
+    s.until(lambda: polkit_result(s, "rm1") is not None, "the request to end", timeout=30)
+    check(polkit_result(s, "rm1") == "ok", f"the polkit password typed with every letter remapped is accepted ({polkit_result(s, 'rm1')})")
+    s.until(lambda: s.layer(POLKIT) is None, "the dialog gone")
+    s.until(lambda: any(w["app_id"] == "rm-a" and w["focused"] for w in s.windows()), "rm-a with the focus again")
+    # Its host hung: the remaps stay (they are the shell's, from the
+    # approved manifest, and limen's).
+    s.chord("LeftMeta", "LeftAlt", "F7")
+    s.until(lambda: plugin_list(s)["e2e-remap"]["state"] != "running"
+            or (plugin_state(s, "e2e-remap").get("last_error") or ""), "its hung host cut", timeout=30)
+    m = a.mark()
+    s.key("a")
+    s.until(lambda: a.pressed_since(m) == [X], f"the remaps kept while its host hangs ({a.since(m)})", timeout=10)
+    s.msg("plugin", "restart", "e2e-remap")
+    s.until(lambda: plugin_list(s)["e2e-remap"]["state"] == "running", "e2e-remap running again", timeout=30)
+    # Settings' switch.
+    rows = {r["id"]: r for r in json.loads(s.msg("settings", "rows", "keyboard"))}
+    row = rows.get("pkeys:e2e-remap")
+    check(row is not None and row["kind"] == "toggle" and row["value"] is True and "Remap" in row["label"],
+          f"its switch on Settings' Keyboard page, on ({row})")
+    s.msg("settings", "set", "pkeys:e2e-remap", "off")
+    s.until(lambda: json.loads(s.msg("plugin", "remaps")) == "plugin-remaps", "off in Settings: no table", timeout=10)
+    time.sleep(0.5)
+    m = a.mark()
+    s.key("a")
+    s.until(lambda: a.pressed_since(m) == [A], f"a is a with its switch off ({a.since(m)})", timeout=10)
+    s.msg("settings", "set", "pkeys:e2e-remap", "on")
+    time.sleep(1)
+    # A key held while the table goes: released as it was pressed.
+    m = a.mark()
+    s.debug(f"key {A} press")
+    s.until(lambda: a.pressed_since(m) == [X], "a held, x pressed", timeout=10)
+    s.msg("settings", "set", "pkeys:e2e-remap", "off")
+    time.sleep(1)
+    s.debug(f"key {A} release")
+    s.until(lambda: a.since(m) == [(X, "pressed"), (X, "released")], f"x released, nothing stuck ({a.since(m)})", timeout=10)
+    s.msg("settings", "set", "pkeys:e2e-remap", "on")
+    time.sleep(1)
+    # The panic combination: the remaps gone for the session, said once,
+    # Settings showing them off; its switch turned on brings them back.
+    m0 = a.mark()
+    s.chord("LeftCtrl", "LeftAlt", "LeftShift", "Escape")
+    s.until(lambda: json.loads(s.msg("plugin", "keys-dropped")) == ["e2e-remap"], "dropped for the session", timeout=10)
+    s.until(lambda: s.layer("victi-notifications") is not None and s.says("victi-notifications", "Plugins' keys turned off"),
+            "one notification naming it", timeout=20)
+    s.settle()
+    s.shot("plugins-remap-panic")
+    s.msg("notifications", "clear")
+    s.until(lambda: s.layer("victi-notifications") is None, "the notification cleared (nothing left moving)", timeout=20)
+    time.sleep(0.5)
+    m = a.mark()
+    s.key("a")
+    s.until(lambda: a.pressed_since(m) == [A], f"a is a after the panic combination ({a.since(m)})", timeout=10)
+    check(not any(c == ESC for c, _ in a.since(m0)), f"the panic combination's Escape reached no window ({a.since(m0)})")
+    rows = {r["id"]: r for r in json.loads(s.msg("settings", "rows", "keyboard"))}
+    row = rows.get("pkeys:e2e-remap")
+    check(row is not None and row["value"] is False and "off for this session" in row["help"],
+          f"Settings shows it off for the session ({row and (row['value'], row['help'])})")
+    settings_bin = os.environ.get("VICTI_SETTINGS") or os.path.join(ROOT, "victi-settings", "target", "release", "victi-settings")
+    if os.path.exists(settings_bin):
+        # VictiDE's Settings, Keyboard: the plugin's switch at the end, off.
+        log = os.path.join(s.out, "victi-settings-remap.log")
+        sp = s.spawn("victi-settings-remap", [settings_bin, "--config-dir", s.config, "--page", "keyboard"],
+                     env=dict(s.env, VICTI_SETTINGS_DEBUG_KEYS="1", VICTI_SHELL_BIN=s.shell))
+        s.until(lambda: any(w["app_id"] == "victi-settings" and w["focused"] for w in s.windows()), "Settings focused", timeout=60)
+        time.sleep(1)
+        s.key("Right")
+        s.debug("key 107 press")
+        s.debug("key 107 release")
+        s.until(lambda: "focus row pkeys:e2e-remap" in open(log, errors="replace").read(), "Settings' switch for its keys focused", timeout=15)
+        time.sleep(1)
+        s.settle()
+        s.shot("plugins-remap-settings")
+        sp.terminate()
+        s.until(lambda: not any(w["app_id"] == "victi-settings" for w in s.windows()), "Settings closed", timeout=20)
+        s.until(lambda: any(w["app_id"] == "rm-a" and w["focused"] for w in s.windows()), "rm-a with the focus again")
+    s.msg("settings", "set", "pkeys:e2e-remap", "on")
+    s.until(lambda: json.loads(s.msg("plugin", "keys-dropped")) == [], "on again from Settings", timeout=10)
+    time.sleep(1)
+    m = a.mark()
+    s.key("a")
+    s.until(lambda: a.pressed_since(m) == [X], f"the remaps back ({a.since(m)})", timeout=10)
+    with open(os.path.join(s.out, "shell.log"), errors="replace") as f:
+        n = sum(1 for l in f if "the panic combination: plugins' keys off" in l)
+    check(n == 1, f"the panic combination said once ({n})")
+    # Off: its tables go with it.
+    s.msg("plugin", "disable", "e2e-remap")
+    s.until(lambda: json.loads(s.msg("plugin", "remaps")) == "plugin-remaps", "turned off: no table", timeout=10)
+    time.sleep(1)
+    m = a.mark()
+    s.key("a")
+    s.until(lambda: a.pressed_since(m) == [A], f"a is a with the plugin off ({a.since(m)})", timeout=10)
+    for w in [w for w in s.metator_state()["windows"] if w["app_id"] == "rm-a"]:
+        s.wm_action("close-window", w["id"])
+
+
 def plugins_kit(s, BAR):
-    """The kit's test plugin: a popup opened from the bar's keyboard path,
-    Tab and the arrows along its controls with the ring drawn, Enter and
-    Space pressing, a field written in and sent, Escape closing it with the
-    keyboard back on its indicator; a canvas picture; a choice of five as a
-    drop-down row; its files changed under it, stopped until approved."""
+    """The kit's test plugin: a popup opened from the bar's keyboard path
+    (drawn by the plugins' popup scene, never the bar), Tab and the arrows
+    along its controls with the ring drawn, Enter and Space pressing, a
+    field written in and sent, Escape closing it with the keyboard back on
+    its indicator; a canvas picture; a choice of five as a drop-down row;
+    its files changed under it, stopped until approved."""
     check(s.msg("plugin", "enable", "e2e-kit") == "", "e2e-kit turned on")
     s.until(lambda: plugin_list(s)["e2e-kit"]["state"] == "running", "e2e-kit running", timeout=30)
     s.until(lambda: "e2e-kit" in (s.get(BAR, "plugins.bar") or ""), "its indicator in the bar", timeout=30)
+    plugin_shortcuts(s)
     rows = json.loads(s.msg("settings", "rows", "plugin:e2e-kit"))
     size = next((r for r in rows if r.get("id") == "plugin:e2e-kit:size"), None)
     check(size is not None and size.get("kind") == "choice" and size.get("menu") is True,
@@ -8796,13 +9854,15 @@ def plugins_kit(s, BAR):
     s.until(lambda: s.get(BAR, "kb") == "true", "the bar to take the keyboard")
     check(bar_ring_to_plugin(s, BAR, "e2e-kit"), "the ring on the kit's indicator")
     s.key("Return")
-    s.until(lambda: s.get(BAR, "sheet") == "plg", "its popup opened from the keyboard", timeout=20)
-    s.until(lambda: float(s.get(BAR, "pk") or -1) >= 0, "the ring on its first control")
-    first = int(float(s.get(BAR, "pk")))
+    s.until(lambda: pop_open(s, "e2e-kit"), "its popup opened from the keyboard", timeout=20)
+    check(s.zone(BAR, name="plg_sheet_box") is None and s.zone(BAR, name="pop_box") is None,
+          "the bar holds no popup of its own")
+    s.until(lambda: float(s.get(POP, "pk") or -1) >= 0, "the ring on its first control")
+    first = int(float(s.get(POP, "pk")))
     s.key("Tab")
-    s.until(lambda: int(float(s.get(BAR, "pk"))) != first, "Tab to the next control")
+    s.until(lambda: int(float(s.get(POP, "pk"))) != first, "Tab to the next control")
     s.chord("LeftShift", "Tab")
-    s.until(lambda: int(float(s.get(BAR, "pk"))) == first, "Shift+Tab back")
+    s.until(lambda: int(float(s.get(POP, "pk"))) == first, "Shift+Tab back")
     time.sleep(1)
     s.settle()
     s.shot("plugins-kit-keyboard")
@@ -8816,7 +9876,7 @@ def plugins_kit(s, BAR):
     # Down to the field, Enter to write in it, words, Enter to send.
     s.key("Down")
     s.key("Return")
-    s.until(lambda: float(s.get(BAR, "pf") or -1) >= 0, "the field written in")
+    s.until(lambda: float(s.get(POP, "pf") or -1) >= 0, "the field written in")
     s.type("hello")
     s.key("Left")
     s.key("Left")
@@ -8829,16 +9889,16 @@ def plugins_kit(s, BAR):
     time.sleep(1)
     s.settle()
     s.shot("plugins-kit-picture")
-    check(any("plugin-pictures" in (s.get(BAR, f"plg_pic{i}") or "") for i in range(4)),
+    check(any("plugin-pictures" in (s.get(POP, f"plg_pic{i}") or "") for i in range(4)),
           "the canvas's picture is a file the shell keeps")
     # Escape leaves the field, the popup still open; Escape again closes
     # it, the keyboard back on its indicator.
-    if float(s.get(BAR, "pf") or -1) >= 0:
+    if float(s.get(POP, "pf") or -1) >= 0:
         s.key("Escape")
-        s.until(lambda: float(s.get(BAR, "pf") or -1) < 0, "Escape left the field")
-        check(s.get(BAR, "sheet") == "plg", "the popup still open after leaving its field")
+        s.until(lambda: float(s.get(POP, "pf") or -1) < 0, "Escape left the field")
+        check(pop_open(s, "e2e-kit"), "the popup still open after leaving its field")
     s.key("Escape")
-    s.until(lambda: s.get(BAR, "sheet") != "plg", "Escape closed the popup")
+    s.until(lambda: not pop_open(s), "Escape closed the popup")
     check(s.get(BAR, "kb") == "true" and bar_ring_to_plugin(s, BAR, "e2e-kit"),
           "the keyboard back on its indicator")
     s.key("Escape")
@@ -8856,13 +9916,21 @@ def plugins_kit(s, BAR):
     check(r.returncode == 0, "approved again")
     s.msg("plugin", "restart", "e2e-kit")
     s.until(lambda: plugin_list(s)["e2e-kit"]["state"] == "running", "running again once approved", timeout=30)
+    # Off: its shortcuts go with it.
+    s.msg("plugin", "disable", "e2e-kit")
+    s.until(lambda: not any(k["plugin"] == "e2e-kit" for k in json.loads(s.msg("plugin", "keys"))),
+            "its shortcuts gone with it", timeout=10)
+    s.chord("LeftMeta", "LeftAlt", "k")
+    check(True, "its chord pressed while it is off (nothing to hear it)")
+    s.msg("plugin", "enable", "e2e-kit")
+    s.until(lambda: plugin_list(s)["e2e-kit"]["state"] == "running", "e2e-kit on again", timeout=30)
 
 
 def plugins(s):
     BAR = "victi-bar-HEADLESS-1"
     s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=90)
     listed = plugin_list(s)
-    for pid in ("weather", "system-monitor", "calculator", "clipboard-history", "centred-master", "monitor-rules", "e2e-hang"):
+    for pid in ("weather", "system-monitor", "calculator", "clipboard-history", "window-switcher", "centred-master", "monitor-rules", "e2e-hang"):
         check(pid in listed and not listed[pid]["enabled"], f"{pid} is installed and off")
     check(plugin_hosts(s) == [], "no plugin process while none is on")
     check(s.zone(BAR, name="p_hit") is None, "no plugin module in the bar while none is on")
@@ -8878,8 +9946,8 @@ def plugins(s):
                                      capture_output=True, text=True, timeout=20).stdout)
     check(info["clipboard_history"] is True and any("CAN READ EVERYTHING YOU COPY" in p["what"] for p in info["permissions"]),
           "the clipboard history's permission is said in capitals")
-    for pid in ("system-monitor", "calculator", "clipboard-history", "centred-master", "monitor-rules", "e2e-hang", "e2e-kit", "e2e-grants",
-                "e2e-arrange"):
+    for pid in ("system-monitor", "calculator", "clipboard-history", "window-switcher", "centred-master", "monitor-rules", "e2e-hang", "e2e-kit", "e2e-grants",
+                "e2e-arrange", "e2e-mode", "e2e-remap", "e2e-thumbs", "e2e-nothumbs"):
         r = subprocess.run([s.victi_plugin, "approve", pid], env=s.env, capture_output=True, text=True, timeout=20)
         check(r.returncode == 0, f"victi-plugin approve {pid} ({r.stderr.strip()})")
 
@@ -8896,15 +9964,21 @@ def plugins(s):
     z = s.zone(BAR, name="p_hit")
     x, y = centre(z["box"], (s.bar_layer()["rect"][0], s.bar_layer()["rect"][1]))
     s.click(x, y)
-    s.until(lambda: s.zone(BAR, name="plg_sheet_box") is not None and s.get(BAR, "sheet") == "plg", "its popup", timeout=20)
-    s.until(lambda: int(float(s.get(BAR, "plg_body") or 0)) > 0, "the popup's rows")
+    s.until(lambda: pop_open(s, "system-monitor") and s.zone(POP, name="pop_box") is not None, "its popup", timeout=20)
+    s.until(lambda: int(float(s.get(POP, "pop.h") or 0)) > 60, "the popup's rows")
+    # Under the indicator: its middle inside the indicator's width, its
+    # top under the bar.
+    px, py, pw = (float(s.get(POP, n)) for n in ("pop.x", "pop.y", "pop.w"))
+    check(z["box"][0] - 2 <= px + pw / 2 <= z["box"][0] + z["box"][2] + 2 or px <= 8 or px + pw >= SIZE[0] - 8,
+          f"the popup hangs under its indicator ({px:.0f}+{pw:.0f} against {z['box']})")
+    check(py >= s.bar_layer()["exclusive_zone"] - 1, f"the popup under the bar ({py:.0f})")
     time.sleep(4.5)
     s.settle()
     s.shot("plugins-popup")
     st = plugin_state(s, "system-monitor")
     check(st.get("state") == "running", f"the popup open, the plugin runs ({st.get('state')}, {st.get('last_error')})")
     s.key("Escape")
-    s.until(lambda: s.get(BAR, "sheet") != "plg", "the popup closed")
+    s.until(lambda: not pop_open(s), "the popup closed")
     s.pointer(SIZE[0] // 2, SIZE[1] // 2)  # off the indicator: its tooltip goes
 
     wid = s.msg("widgets", "add", "plugin:system-monitor", "HEADLESS-1")
@@ -8946,7 +10020,10 @@ def plugins(s):
     check(rates.get("system-monitor", 9) <= 3, f"the system monitor wakes about at its floor ({rates})")
 
     plugins_kit(s, BAR)
+    plugins_mode(s)
+    plugins_remap(s)
     plugins_grants(s, BAR)
+    plugins_thumbs(s, BAR)
     print("  a plugin arranging the shell:", flush=True)
     plugins_arrange(s, BAR)
 
@@ -8961,11 +10038,13 @@ def plugins(s):
     z = s.zone(BAR, name="p_hit")
     x, y = centre(z["box"], (s.bar_layer()["rect"][0], s.bar_layer()["rect"][1]))
     s.click(x, y)
-    s.until(lambda: s.get(BAR, "sheet") == "plg", "its popup under Classic", timeout=20)
+    s.until(lambda: pop_open(s, "system-monitor"), "its popup under Classic", timeout=20)
     time.sleep(3)
     s.settle()
     s.shot("plugins-popup-classic")
     s.key("Escape")
+    s.until(lambda: not pop_open(s), "the popup closed under Classic")
+    sampling_shots(s, BAR, "classic")
     s.pointer(SIZE[0] // 2, SIZE[1] // 2)
     s.until(lambda: look_status(s)["state"] == "applied", "Classic's trial to end", timeout=90)
     check(look_order(s, "revert") == "ok", "back to VictiDE's look")
@@ -9406,6 +10485,8 @@ def plugins_planum(s, BAR):
     s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=90)
     plugin_in_planum_foot(s, BAR, "clipboard-history")
     planum_plugin_popup(s, BAR, "clipboard-history")
+    # The screen-sampling item among its indicators.
+    sampling_shots(s, BAR, "planum", planum=True)
     s.pointer(SIZE[0] // 2, SIZE[1] // 2)
     s.until(lambda: look_status(s)["state"] == "applied", "Planum's trial to end", timeout=90)
     check(look_order(s, "revert") == "ok", "back to VictiDE's look")
@@ -10890,6 +11971,10 @@ class LockDaemon:
         lock = binary("VICTI_LOCK", os.path.basename(REPO), "lock", "target", "debug", "victi-lock")
         self.socket = os.path.join(s.rt, "victi-lock-e2e-face.sock")
         env = dict(s.env, VICTI_LOCK_TEST_PASSWORD=LOCKFACE_PASSWORD, VICTI_LOCK_SOCKET=self.socket)
+        # An earlier daemon's socket, left behind when it was stopped, would
+        # be taken for this one's before it listens.
+        if os.path.exists(self.socket):
+            os.remove(self.socket)
         self.p = s.spawn("victi-lock-daemon", [lock, "--daemon", "--idle-after", "86400",
                                                "--scene", os.path.join(REPO, "lock", "lock.scn"),
                                                "--config-dir", s.config], env=env, keep_stdout=True)
@@ -11027,7 +12112,7 @@ def look_wakeups(s, seconds, token=None):
     """Wake-ups a second of every process of the session but the fixtures
     (limen, metator, the buses, the sound server), the look's helpers
     included (python3 among them), each process's threads summed."""
-    fixtures = ("limen", "metator", "dbus-daemon", "pipewire", "wireplumber", "pipewire-pulse", "sleep")
+    fixtures = ("limen", "metator", "dbus-daemon", "fake-pulse", "sleep")
     looks_own = set(look_pids(s, token)) if token else set()
     a, t0 = threads_of(s), time.time()
     time.sleep(seconds)
@@ -12112,6 +13197,16 @@ def vitreus_plugins(s, report):
     at = centre(box, (SIZE[0] * k, 0))
     s.click(*at)
     s.until(lambda: s.get(POP, "pop.key") == "e2e-kit" and s.get(POP, "shown") == "true", "its popup open", timeout=20)
+    # The tray says where it was clicked (Activate x y, scaena's press point),
+    # so the popup goes by the icon, not the middle of the bar's edge.
+    ax, ay = float(s.get(POP, "pop.ax")), float(s.get(POP, "pop.ay"))
+    gx, gy = box[0] + SIZE[0] * k, box[1]
+    report["popup_anchor"] = {"anchor": [ax, ay], "icon": [gx, gy, box[2], box[3]],
+                              "popup": [s.get(POP, f"pop.{c}") for c in "xywh"]}
+    check(gx <= ax <= gx + box[2] and gy <= ay <= gy + box[3],
+          f"the popup's anchor in the icon's rect ({report['popup_anchor']})")
+    px, pw = float(s.get(POP, "pop.x")), float(s.get(POP, "pop.w"))
+    check(px <= ax - SIZE[0] * k <= px + pw, f"and the popup across it ({report['popup_anchor']})")
     st = style()
     check(int(float(s.get(POP, "ls_fg"))) == packed(st["colors"]["fg"])
           and int(float(s.get(POP, "ls_surface_0"))) == packed(st["colors"]["surface_0"]),
@@ -12186,6 +13281,7 @@ def vitreus_plugins(s, report):
     s.until(lambda: "plugin:e2e-kit" not in (s.get(WID, "plugins.widgets") or ""), "its widget's content gone", timeout=30)
     s.msg("widgets", "remove", wid)
     check(True, "disabled: the item, the popup and the widget are gone")
+    mode_panel_under_look(s, "vitreus")
 
 
 def vitreus_style(s, report):
@@ -13219,6 +14315,8 @@ def main():
             at = sys.argv.index("--idle")
             idle(s, float(sys.argv[at + 1]) if len(sys.argv) > at + 1 else 30.0)
         elif "--measure" in sys.argv:
+            if os.environ.get("VICTI_E2E_MEASURE_PLUGINS"):
+                plugins_prepare(s)
             s.start()
             measure(s)
         elif "--dock" in sys.argv:
@@ -13317,7 +14415,7 @@ def main():
             s.env["VICTI_LOOK_TRIAL"] = "10"
             s.env["VICTI_LOOKS_SYSTEM"] = os.path.join(REPO, "looks")
             plugins_prepare(s)
-            s.start()
+            s.start(polkit=True)
             print("plugins:", flush=True)
             plugins(s)
         elif "--planum-shots" in sys.argv:
@@ -13335,9 +14433,17 @@ def main():
             # repository, the trial shortened.
             s.env["VICTI_LOOK_TRIAL"] = "10"
             s.env["VICTI_LOOKS_SYSTEM"] = os.path.join(REPO, "looks")
+            plugins_prepare(s)
             s.start()
             print("look planum:", flush=True)
             look_planum(s)
+            if look_status(s).get("state") in ("applied", "turned-back", "refused"):
+                check(look_order(s, "apply", PLANUM) == "ok", "Planum applied for a plugin's keyboard mode")
+                s.until(lambda: (s.bar_layer() or {}).get("exclusive_zone") == 44, "Planum's panel", timeout=90)
+                s.until(lambda: "starting" not in s.msg("status"), "every scene running with Planum", timeout=90)
+                mode_panel_under_look(s, "planum")
+                s.until(lambda: look_status(s)["state"] == "applied", "Planum's trial to end", timeout=120)
+                check(look_order(s, "apply", "victi") == "ok", "back to VictiDE's look")
         elif "--pointer-load" in sys.argv:
             at = sys.argv.index("--pointer-load")
             seconds = float(sys.argv[at + 1]) if len(sys.argv) > at + 1 and not sys.argv[at + 1].startswith("-") else 4.0

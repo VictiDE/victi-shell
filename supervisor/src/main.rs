@@ -443,7 +443,36 @@ fn run(cli: Cli) -> ExitCode {
             .spawn(move || {
                 let keep = || !shell.stop.is_set();
                 let wait = |d| shell.stop.wait(d);
-                metator::run_client(&keep, &wait, &|state| shell.set_wm(state));
+                // metator (back): the plugins' shortcuts go to it again.
+                let was = std::cell::Cell::new(false);
+                metator::run_client(
+                    &keep,
+                    &wait,
+                    &|state| {
+                        if state.is_some() && !was.get() {
+                            shell.plugins.metator_back();
+                        }
+                        // A mode does not outlive metator.
+                        if state.is_none() || !was.get() {
+                            shell.plugins.mode_metator_gone();
+                        }
+                        was.set(state.is_some());
+                        shell.set_wm(state);
+                    },
+                    &|v| {
+                        if v["event"] == "plugin-keys-panic" {
+                            shell.plugin_keys_panic();
+                        } else if v["event"] == "plugin-key" {
+                            let (plugin, action) =
+                                (v["plugin"].as_str().unwrap_or(""), v["action"].as_str().unwrap_or(""));
+                            if let Err(e) = shell.plugins.shortcut_pressed(plugin, action) {
+                                eprintln!("victi-shell: plugin shortcut: {e}");
+                            }
+                        } else {
+                            shell.plugins.mode_event(v);
+                        }
+                    },
+                );
             })
             .expect("a thread");
     }

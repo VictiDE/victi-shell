@@ -97,9 +97,12 @@ library WidgetFrame {
                         cursor: grab; role: button; label: "Move {r.title}" }
         on press grab { sel = r.slot }
         on drag grab { ox: drag.dx ~0ms; oy: drag.dy ~0ms }
+        on drag grab { wid.carried = r.slot; wid.cdx = drag.dx; wid.cdy = drag.dy }
         on release grab while abs(ox) + abs(oy) > 3 { mv.slot = r.slot; mv.x = fx; mv.y = fy; emit moved }
         on release grab while abs(ox) + abs(oy) <= 3 { ox: 0 ~0ms; oy: 0 ~0ms }
+        on release grab while abs(ox) + abs(oy) <= 3 { wid.carried = -1 }
         on landed { ox: 0 ~0ms; oy: 0 ~0ms }
+        on landed { wid.carried = -1 }
 
         // Its size: the letter of the one it has; a press, the next.
         group {

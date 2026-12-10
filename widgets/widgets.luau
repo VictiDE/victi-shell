@@ -663,7 +663,7 @@ local function take_plugins()
         if row.ready then
             local cy, ch = -1, 0
             local function place(x)
-                x.wi, x.ox, x.oy, x.ow, x.oh = i - 1, c.x, c.y, c.w, c.h
+                x.wi, x.sl, x.ox, x.oy, x.ow, x.oh = i - 1, c.slot, c.x, c.y, c.w, c.h
             end
             for j, r in ipairs(w.rows or {}) do
                 if #prows >= 96 then
@@ -705,6 +705,7 @@ local function take_plugins()
         if m.k == 4 and n < 4 then
             text["pw_pic" .. n] = m.t or ""
             fact["pw_p" .. n .. "wi"] = m.wi
+            fact["pw_p" .. n .. "sl"] = m.sl
             fact["pw_p" .. n .. "ox"] = m.ox
             fact["pw_p" .. n .. "oy"] = m.oy
             fact["pw_p" .. n .. "ow"] = m.ow
