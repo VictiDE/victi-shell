@@ -266,11 +266,16 @@ impl Drop for Control {
 
 /// The test build's orders (feature `test-auth`, never installed): `memory`
 /// answers the daemon's memory by bucket, `trim` gives malloc's free memory
-/// back first (`crate::memstats`). Any other build has no other order.
+/// back first (`crate::memstats`), `turns` the lock screen's loop's turns
+/// so far (`crate::app::TURNS`). Any other build has no other order.
 #[cfg(feature = "test-auth")]
 fn test_order(line: &str) -> Option<String> {
     match line {
         "memory" => Some(crate::memstats::report()),
+        "turns" => Some(format!(
+            "turns {}",
+            crate::app::TURNS.load(std::sync::atomic::Ordering::Relaxed)
+        )),
         "trim" => {
             crate::memstats::trim();
             Some(crate::memstats::report())

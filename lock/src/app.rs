@@ -68,6 +68,10 @@ use wayland_protocols_wlr::output_power_management::v1::client::{
     zwlr_output_power_v1::{self, ZwlrOutputPowerV1},
 };
 
+/// The turns of the lock screen's loop since the program started: each is
+/// one wake-up (the test build's `turns` order, src/control.rs).
+pub static TURNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// What the program was asked to do.
 pub struct Settings {
     /// What to lock with: the look's restyled copy of the scene and its
@@ -494,6 +498,7 @@ impl Client {
 
     fn run(&mut self, screen: &mut Screen, checker: &Checker, triggers: &mut Triggers) -> Result<Ended, String> {
         loop {
+            TURNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             // New monitors get a lock surface, and every monitor has one:
             // one whose properties have not all come gets it after a
             // moment anyway, and a surface the compositor has not

@@ -461,20 +461,6 @@ fn switches(pid: u32) -> u64 {
     n
 }
 
-/// How many times the program's main thread has gone to sleep and woken
-/// (its voluntary context switches): its loop's wake-ups, without its other
-/// threads' or the scheduler's preemptions on a busy machine.
-fn loop_wakes(pid: u32) -> u64 {
-    std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/status"))
-        .ok()
-        .and_then(|st| {
-            st.lines()
-                .find_map(|l| l.strip_prefix("voluntary_ctxt_switches:"))
-                .and_then(|v| v.trim().parse().ok())
-        })
-        .unwrap_or(0)
-}
-
 /// Over `secs` seconds while locked: limen's frames a second, and the
 /// lock's and its face worker's wake-ups a second.
 fn at_rest(session: &Session, daemon: &Proc, secs: u64) -> (f64, f64, f64) {
@@ -559,8 +545,8 @@ fn what_a_face_costs_at_rest() {
 /// A long password typed as fast as limen's debug socket takes keys, while
 /// a face moves at 30 frames a second: every character arrives, in order
 /// (the password is right the first time), the unlock comes within a few
-/// seconds of Enter, and the lock wakes about once per frame it shows, not
-/// in a busy loop. The face may drop frames; typing never waits for them.
+/// seconds of Enter, and the lock's loop turns a few times per frame it
+/// shows, not in a busy loop. The face may drop frames; typing never waits for them.
 #[test]
 fn a_long_password_typed_at_full_speed_while_a_face_moves() {
     let Some(session) = Session::start("face-typing") else {
@@ -582,12 +568,18 @@ fn a_long_password_typed_at_full_speed_while_a_face_moves() {
 
     // The face moving, nothing typed: the lock's wake-ups against limen's
     // frames (the face's 30 a second; the lock's own scene at rest).
-    let pid = daemon.child.id();
-    let w0 = loop_wakes(pid);
+    let turns = || -> u64 {
+        ask_daemon_line(&socket, "turns")
+            .strip_prefix("turns ")
+            .and_then(|n| n.parse().ok())
+            .expect("the test build's turns")
+    };
+    let t0 = turns();
     let (fps, lock_switches, _) = at_rest(&session, &daemon, 5);
-    let loop_rate = (loop_wakes(pid) - w0) as f64 / 5.0;
+    // Less the two turns each question makes.
+    let loop_rate = (turns() - t0).saturating_sub(2) as f64 / 5.0;
     println!(
-        "a moving face: {fps:.1} frames/s; the lock's loop {loop_rate:.1} wake-ups/s, all its threads {lock_switches:.1} switches/s"
+        "a moving face: {fps:.1} frames/s; the lock's loop {loop_rate:.1} turns/s, all its threads {lock_switches:.1} switches/s"
     );
 
     let typing = Instant::now();
@@ -621,14 +613,16 @@ fn a_long_password_typed_at_full_speed_while_a_face_moves() {
         daemon.lines()
     );
     session.wait("the session back", |s| s["lock"]["locked"] == false);
-    // A few wake-ups per frame shown (the worker's commit; the buffer it
-    // replaces let go of and the frame's callback, which the compositor
-    // sends apart), never a busy loop: with a time already past as its next
-    // wake-up, the loop woke every millisecond while a frame was owed.
+    // A few turns per frame shown (3 to 5 measured: the frame's callback
+    // and the buffer it replaces let go of, which the compositor sends
+    // apart; the worker's commit; at 30 frames a second the wait for the
+    // next one), never a busy loop: with a time already past as its next
+    // wake-up, the loop turned every millisecond while a frame was owed,
+    // 15 to 30 times a frame.
     assert!(fps >= 5.0, "the face does not move: {fps:.1} frames/s");
     assert!(
-        loop_rate <= 4.5 * fps + 10.0,
-        "the lock's loop wakes {loop_rate:.0} times a second for {fps:.0} frames a second"
+        loop_rate <= 6.0 * fps + 10.0,
+        "the lock's loop turns {loop_rate:.0} times a second for {fps:.0} frames a second"
     );
 }
 
