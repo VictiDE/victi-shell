@@ -528,8 +528,7 @@ pub fn split(line: &str) -> Result<Vec<String>, String> {
 
 /// Where the supervisor of this session listens: `$VICTI_SHELL_SOCKET`, else
 /// in the runtime directory, and only if that is the user's alone. Never in
-/// a shared `/tmp`, where another user could have bound the name first
-/// (security review).
+/// a shared `/tmp`, where another user could have bound the name first.
 pub fn socket_path() -> Result<PathBuf, String> {
     if let Some(p) = std::env::var_os("VICTI_SHELL_SOCKET").filter(|p| !p.is_empty()) {
         return Ok(PathBuf::from(p));

@@ -17,10 +17,10 @@ local leaving = {} -- id → true while a card leaves
 local hovered = false
 local resume = nil
 -- The timers run only while a popup counts down: idle, the logic sleeps (a
--- tick every 250 ms for nothing kept the shell awake). Not
+-- tick every 250 ms for nothing kept the shell awake, found in a soak run). Not
 -- while the pointer holds the stack, and not for cards that stay until
 -- dismissed (critical ones, or a timeout of 0): a critical card left on the
--- screen ticked four times a second for as long as it stayed.
+-- screen ticked four times a second for as long as it stayed (found in a soak run).
 local tick -- the timers' step, below
 local ticking = nil -- its `every` while a popup counts down
 local aging = nil -- the cards' "now" → "1 min", while a card shows (below)
