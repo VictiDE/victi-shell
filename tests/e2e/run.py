@@ -12718,7 +12718,17 @@ def vitreus_session_buttons(s, report):
             seen(lambda: any(l.get("focused") and l.get("mapped") for l in s.state().get("layers", [])),
                  "the launcher with the keyboard")
             time.sleep(1)
-            s.chord("LeftShift", ".")
+            # Its first key typed until it stays: the scene focuses the
+            # field as the launcher opens, and its logic empties the field
+            # when it hears of the opening; under load that came 1.5 s
+            # later and emptied what had been typed meanwhile (the field
+            # empty, Enter did nothing).
+            for _ in range(4):
+                s.chord("LeftShift", ".")
+                if seen(lambda: vget(s, "lq") == ">", "the first key in the launcher's field", timeout=5):
+                    time.sleep(1)
+                    if vget(s, "lq") == ">":
+                        break
             s.type(query)
             time.sleep(1.2)
             s.shot(f"vitreus-session-09-launcher-{query.split()[0]}")
