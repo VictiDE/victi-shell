@@ -665,9 +665,22 @@ impl Plugins {
             _ => {}
         });
         if let Some(w) = wants {
-            // Its source started, and what it last said told at once.
-            self.source_wanted(&w);
-            let last = self.sources.lock().unwrap().last(&w);
+            // Its source started, and what it last said told at once. What
+            // the shell knows itself (the window manager's state, the
+            // notifications) is told as it is now: the shell tells a change
+            // only, and a plugin that watches after another one did would
+            // otherwise hear nothing until the next one.
+            let last = if system::KINDS.contains(&w.as_str()) {
+                self.source_wanted(&w);
+                self.sources.lock().unwrap().last(&w)
+            } else {
+                let manifest = self.with(id, |e| e.plugin.manifest.clone());
+                let asker = self.asker.lock().unwrap().clone();
+                match (manifest, asker) {
+                    (Some(m), Some(a)) => a(id, &m, "get", &w, &Value::Null).ok(),
+                    _ => None,
+                }
+            };
             if let Some(v) = last {
                 self.with(id, |e| {
                     e.send(json!({ "t": "event", "name": "system", "args": [w, v] }))

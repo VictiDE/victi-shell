@@ -101,6 +101,44 @@ fn an_unapproved_plugin_is_not_started() {
     assert_eq!(p.running(), 0);
 }
 
+/// A plugin that watches the windows hears them as they are at once, also
+/// when nothing changes after it starts (the shell tells only a change, and
+/// another plugin may have heard the last one already).
+#[test]
+fn a_watch_of_the_windows_hears_them_at_once_without_a_change() {
+    let Some(exe) = host_exe() else { return };
+    let e = env();
+    let d = e.t.path().join("data/victi/plugins").join("late");
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(
+        d.join("plugin.toml"),
+        "[plugin]\nid = \"late\"\nname = \"Late\"\nversion = \"1.0.0\"\nkind = \"shell\"\n[requires]\napi = 1\n\
+         [shell]\nmain = \"main.luau\"\nprovides = [\"indicator\"]\n\
+         [permissions]\nread = [\"windows\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        d.join("main.luau"),
+        "victi.indicator({ icon = 'note', text = 'none' })\n\
+         victi.system.watch('windows', function(w) victi.indicator({ icon = 'note', text = 'windows ' .. #w }) end)\n",
+    )
+    .unwrap();
+    plugin::approve(&plugin::find("late").unwrap()).unwrap();
+    let p = Plugins::new();
+    p.set_exe(exe);
+    p.set_asker(std::sync::Arc::new(
+        |_: &str, _: &Manifest, what: &str, name: &str, _: &Value| match (what, name) {
+            ("get", "windows") => Ok(json!([{ "id": "w1" }, { "id": "w2" }])),
+            _ => Err("not in this test".to_owned()),
+        },
+    ));
+    p.configure(&cfg(&["late"]));
+    wait_for("running", || state(&p, "late") == "running");
+    wait_for("the windows heard", || {
+        p.bar.snapshot().1.iter().any(|l| l.contains("\"text\":\"windows 2\""))
+    });
+}
+
 #[test]
 fn an_enabled_plugin_runs_shows_its_indicator_and_stops_when_disabled() {
     let Some(exe) = host_exe() else { return };
