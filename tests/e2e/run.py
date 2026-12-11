@@ -13814,6 +13814,65 @@ def vitreus_revert_in_settings(s):
     s.say(VITREUS, f"emit vd_pick {i * 10 + j}")
 
 
+# Vitreus's weather (its calendar's card): the place and the forecast it
+# asks of the internet with curl, answered here instead, the same in every
+# run. Asked of the internet, the card showed the machine's own place, and
+# its sky followed the hour and the weather outside: words over a starry
+# night sky in one run, over a white overcast day in the next (the
+# hourly strip at 8.85:1, then 1.92:1).
+VITREUS_WEATHER = r"""
+import json, sys, time
+args = sys.argv[1:]
+out = args[args.index("-o") + 1] if "-o" in args else None
+url = args[-1]
+now = time.time()
+if "ipwho.is" in url:
+    answer = {"success": True, "city": "Berlin", "latitude": 52.52, "longitude": 13.41}
+else:
+    g = time.gmtime(now)
+    # Night all through a run of hours: sunrise and sunset in an hour well
+    # away from this one (the card's clock is UTC: no offset).
+    rise, set_ = ("23:00", "23:30") if 6 <= g.tm_hour < 22 else ("12:00", "12:30")
+    hours = [time.gmtime(now - g.tm_min * 60 - g.tm_sec + (k - 1) * 3600) for k in range(49)]
+    days = [time.gmtime(now + k * 86400) for k in range(7)]
+    answer = {
+        "utc_offset_seconds": 0, "timezone": "GMT",
+        "current": {"temperature_2m": 9.4, "weather_code": 2, "is_day": 0, "apparent_temperature": 7.1,
+                    "relative_humidity_2m": 84, "wind_speed_10m": 6, "wind_direction_10m": 250},
+        "daily": {"time": [time.strftime("%Y-%m-%d", d) for d in days],
+                  "weather_code": [2, 3, 61, 3, 2, 1, 0],
+                  "temperature_2m_max": [13, 12, 10, 11, 12, 14, 15],
+                  "temperature_2m_min": [6, 5, 4, 4, 6, 7, 8],
+                  "precipitation_probability_max": [20, 35, 80, 40, 15, 5, 0],
+                  "sunrise": [time.strftime("%Y-%m-%dT", d) + rise for d in days],
+                  "sunset": [time.strftime("%Y-%m-%dT", d) + set_ for d in days]},
+        "hourly": {"time": [time.strftime("%Y-%m-%dT%H:00", h) for h in hours],
+                   "temperature_2m": [9 + 3 * ((k % 24) - 12) ** 2 / 144 for k in range(49)],
+                   "weather_code": [2] * 49,
+                   "precipitation_probability": [10] * 49},
+    }
+data = json.dumps(answer)
+if out:
+    with open(out, "w") as f:
+        f.write(data)
+else:
+    print(data)
+"""
+
+
+def vitreus_weather_stand_in(s):
+    """curl, for Vitreus's place and forecast (`VITREUS_WEATHER`); anything
+    else asked of it goes to the real one."""
+    helper = os.path.join(s.rt, "vitreus-weather.py")
+    with open(helper, "w") as f:
+        f.write(VITREUS_WEATHER)
+    real = os.path.join(s.rt, "system-bin", "curl")
+    s.stand_in("curl", 'case "$*" in\n'
+                       f'  *ipwho.is*|*api.open-meteo.com/v1/forecast*) exec python3 {helper} "$@" ;;\n'
+                       f'  *) exec {real} "$@" ;;\n'
+                       'esac')
+
+
 def look_vitreus(s, package, victi_look):
     """Vitreus (the look package `package`): installed, applied, every
     surface opened and closed by its bindings, the lock VictiDE's, nothing
@@ -13830,6 +13889,7 @@ def look_vitreus(s, package, victi_look):
     report["victide_wakeups_per_s"] = round(wake0, 2)
     own_owner = notifications_owner(s)
 
+    vitreus_weather_stand_in(s)
     r = subprocess.run([victi_look, "install", package, "--yes"], env=s.env, capture_output=True, text=True, timeout=120)
     check(r.returncode == 0, f"victi-look install ({r.stderr.strip()[-400:]})")
     with open(os.path.join(s.out, "vitreus-install.txt"), "w") as f:
@@ -14341,6 +14401,7 @@ def vitreus_prepare(s, out):
 def vitreus_apply(s, package, victi_look):
     """Vitreus installed from `package` and applied, its trial over."""
     s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=120)
+    vitreus_weather_stand_in(s)
     r = subprocess.run([victi_look, "install", package, "--yes"], env=s.env, capture_output=True, text=True, timeout=120)
     check(r.returncode == 0, f"victi-look install ({r.stderr.strip()[-400:]})")
     check(look_order(s, "apply", VITREUS) == "ok", "msg look apply vitreus")
@@ -14394,6 +14455,7 @@ def pointer_load_vitreus(s, package, victi_look, seconds):
     at 100 Hz: the pointer over its desktop on each, its frame, its bar and a
     window."""
     s.until(lambda: "starting" not in s.msg("status"), "every scene running", timeout=120)
+    vitreus_weather_stand_in(s)
     r = subprocess.run([victi_look, "install", package, "--yes"], env=s.env, capture_output=True, text=True, timeout=120)
     check(r.returncode == 0, f"victi-look install ({r.stderr.strip()[-400:]})")
     check(look_order(s, "apply", VITREUS) == "ok", "msg look apply vitreus")
