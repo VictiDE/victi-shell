@@ -10685,7 +10685,12 @@ def look_status(s):
 
 
 def frames_at_rest(s, seconds=2.0):
-    """Frames limen drew a second over `seconds`."""
+    """Frames limen drew a second over `seconds`, not across the turn of a
+    minute: a bar's clock draws its new minute then (a run measured 1.9
+    frames/s over the two seconds before 11:22:00, the clock's digits)."""
+    into = time.time() % 60
+    if into > 60 - seconds - 0.5:
+        time.sleep(60 - into + 2.0)
     a, t0 = s.state()["frames"], time.monotonic()
     time.sleep(seconds)
     return (s.state()["frames"] - a) / (time.monotonic() - t0)
