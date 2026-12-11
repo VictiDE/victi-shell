@@ -9176,6 +9176,21 @@ def thumb_png_size(path):
     return int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
 
 
+def press_where_it_stays(s, layer, find, what):
+    """Presses the middle of a zone of `layer` (`find()` gives it, or None)
+    once its place holds: the indicators beside a plugin's move over as it
+    comes in, and a press read from its first place lands on the next one."""
+    still = []
+
+    def settled():
+        box = (find() or {}).get("box")
+        still.append(box)
+        return box is not None and len(still) >= 2 and still[-2] == box
+    s.until(lambda: time.sleep(0.3) or settled(), f"{what} in its place", timeout=30)
+    lr = s.layer(layer)["rect"]
+    s.click(*centre(find()["box"], (lr[0], lr[1])))
+
+
 def sampling_shots(s, BAR, look, planum=False):
     """The bar's screen-sampling item and its list under a look: the shipped
     window switcher's popup open over a window, the item naming it, then
@@ -9202,17 +9217,7 @@ def sampling_shots(s, BAR, look, planum=False):
     else:
         indicator = lambda: s.zone(BAR, label="Window switcher")
         s.until(lambda: indicator() is not None, f"its indicator under {look}", timeout=30)
-    # Pressed where it stays: the indicators beside it move over as it comes
-    # in (a press read from its first place opened the next one's panel).
-    still = []
-
-    def settled():
-        box = (indicator() or {}).get("box")
-        still.append(box)
-        return box is not None and len(still) >= 2 and still[-2] == box
-    s.until(lambda: time.sleep(0.3) or settled(), f"its indicator in its place under {look}", timeout=30)
-    lr = s.layer(BAR)["rect"]
-    s.click(*centre(indicator()["box"], (lr[0], lr[1])))
+    press_where_it_stays(s, BAR, indicator, f"its indicator under {look}")
     s.until(lambda: pop_open(s, "window-switcher") and thumbs()["live"] > 0, f"live thumbnails under {look}", timeout=30)
     label = "Seeing your screen: Window switcher"
     s.until(lambda: s.zone(BAR, label=label) is not None, f"the screen-sampling item in {look}'s bar", timeout=20)
@@ -9370,6 +9375,10 @@ def plugins_thumbs(s, BAR):
     s.key("Escape")
     s.until(lambda: not pop_open(s), "the popup closed")
     s.until(lambda: not thumbs()["worker"] and thumbs()["live"] == 0, "nothing captured once it is closed", timeout=10)
+    # At rest: the pointer off the bar (its press lit the indicator under
+    # it), the popup's closing and the bar's hover come to rest first.
+    s.pointer(SIZE[0] // 2, SIZE[1] // 2)
+    s.settle()
     wake1 = min(shell_wakeups(s, 5, windows_own) for _ in range(2))
     print(f"  the shell at rest, thumbnails' plugin on, popup closed: {wake1:.2f} wake-ups/s (before opening: {wake0:.2f})", flush=True)
     check(wake1 <= wake0 + 1.0, f"a closed popup costs nothing ({wake0:.2f} -> {wake1:.2f})")
@@ -9433,8 +9442,7 @@ def plugins_thumbs(s, BAR):
     # The shipped window switcher: the same, from its own popup.
     check(s.msg("plugin", "enable", "window-switcher") == "", "the window switcher turned on")
     s.until(lambda: s.zone(BAR, label="Window switcher") is not None, "its indicator", timeout=30)
-    ws = s.zone(BAR, label="Window switcher")
-    s.click(*centre(ws["box"], (s.bar_layer()["rect"][0], s.bar_layer()["rect"][1])))
+    press_where_it_stays(s, BAR, lambda: s.zone(BAR, label="Window switcher"), "its indicator")
     s.until(lambda: pop_open(s, "window-switcher"), "its popup", timeout=20)
     s.until(lambda: thumbs()["key"] == "window-switcher" and thumbs()["worker"] and thumbs()["written"] > 0,
             "its windows as live pictures", timeout=30)
