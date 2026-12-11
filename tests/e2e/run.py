@@ -5695,7 +5695,9 @@ def glyph_contrast(px, size, box, roles=(), grow=3, textlike=False, clip=None):
     rgb) of colours words are drawn in (a palette's ink and faint): where
     six or more of the words' pixels are that colour, that colour against
     the plate counts too, the worst of all (secondary words in a box with
-    stronger ones). `textlike`: only where what stands out is cut three
+    stronger ones); a pixel next to one drawn more strongly is not one of
+    them (a stronger glyph's smoothed edge passes through a fainter role's
+    colour: a large hour drawn in ink read as faint). `textlike`: only where what stands out is cut three
     times or more along three rows or more (letters, an icon), not a card's
     edge, a separator or a rounded corner (a box laid on a picture with no
     description: `window_cells`). Returns (ratio, words, plate, what,
@@ -5757,12 +5759,28 @@ def glyph_contrast(px, size, box, roles=(), grow=3, textlike=False, clip=None):
     back = percentile(plate, 85 if light else 15)
     ratio = max(1.0, (ext + 0.05) / (back + 0.05) if light else (back + 0.05) / (ext + 0.05))
     what = "words"
+    def stronger_by(k, L):
+        # A neighbour drawn more strongly than `L` (further from the plate):
+        # `k` is then the edge of stronger words, its colour on its way
+        # from theirs to the plate's, not words drawn in that colour.
+        i, j = k
+        for di in (-step, 0, step):
+            for dj in (-step, 0, step):
+                v = lum.get((i + di, j + dj))
+                if v is not None and (v > L if light else v < L) and contrast_ratio(v, L) >= 1.12:
+                    return True
+        return False
+
     for name, rgb in roles:
         if not rgb:
             continue
-        hits = sum(1 for k in words if max(abs(a - b) for a, b in zip(cols[k], rgb)) <= 10)
+        L = luminance_of(rgb)
+        hits = sum(
+            1
+            for k in words
+            if max(abs(a - b) for a, b in zip(cols[k], rgb)) <= 10 and not stronger_by(k, L)
+        )
         if hits >= 6:
-            L = luminance_of(rgb)
             r = max(1.0, (L + 0.05) / (back + 0.05) if light else (back + 0.05) / (L + 0.05))
             if r < ratio:
                 ratio, what = r, name
