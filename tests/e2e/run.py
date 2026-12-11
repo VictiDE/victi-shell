@@ -5428,7 +5428,7 @@ def vitreus_legibility(s, wallpapers, themes=("glass",), strict=True, tag="vitre
             off = " (no material)" if s.get(VITREUS, "materials.failed") not in ("", "0") else ""
             for words, ratio, need, what in surface_words(im, wallpaper_picture(pictures[wp], SIZE),
                                                           worded_boxes(s.describe(VITREUS), SIZE),
-                                                          vitreus_palette_roles(s)):
+                                                          vitreus_palette_roles(s), bare=True):
                 found.append(("bar", "words", f"{words[:24]} ({what}){off}", ratio, need))
             scheme = "light" if theme in ("milk",) else "dark"
             rows += [(tag, scheme if theme == "glass" else theme, wp) + r for r in found]
@@ -5838,17 +5838,33 @@ def worded_boxes(parts, size, screen=0, origin=(0, 0), cards=False):
     return out
 
 
-def surface_part(px, ref, size, box):
+def picture_offset(px, ref, size, step=16):
+    """How the picture's colours stand off `ref`'s where most of the screen
+    is: the median difference of each channel over the whole screen. 0 for
+    a screenshot taken before a surface opened; for the wallpaper's file,
+    what showing it changed (a tint of 12 to 14 in red under Vitreus)."""
+    W, H = size
+    d = ([], [], [])
+    for j in range(0, H, step):
+        for i in range(0, W, step):
+            a, b = px[i, j], ref[i, j]
+            for c in range(3):
+                d[c].append(a[c] - b[c])
+    return tuple(sorted(v)[len(v) // 2] if v else 0 for v in d)
+
+
+def surface_part(px, ref, size, box, offset=(0, 0, 0)):
     """`box` (x, y, w, h) less its edge rows and columns where the picture
-    is what `ref` is (nine tenths of their pixels within 24 in a channel:
-    a picture shown is not always exactly its file, and a surface's plate
-    over it differs by far more): what lies there is not the surface.
-    (x0, y0, x1, y1), a side only where something was taken off it (open,
-    as the picture's edge, where nothing was); None where nothing was or
-    too little is left. (A zone the words lie in may reach past the
-    surface's plate: Vitreus's bar is laid with strips 65 px tall, each
-    named after the words in it, over a plate 50 px tall; read whole, the
-    wallpaper above and below was taken for the words, «11» at 1.94:1.)"""
+    is what `ref` is, `offset` added (`picture_offset`; nine tenths of
+    their pixels within 6 in a channel: a surface's plate differs by more,
+    a dim glass over a dark picture by 12 or more): what lies there is not
+    the surface. (x0, y0, x1, y1), a side only where something was taken
+    off it (open, as the picture's edge, where nothing was); None where
+    nothing was or too little is left. (A zone the words lie in may reach
+    past the surface's plate: Vitreus's bar is laid with strips 65 px
+    tall, each named after the words in it, over a plate 50 px tall; read
+    whole, the wallpaper above and below was taken for the words, «11» at
+    1.94:1.)"""
     W, H = size
     x, y, w, h = box
     x0, y0 = max(0, int(x)), max(0, int(y))
@@ -5856,7 +5872,7 @@ def surface_part(px, ref, size, box):
 
     def same(i, j):
         a, b = px[i, j], ref[i, j]
-        return max(abs(a[0] - b[0]), abs(a[1] - b[1]), abs(a[2] - b[2])) <= 24
+        return max(abs(a[c] - b[c] - offset[c]) for c in range(3)) <= 6
 
     def row(j):
         return sum(1 for i in range(x0, x1) if same(i, j)) >= 0.9 * (x1 - x0)
@@ -5878,14 +5894,18 @@ def surface_part(px, ref, size, box):
     return cut if cut != (0, 0, W, H) else None
 
 
-def surface_words(im, ref, boxes, roles, least=0.25):
+def surface_words(im, ref, boxes, roles, least=0.25, bare=False):
     """Each box of `boxes` (words, box, kind) whose pixels differ from
     `ref` (the same screen without the surface: what was there before it
     opened, or the wallpaper alone) in `least` of it or more, measured with
-    `glyph_contrast` inside what of it is the surface (`surface_part`):
-    (words, ratio, need, what) for each with words seen."""
+    `glyph_contrast`: (words, ratio, need, what) for each with words seen.
+    `bare`: `ref` is the picture alone, no surface on it (the wallpaper):
+    each box is measured inside what of it is the surface (`surface_part`;
+    where `ref` has surfaces too, as the screen before a panel opened with
+    the bar on it, what is the same in both is not therefore none)."""
     size = im.size
     px, rp = im.load(), ref.load()
+    offset = picture_offset(px, rp, size) if bare else None
     out = []
     seen = set()
     for label, box, kind in boxes:
@@ -5895,7 +5915,7 @@ def surface_words(im, ref, boxes, roles, least=0.25):
         seen.add(key)
         if changed_share(px, rp, size, box) < least:
             continue
-        got = glyph_contrast(px, size, box, roles, textlike=kind == "cell", clip=surface_part(px, rp, size, box))
+        got = glyph_contrast(px, size, box, roles, textlike=kind == "cell", clip=surface_part(px, rp, size, box, offset) if bare else None)
         if got is None:
             continue
         # (a number drawn 17 px tall or more, the height of a digit at
