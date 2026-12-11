@@ -5673,7 +5673,7 @@ def luminance_of(rgb):
     return v
 
 
-def glyph_contrast(px, size, box, roles=(), grow=3, textlike=False):
+def glyph_contrast(px, size, box, roles=(), grow=3, textlike=False, clip=None):
     """WCAG's contrast of the words inside `box` (x, y, w, h, screen pixels)
     read off a picture (`px`, PIL's pixel access; `size` its size), the box
     grown by `grow` px. The words are what stands out from the box's median
@@ -5692,11 +5692,14 @@ def glyph_contrast(px, size, box, roles=(), grow=3, textlike=False):
     edge, a separator or a rounded corner (a box laid on a picture with no
     description: `window_cells`). Returns (ratio, words, plate, what,
     height: how tall the words' glyphs are, px) or None where no words
-    stand out (an empty box, a plain plate)."""
+    stand out (an empty box, a plain plate). `clip`: (x0, y0, x1, y1) the
+    box, grown, stays inside (`surface_part`)."""
     W, H = size
     x, y, w, h = box
     x0, y0 = max(0, int(x - grow)), max(0, int(y - grow))
     x1, y1 = min(W, int(x + w + grow + 0.999)), min(H, int(y + h + grow + 0.999))
+    if clip:
+        x0, y0, x1, y1 = max(x0, clip[0]), max(y0, clip[1]), min(x1, clip[2]), min(y1, clip[3])
     if x1 - x0 < 4 or y1 - y0 < 4:
         return None
     step = 2 if (x1 - x0) * (y1 - y0) > 60000 else 1
@@ -5835,11 +5838,52 @@ def worded_boxes(parts, size, screen=0, origin=(0, 0), cards=False):
     return out
 
 
+def surface_part(px, ref, size, box):
+    """`box` (x, y, w, h) less its edge rows and columns where the picture
+    is what `ref` is (nine tenths of their pixels within 24 in a channel:
+    a picture shown is not always exactly its file, and a surface's plate
+    over it differs by far more): what lies there is not the surface.
+    (x0, y0, x1, y1), a side only where something was taken off it (open,
+    as the picture's edge, where nothing was); None where nothing was or
+    too little is left. (A zone the words lie in may reach past the
+    surface's plate: Vitreus's bar is laid with strips 65 px tall, each
+    named after the words in it, over a plate 50 px tall; read whole, the
+    wallpaper above and below was taken for the words, «11» at 1.94:1.)"""
+    W, H = size
+    x, y, w, h = box
+    x0, y0 = max(0, int(x)), max(0, int(y))
+    x1, y1 = min(W, int(x + w + 0.999)), min(H, int(y + h + 0.999))
+
+    def same(i, j):
+        a, b = px[i, j], ref[i, j]
+        return max(abs(a[0] - b[0]), abs(a[1] - b[1]), abs(a[2] - b[2])) <= 24
+
+    def row(j):
+        return sum(1 for i in range(x0, x1) if same(i, j)) >= 0.9 * (x1 - x0)
+
+    def col(i):
+        return sum(1 for j in range(y0, y1) if same(i, j)) >= 0.9 * (y1 - y0)
+    while y0 < y1 and row(y0):
+        y0 += 1
+    while y1 > y0 and row(y1 - 1):
+        y1 -= 1
+    while x0 < x1 and col(x0):
+        x0 += 1
+    while x1 > x0 and col(x1 - 1):
+        x1 -= 1
+    if x1 - x0 < 4 or y1 - y0 < 4:
+        return None
+    a = (max(0, int(x)), max(0, int(y)), min(W, int(x + w + 0.999)), min(H, int(y + h + 0.999)))
+    cut = (x0 if x0 > a[0] else 0, y0 if y0 > a[1] else 0, x1 if x1 < a[2] else W, y1 if y1 < a[3] else H)
+    return cut if cut != (0, 0, W, H) else None
+
+
 def surface_words(im, ref, boxes, roles, least=0.25):
     """Each box of `boxes` (words, box, kind) whose pixels differ from
     `ref` (the same screen without the surface: what was there before it
     opened, or the wallpaper alone) in `least` of it or more, measured with
-    `glyph_contrast`: (words, ratio, need, what) for each with words seen."""
+    `glyph_contrast` inside what of it is the surface (`surface_part`):
+    (words, ratio, need, what) for each with words seen."""
     size = im.size
     px, rp = im.load(), ref.load()
     out = []
@@ -5851,7 +5895,7 @@ def surface_words(im, ref, boxes, roles, least=0.25):
         seen.add(key)
         if changed_share(px, rp, size, box) < least:
             continue
-        got = glyph_contrast(px, size, box, roles, textlike=kind == "cell")
+        got = glyph_contrast(px, size, box, roles, textlike=kind == "cell", clip=surface_part(px, rp, size, box))
         if got is None:
             continue
         # (a number drawn 17 px tall or more, the height of a digit at
