@@ -10172,7 +10172,10 @@ def plugins(s):
     # The trial of the look reverted to asks every part once a second: over.
     s.until(lambda: look_status(s)["state"] == "applied", "the look's trial over", timeout=90)
     time.sleep(5)
-    wake1 = min(shell_wakeups(s, 10) for _ in range(2))
+    # The least of three: a window may hold the bar's minute turning (its
+    # digits move, some fifteen frames) and another the last of what the
+    # session asked a moment before; what stays is in all three.
+    wake1 = min(shell_wakeups(s, 10) for _ in range(3))
     print(f"  at rest with every plugin off again: {wake1:.2f} wake-ups/s", flush=True)
     check(wake1 <= wake0 * 1.3 + 0.5, f"the shell at rest wakes as before ({wake0:.2f}/s → {wake1:.2f}/s)")
 
