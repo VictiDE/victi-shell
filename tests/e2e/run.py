@@ -824,7 +824,15 @@ class Session:
         """Waits for the scenes' springs to come to rest (they run under a
         second), then for limen to have shown the result."""
         time.sleep(0.8)
-        self.until(lambda: self.state()["settled"] is True, "limen to settle")
+        try:
+            self.until(lambda: self.state()["settled"] is True, "limen to settle")
+        except Failure as e:
+            # What it still waited for (limen's `unsettled_by`).
+            try:
+                why = self.state().get("unsettled_by")
+            except Exception as f:
+                why = f"no state: {f}"
+            raise Failure(f"{e} (still: {why})") from None
 
     # ── limen ───────────────────────────────────────────────────
 
