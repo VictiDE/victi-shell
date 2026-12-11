@@ -9199,12 +9199,20 @@ def sampling_shots(s, BAR, look, planum=False):
                     return n
             return None
         s.until(lambda: indicator() is not None, "the window switcher's indicator on Planum's panel", timeout=30)
-        lr = s.layer(BAR)["rect"]
-        s.click(*centre(indicator()["box"], (lr[0], lr[1])))
     else:
-        s.until(lambda: s.zone(BAR, label="Window switcher") is not None, f"its indicator under {look}", timeout=30)
-        ws = s.zone(BAR, label="Window switcher")
-        s.click(*centre(ws["box"], (s.bar_layer()["rect"][0], s.bar_layer()["rect"][1])))
+        indicator = lambda: s.zone(BAR, label="Window switcher")
+        s.until(lambda: indicator() is not None, f"its indicator under {look}", timeout=30)
+    # Pressed where it stays: the indicators beside it move over as it comes
+    # in (a press read from its first place opened the next one's panel).
+    still = []
+
+    def settled():
+        box = (indicator() or {}).get("box")
+        still.append(box)
+        return box is not None and len(still) >= 2 and still[-2] == box
+    s.until(lambda: time.sleep(0.3) or settled(), f"its indicator in its place under {look}", timeout=30)
+    lr = s.layer(BAR)["rect"]
+    s.click(*centre(indicator()["box"], (lr[0], lr[1])))
     s.until(lambda: pop_open(s, "window-switcher") and thumbs()["live"] > 0, f"live thumbnails under {look}", timeout=30)
     label = "Seeing your screen: Window switcher"
     s.until(lambda: s.zone(BAR, label=label) is not None, f"the screen-sampling item in {look}'s bar", timeout=20)
