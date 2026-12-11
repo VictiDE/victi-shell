@@ -838,6 +838,43 @@ fn a_running_daemon_is_asked_to_lock() {
     wait_line(&daemon, "unlocked");
 }
 
+/// A person types the moment they see anything: the password typed as soon
+/// as a running daemon answers that it locked (its scene not drawn yet, nor
+/// its picture come in), then Enter, unlocks at the first try; three times,
+/// the card let go of between locks (`--keep-warm 0`), so each lock's scene
+/// starts from nothing. No key is lost, doubled or put out of order.
+#[test]
+fn keys_typed_the_moment_a_daemon_locks_unlock_at_the_first_try() {
+    let Some(session) = Session::start("daemon-early") else {
+        return;
+    };
+    let daemon = session.lock(
+        &[
+            ("VICTI_LOCK_TEST_PASSWORD", PASSWORD),
+            ("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent/bus"),
+        ],
+        &["--daemon", "--idle-after", "3600", "--keep-warm", "0"],
+    );
+    let socket = session.dir.join("victi-lock-wayland.sock");
+    wait_for("the daemon's socket", || socket.exists());
+    for n in 1..=3 {
+        assert_eq!(ask_daemon(&socket), "locked", "lock {n}");
+        session.type_text(PASSWORD);
+        session.key(KEY_ENTER);
+        wait_for("the unlock", || {
+            count(&daemon, "unlocked") == n || daemon.has("failed 1")
+        });
+        assert!(
+            !daemon.has("failed 1"),
+            "lock {n}: the password typed at once was taken as wrong: {:?}",
+            daemon.lines()
+        );
+        session.wait("the session back", |s| {
+            s["lock"]["locked"] == false && s["settled"] == true
+        });
+    }
+}
+
 /// The names of the outputs limen has, and of those with a lock surface.
 fn covered(session: &Session) -> (Vec<String>, Vec<String>) {
     let state = session.state();
