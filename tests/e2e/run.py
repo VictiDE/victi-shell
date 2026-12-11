@@ -12119,9 +12119,17 @@ def part_pid(s, key):
 
 
 def panel(s):
-    """Vitreus's open panel (`fact panel`), as its scene says."""
-    out = s.say(VITREUS, "get panel").strip()
-    return out.split()[-1] if out else ""
+    """Vitreus's open panel (`fact panel`), as its scene says; asked again,
+    as `vget` does, while its render is too busy to answer within its
+    second ("?" if it never does). That answer is no panel's name: read as
+    one, a panel open was taken for closed and toggled shut (a run under
+    load: "Vitreus's Settings open again")."""
+    for _ in range(3):
+        out = s.say(VITREUS, "get panel").strip()
+        if out != "? the render does not answer":
+            return out.split()[-1] if out else ""
+        time.sleep(0.5)
+    return "?"
 
 
 def notifications_owner(s):
@@ -12800,7 +12808,8 @@ def vitreus_settings(s, report, run_dir):
 
     def open_page(pid):
         i = page_index(pid)
-        if panel(s) != "settings":
+        s.until(lambda: panel(s) != "?", "Vitreus's scene to answer", timeout=20 * patience())
+        if panel(s) not in ("settings", "?"):
             s.say(VITREUS, "emit settings_toggle")
             s.until(lambda: panel(s) == "settings", "Vitreus's Settings open again", timeout=20 * patience())
         s.say(VITREUS, "fact set_page pg_victi", f"fact vd_sel {i}", f"emit vd_page {i}")
@@ -13752,7 +13761,7 @@ def look_vitreus(s, package, victi_look):
 
     check(look_order(s, "apply", VITREUS) == "ok", "msg look apply vitreus")
     s.until(lambda: s.bar_layer() is None, "VictiDE's bar to go", timeout=60)
-    s.until(lambda: panel(s) != "", "Vitreus's scene to answer", timeout=180)
+    s.until(lambda: panel(s) not in ("", "?"), "Vitreus's scene to answer", timeout=180)
     s.until(lambda: look_status(s)["state"] != "trial", "the trial to end", timeout=240)
     st = look_status(s)
     check(st["state"] == "applied", f"Vitreus applied after its trial ({st['state']}: {st.get('reason', '')})")
@@ -14255,7 +14264,7 @@ def vitreus_apply(s, package, victi_look):
     check(r.returncode == 0, f"victi-look install ({r.stderr.strip()[-400:]})")
     check(look_order(s, "apply", VITREUS) == "ok", "msg look apply vitreus")
     s.until(lambda: s.bar_layer() is None, "VictiDE's bar to go", timeout=60)
-    s.until(lambda: panel(s) != "", "Vitreus's scene to answer", timeout=180)
+    s.until(lambda: panel(s) not in ("", "?"), "Vitreus's scene to answer", timeout=180)
     s.until(lambda: look_status(s)["state"] != "trial", "the trial to end", timeout=240)
     check(look_status(s)["state"] == "applied", "Vitreus applied after its trial")
     time.sleep(5)
@@ -14308,7 +14317,7 @@ def pointer_load_vitreus(s, package, victi_look, seconds):
     check(r.returncode == 0, f"victi-look install ({r.stderr.strip()[-400:]})")
     check(look_order(s, "apply", VITREUS) == "ok", "msg look apply vitreus")
     s.until(lambda: s.bar_layer() is None, "VictiDE's bar to go", timeout=60)
-    s.until(lambda: panel(s) != "", "Vitreus's scene to answer", timeout=180)
+    s.until(lambda: panel(s) not in ("", "?"), "Vitreus's scene to answer", timeout=180)
     s.until(lambda: look_status(s)["state"] != "trial", "the trial to end", timeout=240)
     s.say(VITREUS, "fact panel none")
     s.say(VITREUS, "emit bar_pick_pos 1")
