@@ -9185,9 +9185,22 @@ def sampling_shots(s, BAR, look, planum=False):
     check(s.msg("plugin", "enable", "window-switcher") == "", f"the window switcher on under {look}")
     s.until(lambda: plugin_list(s)["window-switcher"]["state"] == "running", "the window switcher running", timeout=30)
     if planum:
-        # Planum's panel hands a plugin's press to the plugin: the popup is
-        # opened by its order.
-        s.msg("plugin", "open", "window-switcher", "popup")
+        # Its indicator on Planum's panel, pressed (`plugin pop`: the popup
+        # there). (`msg plugin open` only tells the plugin, as a bar does
+        # once the popup is up: it opens nothing.)
+        def indicator():
+            def walk(nodes):
+                for n in nodes:
+                    if n.get("name", "").startswith("ind_hit") and "Window switcher" in (n.get("label") or ""):
+                        yield n
+                    yield from walk(n.get("children", []))
+            for p in s.describe(BAR):
+                for n in walk(p.get("nodes", [])):
+                    return n
+            return None
+        s.until(lambda: indicator() is not None, "the window switcher's indicator on Planum's panel", timeout=30)
+        lr = s.layer(BAR)["rect"]
+        s.click(*centre(indicator()["box"], (lr[0], lr[1])))
     else:
         s.until(lambda: s.zone(BAR, label="Window switcher") is not None, f"its indicator under {look}", timeout=30)
         ws = s.zone(BAR, label="Window switcher")
