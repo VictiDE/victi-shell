@@ -12755,6 +12755,17 @@ def vitreus_session_buttons(s, report):
                     time.sleep(1)
                     if vget(s, "lq") == ">":
                         break
+                # Where the keys went: the keyboard's focus as the compositor has it.
+                st = s.state()
+                print("  --  the keyboard: " + json.dumps({
+                    "wm": (st.get("wm") or {}).get("focus"),
+                    "keyboard": {k: (st.get("keyboard") or {}).get(k) for k in ("grabbed", "popup")},
+                    "layers": [
+                        {k: l.get(k) for k in ("namespace", "layer", "focused", "keyboard_interactivity", "mapped")}
+                        for l in st.get("layers", []) if l.get("mapped")
+                    ],
+                    "windows": [w.get("app_id") or w.get("title") for w in st.get("windows", []) if w.get("focused")],
+                })[:1500], flush=True)
             s.type(query)
             time.sleep(1.2)
             s.shot(f"vitreus-session-09-launcher-{query.split()[0]}")
