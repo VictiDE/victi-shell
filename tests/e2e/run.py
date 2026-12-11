@@ -828,10 +828,21 @@ class Session:
             self.until(lambda: self.state()["settled"] is True, "limen to settle")
         except Failure as e:
             # What it still waited for (limen's `unsettled_by`).
+            why = None
             try:
                 why = self.state().get("unsettled_by")
+                # Who keeps it drawing: each client's commits over a second.
+                a = self.debug("wakes")
+                time.sleep(1)
+                b = self.debug("wakes")
+                was = {c.get("id"): c.get("commits", 0) for c in a.get("clients", [])}
+                busy = sorted(
+                    ((c.get("commits", 0) - was.get(c.get("id"), 0), c.get("pid")) for c in b.get("clients", [])),
+                    reverse=True,
+                )[:4]
+                why = f"{why}; commits in a second: {busy}"
             except Exception as f:
-                why = f"no state: {f}"
+                why = f"{why}; no state: {f}"
             raise Failure(f"{e} (still: {why})") from None
 
     # ── limen ───────────────────────────────────────────────────
